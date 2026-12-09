@@ -64,6 +64,16 @@ read as tests gone (a label with an expansion is held when it runs, by `test_leg
 It also reads the record tables and `removed.toml`. It builds and runs
 nothing.
 
+## A hosted run's tests (`--harvest`)
+
+Hosted CI runs every lane on each push to main and each layer prints its block there as it does in
+the fleet, so a record is gathered from that run rather than from running the lanes again:
+`--harvest RUN` reads the logs of the run's passing jobs (`gh api`), judges and pends them as
+`--pend` does, and commits the pending files, each with a line and the commit naming the run, its
+workflow and its commit. A run is read only when it is a completed push or schedule run of main
+(a dispatched run may have checked out a candidate) whose commit is an ancestor of `--base`; a
+job whose log lost part of a block is left out by the rule `--unjudged` applies to a unit.
+
 ## Timings
 
 A lane that times its pieces prints `test-sets timed: <layer> <tier> <key> <stamp> <seconds>`
@@ -79,6 +89,7 @@ larger, which is the later reading: as with the names, order and repetition do n
 Usage:
     test_sets.py --pend --log FILE [--log FILE...] --pending DIR
     test_sets.py --file-pending DIR
+    test_sets.py --harvest RUN [--base REF] [--pending DIR]
     test_sets.py --timed LAYER --tier TIER [--same-tier]
     test_sets.py --bootstrap LAYER [--plan]
     test_sets.py --check [--tree :]
@@ -89,6 +100,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import math
 import pathlib
 import re
@@ -293,24 +305,26 @@ def judge_report(text: str) -> tuple[dict[str, set[str]], dict[str | None, str]]
 
 def pending_name(layer: str, rows: set[str]) -> str:
     return f"{layer}.{rows_digest(rows)}.txt"
-def write_pending(directory: pathlib.Path, grown: dict[str, set[str]]) -> list[pathlib.Path]:
-    """One pending file a layer, named by its rows, so two runs that grew alike write one file."""
+def write_pending(directory: pathlib.Path, grown: dict[str, set[str]],
+                  note: str = "") -> list[pathlib.Path]:
+    """One pending file a layer, named by its rows, so two runs that grew alike write one file;
+    `note`, a comment line, says where the rows came from."""
     written = []
     for layer, rows in sorted(grown.items()):
         if not rows:
             continue
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / pending_name(layer, rows)
-        path.write_text(render_record(rows), encoding="utf-8")
+        path.write_text(render_record(rows, RECORD_HEADER + ((note,) if note else ())), encoding="utf-8")
         written.append(path)
     return written
 
 
 
 
-def write_gone(directory: pathlib.Path, gone: dict[str, set[str]]) -> list[pathlib.Path]:
+def write_gone(directory: pathlib.Path, gone: dict[str, set[str]], note: str = "") -> list[pathlib.Path]:
     """The gone rows of each layer, under `directory/gone/`, as `write_pending` writes grown ones."""
-    return write_pending(directory / GONE_DIR, gone)
+    return write_pending(directory / GONE_DIR, gone, note)
 
 
 def removed_names(table: dict[str, str], layer: str) -> set[str]:
@@ -319,7 +333,7 @@ def removed_names(table: dict[str, str], layer: str) -> set[str]:
 
 
 def pend_logs(texts: list[str], records: pathlib.Path,
-         pending: pathlib.Path) -> tuple[list[str], list[pathlib.Path]]:
+              pending: pathlib.Path, note: str = "") -> tuple[list[str], list[pathlib.Path]]:
     """Judge the rows each layer the logs printed against its record, and write what the landing
     files: the grown rows and the gone ones, with the rows an earlier run's pending files hold of
     the labels this one did not run, and the timings. (findings, files written)."""
@@ -350,8 +364,109 @@ def pend_logs(texts: list[str], records: pathlib.Path,
                 now.update(row for row in record_rows(old.read_text(encoding="utf-8"))
                            if row.partition(SEP)[0] not in ran_labels)
                 old.unlink()
-    written = write_pending(pending, grown) + write_gone(pending, gone)
-    return findings, written + write_times_pending(pending / "times", times)
+    written = write_pending(pending, grown, note) + write_gone(pending, gone, note)
+    return findings, written + write_times_pending(pending / "times", times, note)
+
+
+# ---------------------------------------------------------------------------
+# --harvest: the tests a hosted run on main printed
+# ---------------------------------------------------------------------------
+
+#: The events of a hosted run whose jobs ran the commit the run names. A dispatched run may check
+#: out a candidate its inputs name (`night_dispatch`), which the run's record does not say.
+HARVESTED_EVENTS = ("push", "schedule")
+
+
+def hosted_logs(run: dict, jobs: list[dict], logs: dict[int, str],
+                on_main: bool) -> tuple[list[str], list[str], str | None]:
+    """The logs of a hosted run's jobs to pend, what was left out and why, and why the whole run is
+    refused (None when it is not). Only a completed run of main's own commit is read, and only when
+    that commit is an ancestor of the target; of its jobs, those that passed, and of those, a log
+    whose blocks are whole (`judge_report`, the rule `--unjudged` reads a verification run by)."""
+    sha = str(run.get("head_sha") or "")
+    if run.get("status") != "completed":
+        return [], [], f"run {run.get('id')} has not completed"
+    if run.get("head_branch") != "main" or run.get("event") not in HARVESTED_EVENTS:
+        return [], [], (f"run {run.get('id')} is a {run.get('event')} run of {run.get('head_branch')}: "
+                        f"only a {' or '.join(HARVESTED_EVENTS)} run of main ran the commit it names")
+    if not on_main:
+        return [], [], f"its commit {sha} is not an ancestor of the target"
+    texts: list[str] = []
+    said: list[str] = []
+    for job in sorted(jobs, key=lambda j: j["id"]):
+        name = job.get("name")
+        if job.get("conclusion") != "success":
+            said.append(f"job {name}: {job.get('conclusion')}, not read")
+            continue
+        text = logs.get(job["id"])
+        if text is None:
+            said.append(f"job {name}: no log")
+            continue
+        unjudged = judge_report(text)[1]
+        if unjudged:
+            said.append(f"job {name}: not read, {'; '.join(sorted(unjudged.values()))}")
+            continue
+        texts.append(text)
+    return texts, said, None
+
+
+def _gh(*args: str) -> str:
+    return subprocess.run(["gh", "api", *args], check=True, stdout=subprocess.PIPE,
+                          text=True, errors="replace").stdout
+
+
+def harvest(run_id: str, base: str, pending: pathlib.Path) -> int:
+    """Pend the tests a hosted run printed and commit the pending files, naming the run and its
+    commit; the landing files them (`--file-pending`)."""
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", *args], cwd=ROOT, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True)
+
+    if git("status", "--porcelain", "--", str(pending)).stdout.strip():
+        print(f"test-sets: {pending} has changes of its own; commit or drop them first", file=sys.stderr)
+        return 2
+    try:
+        run = json.loads(_gh(f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}"))
+        jobs = [json.loads(line) for line in _gh(
+            "--paginate", f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?per_page=100",
+            "--jq", ".jobs[] | {id, name, conclusion}").splitlines() if line.strip()]
+        sha = str(run.get("head_sha") or "")
+        ancestry = git("merge-base", "--is-ancestor", sha, base).returncode if sha else 2
+        if ancestry not in (0, 1):
+            print(f"test-sets: {sha or 'no commit'} is not in this clone; fetch {base} first", file=sys.stderr)
+            return 2
+        logs = {job["id"]: _gh(f"repos/{{owner}}/{{repo}}/actions/jobs/{job['id']}/logs")
+                for job in jobs if job.get("conclusion") == "success"}
+    except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError) as err:
+        print(f"test-sets: the run could not be read from the hosted API: {err}", file=sys.stderr)
+        return 2
+    texts, said, refused = hosted_logs(run, jobs, logs, ancestry == 0)
+    if refused is not None:
+        print(f"test-sets: FAIL run {run_id} is not read: {refused}", file=sys.stderr)
+        return 1
+    workflow = pathlib.PurePath(str(run.get("path") or "?")).name
+    note = f"# Pended from hosted run {run_id} ({workflow}, {run.get('event')}) at {sha}."
+    findings, written = pend_logs(texts, RECORD_DIR, pending, note)
+    for line in said:
+        print(f"test-sets: {line}")
+    for path in written:
+        print(f"test-sets: pending {path}")
+    for line in findings:
+        print(f"test-sets: FAIL {line}")
+    if git("status", "--porcelain", "--", str(pending)).stdout.strip():
+        message = (f"chore(ci): Pend the tests hosted run {run_id} printed\n\n"
+                   f"- run {run_id} of {workflow} ({run.get('event')}) on main\n"
+                   f"- at {sha}, an ancestor of {base}\n"
+                   f"- {len(texts)} passing job log(s) read, {len(said)} left out\n")
+        added = git("add", "--", str(pending))
+        done = added if added.returncode else subprocess.run(
+            ["git", "commit", "-q", "-F", "-", "--", str(pending)], cwd=ROOT, input=message, text=True)
+        if done.returncode:
+            print(f"test-sets: the pending files could not be committed (exit {done.returncode})",
+                  file=sys.stderr)
+            return 2
+        print(f"test-sets: committed the pending files of run {run_id}; the landing files them")
+    return 1 if findings else 0
 def time_value(value: str) -> bool:
     """Whether `value` is a timing row's value, `<stamp> <seconds>`."""
     stamp, _, seconds = value.partition(" ")
@@ -395,13 +510,13 @@ def times_rows(text: str | None) -> dict[str, str]:
     return {} if text is None else row_table.parse(text).values()
 
 
-def render_times(rows: dict[str, str]) -> str:
-    return row_table.render(row_table.Table(TIMES_HEADER, tuple(row_table.Row(k, rows[k])
-                                                                  for k in sorted(rows))))
+def render_times(rows: dict[str, str], note: str = "") -> str:
+    return row_table.render(row_table.Table(TIMES_HEADER + ((note,) if note else ()),
+                                            tuple(row_table.Row(k, rows[k]) for k in sorted(rows))))
 
 
-def write_times_pending(directory: pathlib.Path,
-                        timed: dict[str, dict[str, str]]) -> list[pathlib.Path]:
+def write_times_pending(directory: pathlib.Path, timed: dict[str, dict[str, str]],
+                        note: str = "") -> list[pathlib.Path]:
     """One pending file a layer under `directory`, named by its rows (`write_pending`)."""
     written = []
     for layer, rows in sorted(timed.items()):
@@ -409,7 +524,7 @@ def write_times_pending(directory: pathlib.Path,
             continue
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / pending_name(layer, {f"{k}={v}" for k, v in rows.items()})
-        path.write_text(render_times(rows), encoding="utf-8")
+        path.write_text(render_times(rows, note), encoding="utf-8")
         written.append(path)
     return written
 
@@ -1252,6 +1367,35 @@ def selftest() -> int:
                len(found) == 3 and "'h/a key'" in found[0] and "'h/m'" in found[1]
                and "'n'" in found[2], found)
 
+    stamp = "2026-12-09T07:00:00.1234567Z "
+    hosted = "".join(stamp + line + "\n" for line in
+                     ran_lines("C1h", {"h one": {"p|src/lib.rs|a"}}).splitlines())
+    cut = "".join(stamp + line + "\n" for line in
+                  ran_lines("C1h", {"h one": {"p|src/lib.rs|a", "p|src/lib.rs|b"}}).splitlines()[1:])
+    run = {"id": 7, "status": "completed", "head_branch": "main", "event": "push", "head_sha": "ab"}
+    jobs = [{"id": 2, "name": "two", "conclusion": "failure"}, {"id": 1, "name": "one", "conclusion": "success"},
+            {"id": 3, "name": "three", "conclusion": "success"}]
+    texts, said, refused = hosted_logs(run, jobs, {1: hosted, 2: hosted, 3: cut}, True)
+    expect("a hosted run's passing jobs whose blocks are whole are read, its lines' stamps and all",
+           texts == [hosted] and refused is None and len(said) == 2 and "two: failure" in said[0]
+           and "three: not read" in said[1] and judge_report(hosted)[0] == {"C1h": {row_key("h one", "p|src/lib.rs|a")}},
+           (texts, said, refused))
+    refusals = [hosted_logs(dict(run, event="workflow_dispatch"), jobs, {1: hosted}, True)[2],
+                hosted_logs(dict(run, head_branch="other"), jobs, {1: hosted}, True)[2],
+                hosted_logs(dict(run, status="in_progress"), jobs, {1: hosted}, True)[2],
+                hosted_logs(run, jobs, {1: hosted}, False)[2]]
+    expect("a dispatched run, a run of another branch, an unfinished run and a commit main does not "
+           "hold are refused whole",
+           all(refusals) and "workflow_dispatch" in refusals[0] and "other" in refusals[1]
+           and "not completed" in refusals[2] and "not an ancestor" in refusals[3], refusals)
+    with tempfile.TemporaryDirectory() as scratch:
+        base = pathlib.Path(scratch)
+        _, written = pend_logs([hosted], base / "records", base / "pending", "# Pended from hosted run 7.")
+        expect("a pending file says the run its rows came from",
+               len(written) == 1 and "# Pended from hosted run 7." in written[0].read_text()
+               and record_rows(written[0].read_text()) == {row_key("h one", "p|src/lib.rs|a")},
+               [p.read_text() for p in written])
+
     print(f"  test-sets selftest: {ok}/{ok + bad} arm(s) pass")
     return 1 if bad else 0
 
@@ -1273,6 +1417,10 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--file-pending", type=pathlib.Path, metavar="DIR")
     mode.add_argument("--timed", metavar="LAYER",
                       help="print each timed key of LAYER and its seconds on --tier, rounded up")
+    mode.add_argument("--harvest", metavar="RUN",
+                      help="pend the tests hosted run RUN of main printed, and commit the pending files")
+    p.add_argument("--base", default="origin/main",
+                   help="with --harvest: the target the run's commit must be an ancestor of")
     mode.add_argument("--bootstrap", metavar="LAYER",
                       help="write a pending record of LAYER from its legs' listings, the layer not run")
     p.add_argument("--plan", action="store_true",
@@ -1320,6 +1468,8 @@ def main(argv: list[str]) -> int:
         sys.stderr.write(said)
         sys.stdout.write(rows)
         return 0
+    if args.harvest:
+        return harvest(args.harvest, args.base, args.pending or PENDING_DIR)
     if args.bootstrap:
         return bootstrap(args.bootstrap, plan=args.plan)
     if args.file_pending is not None:
