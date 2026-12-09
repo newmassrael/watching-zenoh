@@ -76,8 +76,8 @@ use crate::sized::{Out, SizedOut};
 pub const ZEXT_OBJECT_POOL_CLASSES: usize = process_pool::CLASSES;
 
 /// The numbers `zext_object_pool_get_kind` reports the pools by, as `zext.h` names them: each kind's
-/// own number, which it keeps in every build, and after the kinds the pools of payload blocks. A
-/// gap is a kind whose objects take no slot any longer.
+/// own number, which it keeps in every build, and after the kinds the pools of payload blocks, the
+/// last three numbers. A gap is a kind whose objects take no slot any longer.
 pub const ZEXT_OBJECT_POOL_KIND_SESSION: usize = 0;
 /// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
 pub const ZEXT_OBJECT_POOL_KIND_SAMPLE: usize = 6;
@@ -102,11 +102,13 @@ pub const ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER: usize = 20;
 /// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
 pub const ZEXT_OBJECT_POOL_KIND_ADVANCED_SUBSCRIBER: usize = 21;
 /// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
-pub const ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK: usize = 23;
+pub const ZEXT_OBJECT_POOL_KIND_WRITER: usize = 23;
 /// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
-pub const ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK: usize = 24;
+pub const ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK: usize = 24;
 /// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
-pub const ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK: usize = 25;
+pub const ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK: usize = 25;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK: usize = 26;
 /// How many numbers the kinds and the pools of payload blocks take.
 pub const ZEXT_OBJECT_POOL_KINDS: usize = process_pool::KIND_NUMBERS;
 
@@ -214,6 +216,10 @@ pub struct zext_object_pool_counts_t {
     /// Blocks of the largest pool of payload blocks, each holding the largest message a session of
     /// the build delivers and its 16-byte head.
     pub large_payload_blocks: usize,
+    /// Bytes writers and serializers (`z_bytes_writer_empty`, `ze_serializer_empty`), each from
+    /// its empty to its finish into a payload or its drop; the bytes it writes lie in the payload
+    /// blocks.
+    pub writers: usize,
 }
 
 /// The bytes of the counts every program states, `struct_size` to `encodings`: the struct as it was
@@ -253,6 +259,7 @@ impl Default for zext_object_pool_counts_t {
             small_payload_blocks: 0,
             medium_payload_blocks: 0,
             large_payload_blocks: 0,
+            writers: 0,
         }
     }
 }
@@ -267,6 +274,7 @@ impl zext_object_pool_counts_t {
             queries: self.queries,
             configs: self.configs,
             hellos: self.hellos,
+            writers: self.writers,
             payload_blocks: [
                 self.small_payload_blocks,
                 self.medium_payload_blocks,
@@ -637,6 +645,7 @@ mod tests {
             small_payload_blocks: 23,
             medium_payload_blocks: 24,
             large_payload_blocks: 25,
+            writers: 26,
         };
         assert_eq!(
             stated.counts(),
@@ -647,6 +656,7 @@ mod tests {
                 queries: 9,
                 configs: 11,
                 hellos: 12,
+                writers: 26,
                 payload_blocks: [23, 24, 25],
                 encodings: 16,
                 gets: 17,
@@ -736,6 +746,7 @@ mod tests {
             small_payload_blocks: 23,
             medium_payload_blocks: 24,
             large_payload_blocks: 25,
+            writers: 26,
         }
     }
 
@@ -745,7 +756,7 @@ mod tests {
         assert_eq!(COUNTS_BASE_BYTES, 17 * size_of::<usize>());
         assert_eq!(
             size_of::<zext_object_pool_counts_t>(),
-            COUNTS_BASE_BYTES + 9 * size_of::<usize>()
+            COUNTS_BASE_BYTES + 10 * size_of::<usize>()
         );
         assert_eq!(
             zext_object_pool_counts_t::default().struct_size,
@@ -755,7 +766,7 @@ mod tests {
 
     /// A program compiled before `gets` was added hands a struct that ends at `encodings`: its
     /// counts are read, and the bytes past its size, which are not its struct's, are not, so the
-    /// nine later counts read as zero (their limits' bounds, and no payload blocks).
+    /// ten later counts read as zero (their limits' bounds, and no payload blocks and no writers).
     #[test]
     fn an_older_struct_has_only_its_own_counts_read() {
         let older = every_count(COUNTS_BASE_BYTES);
@@ -773,10 +784,11 @@ mod tests {
                 small_payload_blocks: 0,
                 medium_payload_blocks: 0,
                 large_payload_blocks: 0,
+                writers: 0,
                 ..every_count(COUNTS_BASE_BYTES)
             }
         );
-        // One count past the base: `gets` is the program's, the five after it are not.
+        // One count past the base: `gets` is the program's, the counts after it are not.
         let one_more = COUNTS_BASE_BYTES + size_of::<usize>();
         // SAFETY: as above.
         let read = unsafe { stated(&every_count(one_more)) }.expect("read");
@@ -1013,8 +1025,18 @@ mod tests {
             ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK,
             ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK,
         ];
-        assert_eq!(blocks, [23, 24, 25]);
-        assert_eq!(ZEXT_OBJECT_POOL_KINDS, 26);
+        assert_eq!(blocks, [24, 25, 26]);
+        assert_eq!(ZEXT_OBJECT_POOL_KINDS, 27);
+        assert_eq!(
+            ZEXT_OBJECT_POOL_KINDS - blocks.len(),
+            ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK,
+            "the pools of payload blocks are the last numbers"
+        );
+        assert_eq!(
+            pool(ZEXT_OBJECT_POOL_KIND_WRITER),
+            Ok(Kind::Writer as usize),
+            "a writer's state lies in a pool of its own"
+        );
         assert!(blocks.iter().all(|&number| pool(number).is_ok()));
         assert!(matches!(
             pool(ZEXT_OBJECT_POOL_KIND_HELLO),

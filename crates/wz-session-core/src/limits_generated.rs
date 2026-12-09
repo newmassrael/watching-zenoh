@@ -4600,7 +4600,7 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
 /// snapshot holds it and a document that states it is refused by name. The build's value is
 /// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the
 /// most the process reserves.
-pub static CAPACITY_LIMITS: [&str; 50] = [
+pub static CAPACITY_LIMITS: [&str; 51] = [
     "MATCH_MEMO_FIXED_SLOTS",
     "MATCH_MEMO_KEY_BYTES",
     "HELD_SESSIONS",
@@ -4618,6 +4618,7 @@ pub static CAPACITY_LIMITS: [&str; 50] = [
     "HELD_MEDIUM_PAYLOAD_BLOCKS",
     "HELD_LARGE_PAYLOAD_BLOCKS",
     "HELD_ENCODINGS",
+    "HELD_WRITERS",
     "MAX_ENCODING_SCHEMA_BYTES",
     "CONFIG_ENTRIES",
     "MAX_SCOUT_HELLOS",
@@ -4656,7 +4657,7 @@ pub static CAPACITY_LIMITS: [&str; 50] = [
 /// The capacities of the process pools whose count the config of the process's first open
 /// states, each up to the build's value, after which the pools are fixed: the build's value is
 /// the most the process reserves, and the first open's config the count it does reserve.
-pub static PROCESS_OPEN_COUNTS: [&str; 8] = [
+pub static PROCESS_OPEN_COUNTS: [&str; 9] = [
     "HELD_SAMPLES",
     "HELD_REPLIES",
     "HELD_QUERIES",
@@ -4665,4 +4666,5 @@ pub static PROCESS_OPEN_COUNTS: [&str; 8] = [
     "HELD_MEDIUM_PAYLOAD_BLOCKS",
     "HELD_LARGE_PAYLOAD_BLOCKS",
     "HELD_ENCODINGS",
+    "HELD_WRITERS",
 ];

@@ -422,6 +422,19 @@ config WZ_LIMIT_HELD_ENCODINGS
 	  query a program keeps lies in the payloads' area. One more is refused with
 	  _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
 
+config WZ_LIMIT_HELD_WRITERS
+	int "HELD_WRITERS"
+	default 16
+	help
+	  The bytes writers and serializers (z_owned_bytes_writer_t,
+	  ze_owned_serializer_t) a program of the pico C ABI holds at once: the most
+	  slots of the pool of writers the library reserves at its first open, the
+	  count that open's config states (ZEXT_CONFIG_LIMITS_KEY) and this value
+	  where it states none. A writer takes one from z_bytes_writer_empty or
+	  ze_serializer_empty until it is finished into a payload or dropped; the
+	  bytes it writes lie in the payload blocks. One more is refused with
+	  _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
+
 config WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES
 	int "MAX_ENCODING_SCHEMA_BYTES"
 	range 0 255

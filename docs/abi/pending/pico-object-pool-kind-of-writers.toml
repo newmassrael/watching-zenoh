@@ -1,0 +1,13 @@
+summary = '''
+The pico C library keeps the state of each bytes writer and serializer a program holds
+(z_bytes_writer_empty, ze_serializer_empty) in a pool of its own among the process pools, where it
+took a block of the heap at each empty. The pool is kind 23, ZEXT_OBJECT_POOL_KIND_WRITER, so the
+pools of payload blocks, which zext.h numbers after every kind as its last three numbers, move from
+23, 24 and 25 to 24, 25 and 26, and ZEXT_OBJECT_POOL_KINDS from 26 to 27. The counts struct
+zext_object_pool_counts_t gains writers at its end: a program that reserves its own pools states
+how many writers it holds, and one whose struct_size ends before writers holds none. Its count
+is HELD_WRITERS, which the limits key states as it states the other held values.
+'''
+change = "break"
+reason = "the numbers of the pools of payload blocks moved up by one to keep them the last numbers after the new kind of writers, so a program built against the old numbers reads another pool"
+approved_by = "the coordinator (main session), 2026-12-09"

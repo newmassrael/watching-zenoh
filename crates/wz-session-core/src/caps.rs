@@ -368,6 +368,11 @@ pub const HELD_LARGE_PAYLOAD_BLOCKS: usize = generated::HELD_LARGE_PAYLOAD_BLOCK
 /// [`HELD_SESSIONS`]'s pool is.
 pub const HELD_ENCODINGS: usize = generated::HELD_ENCODINGS;
 
+/// The bytes writers and serializers a program holds through the C ABI at once: the slots of the
+/// process's pool of writers, from a writer's empty to its finish or its drop, reserved as
+/// [`HELD_SESSIONS`]'s pool is.
+pub const HELD_WRITERS: usize = generated::HELD_WRITERS;
+
 /// The longest schema an encoding a program builds may carry, and the room every place that keeps
 /// an encoding to send it later holds for one. A longer one is refused where it is made, never cut
 /// short; one a peer sends is read where it lies.
