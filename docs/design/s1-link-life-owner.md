@@ -95,7 +95,7 @@ it on the merged lane.
 |---|---|---|---:|---|---|
 | S1-1 | one read of a face for its life: the core's look asks the face's I/O once (`FaceIo::read`) for what came of its link, its dial, its lookup and its node, and the engine stops reading them before the look | `DirectFace::next_input`, `take_dial_answer`, `step_look`, `read_node`, `departure_of`, `LinkTurn::look`; `link_life::look`, `StateLook`, `FaceIo` | -500 to -1,000 | wz-session-core `link_life` (its 50 tests, `state_look_tests` among them); wz-capi-coop `one_face`, `redial_wait`, `dial_in_flight`, `node_dial`, `walk_lookup`, `listen`, `faces`, `ended_session` | wz-session-core and wz-capi-coop suites; C ABI drop-in (Layer E); pico upstream API tests on wz |
 | S1-2 | one trait between the life and its I/O: `carry` over `FaceIo` with the place handed in, `LinkIo` and `StateLook` gone; the place reached once per look and lent down | `link_life::carry`, `StateLook`, `LinkIo` and its test double; `DirectIo`'s methods that reach the place again | -400 to -800 | as S1-1, with the `Recording` tests moved onto the one trait | as S1-1 |
-| S1-3 | a link's end in one body: the life's `lose` and the read's end flags end the link where they meet, as `_zp_unicast_failed_result` does, the session's end (`end_faces`, `drain_closes`) apart | `DirectIo::lose`, `LinkTurn::read_ends`, `drop_receive`, `ReadColumn::drop_link`, `DirectFace::drop_recorded_link` | -300 to -700 | wz-capi-coop `ended_session`, `close_tells`, `close_ports`, `lease_turn`, `face_rejoin`, `face_order` | as S1-1; routing three-node lane for a listening build |
+| S1-3 | a link's end in one body: the life's `lose` and the read's end flags end the link where they meet, as `_zp_unicast_failed_result` does, the session's end (`end_faces`, `drain_closes`) apart | `DirectIo::lose`, `LinkTurn::read_ends`, `drop_receive`, `ReadColumn::drop_link`, `DirectFace::drop_recorded_link` | withdrawn (section 6) | wz-capi-coop `ended_session`, `close_tells`, `close_ports`, `lease_turn`, `face_rejoin`, `face_order` | as S1-1; routing three-node lane for a listening build |
 | S1-4 | one bound of the dues: the engine's bounds over the core's due words become the core's (`session_timers`) alone | `SessionDue`, `RowsTimers`, `LinkTimers`, `walk_dues`, `link_wait`, `pump_wait` | -300 to -600 | wz-capi-coop `lease_turn`, `redial_wait`, `open_walk_time`, `ticker`; wz-session-core `due_word`, `session_timers` | as S1-1 |
 
 S1-1 and S1-2 go first: they are the turn and reach row, the largest gap, and they decide the
@@ -135,6 +135,35 @@ code in another body, so what it can remove is the reaches it makes once rather 
 most the 251 B, against a call it adds; `b1-read-turn.md` section 7 measured that such a move
 alone grows the image. S1-2 folds `StateLook` into `carry`, a body the image holds once (418 B).
 Neither is a structure that removes a copy, so neither is done as a step of its own: their
-estimates in section 3 are withdrawn, and S1's estimate is the 300 to 700 B of S1-3 and S1-4.
+estimates in section 3 are withdrawn, and S1's estimate is what S1-3 and S1-4 remove (section 6
+withdraws S1-3 too).
 The look's largest part is the lookup's stepping, which is `b1-read-turn.md` section 8's (a
 stepped scout), not S1's.
+
+## 6. Before code: what S1-3 would remove
+
+The row "a link lost and the session's end" (1,812 B against zenoh-pico's 409) was read the same
+way, by the function each line of the peer base is of:
+
+- the engine's end of one link, 553 B: `drop_receive` 140, `ReadColumn::drop_link` 139 (the
+  pump's drop, the image's one copy of it: no other function of `direct.rs` holds that drop
+  glue), `read_ends` 109, `drop_recorded_link` 58, `DirectFace::let_go` 44, `let_go_link` 40,
+  `DirectFace::drop_link` 23. `DirectIo::lose` holds no line of its own: what it does is in the
+  bodies it calls;
+- the session's end, 653 B: `end_faces` 290 and `drain_closes` 363;
+- the core's departure, about 140 B (`ended_by`, `UnicastLink::lost`).
+
+The loss (`lose`) and the read's end of a closed session (`read_ends`) already meet in one body:
+both end the link through `DirectFace::drop_link`, which is out of line for that reason, and the
+pump's drop under it is held once. S1-3 would move `read_ends`' walk over the faces into the
+life's `lose`, the same calls in another body: it removes no copy, and section 7 of
+`b1-read-turn.md` measured that such a move grows the image. S1-3 is withdrawn.
+
+What the row holds over zenoh-pico's is the session's end, and it is a capability, not a copy:
+`drain_closes` drains the Close of every link side by side, each held to its own stack's wait
+(room, the stack's own timers for QUIC), so a session of several links ends with its slowest link
+and not their sum, as zenoh's close does (`io/zenoh-transport/src/unicast/universal/transport.rs`
+@ `p.push_transport_message(msg, Priority::Background);`). zenoh-pico's session has one link,
+and its close writes one Close and frees it. That is wz's extension past the preset, and it stays.
+
+S1 is then S1-4 alone (the dues, 300 to 600 B), which follows the opcost lane.
