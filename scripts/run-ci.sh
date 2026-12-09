@@ -16255,68 +16255,98 @@ _c1bz_check_subset() {
 # be denied it by seccomp. Same arming-flag contract as C1br — a green SKIP on
 # hosted is the R311y265 masked-skip burn.
 layer_c1bs_live_capture() {
-    local bin
-
+    local bin="" runner=() skip=0
+    _c1bs_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _c1bs_reexport() {
+        _c1bs_cargo check -p wz-runtime-tokio --features live-capture --quiet || {
+            echo "  C1bs FAIL: wz-runtime-tokio no longer re-exports the moved modules" >&2
+            return 1
+        }
+    }
+        # The privileged half. Build as THIS user and run the binary under sudo, so
+        # the cargo target dir never acquires root-owned artefacts.
+        # Cargo prints the binary relative to the workspace or absolute under an
+        # artifact root; the suffix is the same in both, and the prefix is ours.
+    _c1bs_locate_bin() {
+        bin="$(cd crates && cargo test -p wz-packet-socket --features tap \
+            --lib --no-run --message-format=short 2>&1 \
+            | grep -oE 'target/debug/deps/wz_packet_socket-[a-f0-9]+' | tail -1)"
+        if [[ -z "$bin" ]]; then
+            echo "  C1bs FAIL: could not locate the built test binary" >&2
+            return 1
+        fi
+        bin="$WZ_ARTIFACTS/crates/$bin"
+    }
+        # Three ways to hold CAP_NET_RAW, tried in this order: the process already
+        # has it, non-interactive sudo (a hosted runner), or the namespace sandbox of
+        # `netns-topology.sh`. The sandbox is a user and network namespace of its
+        # own with CAP_NET_RAW over it, which is what a build machine with neither
+        # gives (bx names that facility `userns-netns`). Its `lo` is its own and
+        # bwrap brings it up, so every read below, the tests' probe packets and the
+        # live arm's feeder, has to run inside the same wrapper.
+    _c1bs_choose_runner() {
+        local sandbox_rc=0
+        if "$bin" --list >/dev/null 2>&1 && _c1bs_has_net_raw; then
+            runner=()
+        elif sudo -n true 2>/dev/null; then
+            runner=(sudo -n)
+        else
+            (source scripts/lib/netns-topology.sh && netns_sandbox_probe) || sandbox_rc=$?
+            if (( sandbox_rc == 0 )); then
+                runner=(bash "$PWD/scripts/lib/netns-sandbox.sh")
+            elif (( sandbox_rc != 2 )); then
+                echo "  C1bs FAIL: the namespace sandbox broke (rc=$sandbox_rc), so the socket half could not run" >&2
+                return 1
+            elif [[ "${WZ_LIVECAP_REQUIRE:-0}" == "1" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
+                echo "  C1bs FAIL: CAP_NET_RAW is absent, with no passwordless sudo and no bwrap sandbox, and WZ_LIVECAP_REQUIRE/GITHUB_ACTIONS is set" >&2
+                return 1
+            else
+                echo "  C1bs SKIP (the socket half needs CAP_NET_RAW, sudo or a bwrap sandbox; set WZ_LIVECAP_REQUIRE=1 to make it a FAIL)"
+                skip=1
+            fi
+        fi
+    }
+        # Round 1999 (item 470) — the COMMAND LINE's live arm, which is the reason
+        # the tap stopped being a capability with no caller. Driven here rather than
+        # in C1bw because this is the lane that already holds the privilege, and a
+        # path that exists and never runs is what this lane exists to refuse.
+        #
+        # Judged on what it DECODED, not on its exit status: a live read of a quiet
+        # interface exits non-zero for the honest reason (an incomplete capture), so
+        # a status check would pass on a tap that read nothing at all.
+    _c1bs_live() {
+        # The feeder and the tap run under ONE runner: in the sandbox, a feeder left
+        # outside would write to the host's `lo`, which the tap does not see.
+        local live
+        live="$("${runner[@]}" bash -c "$(declare -f _c1bs_live_read); _c1bs_live_read \"\$1\"" \
+            _c1bs_live_read "$WZ_ARTIFACTS/crates/target/debug/wz-analyze" 2>&1)"
+        grep -qE 'live tap on lo: read [1-9][0-9]* packet\(s\) in .*stopped by --for' <<<"$live" || {
+            echo "  C1bs FAIL: the live command line read nothing, or stopped for a"
+            echo "             reason it did not name"; echo "$live"; return 1; }
+        grep -qE 'messages decoded: [1-9][0-9]*' <<<"$live" || {
+            echo "  C1bs FAIL: the live read decoded no zenoh message"; echo "$live"; return 1; }
+        grep -oE 'live tap on lo: .*' <<<"$live" || true
+    }
+    _runci_legs_open C1bs || return 1
     # Round 1998 (item 470) — the module MOVED to `wz-packet-socket`, and this
     # lane names a crate three times: clippy, the unprivileged filter, and the
     # test-binary path it greps for. A split that updated the first two and not
     # the third would leave an ARMED lane locating nothing, which is the failure
     # this file exists to prevent. `wz-runtime-tokio` still re-exports the path,
     # so a consumer's spelling is unchanged; the LANE follows the code.
-    (cd crates && cargo clippy -p wz-packet-socket \
-        --features tap --all-targets --quiet -- -D warnings) || return 1
-
-    _runci_guarded_test "C1bs live_capture unprivileged" cargo test -p wz-packet-socket --features tap \
-        --lib live_capture:: --quiet || return 1
-
-    # The re-export is load-bearing and is CHECKED, not assumed: the old path is
-    # public API and a consumer that writes it must still compile.
-    (cd crates && cargo check -p wz-runtime-tokio --features live-capture --quiet) || {
-        echo "  C1bs FAIL: wz-runtime-tokio no longer re-exports the moved modules" >&2
-        return 1
-    }
-
-    # The privileged half. Build as THIS user and run the binary under sudo, so
-    # the cargo target dir never acquires root-owned artefacts.
-    # Cargo prints the binary relative to the workspace or absolute under an
-    # artifact root; the suffix is the same in both, and the prefix is ours.
-    bin="$(cd crates && cargo test -p wz-packet-socket --features tap \
-        --lib --no-run --message-format=short 2>&1 \
-        | grep -oE 'target/debug/deps/wz_packet_socket-[a-f0-9]+' | tail -1)"
-    if [[ -z "$bin" ]]; then
-        echo "  C1bs FAIL: could not locate the built test binary" >&2
-        return 1
+    _runci_leg clippy-packet-socket-alltargets.tap -- \
+        _c1bs_cargo clippy -p wz-packet-socket --features tap --all-targets --quiet -- -D warnings
+    _runci_leg unprivileged -- _runci_guarded_test "C1bs live_capture unprivileged" \
+        cargo test -p wz-packet-socket --features tap --lib live_capture:: --quiet
+    _runci_leg reexport -- _c1bs_reexport
+    _runci_leg locate-test-binary -- _c1bs_locate_bin
+    _runci_leg net-raw --after locate-test-binary -- _c1bs_choose_runner
+    if (( skip )); then
+        _runci_legs_close
+        return
     fi
-    bin="$WZ_ARTIFACTS/crates/$bin"
-
-    # Three ways to hold CAP_NET_RAW, tried in this order: the process already
-    # has it, non-interactive sudo (a hosted runner), or the namespace sandbox of
-    # `netns-topology.sh`. The sandbox is a user and network namespace of its
-    # own with CAP_NET_RAW over it, which is what a build machine with neither
-    # gives (bx names that facility `userns-netns`). Its `lo` is its own and
-    # bwrap brings it up, so every read below, the tests' probe packets and the
-    # live arm's feeder, has to run inside the same wrapper.
-    local runner=() sandbox_rc=0
-    if "$bin" --list >/dev/null 2>&1 && _c1bs_has_net_raw; then
-        runner=()
-    elif sudo -n true 2>/dev/null; then
-        runner=(sudo -n)
-    else
-        (source scripts/lib/netns-topology.sh && netns_sandbox_probe) || sandbox_rc=$?
-        if (( sandbox_rc == 0 )); then
-            runner=(bash "$PWD/scripts/lib/netns-sandbox.sh")
-        elif (( sandbox_rc != 2 )); then
-            echo "  C1bs FAIL: the namespace sandbox broke (rc=$sandbox_rc), so the socket half could not run" >&2
-            return 1
-        elif [[ "${WZ_LIVECAP_REQUIRE:-0}" == "1" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
-            echo "  C1bs FAIL: CAP_NET_RAW is absent, with no passwordless sudo and no bwrap sandbox, and WZ_LIVECAP_REQUIRE/GITHUB_ACTIONS is set" >&2
-            return 1
-        else
-            echo "  C1bs SKIP (the socket half needs CAP_NET_RAW, sudo or a bwrap sandbox; set WZ_LIVECAP_REQUIRE=1 to make it a FAIL)"
-            return 0
-        fi
-    fi
-
     # BOTH ignored tests: the real socket read AND the flood measurement. The
     # measurement does not gate on its rate -- a throughput number on a shared
     # runner is noise -- but it RUNS, so the figure in the module docs has a
@@ -16325,33 +16355,15 @@ layer_c1bs_live_capture() {
     # They share the loopback interface -- the flood's 20 000 packets arrive on
     # the other test's tap and push its probe packet past the search budget -- so
     # this is resource coupling, not flakiness to retry away.
-    _runci_guarded_test "C1bs privileged tap" "${runner[@]}" "$bin" live_capture::tests:: \
-        --ignored --nocapture --test-threads=1 || return 1
-    # Round 1999 (item 470) — the COMMAND LINE's live arm, which is the reason
-    # the tap stopped being a capability with no caller. Driven here rather than
-    # in C1bw because this is the lane that already holds the privilege, and a
-    # path that exists and never runs is what this lane exists to refuse.
-    #
-    # Judged on what it DECODED, not on its exit status: a live read of a quiet
-    # interface exits non-zero for the honest reason (an incomplete capture), so
-    # a status check would pass on a tap that read nothing at all.
-    (cd crates && cargo build -p wz-analyze --quiet) || return 1
-    # The feeder and the tap run under ONE runner: in the sandbox, a feeder left
-    # outside would write to the host's `lo`, which the tap does not see.
-    local live
-    live="$("${runner[@]}" bash -c "$(declare -f _c1bs_live_read); _c1bs_live_read \"\$1\"" \
-        _c1bs_live_read "$WZ_ARTIFACTS/crates/target/debug/wz-analyze" 2>&1)"
-    grep -qE 'live tap on lo: read [1-9][0-9]* packet\(s\) in .*stopped by --for' <<<"$live" || {
-        echo "  C1bs FAIL: the live command line read nothing, or stopped for a"
-        echo "             reason it did not name"; echo "$live"; return 1; }
-    grep -qE 'messages decoded: [1-9][0-9]*' <<<"$live" || {
-        echo "  C1bs FAIL: the live read decoded no zenoh message"; echo "$live"; return 1; }
-    grep -oE 'live tap on lo: .*' <<<"$live" || true
-
+    _runci_leg privileged-tap --after net-raw -- \
+        _runci_guarded_test "C1bs privileged tap" "${runner[@]}" "$bin" live_capture::tests:: \
+        --ignored --nocapture --test-threads=1
+    _runci_leg build-analyze -- _c1bs_cargo build -p wz-analyze --quiet
+    _runci_leg live-command-line --after net-raw,build-analyze -- _c1bs_live
     # The flood's measurement (`live tap: ...`) is in the lane log already: the
     # privileged leg's output streams there (`_runci_guarded_test`), and a number
     # nobody sees is a number nobody checks.
-    return 0
+    _runci_legs_close
 }
 
 # The live arm of C1bs: a feeder writes zenoh-shaped datagrams to 127.0.0.1:7447
