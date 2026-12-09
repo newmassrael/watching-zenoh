@@ -163,12 +163,11 @@ fn main() {
         println!("cargo:rustc-cfg=wz_group_frames");
     }
 
-    // Whether the build compiles more than one send place: a group's, and a link's, which exists
-    // where a data send does. Only then is the places' one body compiled once over `dyn`
-    // adapters (`send_place::as_body`); a build with one place compiles it for that place, its
-    // adapter's calls inlined, as a copy shared with no other would gain nothing from the
-    // indirect calls.
-    println!("cargo:rustc-check-cfg=cfg(wz_place_one_body)");
+    // Whether the build sends data: a message body (a put, a query, a reply, a declaration, a
+    // token) through a send place. Every item of that path reads this one cfg, so a feature added
+    // to the set is added here alone: a set repeated at each item lost a member at one of them and
+    // left a build that compiles the item without what it calls.
+    println!("cargo:rustc-check-cfg=cfg(wz_data_send)");
     let data_send = [
         "CARGO_FEATURE_CODEC_PUSH",
         "CARGO_FEATURE_CODEC_REQUEST",
@@ -183,6 +182,16 @@ fn main() {
     ]
     .iter()
     .any(|feature| on(feature));
+    if data_send {
+        println!("cargo:rustc-cfg=wz_data_send");
+    }
+
+    // Whether the build compiles more than one send place: a group's, and a link's, which exists
+    // where a data send does. Only then is the places' one body compiled once over `dyn`
+    // adapters (`send_place::as_body`); a build with one place compiles it for that place, its
+    // adapter's calls inlined, as a copy shared with no other would gain nothing from the
+    // indirect calls.
+    println!("cargo:rustc-check-cfg=cfg(wz_place_one_body)");
     if on("CARGO_FEATURE_SESSION_MULTICAST")
         && session_unicast
         && on("CARGO_FEATURE_STORAGE_PROFILE")

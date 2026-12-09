@@ -46,18 +46,7 @@ use alloc::vec::Vec;
                         feature = "storage-profile",
                         feature = "session-unicast",
                         not(feature = "tx-lend-only"),
-                        any(
-                            feature = "codec-push",
-                            feature = "codec-request",
-                            feature = "codec-response",
-                            feature = "codec-response-final",
-                            feature = "declare-keyexpr",
-                            feature = "declare-subscriber",
-                            feature = "declare-queryable",
-                            feature = "declare-token",
-                            feature = "declare-interest",
-                            feature = "liveliness-token"
-                        )
+                        wz_data_send
                     ),
                     all(
                         feature = "session-multicast",
@@ -77,18 +66,7 @@ use alloc::vec::Vec;
                 feature = "storage-profile",
                 feature = "session-unicast",
                 feature = "transport-tx-lend",
-                any(
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response",
-                    feature = "codec-response-final",
-                    feature = "declare-keyexpr",
-                    feature = "declare-subscriber",
-                    feature = "declare-queryable",
-                    feature = "declare-token",
-                    feature = "declare-interest",
-                    feature = "liveliness-token"
-                )
+                wz_data_send
             ),
             all(
                 feature = "session-multicast",
@@ -309,18 +287,7 @@ fn qos_entry(
         all(
             feature = "storage-profile",
             any(feature = "session-unicast", feature = "session-multicast"),
-            any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token"
-            )
+            wz_data_send
         ),
         all(test, feature = "codec-push"),
         all(test, feature = "transport-fragmentation"),

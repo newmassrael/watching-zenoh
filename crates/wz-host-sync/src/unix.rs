@@ -197,7 +197,7 @@ mod ulock {
     pub(crate) fn wait(word: &AtomicU32, expected: u32, deadline_ns: Option<u64>) {
         let timeout_us = deadline_ns.map_or(0, |deadline| {
             let left = deadline
-                .saturating_sub(super::monotonic_ns())
+                .saturating_sub(crate::monotonic_ns())
                 .div_ceil(1_000);
             u32::try_from(left).unwrap_or(u32::MAX).max(1)
         });
@@ -363,7 +363,7 @@ mod pairs {
         lock: *mut libc::pthread_mutex_t,
         deadline_ns: u64,
     ) {
-        let left = deadline_ns.saturating_sub(super::monotonic_ns());
+        let left = deadline_ns.saturating_sub(crate::monotonic_ns());
         libc::pthread_cond_timedwait_relative_np(cond, lock, &super::timespec_of(left));
     }
 
@@ -437,8 +437,6 @@ mod pairs {
 }
 
 /// `CLOCK_REALTIME`: the seconds and nanoseconds since the Unix epoch, `None` before it.
-// Out of line, as the clocks below: a reader of the clock carries a call, not the read's checks.
-#[inline(never)]
 pub(crate) fn wall_clock() -> Option<(u64, u32)> {
     let mut now = libc::timespec {
         tv_sec: 0,
@@ -456,7 +454,6 @@ pub(crate) fn wall_clock() -> Option<(u64, u32)> {
 }
 
 /// `CLOCK_MONOTONIC` in nanoseconds.
-#[inline(never)]
 pub(crate) fn monotonic_ns() -> u64 {
     let mut now = libc::timespec {
         tv_sec: 0,
