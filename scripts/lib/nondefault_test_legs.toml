@@ -3234,8 +3234,9 @@
 # A scout through `zext_scout_in` over storage the test lends (`scout-storage`): the Hellos
 # `z_scout` finds, the same again over the storage zeroed, and a scout on another thread over
 # its own storage that does not wait; the file's `z_scout` tests ride along.
-"wz-capi-pico:files::scout_window_storage:::dde233a1" = "wz-capi-pico|hook|files::scout_window_storage::|"
-"wz-capi-pico:files::scout_window_storage:::dde233a1 scout-storage" = ""
+"wz-capi-pico:files::scout_window_storage:::fa9bebb7" = "wz-capi-pico|hook|files::scout_window_storage::|"
+"wz-capi-pico:files::scout_window_storage:::fa9bebb7 object-pool" = ""
+"wz-capi-pico:files::scout_window_storage:::fa9bebb7 scout-storage" = ""
 
 # The `serial/` link on the cooperative engine, the default one: the host's ttys beside its
 # sockets, a sample across two pty pairs this process pumps into each other, and a pin pair,
