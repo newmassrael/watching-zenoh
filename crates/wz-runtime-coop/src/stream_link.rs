@@ -363,9 +363,9 @@ pub trait StreamSocket: Sized {
     /// session, which bounds the batch it advertises by it (`BoxedLinkDriver::tcp_connection`). A
     /// secure channel over a TCP connection answers its connection's, as upstream's TLS link reads
     /// the MSS of its TCP socket (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
-    /// `let mss = socket.mss().unwrap_or(mtu as u32) / 2;`). `None`, the provided form, for a
-    /// stream that is no TCP connection, and for one whose stack leaves its link's batch to the
-    /// receive buffer alone (an MCU stack's, whose sessions follow zenoh-pico's rule).
+    /// `let mss = socket.mss().unwrap_or(mtu as u32) / 2;`). A stack whose sockets read no MSS
+    /// answers [`TcpMss::Unread`](wz_session_core::session_init_params::TcpMss::Unread).
+    /// `None`, the provided form, for a stream that is no TCP connection.
     fn tcp_connection(&self) -> Option<TcpConnection> {
         None
     }

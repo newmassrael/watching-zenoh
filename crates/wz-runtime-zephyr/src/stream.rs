@@ -31,6 +31,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use wz_runtime_coop::session_drive::LinkProto;
 use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
+use wz_session_core::session_init_params::{TcpConnection, TcpMss};
 use wz_session_core::transport_refusal::LinkOpenError;
 use zephyr_sys::socket::{
     accept, bind, connect, getpeername, getsockname, listen, poll, recv, send, setsockopt,
@@ -200,6 +201,17 @@ impl StreamSocket for ZephyrTcpSocket {
     }
 
     const WRITES_NOW: bool = true;
+
+    // Zephyr's sockets answer no MSS: the TCP options its `getsockopt` reads are
+    // `ZSOCK_TCP_NODELAY` and the keepalive three (`include/zephyr/net/socket.h`;
+    // `subsys/net/lib/sockets/sockets_inet.c` @ `zsock_getsockopt_ctx`), so the rule reads the
+    // connection as zenoh reads one on a platform it asks no MSS of.
+    fn tcp_connection(&self) -> Option<TcpConnection> {
+        Some(TcpConnection {
+            v6: self.local.is_ipv6(),
+            mss: TcpMss::Unread,
+        })
+    }
 
     // What the stack has room for, and `0` when it has none: the link owes the rest and waits
     // for room outside the write. Room is asked of `poll` first, as a read's bytes are, so a send
@@ -447,7 +459,6 @@ mod tests {
     /// connection, or one that reports an MSS its stack never gave.
     #[test]
     fn a_stream_names_its_connection_with_no_mss_read() {
-        use wz_session_core::session_init_params::{TcpConnection, TcpMss};
         let (socket, _peer) = pair();
         assert_eq!(
             socket.tcp_connection(),

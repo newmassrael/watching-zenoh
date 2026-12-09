@@ -512,6 +512,18 @@ impl<const RX: usize> LwipTcpSocket<RX> {
         self.state_mut().refuse = count;
     }
 
+    /// The MSS lwIP sends to the peer with (its `tcp_mss`): the one the handshake agreed, less
+    /// the timestamp option where the connection carries one. `None` once the control block is
+    /// gone (the connection failed or was shut down).
+    pub fn mss(&self) -> Option<u16> {
+        let pcb = self.inner.pcb;
+        if pcb.is_null() {
+            return None;
+        }
+        // SAFETY: `pcb` is the live control block of this connection.
+        Some(unsafe { lwip_sys::wz_lwip_tcp_mss(pcb) })
+    }
+
     /// The local port of the connection: the one the stack picked at the connect. Zero once the
     /// control block is gone (the connection failed or was shut down).
     pub fn local_port(&self) -> u16 {
@@ -1019,6 +1031,21 @@ mod tests {
         let mut got = [0u8; 8];
         assert_eq!(socket.try_read(&mut got), Ok(Some(5)));
         assert_eq!(&got[..5], b"hello");
+    }
+
+    /// An open connection reads the MSS its handshake agreed: both ends are this stack, whose host
+    /// port keeps lwIP's default of 536 bytes and sends no timestamps. Once it is shut down there
+    /// is no control block to read one of. Turned red by an MSS read off the port's option and not
+    /// the connection, or one read off a control block that is gone.
+    #[test]
+    fn an_open_connection_reads_the_mss_its_handshake_agreed() {
+        let (_gate, link) = lwip_test_link();
+        server(47_205);
+        let mut socket = tcp_connect::<RX>(&link, [127, 0, 0, 1], 47_205).unwrap();
+        until(&link, || socket.state() == TcpState::Open);
+        assert_eq!(socket.mss(), Some(536));
+        socket.shutdown();
+        assert_eq!(socket.mss(), None, "no control block after the shutdown");
     }
 
     /// More bytes pass through than the buffer holds, so the ring wraps; and a read smaller than

@@ -27,11 +27,12 @@
 
 #if LWIP_TCP
 /* The `tcp` feature (`shim.c`): the send buffer left on a pcb, what one write takes on it now,
- * and the port's receive window. */
+ * the port's receive window, and the MSS a connection sends with. */
 unsigned int wz_lwip_tcp_sndbuf(const struct tcp_pcb *pcb);
 unsigned int wz_lwip_tcp_write_room(const struct tcp_pcb *pcb);
 unsigned int wz_lwip_tcp_tmr_interval(void);
 unsigned int wz_lwip_tcp_window(void);
+unsigned short wz_lwip_tcp_mss(const struct tcp_pcb *pcb);
 unsigned short wz_lwip_tcp_local_port(const struct tcp_pcb *pcb);
 unsigned int wz_lwip_tcp_remote_ip(const struct tcp_pcb *pcb);
 unsigned short wz_lwip_tcp_remote_port(const struct tcp_pcb *pcb);
