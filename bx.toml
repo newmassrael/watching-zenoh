@@ -606,13 +606,13 @@ alone_starve_cycles = 4
 run = "O=$PWD/target/fanout-cg/$(date -u +%Y%m%dT%H%M%SZ) && mkdir -p $O && cd crates && for n in 0 400; do WZ_CONGESTED_N=$n CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=\"valgrind --tool=callgrind --callgrind-out-file=$O/congested-$n.out\" cargo test --release -p wz-runtime-tokio --features routing-router-hat --test router_congested_fanout_cost congested_fan_out_cost && WZ_HOT_N=$n CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=\"valgrind --tool=callgrind --callgrind-out-file=$O/hot-$n.out\" cargo test --release -p wz-runtime-tokio --features routing-router-hat --test router_hot_path_cost hot_path_allocation_budget || exit 1; done && for f in congested-0 congested-400 hot-0 hot-400; do echo \"=== fanout-cg $f\" && callgrind_annotate --threshold=100 $O/$f.out || exit 1; done"
 
 # The Rust API preset's throughput on the cooperative engine (docs/design/api-thr-on-coop.md, section 6).
-# A run over a subset of the cells ends with the gate's NOT-MEASURED and a non-zero status, so the build
-# run is followed by a look at the programs it made and not by `&&`.
+# The programs come from `ap_matrix.py build`, which judges nothing; the profiled run that follows reads a
+# subset of the cells and so ends with the gate's NOT-MEASURED and a non-zero status.
 # apithr-a1: where each arm's CPU goes in api/thr/p2p/8, by program, library and function, the programs
 # built once and the cell run again under `perf record` of the whole machine (`perf_event_paranoid` 0
 # or less).
 [commands.apithr-a1]
-run = "R=target/ap-matrix/apithr-a1/$(date -u +%Y%m%dT%H%M%SZ); python3 -I scripts/host-bench/ap_matrix.py run --cells api/thr/p2p/8 --reps 1 --run $R/build; test -x $R/build/bin/z_pub_thr_W || exit 1; perf record -g -a -o $R/p2p8.data -- python3 -I scripts/host-bench/ap_matrix.py run --cells api/thr/p2p/8 --reps 3 --bin-dir $R/build/bin --run $R/prof; test -s $R/p2p8.data || exit 1; perf report --no-children -g none --sort comm,dso,sym --percent-limit 0.3 --stdio -i $R/p2p8.data"
+run = "R=target/ap-matrix/apithr-a1/$(date -u +%Y%m%dT%H%M%SZ); python3 -I scripts/host-bench/ap_matrix.py build --run $R/build || exit 1; perf record -g -a -o $R/p2p8.data -- python3 -I scripts/host-bench/ap_matrix.py run --cells api/thr/p2p/8 --reps 3 --bin-dir $R/build/bin --run $R/prof; test -s $R/p2p8.data || exit 1; perf report --no-children -g none --sort comm,dso,sym --percent-limit 0.3 --stdio -i $R/p2p8.data"
 alone = true
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -625,7 +625,7 @@ alone_starve_cycles = 4
 # ignores SIGINT: it is stopped with SIGTERM, and `timeout` bounds it so no stop it ignores holds the run.
 # Counted calls are not disturbed by a neighbour, so the machine is shared.
 [commands.apithr-a2]
-run = "R=target/ap-matrix/apithr-a2/$(date -u +%Y%m%dT%H%M%SZ); python3 -I scripts/host-bench/ap_matrix.py run --cells api/thr/p2p/8 --reps 1 --run $R/build; B=$R/build/bin; test -x $B/z_pub_thr_W || exit 1; for a in U W; do timeout -k 5 30 $B/z_sub_thr_$a -s 1000000 -n 100000 -m peer -l tcp/127.0.0.1:17447 --no-multicast-scouting > $R/sub_$a.txt 2>&1 & s=$!; sleep 2; timeout -s INT 6 strace -f -c -o $R/pub_$a.strace $B/z_pub_thr_$a 8 -t -n 100000 -m peer -e tcp/127.0.0.1:17447 --no-multicast-scouting > $R/pub_$a.txt 2>&1; kill -TERM $s; wait $s; echo \"=== apithr-a2 $a\"; head -n 30 $R/pub_$a.strace; tail -n 8 $R/pub_$a.txt $R/sub_$a.txt; done"
+run = "R=target/ap-matrix/apithr-a2/$(date -u +%Y%m%dT%H%M%SZ); python3 -I scripts/host-bench/ap_matrix.py build --run $R/build || exit 1; B=$R/build/bin; for a in U W; do timeout -k 5 30 $B/z_sub_thr_$a -s 1000000 -n 100000 -m peer -l tcp/127.0.0.1:17447 --no-multicast-scouting > $R/sub_$a.txt 2>&1 & s=$!; sleep 2; timeout -s INT 6 strace -f -c -o $R/pub_$a.strace $B/z_pub_thr_$a 8 -t -n 100000 -m peer -e tcp/127.0.0.1:17447 --no-multicast-scouting > $R/pub_$a.txt 2>&1; kill -TERM $s; wait $s; echo \"=== apithr-a2 $a\"; head -n 30 $R/pub_$a.strace; tail -n 8 $R/pub_$a.txt $R/sub_$a.txt; done"
 memory = { floor_mb = 6144, want_mb = 8192 }
 
 [commands.pico-parity-rust]

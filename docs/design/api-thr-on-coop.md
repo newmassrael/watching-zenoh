@@ -118,9 +118,9 @@ the copy where it is one slice.
 From the repository root, through `bx` on the host of section 1; M-A1 and M-A3 hold the machine alone.
 
 - **M-A1, where each arm's CPU goes, by program, library and function** (as M2 of the fan-out lane):
-  `bx --command apithr-a1`. The programs are built once and `api/thr/p2p/8` is run again under
-  `perf record -a`, and the report is sorted by program, library and symbol. Decides A2, A3 and A4 by
-  the rows of `z_sub_thr_W` and `z_pub_thr_W` and their threads, against `z_*_U`'s. On the base and
+  `bx --command apithr-a1`. The programs are built once (`ap_matrix.py build`, which judges nothing)
+  and `api/thr/p2p/8` is run again under `perf record -a`, and the report is sorted by program,
+  library and symbol. Decides A2, A3 and A4 by the rows of `z_sub_thr_W` and `z_pub_thr_W` and their threads, against `z_*_U`'s. On the base and
   again on S1's tip.
 - **M-A2, the calls a message of each publisher** (decides A1): `bx --command apithr-a2`. For each arm
   the subscriber is started in the background, the publisher runs 6 s under `strace -f -c`, and the

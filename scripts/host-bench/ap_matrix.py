@@ -68,6 +68,9 @@ configuration to each router and compare what each answers to one scripted excha
         `cell_layouts`; a cell no layout of this host holds is not measured, its reason under
         `not_measured`, and its rows are NOT-MEASURED. The runner pins itself to the harness's core
         once its build is done, and the reading's record carries the run's layout (`layout`).
+    ap_matrix.py build --run DIR [--router-engines]
+        build both sides into DIR/bin as run does, record the build in DIR/build.json and judge
+        nothing: the programs a run with a tool of its own around a cell gives to run --bin-dir.
 
 A ROW is one figure of one cell, keyed <pair>/<workload>/<topology>/<parameter>/<figure>. A
 performance or size row reads the COST RATIO of D10 (wz's figure over upstream's when lower is
@@ -2128,6 +2131,25 @@ def cmd_run(args: argparse.Namespace) -> int:
     return cmd_gate(reading, pathlib.Path(args.table))
 
 
+def cmd_build(run: pathlib.Path, engines: bool, make=build) -> int:
+    """The programs of a run built into run/bin and judged by nothing, for a run that reads a cell with a
+    tool of its own around it (a profile, a trace) through `run --bin-dir run/bin`: `run` reads at least
+    D10's repetitions and judges them, which such a run neither needs nor wants. What the build recorded
+    is kept in run/build.json."""
+    if run.exists() and any(run.iterdir()):
+        print(f"ap-matrix: {run} is not empty; a build writes a directory of its own", file=sys.stderr)
+        return 2
+    run.mkdir(parents=True, exist_ok=True)
+    try:
+        _, record = make(run, engines)
+    except Refusal as why:
+        print(f"ap-matrix: NOT-BUILT, {why}", flush=True)
+        return 2
+    (run / "build.json").write_text(json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"ap-matrix: the programs are in {run / 'bin'}", flush=True)
+    return 0
+
+
 def engine_report(doc: dict, run: pathlib.Path, cells: list[str]) -> int:
     """The engine form's end: its cells in run/engine_swap.json, which `engine_swap_perf_gate.py
     --fill` puts in ENGINE_SWAP_TABLE, and not a verdict on the matrix's table, whose arms are zenohd
@@ -2777,6 +2799,31 @@ def cmd_selftest() -> int:
            default is not None
            and all(re.search(rf'^ +"{name}",$', default.group(1), re.M) for name in ENGINE_ROUTER_CAPABILITIES)
            and "concurrent-reads" in ENGINE_ROUTER_CAPABILITIES)
+    # The build-only door: what it builds and records, a refused build, and a directory it does not reuse.
+    with tempfile.TemporaryDirectory(prefix="ap-matrix-build-") as scratch:
+        asked: list = []
+
+        def made(run: pathlib.Path, engines: bool) -> tuple[dict[str, pathlib.Path], dict]:
+            asked.append((run, engines))
+            (run / "bin").mkdir()
+            return {}, {"rustc": "rustc selftest"}
+
+        def refused(run: pathlib.Path, engines: bool) -> tuple[dict[str, pathlib.Path], dict]:
+            raise Refusal("the selftest's build refuses")
+
+        built = pathlib.Path(scratch) / "built"
+        said = cmd_build(built, True, made)
+        kept = built / "build.json"
+        expect("build builds into the run's directory, passes the engine form on and records what it built",
+               said == 0 and asked == [(built, True)] and (built / "bin").is_dir()
+               and kept.is_file() and json.loads(kept.read_text(encoding="utf-8")) == {"rustc": "rustc selftest"})
+        expect("build into a directory a run already wrote is refused, and nothing is built",
+               cmd_build(built, False, made) == 2 and len(asked) == 1)
+        failed = pathlib.Path(scratch) / "failed"
+        expect("a refused build exits 2 and records nothing",
+               cmd_build(failed, False, refused) == 2 and not (failed / "build.json").exists())
+        expect("the build subcommand refuses a used directory before it builds anything",
+               main(["ap_matrix.py", "build", "--run", str(built)]) == 2)
     compiler = shutil.which("cc")
     if compiler is None:
         expect("router_node's own selftest needs a C compiler (cc), and none is on PATH", False)
@@ -2810,6 +2857,12 @@ def main(argv: list[str]) -> int:
         return cmd_gate(pathlib.Path(args.reading), pathlib.Path(args.table))
     if len(argv) in (2, 3) and argv[1] == "cells":
         return cmd_cells(argv[2] if len(argv) == 3 else "all")
+    if len(argv) >= 2 and argv[1] == "build":
+        parser = argparse.ArgumentParser(prog="ap_matrix.py build")
+        parser.add_argument("--run", required=True)
+        parser.add_argument("--router-engines", action="store_true")
+        args = parser.parse_args(argv[2:])
+        return cmd_build(pathlib.Path(args.run), args.router_engines)
     if len(argv) < 2 or argv[1] not in ("run", "plan"):
         print(__doc__, file=sys.stderr)
         return 64
