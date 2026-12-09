@@ -498,6 +498,10 @@ pub(crate) struct TokenHolders {
         alloc::string::String,
         alloc::vec::Vec<(crate::link_restriction::FaceLink, u32)>,
     >,
+    /// Whether the half is one face's own (`SlotObserverOf::keep_to_one_face`): its rows hear one
+    /// peer's table, so a token's news is told under the id that peer gave the token. A half the
+    /// faces of a node may share names a key by `0`, the id its history replay tells it under.
+    one_face: bool,
 }
 
 #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
@@ -505,6 +509,7 @@ impl TokenHolders {
     const fn new() -> Self {
         Self {
             held: alloc::collections::BTreeMap::new(),
+            one_face: false,
         }
     }
 
@@ -708,8 +713,11 @@ impl<L: crate::declare::liveliness_subscriber::LocalLivelinessSubscribers>
     }
 
     fn token_id_told(&self, token_id: u64) -> u64 {
-        let _ = token_id;
-        0
+        if self.holders.one_face {
+            token_id
+        } else {
+            0
+        }
     }
 
     fn row_of(
@@ -1500,6 +1508,17 @@ impl<K: ObserverSinks> SlotObserverOf<K> {
         unsafe {
             Self::init_in_place(observer.as_mut_ptr());
             observer.assume_init()
+        }
+    }
+
+    /// Keep this half to one face, as an observer made alone keeps its own: a token's news is told
+    /// to its rows under the id the face's peer gave the token, as a session that shares no half
+    /// tells it, and not under the id `0` a half the faces of a node share names a key by.
+    #[cfg(feature = "shared-application-half")]
+    pub(crate) fn keep_to_one_face(&mut self) {
+        #[cfg(feature = "liveliness-subscriber")]
+        {
+            self.token_holders.one_face = true;
         }
     }
 
