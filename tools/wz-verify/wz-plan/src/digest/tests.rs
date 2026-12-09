@@ -1712,6 +1712,16 @@ fn digest_plan_for_paths_adds_a_line_and_selects_as_select_does() {
     let tree_of =
         |c: &str| git_line(fx.root(), &["rev-parse", &format!("{c}^{{tree}}")]).expect("a tree");
     let paths = vec!["docs/notes/a.md".to_string()];
+    // Made before the scope: a fixture commit made inside it would be the scope's.
+    let noted = fx.commit(&[("docs/notes/a.md", Some("a\n\n"))], &[]);
+    let loose = || git_line(fx.root(), &["count-objects"]).expect("count-objects");
+    let held = loose();
+    // Red if a changed commit is made where no scope keeps it out of the repository.
+    match dg.paths_commit(&first, &paths, None) {
+        Err(Error::Uncaught(m)) => assert!(m.contains("scratch_objects scope"), "{m}"),
+        other => panic!("a changed commit was made outside a scope: {other:?}"),
+    }
+    let scope = ScratchObjects::open(fx.root()).expect("a scope");
     let (base, changed) = dg
         .paths_commit(&first, &paths, None)
         .expect("a changed commit");
@@ -1720,12 +1730,16 @@ fn digest_plan_for_paths_adds_a_line_and_selects_as_select_does() {
         dg.paths_commit(&first, &paths, None).expect("again").1,
         changed
     );
-    let noted = fx.commit(&[("docs/notes/a.md", Some("a\n\n"))], &[]);
     // Red if the change is not a line added to the path alone, or is made on another commit.
     assert_eq!(
         (base.as_str(), tree_of(&changed)),
         (first.as_str(), tree_of(&noted))
     );
+    drop(scope);
+    let gone = git(fx.root(), &["cat-file", "-e", &changed]);
+    // Red if the changed commit outlives its scope or reached the repository's objects.
+    assert!(gone.is_err(), "{changed} is still in the repository");
+    assert_eq!(loose(), held);
     let one = |_: Option<&str>| -> Machine {
         ["rustc", "cargo", "cc", "python", "machine"]
             .iter()
@@ -1736,6 +1750,8 @@ fn digest_plan_for_paths_adds_a_line_and_selects_as_select_does() {
     let (moved, total) = dg
         .plan_for_paths(&first, &paths, None, &tables)
         .expect("a plan");
+    // Red if the plan leaves the commit it made in the repository.
+    assert_eq!(loose(), held);
     // Red if the plan is not `select` over the same two trees, or counts another tree's units.
     assert_eq!(
         moved,
@@ -1790,12 +1806,13 @@ fn digest_plan_for_paths_takes_a_source_and_refuses_a_bare_submodule() {
     let tree_of =
         |c: &str| git_line(fx.root(), &["rev-parse", &format!("{c}^{{tree}}")]).expect("a tree");
     let noted = fx.commit(&[("docs/notes/a.md", Some("a\n\n"))], &[]);
+    let removed = fx.commit(&[("docs/other.md", None)], &[]);
+    let _scope = ScratchObjects::open(fx.root()).expect("a scope");
     let restored = dg
         .paths_commit(&noted, &["docs/notes/a.md".to_string()], Some(&first))
         .expect("a commit");
     // Red if a path does not take its content at the source.
     assert_eq!(tree_of(&restored.1), tree_of(&first));
-    let removed = fx.commit(&[("docs/other.md", None)], &[]);
     let gone = dg
         .paths_commit(&noted, &["docs/other.md".to_string()], Some(&removed))
         .expect("a commit");

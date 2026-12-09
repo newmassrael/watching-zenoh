@@ -24,7 +24,7 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use wz_corpus::git::{git, git_line};
+use wz_corpus::git::{git, git_line, ScratchObjects};
 use wz_corpus::glob_regex;
 use wz_corpus::py::{self, dumps, Dump, J};
 use wz_corpus::pyre::{self, Re};
@@ -2763,18 +2763,27 @@ impl Digester {
         source: Option<&str>,
         tables: &Tables,
     ) -> Result<(Vec<String>, usize), Error> {
+        let _scope = ScratchObjects::open(&self.root)?;
         let (base, changed) = self.paths_commit(rev, paths, source)?;
         self.select_counted(&base, &changed, Some(&one_machine), tables)
     }
 
     /// The commit `rev` names and a commit, which no ref names, of its tree with `paths`
     /// changed as `plan_for_paths` says. The same change of the same commit is the same commit.
+    /// Only inside a [`ScratchObjects`] of the root (`_changed_commit`): the commit and its
+    /// objects are the scope's, read while the caller holds it and never in the repository.
     pub fn paths_commit(
         &self,
         rev: &str,
         paths: &[String],
         source: Option<&str>,
     ) -> Result<(String, String), Error> {
+        if !ScratchObjects::is_held(&self.root) {
+            return Err(Error::Uncaught(format!(
+                "RuntimeError: a commit made to be read is written in a scratch_objects scope of {} alone",
+                self.root.display()
+            )));
+        }
         let base = git_line(
             &self.root,
             &[
@@ -2837,9 +2846,9 @@ impl Digester {
     }
 }
 
-/// `_changed_commit`'s git: an index of its own, removed with it, and a fixed name and time, so
-/// the same change on the same commit is the same commit and an analysis made for one run is
-/// found by the next.
+/// `_changed_commit`'s git: an index of its own, removed with it, the objects of the caller's
+/// [`ScratchObjects`], and a fixed name and time, so the same change on the same commit is the same
+/// commit and an analysis made for one run is found by the next.
 struct ScratchIndex {
     root: PathBuf,
     dir: TempDir,
@@ -3216,6 +3225,7 @@ pub fn guard_selection(
         );
         return Ok(1);
     }
+    let _scope = ScratchObjects::open(&d.root)?;
     let start = Instant::now();
     let planned = d
         .paths_commit(commit_of(tree), &tests, None)
@@ -3337,6 +3347,7 @@ pub fn guard_programs(
     reader: Option<EnvReader>,
 ) -> Result<usize, Error> {
     let commit = commit_of(&ctx.base.tree).to_string();
+    let _scope = ScratchObjects::open(&d.root)?;
     let changed = match d.paths_commit(&commit, &[source.to_string()], None) {
         Ok((_, changed)) => changed,
         Err(Error::Digest(err) | Error::Git(err)) => {
