@@ -861,7 +861,7 @@ fn run(cx: &Context, argv: &[String]) -> Report {
     let files = || args.values("files").unwrap_or_default();
     match command.as_str() {
         "measure" => not_ported("`measure` runs `cargo doc` over every reduced configuration"),
-        "parts" => not_ported("`parts` reads the workspace with `cargo metadata`"),
+        "parts" => not_ported("`parts` lists the lane's parts for the planner"),
         "weights" => not_ported(&format!("`weights` rewrites {WEIGHTS}")),
         "ledger" if args.flag("write") => {
             not_ported(&format!("`ledger --write` rewrites {LEDGER}"))
@@ -1462,7 +1462,7 @@ mod tests {
         let cx = nowhere();
         for (args, what) in [
             (&["measure", "--out", "x"][..], "`measure` runs `cargo doc`"),
-            (&["parts"][..], "`parts` reads the workspace"),
+            (&["parts"][..], "`parts` lists the lane's parts"),
             (&["weights", "log"][..], "`weights` rewrites"),
             (&["ledger", "--write", "f"][..], "`ledger --write` rewrites"),
         ] {

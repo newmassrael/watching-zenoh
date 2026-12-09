@@ -61,7 +61,10 @@ Usage:
                                              [--without FEATURE]
     reduced_docs_gate.py parts              the parts of the lane, `<crate>+<feature>` a line: each
                                              feature some reduced configuration of the crate gives
-                                             up; `--only CRATE --without FEATURE` measures the part
+                                             up; `--only CRATE --without FEATURE` measures the part.
+                                             Read from the manifests' text, not cargo: the planner
+                                             lists them in an export with no submodule, and
+                                             `measure` fails where the two readings part
     reduced_docs_gate.py settle FILE...
     reduced_docs_gate.py weights LOG...     write `c1bzr_crate_weights.tsv` from the per-crate lines
                                              of a run's shard logs
@@ -90,6 +93,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import doc_feature_sets  # noqa: E402
+import lane_graph  # noqa: E402
 from no_allocator_link_gate import ZEPHYR_BUILD_VALUES  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
@@ -181,6 +185,105 @@ def workspace_packages() -> list[dict]:
     if not packages:
         raise SystemExit("reduced-docs: cargo metadata listed no workspace member")
     return packages
+
+
+def workspace_manifests(crates: Path = CRATES) -> list[Path]:
+    """The manifests of the workspace's members, as `[workspace] members` names them (a glob
+    resolved against the directories that hold a manifest), read from the text alone."""
+    doc = lane_graph.read_toml((crates / "Cargo.toml").read_text(encoding="utf-8"))
+    workspace = doc.get("workspace") or {}
+    names = workspace.get("members") or []
+    excluded = {(crates / e).resolve() for e in workspace.get("exclude") or []}
+    found: set[Path] = set()
+    for name in names:
+        for directory in sorted(crates.glob(name)) if any(c in name for c in "*?[") else [crates / name]:
+            manifest = directory / "Cargo.toml"
+            if manifest.is_file() and directory.resolve() not in excluded:
+                found.add(manifest)
+    if "package" in doc:
+        found.add(crates / "Cargo.toml")
+    return sorted(found)
+
+
+def _bin_sources(root: Path, package: dict, doc: dict) -> list[str]:
+    """The sources of the package's binaries: each `[[bin]]` and, unless `autobins = false`, the
+    ones cargo finds (`src/main.rs`, `src/bin/*.rs`, `src/bin/*/main.rs`)."""
+    out: list[str] = []
+    for entry in doc.get("bin") or []:
+        name = entry.get("name", "")
+        path = entry.get("path")
+        if path is None:
+            path = "src/main.rs" if name == package.get("name") and (root / "src/main.rs").is_file() else (
+                f"src/bin/{name}.rs" if (root / f"src/bin/{name}.rs").is_file() else f"src/bin/{name}/main.rs")
+        out.append(str(root / path))
+    if package.get("autobins", True):
+        auto = [root / "src/main.rs"] if (root / "src/main.rs").is_file() else []
+        bin_dir = root / "src/bin"
+        if bin_dir.is_dir():
+            auto += sorted(bin_dir.glob("*.rs")) + sorted(p for p in bin_dir.glob("*/main.rs"))
+        out += [str(p) for p in auto if str(p) not in out]
+    return out
+
+
+def manifest_package(manifest: Path, workspace_text: str) -> dict:
+    """A member as `cargo metadata --no-deps` describes it, as far as the lane reads it (its
+    name, features, `[package.metadata]` and the targets `cargo doc` documents), from the
+    manifest's text: the planner lists the parts in an export of the tree that has no submodule,
+    where cargo cannot load the workspace. An optional dependency no feature names as `dep:`
+    is a feature of its own name, as cargo makes it."""
+    root = manifest.parent
+    doc = lane_graph.read_toml(manifest.read_text(encoding="utf-8"))
+    package = doc.get("package") or {}
+    model = lane_graph.feature_model(manifest.read_text(encoding="utf-8"), workspace_text)
+    if model is None or not isinstance(package.get("name"), str):
+        raise SystemExit(f"reduced-docs: {manifest}: the manifest does not read as a package")
+    features = {name: list(values) for name, values in model.features.items()}
+    named_deps = {v[len("dep:"):] for values in features.values() for v in values if v.startswith("dep:")}
+    for dep in model.deps:
+        if dep.optional and dep.name not in named_deps and dep.name not in features:
+            features[dep.name] = [f"dep:{dep.name}"]
+    targets: list[dict] = []
+    lib = doc.get("lib") or {}
+    lib_path = lib.get("path", "src/lib.rs")
+    if "lib" in doc or (root / lib_path).is_file():
+        kinds = ["proc-macro"] if lib.get("proc-macro") or lib.get("proc_macro") else list(
+            lib.get("crate-type") or lib.get("crate_type") or ["lib"])
+        targets.append({"kind": kinds, "src_path": str(root / lib_path)})
+    targets += [{"kind": ["bin"], "src_path": src} for src in _bin_sources(root, package, doc)]
+    build = package.get("build")
+    if isinstance(build, str):
+        targets.append({"kind": ["custom-build"], "src_path": str(root / build)})
+    elif build is None and (root / "build.rs").is_file():
+        targets.append({"kind": ["custom-build"], "src_path": str(root / "build.rs")})
+    return {"name": package["name"], "features": features, "metadata": package.get("metadata"),
+            "targets": targets, "manifest_path": str(manifest)}
+
+
+def manifest_packages(crates: Path = CRATES) -> list[dict]:
+    """Every member, read as `manifest_package` reads one, in name order."""
+    workspace_text = (crates / "Cargo.toml").read_text(encoding="utf-8")
+    return sorted((manifest_package(m, workspace_text) for m in workspace_manifests(crates)),
+                  key=lambda p: p["name"])
+
+
+def manifest_disagreements(cargo: list[dict], read: list[dict]) -> list[str]:
+    """Where the manifests' reading (`manifest_packages`) and `cargo metadata` describe the
+    members apart, in what the parts are made of: the members, their features, their
+    `[package.metadata]` and the sources `cargo doc` documents. A part the planner lists from
+    the one and the lane measures from the other must be the same configurations."""
+    by_cargo = {p["name"]: p for p in cargo}
+    by_text = {p["name"]: p for p in read}
+    out = [f"{name}: a member by {'cargo' if name in by_cargo else 'its manifest'} alone"
+           for name in sorted(set(by_cargo) ^ set(by_text))]
+    for name in sorted(set(by_cargo) & set(by_text)):
+        c, t = by_cargo[name], by_text[name]
+        if c["features"] != t["features"]:
+            out.append(f"{name}: features differ")
+        if (c.get("metadata") or None) != (t.get("metadata") or None):
+            out.append(f"{name}: [package.metadata] differs")
+        if doc_feature_sets.documented_sources(c) != doc_feature_sets.documented_sources(t):
+            out.append(f"{name}: the documented sources differ")
+    return out
 
 
 def configurations(packages: list[dict]) -> list[tuple[str, str, list[str]]]:
@@ -374,6 +477,13 @@ def measure(args: argparse.Namespace) -> int:
         if unknown or not only:
             print(f"reduced-docs FAIL: --only names {unknown or 'nothing'}, not workspace members", file=sys.stderr)
             return 1
+    # The planner lists the parts from the manifests' text (`parts`); a reading that drifts
+    # from cargo's would run configurations no part names, or name a part no run measures.
+    drift = manifest_disagreements(packages, manifest_packages())
+    for problem in drift:
+        print(f"  C1bzr FAIL: the manifests read apart from cargo metadata: {problem}", file=sys.stderr)
+    if drift:
+        return 1
     listed = configurations(packages)
     # A part (`parts`): of one crate, the configurations that give one feature up.
     without: set[str] | None = None
@@ -620,6 +730,39 @@ def selftest() -> int:
     again = Measured.from_json(json.loads(json.dumps(measured.to_json())))
     assert again.counts() == counts and again.seen_in == measured.seen_in
 
+    # Red if the manifests' reading leaves a member out or in against `members`/`exclude`, loses
+    # an optional dependency's own feature or makes one a `dep:` already names, or reads the
+    # targets `cargo doc` documents apart from cargo's layout.
+    with tempfile.TemporaryDirectory() as scratch:
+        crates = Path(scratch) / "crates"
+        written = {
+            "Cargo.toml": '[workspace]\nmembers = ["a", "b*"]\nexclude = ["bx"]\n\n'
+                          '[workspace.dependencies]\nw = "1"\n',
+            "a/Cargo.toml": '[package]\nname = "a"\n\n[features]\nf = ["dep:x"]\ng = []\n\n'
+                            '[dependencies]\nx = { version = "1", optional = true }\n'
+                            'y = { version = "1", optional = true }\nw = { workspace = true, optional = true }\n\n'
+                            '[lib]\ncrate-type = ["cdylib"]\n\n[package.metadata.wz-docs]\nfeature-sets = []\n',
+            "a/src/lib.rs": "", "a/src/bin/tool.rs": "", "a/build.rs": "",
+            "b1/Cargo.toml": '[package]\nname = "b1"\nautobins = false\n', "b1/src/main.rs": "",
+            "bx/Cargo.toml": '[package]\nname = "bx"\n',
+        }
+        for rel, text in written.items():
+            (crates / rel).parent.mkdir(parents=True, exist_ok=True)
+            (crates / rel).write_text(text, encoding="utf-8")
+        read = {p["name"]: p for p in manifest_packages(crates)}
+        assert sorted(read) == ["a", "b1"], sorted(read)
+        a = read["a"]
+        assert a["features"] == {"f": ["dep:x"], "g": [], "y": ["dep:y"], "w": ["dep:w"]}, a["features"]
+        assert a["metadata"] == {"wz-docs": {"feature-sets": []}}, a["metadata"]
+        kinds = sorted((t["kind"][0], Path(t["src_path"]).relative_to(crates).as_posix()) for t in a["targets"])
+        assert kinds == [("bin", "a/src/bin/tool.rs"), ("cdylib", "a/src/lib.rs"), ("custom-build", "a/build.rs")], kinds
+        assert read["b1"]["targets"] == [], read["b1"]["targets"]
+        # The same members read by cargo agree; one feature apart is named.
+        assert manifest_disagreements(list(read.values()), list(read.values())) == []
+        apart = [dict(a, features={**a["features"], "y": []}), read["b1"]]
+        assert manifest_disagreements(apart, list(read.values())) == ["a: features differ"]
+        assert manifest_disagreements([a], list(read.values())) == ["b1: a member by its manifest alone"]
+
     # A part is a crate and one feature some configuration gives up, aliases included, once each.
     given = {"slot-without-a": ["a", "c"], "slot-without-b": ["b"], "heap-without-a": ["a"]}
     assert part_names("wz-x", given) == ["wz-x+a", "wz-x+b", "wz-x+c"], part_names("wz-x", given)
@@ -652,7 +795,7 @@ def main(argv: list[str]) -> int:
     if args.command == "measure":
         return measure(args)
     if args.command == "parts":
-        for package in workspace_packages():
+        for package in manifest_packages():
             for name in part_names(package["name"], given_up(package)):
                 print(name)
         return 0
