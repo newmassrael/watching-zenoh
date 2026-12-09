@@ -753,11 +753,13 @@ fn not_ported(what: &str) -> Report {
     report
 }
 
-const COMMANDS: [&str; 4] = ["measure", "settle", "weights", "ledger"];
+const COMMANDS: [&str; 5] = ["measure", "parts", "settle", "weights", "ledger"];
 
-const TOP_USAGE: &str = "usage: reduced_docs_gate.py [-h] {measure,settle,weights,ledger} ...\n";
+const TOP_USAGE: &str =
+    "usage: reduced_docs_gate.py [-h] {measure,parts,settle,weights,ledger} ...\n";
 
-const TOP_HELP: &str = "\npositional arguments:\n  {measure,settle,weights,ledger}\n\noptions:\n  \
+const TOP_HELP: &str =
+    "\npositional arguments:\n  {measure,parts,settle,weights,ledger}\n\noptions:\n  \
      -h, --help            show this help message and exit\n";
 
 static MEASURE: Cli = Cli::new(&[
@@ -765,7 +767,9 @@ static MEASURE: Cli = Cli::new(&[
     Arg::value(&["--shard"], "shard").int().default("0"),
     Arg::value(&["--shards"], "shards").int().default("1"),
     Arg::value(&["--only"], "only"),
+    Arg::value(&["--without"], "without"),
 ]);
+static PARTS: Cli = Cli::new(&[]);
 static SETTLE: Cli = Cli::new(&[Arg::many(&[], "files")]);
 static WEIGHTS_CLI: Cli = Cli::new(&[Arg::many(&[], "logs")]);
 static LEDGER_CLI: Cli = Cli::new(&[Arg::flag(&["--write"], "write"), Arg::many(&[], "files")]);
@@ -833,6 +837,7 @@ fn run(cx: &Context, argv: &[String]) -> Report {
     };
     let cli = match command.as_str() {
         "measure" => &MEASURE,
+        "parts" => &PARTS,
         "settle" => &SETTLE,
         "weights" => &WEIGHTS_CLI,
         "ledger" => &LEDGER_CLI,
@@ -856,6 +861,7 @@ fn run(cx: &Context, argv: &[String]) -> Report {
     let files = || args.values("files").unwrap_or_default();
     match command.as_str() {
         "measure" => not_ported("`measure` runs `cargo doc` over every reduced configuration"),
+        "parts" => not_ported("`parts` reads the workspace with `cargo metadata`"),
         "weights" => not_ported(&format!("`weights` rewrites {WEIGHTS}")),
         "ledger" if args.flag("write") => {
             not_ported(&format!("`ledger --write` rewrites {LEDGER}"))
@@ -1456,6 +1462,7 @@ mod tests {
         let cx = nowhere();
         for (args, what) in [
             (&["measure", "--out", "x"][..], "`measure` runs `cargo doc`"),
+            (&["parts"][..], "`parts` reads the workspace"),
             (&["weights", "log"][..], "`weights` rewrites"),
             (&["ledger", "--write", "f"][..], "`ledger --write` rewrites"),
         ] {

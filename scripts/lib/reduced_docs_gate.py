@@ -58,6 +58,10 @@ that found nothing.
 
 Usage:
     reduced_docs_gate.py measure --out FILE [--shard I --shards N] [--only "CRATE ..."]
+                                             [--without FEATURE]
+    reduced_docs_gate.py parts              the parts of the lane, `<crate>+<feature>` a line: each
+                                             feature some reduced configuration of the crate gives
+                                             up; `--only CRATE --without FEATURE` measures the part
     reduced_docs_gate.py settle FILE...
     reduced_docs_gate.py weights LOG...     write `c1bzr_crate_weights.tsv` from the per-crate lines
                                              of a run's shard logs
@@ -189,6 +193,21 @@ def configurations(packages: list[dict]) -> list[tuple[str, str, list[str]]]:
             raise SystemExit(f"reduced-docs: {package['name']}: {error}")
         listed.extend((package["name"], label, arguments) for label, arguments in reduced)
     return listed
+
+
+def given_up(package: dict) -> dict[str, list[str]]:
+    """Each reduced configuration of the crate, by its label, and the features whose giving up
+    compiles it (`doc_feature_sets.reduced_points`): the one in the label first."""
+    texts = [path.read_text(encoding="utf-8", errors="replace")
+             for path in doc_feature_sets.documented_sources(package)]
+    named = doc_feature_sets.named_features(package["features"], texts)
+    return {label: given for label, _, given, _ in doc_feature_sets.reduced_points(package, named)}
+
+
+def part_names(crate: str, given: dict[str, list[str]]) -> list[str]:
+    """The parts of one crate, `<crate>+<feature>`: each feature one of its reduced configurations
+    gives up, in name order. A part measures every configuration that gives its feature up."""
+    return [f"{crate}+{feature}" for feature in sorted({f for features in given.values() for f in features})]
 
 
 def read_weights(text: str) -> dict[str, float]:
@@ -356,6 +375,19 @@ def measure(args: argparse.Namespace) -> int:
             print(f"reduced-docs FAIL: --only names {unknown or 'nothing'}, not workspace members", file=sys.stderr)
             return 1
     listed = configurations(packages)
+    # A part (`parts`): of one crate, the configurations that give one feature up.
+    without: set[str] | None = None
+    if args.without is not None:
+        if only is None or len(only) != 1:
+            print("reduced-docs FAIL: --without gives up a feature of one crate; --only names that crate",
+                  file=sys.stderr)
+            return 1
+        (crate,) = only
+        given = given_up(next(p for p in packages if p["name"] == crate))
+        without = {label for label, features in given.items() if args.without in features}
+        if not without:
+            print(f"reduced-docs FAIL: no reduced configuration of {crate} gives up {args.without}", file=sys.stderr)
+            return 1
     try:
         rates = read_weights(WEIGHTS.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
@@ -377,6 +409,8 @@ def measure(args: argparse.Namespace) -> int:
         for index, (crate, label, arguments) in enumerate(listed):
             if owner[index] != args.shard or (only is not None and crate not in only):
                 continue
+            if without is not None and label not in without:
+                continue
             mine += 1
             start = time.monotonic()
             measured.add(crate, label, document(crate, arguments))
@@ -396,6 +430,7 @@ def measure(args: argparse.Namespace) -> int:
                 "shards": args.shards,
                 "shard": args.shard,
                 "only": sorted(only) if only is not None else None,
+                "without": args.without,
                 "total": len(listed),
                 "measured": mine,
                 "deal": dealt,
@@ -585,6 +620,11 @@ def selftest() -> int:
     again = Measured.from_json(json.loads(json.dumps(measured.to_json())))
     assert again.counts() == counts and again.seen_in == measured.seen_in
 
+    # A part is a crate and one feature some configuration gives up, aliases included, once each.
+    given = {"slot-without-a": ["a", "c"], "slot-without-b": ["b"], "heap-without-a": ["a"]}
+    assert part_names("wz-x", given) == ["wz-x+a", "wz-x+b", "wz-x+c"], part_names("wz-x", given)
+    assert part_names("wz-x", {}) == []
+
     print("reduced-docs selftest: OK")
     return 0
 
@@ -599,6 +639,8 @@ def main(argv: list[str]) -> int:
     m.add_argument("--shard", type=int, default=0)
     m.add_argument("--shards", type=int, default=1)
     m.add_argument("--only")
+    m.add_argument("--without")
+    commands.add_parser("parts")
     s = commands.add_parser("settle")
     s.add_argument("files", nargs="+")
     w = commands.add_parser("weights")
@@ -609,6 +651,11 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if args.command == "measure":
         return measure(args)
+    if args.command == "parts":
+        for package in workspace_packages():
+            for name in part_names(package["name"], given_up(package)):
+                print(name)
+        return 0
     if args.command == "settle":
         return settle(args.files)
     if args.command == "weights":
