@@ -42,7 +42,8 @@ checked file by file.
   define it, and a linker refuses the program that does not (a Rust crate's link-time hook, such as
   `critical-section`'s `_critical_section_1_0_acquire`, left by a graph that links no
   implementation of it). Every build of a C library a program links is held to this rule alone,
-  a debug one too (`--imports`).
+  a debug one too (`--imports`), against its row of `deploy/library_imports.json`: the symbols it
+  leaves to the program on purpose, and a library with no row is refused.
 * In a shipped text a program or a tool reads (a header, a configuration document; `text_findings`),
   besides the rules above: a directory of the source tree a citation names (`vendor/`, `docs/`,
   `deploy/`), and the name of a file the package ships under another name (wz's extension header
@@ -71,6 +72,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import json
 import os
 import pathlib
 import re
@@ -300,16 +302,42 @@ def run_findings(run: str, rule: Rule) -> list[tuple[str, str]]:
 IMPORT_KIND = "a symbol no library it needs defines, which a program linking it must"
 
 
-def import_findings(data: bytes) -> list[str]:
+#: The C libraries a program links and the symbols each leaves to it (`read_import_table`).
+IMPORT_TABLE = pathlib.Path(__file__).resolve().parents[2] / "deploy" / "library_imports.json"
+IMPORT_SCHEMA = "wz-library-imports/1"
+
+
+def import_findings(data: bytes, left: frozenset[str] = frozenset()) -> list[str]:
     """Each strong symbol an ELF leaves undefined with no version of a library it needs
-    (`elf_facts.unbound_imports`); nothing for another format."""
+    (`elf_facts.unbound_imports`), but those its library's row leaves to the program (`left`);
+    nothing for another format."""
     if not data.startswith(b"\x7fELF"):
         return []
     try:
         names = elf_facts.unbound_imports(data)
     except elf_facts.ElfError as err:
         return [f"an ELF that cannot be read: {err}"]
-    return [f"{IMPORT_KIND}: {name!r}" for name in names]
+    return [f"{IMPORT_KIND}: {name!r}" for name in names if name not in left]
+
+
+def read_import_table(text: str) -> dict[str, frozenset[str]]:
+    """Each library's file name and the symbols its row leaves to the program, from the text of
+    `deploy/library_imports.json`; `ValueError` for a table not in its form."""
+    table = json.loads(text)
+    if not isinstance(table, dict) or set(table) != {"about", "schema", "libraries"}:
+        raise ValueError("the table's keys are not about, schema and libraries")
+    if table["schema"] != IMPORT_SCHEMA:
+        raise ValueError(f"the table's schema is {table['schema']!r}, not {IMPORT_SCHEMA!r}")
+    rows = table["libraries"]
+    if not isinstance(rows, dict) or not rows:
+        raise ValueError("the table names no library")
+    out: dict[str, frozenset[str]] = {}
+    for name, row in rows.items():
+        left = row.get("left_to_the_program") if isinstance(row, dict) and set(row) == {"left_to_the_program"} else None
+        if not isinstance(left, list) or not all(isinstance(s, str) and s for s in left) or left != sorted(set(left)):
+            raise ValueError(f"{name}: its row is not one sorted list of names, left_to_the_program")
+        out[name] = frozenset(left)
+    return out
 
 
 def elf_findings(data: bytes) -> list[str]:
@@ -812,6 +840,25 @@ def selftest() -> int:
            import_findings(leaves) == [IMPORT_KIND + ": '_critical_section_1_0_release'"]
            and import_findings(bound) == [] and import_findings(b"MZ\x90\x00") == []
            and any(IMPORT_KIND in finding for finding in elf_findings(leaves)))
+    expect("a symbol its library's row leaves to the program is no finding",
+           import_findings(leaves, frozenset({"_critical_section_1_0_release"})) == [])
+    good = {"about": "a", "schema": IMPORT_SCHEMA, "libraries": {"liba.so": {"left_to_the_program": ["hook"]}}}
+    expect("the table is read into each library's names", read_import_table(json.dumps(good))
+           == {"liba.so": frozenset({"hook"})})
+    for what, broken in [
+        ("another schema", {**good, "schema": "x/1"}),
+        ("a key of its own", {**good, "extra": 1}),
+        ("no library", {**good, "libraries": {}}),
+        ("an unsorted row", {**good, "libraries": {"liba.so": {"left_to_the_program": ["b", "a"]}}}),
+        ("a row with another key", {**good, "libraries": {"liba.so": {"left_to_the_program": [], "x": 1}}}),
+    ]:
+        try:
+            read_import_table(json.dumps(broken))
+            refused = False
+        except ValueError:
+            refused = True
+        expect(f"a table with {what} is refused", refused)
+    expect("this tree's table reads", bool(read_import_table(IMPORT_TABLE.read_text(encoding="utf-8"))))
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
         (root / "own").mkdir()
@@ -962,13 +1009,21 @@ def main(argv: list[str]) -> int:
                 rc = 1
         return rc
     if args.imports:
+        try:
+            table = read_import_table(IMPORT_TABLE.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as err:
+            print(f"shipped-names: {IMPORT_TABLE.name}: {err}", file=sys.stderr)
+            return 2
         rc = 0
         for name in args.imports:
             path = pathlib.Path(name)
             if not path.is_file():
                 print(f"shipped-names: {path} is not a file", file=sys.stderr)
                 return 2
-            for finding in import_findings(path.read_bytes()):
+            if path.name not in table:
+                print(f"shipped-names: {path.name} has no row in deploy/{IMPORT_TABLE.name}", file=sys.stderr)
+                return 2
+            for finding in import_findings(path.read_bytes(), table[path.name]):
                 print(f"  shipped-names FAIL: {path}: {finding}", file=sys.stderr)
                 rc = 1
         return rc
