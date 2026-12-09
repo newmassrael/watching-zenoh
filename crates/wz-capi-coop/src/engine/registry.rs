@@ -417,8 +417,9 @@ impl Departed {
     }
 }
 
-/// Admit `reply`, come from the face at place `at`, to the get `get` names under the key gate
-/// `answers` carries, its standing, that face's leg, its gate and its consolidation
+/// Admit `reply`, come from the face at place `at` (and from `member` of the group there, where
+/// the engine names the member a group's reply came from), to the get `get` names under the key
+/// gate `answers` carries, its standing, that face's leg, its gate and its consolidation
 /// (`SessionTables::admit_reply`, the one admission): the call begun
 /// on its row for a reply let through, to make once the session is let go of; none for one held
 /// back or dropped.
@@ -431,29 +432,17 @@ fn admit_to<Abi: EngineCallbacks>(
     get: PendingGetHandle,
     answers: Answering<'_>,
     at: usize,
-    reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-) -> Option<GetCall<Abi::Reply>> {
-    match tables.admit_reply(get, answers, at, reply) {
-        wz_session_core::session_tables::ReplyAdmitted::Passed(call) => call.map(GetCall::new),
-        wz_session_core::session_tables::ReplyAdmitted::Held
-        | wz_session_core::session_tables::ReplyAdmitted::Dropped => None,
-    }
-}
-
-/// [`admit_to`] of a peer's reply that came from `member`, the member of a group that sent it
-/// (`SessionTables::admit_reply_from`): a get that takes one member's answers alone takes no
-/// other's.
-#[cfg(wz_group_senders)]
-#[inline(never)]
-fn admit_from<Abi: EngineCallbacks>(
-    tables: &mut super::CoopTables<Abi>,
-    get: PendingGetHandle,
-    answers: Answering<'_>,
-    at: usize,
     member: Option<&[u8]>,
     reply: &wz_session_core::reply_sink::ReplyRef<'_>,
 ) -> Option<GetCall<Abi::Reply>> {
-    match tables.admit_reply_from(get, answers, at, member, reply) {
+    #[cfg(wz_group_senders)]
+    let admitted = tables.admit_reply_from(get, answers, at, member, reply);
+    #[cfg(not(wz_group_senders))]
+    let admitted = {
+        let _ = member;
+        tables.admit_reply(get, answers, at, reply)
+    };
+    match admitted {
         wz_session_core::session_tables::ReplyAdmitted::Passed(call) => call.map(GetCall::new),
         wz_session_core::session_tables::ReplyAdmitted::Held
         | wz_session_core::session_tables::ReplyAdmitted::Dropped => None,
@@ -2474,27 +2463,19 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         // Every leg to a peer carries its get's one id: the handle is read off it, and the face's
         // key gate, the row and the face's leg are read by the one admission.
         let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
+        // A group's reply is admitted as from the member that sent it; a link's names none.
         #[cfg(wz_group_senders)]
-        {
-            admit_from(
-                &mut self.state.app.tables,
-                get,
-                Answering::Reply(&mut set.replies),
-                face.at(),
-                sender.as_ref().map(MulticastPeerId::as_slice),
-                reply,
-            )
-        }
+        let member = sender.as_ref().map(MulticastPeerId::as_slice);
         #[cfg(not(wz_group_senders))]
-        {
-            admit_to(
-                &mut self.state.app.tables,
-                get,
-                Answering::Reply(&mut set.replies),
-                face.at(),
-                reply,
-            )
-        }
+        let member = None;
+        admit_to(
+            &mut self.state.app.tables,
+            get,
+            Answering::Reply(&mut set.replies),
+            face.at(),
+            member,
+            reply,
+        )
     }
 
     /// The stack `reply` is admitted to its get with and handed on with: its own, completed by
@@ -2526,6 +2507,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             get,
             Answering::Reply(&mut self.state.gets),
             LOCAL_PLACE,
+            None,
             reply,
         )
     }
@@ -2555,6 +2537,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             get,
             Answering::Reply(receive),
             ROUTER_PLACE,
+            None,
             reply,
         )
     }
@@ -2572,6 +2555,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             get,
             Answering::Token,
             ROUTER_PLACE,
+            None,
             reply,
         )
     }
@@ -2724,6 +2708,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             get,
             Answering::Token,
             face.at(),
+            None,
             reply,
         )
     }
@@ -2743,6 +2728,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             get,
             Answering::Token,
             LOCAL_PLACE,
+            None,
             reply,
         )
     }
