@@ -12863,19 +12863,27 @@ layer_c1co_pico_client_dials_a_listener() {
     # (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`), so the build
     # states it on (`WZ_POLICY_INTEREST_ANSWER`) with the `interest-answer` feature that carries it.
     local examples="$WZ_ARTIFACTS/crates/target/debug/examples"
-    (cd crates && WZ_POLICY_INTEREST_ANSWER=on cargo build -p wz-capi-pico --no-default-features \
-        --features os-host,peer,multi-thread,link-udp,query,queryable,liveliness,interest-answer \
-        --example hold_a_listener) || return 1
+    _c1co_build_listener() {
+        (cd crates && WZ_POLICY_INTEREST_ANSWER=on cargo build -p wz-capi-pico --no-default-features \
+            --features os-host,peer,multi-thread,link-udp,query,queryable,liveliness,interest-answer \
+            --example hold_a_listener)
+    }
+    _c1co_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1co || return 1
+    _runci_leg build-hold-a-listener -- _c1co_build_listener
     # The real zenoh-pico dials each listener too: upstream's own `z_pub`, `z_sub` and `z_get`
     # against the node, so the accepting side's handshake is read by a foreign implementation
     # and not only by this tree's codec (`crates/wz-integration-tests/tests/pico_dials_a_wz_listener.rs`).
-    bash scripts/build-zenoh-pico-cli.sh || return 1
+    _runci_leg build-zenoh-pico-cli -- bash scripts/build-zenoh-pico-cli.sh
     local listener="$examples/hold_a_listener" answering admin
     wz_test_args wz-integration-tests pico_dials_a_wz_listener
-    _runci_guarded_test "C1co zenoh-pico dials a listener" \
+    _runci_leg zenoh-pico-dials-a-listener --after build-hold-a-listener,build-zenoh-pico-cli -- \
+        _runci_guarded_test "C1co zenoh-pico dials a listener" \
         env WZ_PICO_LISTENER_BIN="$listener" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
-        -- --ignored || return 1
+        -- --ignored
     for answering in ",queryable" ""; do
         # The admin space is a queryable, so it joins the leg that has the answering end.
         if [[ -n "$answering" ]]; then
@@ -12887,46 +12895,49 @@ layer_c1co_pico_client_dials_a_listener() {
         # subscribers and queryables by the build's statement of its `local-subscriber` and
         # `local-queryable` policies.
         wz_test_args wz-capi-pico client_only_dials_a_listener
-        _runci_guarded_test "C1co os-host${answering} on a listener" \
+        _runci_leg "os-host${answering//,/.}-on-a-listener" --after build-hold-a-listener -- \
+            _runci_guarded_test "C1co os-host${answering} on a listener" \
             env WZ_PICO_LISTENER_BIN="$listener" WZ_POLICY_LOCAL_SUBSCRIBER=on \
             WZ_POLICY_LOCAL_QUERYABLE=on \
             cargo test -p wz-capi-pico --no-default-features \
             --features "os-host,link-udp,query${answering}${admin},liveliness-get,unstable-api,connectivity,local-subscriber,local-queryable,object-pool" \
-            "${WZ_TEST_ARGS[@]}" || return 1
+            "${WZ_TEST_ARGS[@]}"
     done
     # The advanced plane: a subscriber declared after the publisher put is handed the publisher's
     # cache and then its live puts, in order (`mod advanced` of the same test).
     wz_test_args wz-capi-pico client_only_dials_a_listener
-    _runci_guarded_test "C1co os-host advanced on a listener" \
+    _runci_leg os-host-advanced-on-a-listener --after build-hold-a-listener -- \
+        _runci_guarded_test "C1co os-host advanced on a listener" \
         env WZ_PICO_LISTENER_BIN="$listener" WZ_POLICY_LOCAL_SUBSCRIBER=on \
         WZ_POLICY_LOCAL_QUERYABLE=on \
         cargo test -p wz-capi-pico --no-default-features \
         --features "os-host,link-udp,query,queryable,liveliness,liveliness-get,advanced,unstable-api,connectivity,local-subscriber,local-queryable,object-pool" \
-        "${WZ_TEST_ARGS[@]}" || return 1
+        "${WZ_TEST_ARGS[@]}"
     # The other direction: a wz session DIALS a node that listens, and the node is upstream's own
     # CLI run as `-m peer -l` (`z_sub`, `z_pub`, `z_queryable`), so the dial role's handshake is
     # read by a foreign implementation
     # (`crates/wz-integration-tests/tests/wz_pico_abi_dials_a_pico_listener.rs`). The dialer is
     # the `dial_a_listener` example, in the multi-threaded arm so its read task advances the
     # session.
-    (cd crates && cargo build -p wz-capi-pico --no-default-features \
+    _runci_leg build-dial-a-listener -- _c1co_cargo build -p wz-capi-pico --no-default-features \
         --features os-host,multi-thread,link-udp,query \
-        --example dial_a_listener) || return 1
+        --example dial_a_listener
     wz_test_args wz-integration-tests wz_pico_abi_dials_a_pico_listener
-    _runci_guarded_test "C1co a dialer reaches a zenoh-pico listener" \
+    _runci_leg a-dialer-reaches-a-zenoh-pico-listener --after build-dial-a-listener,build-zenoh-pico-cli -- \
+        _runci_guarded_test "C1co a dialer reaches a zenoh-pico listener" \
         env WZ_PICO_DIALER_BIN="$examples/dial_a_listener" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
-        -- --ignored || return 1
+        -- --ignored
     # Two nodes that are each other's dialler end with one transport on each side
     # (`crates/wz-capi-pico/tests/mutual_dial.rs`, step L5 of `docs/capi-pico-on-coop-engine.md`),
     # read by the cooperative engine's admission rule: with the rule shut off the test fails on a
     # doubled transport.
     # The rule is the `link-admission` capability since b3c7412c87, so the build names it.
     wz_test_args wz-capi-pico mutual_dial
-    _runci_guarded_test "C1co os-host mutual dial" \
+    _runci_leg os-host-mutual-dial -- _runci_guarded_test "C1co os-host mutual dial" \
         cargo test -p wz-capi-pico --no-default-features \
         --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool,link-admission" \
-        "${WZ_TEST_ARGS[@]}" || return 1
+        "${WZ_TEST_ARGS[@]}"
     # The `tls/` link on the cooperative engine, reached through the exported `z_*` symbols (step T4
     # of L6, `crates/wz-capi-pico/tests/it/files/tls_coop_roundtrip.rs`, every test of the file as
     # `wz_test_args` selects them): a listener presents a chain and a dial that trusts it opens a
@@ -12939,19 +12950,19 @@ layer_c1co_pico_client_dials_a_listener() {
     # engine's secure channel (Mbed TLS built from the pinned submodules); with the link left out of
     # the stack the listener itself is refused and all thirteen tests fail.
     wz_test_args wz-capi-pico tls_coop_roundtrip
-    _runci_guarded_test "C1co tls os-host" \
+    _runci_leg tls-os-host -- _runci_guarded_test "C1co tls os-host" \
         cargo test -p wz-capi-pico --no-default-features \
         --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool" \
-        "${WZ_TEST_ARGS[@]}" || return 1
+        "${WZ_TEST_ARGS[@]}"
     # The same thirteen over the other secure channel the cooperative engine takes on a host, rustls
     # (`transport-link-tls`, `wz-tls-rustls`), which links no `std` either: a dial with no roots
     # of its config's trusts the public authorities, as zenoh's tls/ link does, and none of them
     # vouches for the tests' certificates, so the refusals hold as they do over Mbed TLS.
     wz_test_args wz-capi-pico tls_coop_roundtrip
-    _runci_guarded_test "C1co tls rustls os-host" \
+    _runci_leg tls-rustls-os-host -- _runci_guarded_test "C1co tls rustls os-host" \
         cargo test -p wz-capi-pico --no-default-features \
         --features "os-host,transport-link-tls,peer,multi-thread,link-udp,object-pool" \
-        "${WZ_TEST_ARGS[@]}" || return 1
+        "${WZ_TEST_ARGS[@]}"
     # The same listener tells the node's event log when it ends a connection without a stream
     # (`crates/wz-capi-pico/tests/tls_handshake_drop_event.rs`): a client that is not speaking TLS
     # is dropped and a library event, source 0xFF01, follows with the channel's own code, and a
@@ -12959,29 +12970,31 @@ layer_c1co_pico_client_dials_a_listener() {
     # telling left out of the listener's accept the connection is still dropped and the first
     # test fails for want of the event (measured).
     wz_test_args wz-capi-pico tls_handshake_drop_event
-    _runci_guarded_test "C1co tls handshake drop event" \
+    _runci_leg tls-handshake-drop-event -- _runci_guarded_test "C1co tls handshake drop event" \
         cargo test -p wz-capi-pico --no-default-features \
         --features "tls-mbedtls,peer,multi-thread,link-udp,event-ring" \
-        "${WZ_TEST_ARGS[@]}" || return 1
+        "${WZ_TEST_ARGS[@]}"
     # A fifth leg: the cooperative client that scouts. A `z_open` that names no locator looks for
     # one over the engine's own window, and finds nobody on a group nobody answers
     # (`crates/wz-capi-pico/tests/open_scouts_for_a_locator.rs`).
     wz_test_args wz-capi-pico open_scouts_for_a_locator
-    _runci_guarded_test "C1co scout os-host" \
+    _runci_leg scout-os-host -- _runci_guarded_test "C1co scout os-host" \
         cargo test -p wz-capi-pico --no-default-features \
         --features "os-host,link-udp,scout,object-pool" \
-        "${WZ_TEST_ARGS[@]}" || return 1
+        "${WZ_TEST_ARGS[@]}"
     # A sixth: the observation plane's instruments hosted by the cooperative engine with no task
     # (the supervision instrument). The supervisor and the event log are the node's and not a
     # session's (`wz-capi-port`'s `observation`), so the two door tests run here, one test each,
     # and a build that stopped linking them would fail to compile or to run them.
     local door
     for door in supervision_doors event_log_doors; do
-        _runci_guarded_test "C1co observation plane os-host ${door}" \
+        _runci_leg "observation-plane-os-host.${door//_/-}" -- \
+            _runci_guarded_test "C1co observation plane os-host ${door}" \
             cargo test -p wz-capi-pico --no-default-features \
             --features "os-host,link-udp,supervision,event-ring,clock-source,resource-snapshot" \
-            --test "$door" || return 1
+            --test "$door"
     done
+    _runci_legs_close
 }
 
 # ─── Layer C1p32 — the pico C ABI and the crates it links, at 32 bits ──────
