@@ -59,6 +59,7 @@ fn counts(session: &z_owned_session_t) -> (ZResult, zext_session_links_t) {
         accepted_synced: 0,
         lost_frames: u64::MAX,
         messages_lost_this_life: u64::MAX,
+        links_lost: u64::MAX,
     };
     // SAFETY: a session of this test's and a local struct.
     let code = unsafe { zext_session_get_links(z_session_loan(session), &mut out) };
@@ -184,6 +185,11 @@ fn each_end_reads_which_side_opened_their_link_and_counts_it() {
     assert_eq!(counts(&listener).1.lost_frames, 0);
     assert_eq!(counts(&client).1.lost_frames, 0);
     assert_eq!(
+        counts(&listener).1.links_lost,
+        0,
+        "CONTROL: no link went yet"
+    );
+    assert_eq!(
         (
             accepted[0].1.messages_lost_this_life,
             dialled[0].1.messages_lost_this_life,
@@ -201,6 +207,7 @@ fn each_end_reads_which_side_opened_their_link_and_counts_it() {
     until("the listener to count no link", || {
         counts(&listener).1.accepted == 0
     });
+    assert_eq!(counts(&listener).1.links_lost, 1, "the client's link went");
     // SAFETY: both sessions are owned here and let go of once.
     unsafe {
         drop_session(client);

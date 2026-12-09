@@ -111,8 +111,9 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)>;
 
     /// What the session counts of its links as a whole, beside any one link's facts
-    /// (`wz_capi_port::SessionApi::session_link_counts`): the messages each group's link lost in
-    /// its join's life, each group once, however many members it has.
+    /// (`wz_capi_port::SessionApi::session_link_counts`): the unicast links that went since the
+    /// open, and the messages each group's link lost in its join's life, each group once, however
+    /// many members it has.
     #[cfg(feature = "link-facts")]
     fn session_link_counts(&self) -> wz_capi_port::SessionLinkCounts;
 
@@ -341,6 +342,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "group"))]
         let groups_messages_lost_this_life = 0;
         wz_capi_port::SessionLinkCounts {
+            links_lost: Some(self.engine.links_lost),
             groups_messages_lost_this_life: Some(groups_messages_lost_this_life),
         }
     }

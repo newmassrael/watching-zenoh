@@ -426,6 +426,37 @@ fn lose_the_first_of_two(sim: &Sim) -> (HandedSession, HandedSession, String) {
     (listener, client, endpoint)
 }
 
+/// Each link of a face that joined two counts once as it goes: the first lost while the second
+/// carries the face, at each end, then the second, which takes the face with it, at the listener,
+/// whose session stands on (the client's ends with its one face). The CONTROL is the count once
+/// the first went, one at each end. Turned red by a link counted where its face goes on
+/// over another (`own_link_left`), or the last joined link counted both as a joined link and as
+/// the face's (`joined_link_lost`, `lose_face_link`).
+#[cfg(feature = "link-facts")]
+#[test]
+fn links_lost_count_a_joined_faces_links_once_each() {
+    use wz_capi_port::SessionApi;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = lose_the_first_of_two(&sim);
+        let lost = |side: &HandedSession| SessionApi::session_link_counts(&**side).links_lost;
+        assert_eq!(
+            (lost(&listener), lost(&client)),
+            (Some(1), Some(1)),
+            "CONTROL, seed {seed:#x}: the first link went"
+        );
+        sim.end_stream_at(newest_link(&sim, &endpoint));
+        sim.turns_until("the listener to lose the face", || listener.faces_up() == 0);
+        sim.turns_to_rest();
+        assert_eq!(
+            lost(&listener),
+            Some(2),
+            "seed {seed:#x}: the second link once"
+        );
+    });
+}
+
 /// A face whose first link is lost while a second joined it goes on over the second at both ends:
 /// neither end's face goes, and the puts go both ways. Turned red by a loss that takes the face and
 /// closes the links that joined it, as a face with one link goes.

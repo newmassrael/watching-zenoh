@@ -1851,6 +1851,12 @@
 "wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb listen" = ""
 "wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb transport-multilink" = ""
 
+# Each link of a face that joined two counted lost once (`link-facts`, `transport-multilink`).
+"wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a" = "wz-capi-coop|hook|tests::multilink_join::links_lost_count_a_joined_faces_links_once_each|"
+"wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a link-facts" = ""
+"wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a listen" = ""
+"wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a transport-multilink" = ""
+
 # Links that run the multilink extension (`transport-multilink`) with a peer that does or not.
 "wz-capi-coop:tests::multilink_offer:::38d3bbf4" = "wz-capi-coop|hook|tests::multilink_offer::|"
 "wz-capi-coop:tests::multilink_offer:::38d3bbf4 connectivity" = ""

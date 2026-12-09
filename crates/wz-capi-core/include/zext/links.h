@@ -76,6 +76,8 @@ typedef uint8_t zext_link_role_t;
 #define ZEXT_LINK_LOST_FRAMES_UNREAD UINT64_MAX
 /* messages_lost_this_life of a link whose count the session could not read. */
 #define ZEXT_LINK_LOST_MESSAGES_UNREAD UINT64_MAX
+/* links_lost of a session whose count the engine does not keep. */
+#define ZEXT_LINKS_LOST_UNREAD UINT64_MAX
 
 /* ================================================ the links an entity may use
  *
@@ -577,6 +579,10 @@ typedef struct zext_session_links_t {
   uint64_t messages_lost_this_life; /* summed over the counted links and the
                                        links of the groups joined, each group
                                        once, saturating */
+  uint64_t links_lost; /* the unicast links that came up and went since the
+                          session opened, each departure counted, listener or
+                          none; the session's scope, reset by no link's life;
+                          saturating; ZEXT_LINKS_LOST_UNREAD where not kept */
 } zext_session_links_t;
 
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \
