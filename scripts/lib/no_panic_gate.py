@@ -863,6 +863,9 @@ class Reading:
     via: dict[str, int] = field(default_factory=dict)
     #: door -> why that candidate is one.
     why: dict[str, str] = field(default_factory=dict)
+    #: Each candidate of an indirect call that reaches a panic over the edges alone, and why it is
+    #: a candidate: the roots every indirect-only door goes through.
+    panicking: dict[int, str] = field(default_factory=dict)
 
     def row(self) -> dict[str, int]:
         return {"reaching": len(self.reaching), "indirect_only": len(self.indirect_only),
@@ -1016,8 +1019,11 @@ def read(graph: Graph) -> Reading:
         via[door] = path[at + 1]
         why[door] = _candidate_why(graph, offset_of[path[at]], path[at + 1])
     unresolved = sum(len(v) for k, v in graph.unresolved.items() if k in reach)
+    panic_closure = _back_closure(panic_entries, back)
+    panicking = {m: _candidate_why(graph, None, m) for m in sorted(graph.escaping | every_slot)
+                 if m in panic_closure}
     return Reading(len(graph.doors), reaching, indirect_only, sites, unresolved, paths,
-                   ending, end_sites, end_paths, via, why)
+                   ending, end_sites, end_paths, via, why, panicking)
 
 
 def region_label(graph: Graph, node: int) -> str:
@@ -1081,6 +1087,8 @@ def describe(reading: Reading, graph: Graph, case_id: str, shown: int | None) ->
                 door, route = route_to(site.own)
                 lines.append(f"    from {door}: " + " -> ".join(name(n, hex(n)) for n in route))
     if shown is None:
+        for candidate, why in reading.panicking.items():
+            lines.append(f"  candidate {name(candidate, hex(candidate))} panics, as {why}")
         for verb, door_paths in (("panics", reading.paths), ("ends", reading.end_paths)):
             for door, (path, site) in sorted(door_paths.items()):
                 route = " -> ".join(name(n, hex(n)) for n in path)
@@ -1665,6 +1673,8 @@ def cmd_selftest() -> int:
            and "d_slot_clean" not in reading.indirect_only and "d_slot_clean" not in reading.reaching)
     expect("a call through a register may call every method of every vtable and every escaping function",
            "d_any" in reading.indirect_only)
+    expect(f"the candidates that panic are named, each once: {reading.panicking}",
+           reading.panicking == {n("wz_b::m_panic"): "it is the method at 0x20 of the vtable [.data.rel.ro+0x40]"})
     expect(f"a candidate names why it is one: {reading.why.get('d_slot_panic')}",
            reading.why.get("d_slot_panic") == "it is the method at 0x20 of the vtable [.data.rel.ro+0x40]")
     expect("a call through a word of a constant table its block took the address of is that word's call",
