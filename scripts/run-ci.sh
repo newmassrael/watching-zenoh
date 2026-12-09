@@ -8780,19 +8780,8 @@ layer_c1af_cargo_test_shm() {
     # lane had. `dissect` and `session-extshm` are disjoint feature sets: the
     # leg above compiles the producer without the walker, and Layer C1's
     # `--workspace` unification compiles the walker without the producer.
-    #
-    # NOTHING COULD HAVE CAUGHT THIS STATICALLY, and that is the point worth
-    # writing down. `scripts/lib/count_guard_lint.py` now reads BOTH spellings
-    # (R2137 put `_runci_guarded_test` in its population — the exclusion this
-    # comment used to record was retired there), but a `--lib <filter>` site is
-    # still out of scope and says so by name: a substring filter over a whole
-    # crate's `src/` would need libtest's matching re-implemented, over modules
-    # whose `#[cfg]` gates decide what exists. This site is one of the 134 skips
-    # counted under that reason — it was run and reported clean while this number
-    # was already wrong. The only defence remains running the filter against the
-    # names being added, before the push (open-debt 400).
-    # The 17 leg above was RE-RUN and did NOT move: it selects no `dissect`, so
-    # the test is not compiled there at all.
+    # A test whose name holds `shm` behind `dissect` is compiled in this leg
+    # alone: the leg above selects no `dissect`.
     _runci_guarded_test "C1af shm +dissect" cargo test -p wz-session-core --features session-extshm,dissect --lib shm --quiet \
         || return 1
     # Round 2037, open-debt item 330 — THE TRANSPORT-OAM BATCH WALK, which no
