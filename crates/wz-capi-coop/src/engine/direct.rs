@@ -771,6 +771,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
+    /// The member of a group the record being handed came from, as the group's read named it
+    /// (`group::GroupNotes::sender`); `None` for a link's record, which came from its face's one
+    /// peer.
+    #[cfg(wz_group_senders)]
+    fn sender(&self) -> Option<wz_session_core::multicast_peer_lost::MulticastPeerId> {
+        self.group.as_ref().and_then(|group| group.notes.sender())
+    }
+
     /// Whether this is a group's sink whose step holds the session's lock: what the tests count
     /// the let-gos of.
     #[cfg(all(feature = "group", feature = "threads", test))]
@@ -1043,7 +1051,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "query")]
             RecordKind::ResponseFinal => {
                 let mut held = held;
-                held.0.hand().dispatch_reply(face, record);
+                held.0.hand().dispatch_reply(
+                    face,
+                    #[cfg(wz_group_senders)]
+                    self.sender(),
+                    record,
+                );
                 AfterRecord {
                     gets_ended: self.engine.ended_gets(&held.0),
                     watches: false,
@@ -1224,6 +1237,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[inline(never)]
     fn response(&mut self, mut held: LiveCore<'_, L, C, Abi>, record: &InPlaceRecord<'_, '_>) {
         let face = self.records.face;
+        #[cfg(wz_group_senders)]
+        let sender = self.sender();
         let mut room = wz_session_core::reply::ReplyRoom::default();
         let mut hand = held.0.hand();
         let lent = hand.lend_reply(face, record, &mut room);
@@ -1233,13 +1248,25 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // is neither written nor let go of while it runs (`replies`).
             Ok(Some(reply)) => {
                 let reply = unsafe { super::past_the_lock(reply, record) };
-                self.engine.hand_reply(held, face, &reply.record());
+                self.engine.hand_reply(
+                    held,
+                    face,
+                    #[cfg(wz_group_senders)]
+                    sender,
+                    &reply.record(),
+                );
             }
             Ok(None) => {}
             Err(wz_session_core::driver_loop::OwedToProjection) => {
                 let projected = held.0.hand().project_reply(face, record);
                 if let Some(reply) = projected {
-                    self.engine.hand_reply(held, face, &reply.record());
+                    self.engine.hand_reply(
+                        held,
+                        face,
+                        #[cfg(wz_group_senders)]
+                        sender,
+                        &reply.record(),
+                    );
                 }
             }
         }
@@ -3838,8 +3865,12 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> MessageCount for KernelCount
     }
 
     #[cfg(feature = "link-facts")]
-    fn lost_frames(&self) -> u64 {
-        self.0.link.tx.lost_frames()
+    fn loss(&self) -> wz_runtime_coop::faces::LinkLoss {
+        let tx = &self.0.link.tx;
+        wz_runtime_coop::faces::LinkLoss {
+            frames: tx.lost_frames(),
+            messages_this_life: tx.messages_lost_this_life(),
+        }
     }
 }
 
@@ -4547,7 +4578,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// Where the pump of this row's own link ended, not asked to, while links of other rows hold
     /// the face's kernel: the link leaves the kernel's links, its pump goes, and the face goes on
     /// over the joined links, as upstream's transport goes on while a link of it is left
-    /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `if guard.is_empty() {`). The
+    /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `if is_last {`). The
     /// face's actions stay where they lie, for its sends. Under the session's lock and the row's
     /// read slot, as every reach of a link's values is. Whether the face went on so now.
     fn carry_over(&self, slot: &mut RowRead<L, C, Abi>) -> bool {

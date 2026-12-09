@@ -146,10 +146,11 @@ pub trait FaceSession {
     #[cfg(feature = "resource-snapshot")]
     fn message_reading(&self) -> BuildMessageReading;
 
-    /// `link-loss-count` — the frames the session handed the link that it did not write, `None`
-    /// where it could not be read: provided as that, for a session that keeps no such count.
+    /// `link-loss-count` — what the session handed the link and the link did not carry
+    /// ([`LinkLoss`]), `None` where it could not be read: provided as that, for a session that
+    /// keeps no such count.
     #[cfg(feature = "link-loss-count")]
-    fn lost_frames(&self) -> Option<u64> {
+    fn link_loss(&self) -> Option<LinkLoss> {
         None
     }
 
@@ -161,7 +162,7 @@ pub trait FaceSession {
 }
 
 /// A handle on what one link's session counts (`resource-snapshot`: what its receive path
-/// counted; `link-loss-count`: the frames the link did not write), which the session's record of
+/// counted; `link-loss-count`: what the link did not carry), which the session's record of
 /// the link keeps apart from the link's place ([`PlacedLink::counted_by`]): read with no lend of
 /// the place, so a place another holder has, or one already emptied, still reads what the link
 /// counted, and the session's reading neither falls for a moment nor loses a link it lets go of.
@@ -171,24 +172,38 @@ pub trait MessageCount {
     #[cfg(feature = "resource-snapshot")]
     fn reading(&self) -> BuildMessageReading;
 
-    /// The frames the session handed the link that it did not write, cumulative.
+    /// What the session handed the link and the link did not carry.
     #[cfg(feature = "link-loss-count")]
-    fn lost_frames(&self) -> u64;
+    fn loss(&self) -> LinkLoss;
+}
+
+/// What a session handed one link and the link did not carry (`link-loss-count`), both counts
+/// read at once.
+#[cfg(feature = "link-loss-count")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinkLoss {
+    /// The frames the link did not write, counted over its transmit half's whole life, which a
+    /// reconnect on the same half does not end.
+    pub frames: u64,
+    /// The network messages the session accepted for the link and did not put on the wire in the
+    /// link's current life, for any cause on the session's side, a message sent in fragments
+    /// counted once.
+    pub messages_this_life: u64,
 }
 
 /// What the session's record of a face keeps of what the link placed at the face counts
 /// ([`FaceRecord::Placed`]), read with nothing of the link's place held: the reading the session
-/// retires a link it lets go of by (`resource-snapshot`), and the frames the link lost
+/// retires a link it lets go of by (`resource-snapshot`), and what the link lost
 /// (`link-loss-count`).
 pub trait LinkCounts {
     /// What the link's receive path has counted, cumulative.
     #[cfg(feature = "resource-snapshot")]
     fn message_reading(&self) -> BuildMessageReading;
 
-    /// The frames the session handed the link that it did not write, `None` where it could not
-    /// be read: provided as that, for a record that keeps no such count.
+    /// What the session handed the link and the link did not carry, `None` where it could not be
+    /// read: provided as that, for a record that keeps no such count.
     #[cfg(feature = "link-loss-count")]
-    fn lost_frames(&self) -> Option<u64> {
+    fn link_loss(&self) -> Option<LinkLoss> {
         None
     }
 }
@@ -585,8 +600,8 @@ impl<S: FaceSession, E, N: CountKind> FaceSession for Wire<S, E, N> {
     }
 
     #[cfg(feature = "link-loss-count")]
-    fn lost_frames(&self) -> Option<u64> {
-        self.session.lost_frames()
+    fn link_loss(&self) -> Option<LinkLoss> {
+        self.session.link_loss()
     }
 
     fn offer_kept(&self) {
@@ -681,8 +696,8 @@ impl<S: FaceSession, E, N: CountKind> LinkCounts for Wire<S, E, N> {
     }
 
     #[cfg(feature = "link-loss-count")]
-    fn lost_frames(&self) -> Option<u64> {
-        self.session.lost_frames()
+    fn link_loss(&self) -> Option<LinkLoss> {
+        self.session.link_loss()
     }
 }
 
@@ -1730,8 +1745,8 @@ impl<R: SiteRow> LinkCounts for PlacedLink<R> {
     /// Read through the count the record keeps, with no lend of the place; `None` for a link
     /// placed with none.
     #[cfg(feature = "link-loss-count")]
-    fn lost_frames(&self) -> Option<u64> {
-        self.count.as_ref().map(MessageCount::lost_frames)
+    fn link_loss(&self) -> Option<LinkLoss> {
+        self.count.as_ref().map(MessageCount::loss)
     }
 }
 
@@ -1919,8 +1934,8 @@ impl<R: SiteRow> FaceSession for SiteWire<'_, R> {
 
     /// Read through the count the record keeps; `None` for a link placed with none.
     #[cfg(feature = "link-loss-count")]
-    fn lost_frames(&self) -> Option<u64> {
-        self.placed.lost_frames()
+    fn link_loss(&self) -> Option<LinkLoss> {
+        self.placed.link_loss()
     }
 }
 
@@ -5579,8 +5594,8 @@ mod tests {
         }
 
         #[cfg(feature = "link-loss-count")]
-        fn lost_frames(&self) -> Option<u64> {
-            (**self).lost_frames()
+        fn link_loss(&self) -> Option<LinkLoss> {
+            (**self).link_loss()
         }
     }
 
@@ -5654,8 +5669,8 @@ mod tests {
         }
 
         #[cfg(feature = "link-loss-count")]
-        fn lost_frames(&self) -> Option<u64> {
-            FaceSession::lost_frames(self)
+        fn link_loss(&self) -> Option<LinkLoss> {
+            FaceSession::link_loss(self)
         }
     }
 
@@ -7835,7 +7850,7 @@ mod tests {
     type Ended = alloc::sync::Arc<core::sync::atomic::AtomicU32>;
 
     /// A count a test bumps as a link's session would, read as the messages it counted and as
-    /// the frames its link lost.
+    /// what its link lost: as many frames, and twice as many messages.
     #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
     impl MessageCount for Ended {
         #[cfg(feature = "resource-snapshot")]
@@ -7847,19 +7862,23 @@ mod tests {
         }
 
         #[cfg(feature = "link-loss-count")]
-        fn lost_frames(&self) -> u64 {
-            u64::from(self.load(Ordering::SeqCst))
+        fn loss(&self) -> LinkLoss {
+            let counted = u64::from(self.load(Ordering::SeqCst));
+            LinkLoss {
+                frames: counted,
+                messages_this_life: counted * 2,
+            }
         }
     }
 
-    /// `link-loss-count` — a handle on a face's place reads the frames its link lost through the
+    /// `link-loss-count` — a handle on a face's place reads what its link lost through the
     /// count it keeps, with no lend of the place: while the reading's own thread holds the place,
     /// and once the place was emptied, it reads the link's count; a handle made with no count
     /// reads none. Turned red by a reading made through a lend of the place, which a program
     /// asking while the face is stepped would find held.
     #[cfg(feature = "link-loss-count")]
     #[test]
-    fn a_faces_lost_frames_are_read_with_no_lend_of_its_place() {
+    fn a_faces_link_loss_is_read_with_no_lend_of_its_place() {
         let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
         let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
         assert!(site.hold(held_parts(&aborted, &ended)).is_none());
@@ -7874,17 +7893,21 @@ mod tests {
             unsafe { PlacedLink::new(&row, None, None) }.counted_by(Ended::clone(&counted));
         let at = placed.wire();
         counted.store(3, Ordering::SeqCst);
-        assert_eq!(bare.lost_frames(), None, "CONTROL: no count kept");
-        assert_eq!(at.lost_frames(), Some(3), "the place free");
-        let inside = site.lend(|_| at.lost_frames());
+        let lost = |frames: u64| LinkLoss {
+            frames,
+            messages_this_life: frames * 2,
+        };
+        assert_eq!(bare.link_loss(), None, "CONTROL: no count kept");
+        assert_eq!(at.link_loss(), Some(lost(3)), "the place free");
+        let inside = site.lend(|_| at.link_loss());
         assert_eq!(
             inside,
-            Some(Some(3)),
+            Some(Some(lost(3))),
             "the place held by the reading's own thread"
         );
         assert!(site.take().is_some());
         counted.store(5, Ordering::SeqCst);
-        assert_eq!(at.lost_frames(), Some(5), "the place emptied");
+        assert_eq!(at.link_loss(), Some(lost(5)), "the place emptied");
     }
 
     /// `resource-snapshot` — a handle on a face's place reads what its link counted through the

@@ -96,7 +96,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from git_tree import FIXTURE_DATES, Fixture, GitError, git, repo_env, scratch_objects  # noqa: E402
+from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, git, repo_env, scratch_objects  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
@@ -611,8 +611,7 @@ def selftest() -> int:
             args = ["commit-tree", f"{tree_from}^{{tree}}", "-m", "merge"]
             for p in parents:
                 args += ["-p", p]
-            return git(root, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid", *args,
-                       env=FIXTURE_DATES).decode().strip()
+            return git(root, *args, env=FIXTURE_COMMIT_ENV).decode().strip()
 
         base = fx.commit({"a.txt": body, "b.txt": body, "c.txt": body, "d.txt": body, "f.txt": body})
         mine = fx.commit({"a.txt": edit(body, 2, "main"), "c.txt": edit(body, 3, "main"),
@@ -738,8 +737,7 @@ def selftest() -> int:
             args = ["commit-tree", f"{tree_from}^{{tree}}", "-m", "merge"]
             for p in parents:
                 args += ["-p", p]
-            return git(root, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid", *args,
-                       env=FIXTURE_DATES).decode().strip()
+            return git(root, *args, env=FIXTURE_COMMIT_ENV).decode().strip()
 
         lines = ["a", "k1", "k2", "k3", "e"]
         joined = "".join(f"{ln}\n" for ln in lines)
@@ -828,8 +826,7 @@ def selftest() -> int:
             args = ["commit-tree", f"{tree_from}^{{tree}}", "-m", "merge"]
             for p in parents:
                 args += ["-p", p]
-            return git(root, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid", *args,
-                       env=FIXTURE_DATES).decode().strip()
+            return git(root, *args, env=FIXTURE_COMMIT_ENV).decode().strip()
 
         tbase = fx.commit({".gitattributes": "t.toml merge=fx-rows\n", "t.toml": rows_text("0")})
         x = fx.commit({"t.toml": rows_text("x")})
@@ -873,8 +870,7 @@ def selftest() -> int:
             args = ["commit-tree", f"{tree_from}^{{tree}}", "-m", "merge"]
             for p in parents:
                 args += ["-p", p]
-            return git(root, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid", *args,
-                       env=FIXTURE_DATES).decode().strip()
+            return git(root, *args, env=FIXTURE_COMMIT_ENV).decode().strip()
 
         def sides(first: str, shared: str, last: str) -> str:
             text = edit(edit(body, 5, first), 10, last)

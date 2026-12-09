@@ -452,13 +452,12 @@ impl SampleMarshal {
         self.bound.load(Ordering::Relaxed) & 0x0F
     }
 
-    /// The loaned view of the sample's attachment, null when it carried none.
+    /// The loaned view of the sample's attachment; a view of empty bytes when it carried none, as
+    /// zenoh-pico's sample holds the empty bytes by value then and lends their address.
     // Out of line: its door and `Self::bind_views` share this one body of the view's write.
     #[inline(never)]
     fn attachment_view(&self) -> *const z_loaned_bytes_t {
-        let Some(attachment) = self.parts().attachment else {
-            return core::ptr::null();
-        };
+        let attachment = self.parts().attachment.unwrap_or_default();
         // SAFETY: the attachment's bytes outlive this marshal, and the view written is its own.
         unsafe {
             let views = self.view(View::Attachment, |views| {
@@ -469,12 +468,13 @@ impl SampleMarshal {
         }
     }
 
-    /// The loaned view of the sample's encoding, null when it carried none.
+    /// The loaned view of the sample's encoding; the default encoding's when it carried none, as
+    /// zenoh-pico's sample holds the null encoding by value then and lends its address.
     // Out of line: its door and `Self::bind_views` share this one body of the view's write.
     #[inline(never)]
     fn encoding_view(&self) -> *const crate::encoding::z_loaned_encoding_t {
         let Some((packed_id, schema)) = self.parts().encoding else {
-            return core::ptr::null();
+            return crate::encoding::z_encoding_loan_default();
         };
         // SAFETY: the schema's bytes outlive this marshal, and the views written are its own.
         unsafe {
@@ -1008,13 +1008,15 @@ pub struct z_timestamp_t {
     pub time: u64,
 }
 
-/// The sample's ATTACHMENT, or NULL when it carried none (pico
-/// `z_sample_attachment`).
+/// The sample's ATTACHMENT (pico `z_sample_attachment`).
 ///
-/// NULL and empty are DIFFERENT and both reachable: a sample with no attachment
-/// yields NULL, and one with a zero-length attachment yields a valid payload of
-/// length 0. Collapsing them would make `if (z_sample_attachment(s))` — the
-/// idiom every pico attachment example uses — answer wrongly for one of the two.
+/// A sample that carried none lends EMPTY bytes rather than NULL: pico's
+/// `_z_sample_t.attachment` is a value, never a pointer, so its accessor cannot
+/// return NULL
+/// (`vendor/zenoh-pico/src/api/api.c` @ `z_sample_attachment(const z_loaned_sample_t *sample) { return &sample->attachment; }`),
+/// and its own examples hand the answer to the bytes calls without a check for
+/// one (`vendor/zenoh-pico/examples/unix/c11/z_sub_attachment.c` @ `ze_deserializer_from_bytes(attachment);`).
+/// A program tells an attachment by its length. NULL answers only a NULL sample.
 #[no_mangle]
 pub unsafe extern "C" fn z_sample_attachment(
     sample: *const z_loaned_sample_t,
@@ -1029,7 +1031,8 @@ pub unsafe extern "C" fn z_sample_attachment(
 ///
 /// A sample that carried none reports the DEFAULT encoding rather than NULL:
 /// pico's `_z_sample_t.encoding` is a value, never a pointer, so its accessor
-/// cannot return NULL and a program does not check for one.
+/// cannot return NULL and a program does not check for one
+/// (`vendor/zenoh-pico/src/api/api.c` @ `z_sample_encoding(const z_loaned_sample_t *sample) { return &sample->encoding; }`).
 #[no_mangle]
 pub unsafe extern "C" fn z_sample_encoding(
     sample: *const z_loaned_sample_t,
@@ -4218,11 +4221,11 @@ unsafe fn session_write(
             return code;
         }
         let engine = engine_ref(state);
-        // A session closed by `z_close` or by the loss of its link sends nothing and hands its
-        // own subscribers nothing: zenoh-pico's `_z_write` finds the transport cleared and
-        // answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`vendor/zenoh-pico/src/transport/common/tx.c`
+        // A session closed by `z_close`, or a client's by the loss of its link, sends nothing and
+        // hands its own subscribers nothing: zenoh-pico's `_z_write` finds the transport cleared
+        // and answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`vendor/zenoh-pico/src/transport/common/tx.c`
         // @ `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`), and delivers locally only after a send that
-        // succeeded. A write meant for this session's subscribers alone sends nothing there either.
+        // succeeded. A peer's session outlives the peers it loses, and a put with none is sent. A write meant for this session's subscribers alone sends nothing there either.
         if opts.allowed_destination.allows_remote() && engine.is_closed() {
             return Z_ERR_TRANSPORT_NOT_AVAILABLE;
         }
@@ -6422,9 +6425,46 @@ mod tests {
         );
     }
 
+    /// A sample that carried no attachment lends an empty one, as zenoh-pico's sample holds the
+    /// empty bytes by value then and lends their address: a program hands it to the bytes calls
+    /// without a check for NULL, and it converts as empty bytes do. Turned red by an accessor that
+    /// answers NULL for an attachment the sample did not carry (`SampleMarshal::attachment_view`).
+    #[test]
+    fn a_sample_with_no_attachment_lends_an_empty_one() {
+        let sample = SampleRef::new("demo/bare", b"p", SampleKind::Put, Reliability::Reliable);
+        // SAFETY: the marshal is let go before `sample`.
+        let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let loaned = marshal.as_loaned();
+        // SAFETY: the views of the live marshal, read while it lives.
+        unsafe {
+            let attachment = z_sample_attachment(loaned);
+            assert!(!attachment.is_null(), "an attachment is lent");
+            assert_eq!(bytes_at(attachment), Some(&b""[..]));
+            assert_eq!(
+                z_sample_attachment(loaned),
+                attachment,
+                "the same view each time"
+            );
+            let mut text: crate::abi::z_owned_string_t = core::mem::zeroed();
+            assert_eq!(
+                crate::bytes::z_bytes_to_string(attachment, &mut text),
+                crate::result::Z_OK
+            );
+            assert_eq!(
+                crate::bytes::z_string_len(crate::bytes::z_string_loan(&text)),
+                0
+            );
+            crate::bytes::z_string_drop(crate::bytes::z_string_move(&mut text));
+            assert!(
+                z_sample_attachment(core::ptr::null()).is_null(),
+                "no sample, no attachment"
+            );
+        }
+    }
+
     /// A clone of a kept sample, whose original owns what it holds, is a copy of its own: its key
     /// is its own bytes, every view it hands out reads it and not the original, one it carries no
-    /// attachment for reads none, and it reads the same once the original is let go. Turned red by
+    /// attachment for reads empty bytes, and it reads the same once the original is let go. Turned red by
     /// a copy that keeps the original's key, or a view the copy's bind leaves on the original.
     #[test]
     fn a_clone_of_a_kept_sample_is_its_own_and_reads_the_same() {
@@ -6451,11 +6491,14 @@ mod tests {
                 copy.pico_payload.handle as usize,
                 (*second).parts.sample.payload.as_ptr() as usize
             );
-            assert_eq!(copy.written(), View::Encoding as u8, "bound, once each");
-            assert!(
-                z_sample_attachment(copy.as_loaned()).is_null(),
-                "no attachment carried, no view of one"
+            assert_eq!(
+                copy.written(),
+                View::Attachment as u8 | View::Encoding as u8,
+                "bound, once each"
             );
+            let attachment = z_sample_attachment(copy.as_loaned());
+            assert!(inside(copy, attachment as usize), "its own view");
+            assert_eq!(bytes_at(attachment), Some(&b""[..]), "none carried, empty");
             let encoding = z_sample_encoding(copy.as_loaned());
             assert!(inside(copy, (*encoding).handle as usize));
             assert_eq!(
@@ -6797,7 +6840,8 @@ mod tests {
     /// `z_sample_encoding` hands out points inside the marshal, so the sample's encoding took no
     /// allocation of its own, and it reads what the view carried, where the view holds it. A
     /// sample kept past its callback holds a schema of its own, which reads the same once the
-    /// marshal it was copied from is gone; a sample that carried none hands out none.
+    /// marshal it was copied from is gone; a sample that carried none hands out the default
+    /// encoding, never NULL.
     #[test]
     fn a_samples_encoding_is_held_in_its_marshal() {
         let view = EncodedView { schema: b"utf8" };
@@ -6847,7 +6891,11 @@ mod tests {
         let none = unsafe { SampleMarshal::lent(&plain, true) };
         // SAFETY: a sample this crate marshalled.
         let carried = unsafe { z_sample_encoding(none.as_loaned()) };
-        assert!(carried.is_null(), "no encoding carried, none handed out");
+        assert_eq!(
+            carried,
+            crate::encoding::z_encoding_loan_default(),
+            "no encoding carried, the default handed out"
+        );
     }
 
     unsafe extern "C" fn never_called(_: *const z_loaned_sample_t, _: *mut c_void) {}

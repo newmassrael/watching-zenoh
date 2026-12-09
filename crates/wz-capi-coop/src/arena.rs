@@ -456,7 +456,7 @@ const CELL_ROWS: usize = 2;
 const HANDLE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// The record and the places the ABI keeps its objects of the session's entities in, of each kind
 /// the build keeps rows of ([`build_keeps`]) and that keeps a place of its own
-/// ([`ArenaPlan::holding`], [`EntityKind::keeps_place`]), as many as the ABI asks places of, at
+/// ([`ArenaPlan::holding`], [`keeps_place`]), as many as the ABI asks places of, at
 /// most these. Read off the two rules the plan lays the places by, so the count and the plan name
 /// the same kinds. None where the tables take their memory on use, whose places are each an
 /// allocation of their own, taken as the ABI claims it (`EntityPlaces`).
@@ -471,7 +471,7 @@ const fn kinds_with_places() -> usize {
     let mut kinds: &[EntityKind] = &EntityKind::ALL;
     let mut count = 0usize;
     while let Some((kind, rest)) = kinds.split_first() {
-        if kind.keeps_place() && build_keeps(*kind) {
+        if keeps_place(*kind) && build_keeps(*kind) {
             count = count.saturating_add(1);
         }
         kinds = rest;
@@ -579,10 +579,12 @@ const RUNTIME_ROWS: usize = !cfg!(wz_on_use) as usize;
 /// session whose tables take their memory on use, whose admission lies in an allocation of its own.
 const ADMISSION_ROWS: usize = cfg!(all(feature = "link-admission", not(wz_on_use))) as usize;
 
-pub use wz_capi_port::{EntityKind, EntityPlace, ENTITY_KINDS};
+use wz_capi_port::keeps_place;
+pub use wz_capi_port::EntityPlace;
+use wz_session_core::session_tables::{EntityKind, ENTITY_KINDS};
 
 /// The two parts of `kind`'s places, the record and the places; none for a kind that keeps no
-/// place ([`EntityKind::keeps_place`]).
+/// place ([`keeps_place`]).
 #[cfg(not(wz_on_use))]
 const fn place_parts(kind: EntityKind) -> Option<[ArenaPart; 2]> {
     Some(match kind {
@@ -1167,11 +1169,11 @@ impl HeldPlaces {
     }
 
     /// These places, with a place of `layout` for each row the session keeps of `kind`; the same
-    /// places for a kind that keeps none ([`EntityKind::keeps_place`]), whose handle is its row.
+    /// places for a kind that keeps none ([`keeps_place`]), whose handle is its row.
     /// A `const fn`, so an ABI whose places are known when it is built states them as a constant
     /// and its open lays none of them out at run time.
     pub const fn with_entity(mut self, kind: EntityKind, layout: Layout) -> Self {
-        if !kind.keeps_place() {
+        if !keeps_place(kind) {
             return self;
         }
         // The kind's place is the first past the places of the kinds before it.
@@ -4866,16 +4868,16 @@ mod tests {
             for (index, place) in held.entities.iter().enumerate() {
                 assert_eq!(
                     *place,
-                    (index == at && kind.keeps_place()).then_some(PLACE),
+                    (index == at && keeps_place(kind)).then_some(PLACE),
                     "{kind:?} at {index}"
                 );
             }
         }
         assert!(
-            !EntityKind::Publisher.keeps_place()
-                && !EntityKind::Querier.keeps_place()
-                && !EntityKind::PendingGet.keeps_place()
-                && EntityKind::AdvancedPublisher.keeps_place(),
+            !keeps_place(EntityKind::Publisher)
+                && !keeps_place(EntityKind::Querier)
+                && !keeps_place(EntityKind::PendingGet)
+                && keeps_place(EntityKind::AdvancedPublisher),
             "CONTROL: a publisher's and a querier's handles are their filter's row, a pending get's \
              is its row, an advanced publisher keeps a place"
         );
@@ -4930,7 +4932,7 @@ mod tests {
                 .rows()
                 .find(|row| Some(row.part()) == NAMES[at])
                 .map(|row| (row.count, row.entry_bytes));
-            if built.of_kind(kind) == 0 || !kind.keeps_place() {
+            if built.of_kind(kind) == 0 || !keeps_place(kind) {
                 assert_eq!(laid, None, "{kind:?}: a kind of no row or no place");
                 assert_eq!(plan.entity_bytes(kind), 0, "{kind:?}");
                 continue;

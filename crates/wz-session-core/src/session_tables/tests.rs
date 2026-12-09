@@ -11924,6 +11924,72 @@ fn a_listener_ask_states_its_kind_and_makes_its_callback_by_it() {
     ));
 }
 
+/// A get narrowed to one node takes the replies and the Final of the member of a group that is
+/// that node, and none of another member's or of no member named; before it is narrowed it takes
+/// any member's (the CONTROL). Turned red by an admission that does not read the member
+/// (`SessionTables::admit_reply_of`, `answered_by`), or by a leg another member's Final ends
+/// (`SessionTables::answer_leg_of`).
+#[cfg(all(feature = "storage-profile", feature = "addressed-gets"))]
+#[test]
+fn a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone() {
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    use crate::session_zid::SessionZid;
+    let mut tables = of_build::<Calls>();
+    let get = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
+            1,
+        )
+        .unwrap()
+        .handle;
+    assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Members(1), true));
+    let reply = ReplyRef::new(0, "k/0", ReplyKind::Put, b"1");
+    let node: &[u8] = &[0xa1, 0x02];
+    let other: &[u8] = &[0xb0];
+    let admitted = |tables: &mut SessionTables<Calls, Built>, member: Option<&[u8]>| {
+        matches!(
+            tables.admit_reply_from(
+                get,
+                Answering::Reply(&mut open_keys()),
+                ASKED_AT,
+                member,
+                &reply
+            ),
+            ReplyAdmitted::Passed(_)
+        )
+    };
+    assert!(
+        admitted(&mut tables, Some(other)),
+        "CONTROL: a get not narrowed takes any member's reply"
+    );
+    assert!(tables.admit_answers_only_of(get, SessionZid::from([0xa1, 0x02])));
+    assert!(!admitted(&mut tables, Some(other)), "another member's");
+    assert!(!admitted(&mut tables, None), "a reply of no member named");
+    assert!(admitted(&mut tables, Some(node)), "the node's");
+    assert!(
+        admitted(&mut tables, Some(&[0xa1, 0x02, 0, 0])),
+        "the node's id padded with zero bytes names it"
+    );
+    assert_eq!(
+        tables.answer_leg_from(get, ASKED_AT, Some(other)),
+        None,
+        "another member's Final ends nothing"
+    );
+    assert!(admitted(&mut tables, Some(node)), "the get still stands");
+    assert_eq!(
+        tables.answer_leg_from(get, ASKED_AT, Some(node)),
+        Some(LegEnded::Over),
+        "the node's Final ends the get"
+    );
+}
+
 /// The tables of a session whose `declared-key-announce` and `declared-key-retire` are `announce`
 /// and `retire`.
 fn ruled(
