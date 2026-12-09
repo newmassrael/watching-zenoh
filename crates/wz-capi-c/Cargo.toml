@@ -194,6 +194,10 @@ os-host = [
     # Whether a face's transport was closed whole or lost with its link, which the link doors read:
     # upstream tells no link's going for a transport it closes whole.
     "wz-capi-coop/transport-closed-whole",
+    # The lean transport a document asks with `transport/unicast/lowlatency`, which upstream
+    # compiles into every build and the tokio engine's runtime carries unconditionally: without
+    # it a session that asks for it is refused at its open where zenoh-c's opens.
+    "wz-capi-coop/transport-lowlatency",
     # What a remote peer adds grows on the allocator, as zenoh-c's does: a message rejoins up to
     # the session's `transport/link/rx/max_message_size` (upstream's 1 GiB by default) in a buffer
     # grown as its fragments come, and a group admits members up to its `max_sessions`; the
