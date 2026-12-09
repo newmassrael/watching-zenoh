@@ -52,6 +52,7 @@ fn client() -> Config {
 fn axes_with(session: &crate::Session, peer: ZenohId) -> NegotiatedAxes {
     session
         .negotiated_axes()
+        .expect("the cooperative engine reads its settled axes")
         .into_iter()
         .find(|(zid, _)| *zid == peer)
         .map(|(_, axes)| axes)
@@ -69,7 +70,10 @@ fn a_dialled_offer_settles_both_ends_on_its_levels() {
     let listening = world.opened(&listener(), "a peer that listens opens");
     world.turns_to_rest();
     assert!(
-        listening.negotiated_axes().is_empty(),
+        listening
+            .negotiated_axes()
+            .expect("the cooperative engine reads its settled axes")
+            .is_empty(),
         "a session that holds no link lists no axes"
     );
 

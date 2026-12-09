@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! A sample that carried no encoding reads as the default encoding, measured over TCP between two
-//! sessions, right after one that carried an encoding with a schema: a get's second reply, and a
-//! subscriber's second sample.
+//! A sample that carried no encoding reads as the default encoding, measured between two
+//! sessions of the simulated world (`crate::world`) over streams of the program's transport
+//! (`crate::streams`), right after one that carried an encoding with a schema: a get's second
+//! reply, and a subscriber's second sample. Every wait is a count of turns.
 //!
 //! zenoh-pico's sample holds its encoding by value, the null encoding when the message carried
 //! none, and `z_sample_encoding` answers its address
@@ -11,31 +12,40 @@
 //! never NULL, and equal to `z_encoding_loan_default()`. A program compares it without a check
 //! for NULL.
 
-// These ask with a querier, answer with a queryable and publish to a subscriber.
-#![cfg(all(feature = "peer", feature = "query", feature = "queryable"))]
+// These ask with a querier, answer with a queryable and publish to a subscriber, the two sessions
+// driven by the program on its own time over the program's transport.
+#![cfg(all(
+    feature = "peer",
+    feature = "query",
+    feature = "queryable",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
 use wz_capi_pico::matching::z_matching_status_t;
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_query, z_closure_reply,
-    z_closure_sample, z_config_default, z_config_loan_mut, z_config_move, z_declare_querier,
-    z_declare_queryable, z_declare_subscriber, z_encoding_equals, z_encoding_from_str,
-    z_encoding_loan_default, z_encoding_move, z_encoding_to_string, z_loaned_encoding_t,
-    z_loaned_query_t, z_loaned_reply_t, z_loaned_sample_t, z_open, z_owned_config_t,
-    z_owned_encoding_t, z_owned_querier_t, z_owned_queryable_t, z_owned_session_t,
-    z_owned_subscriber_t, z_put, z_put_options_default, z_put_options_t, z_querier_get,
-    z_querier_get_matching_status, z_querier_get_options_default, z_querier_get_options_t,
-    z_querier_loan, z_querier_move, z_query_reply, z_query_reply_options_default,
-    z_query_reply_options_t, z_reply_is_ok, z_reply_ok, z_sample_encoding, z_session_drop,
-    z_session_loan, z_session_loan_mut, z_session_move, z_undeclare_querier,
-    z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
-    zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_bytes_copy_from_str, z_bytes_move, z_closure_query, z_closure_reply, z_closure_sample,
+    z_config_default, z_config_loan_mut, z_declare_querier, z_declare_queryable,
+    z_declare_subscriber, z_encoding_equals, z_encoding_from_str, z_encoding_loan_default,
+    z_encoding_move, z_encoding_to_string, z_loaned_encoding_t, z_loaned_query_t, z_loaned_reply_t,
+    z_loaned_sample_t, z_owned_config_t, z_owned_encoding_t, z_owned_querier_t,
+    z_owned_queryable_t, z_owned_subscriber_t, z_put, z_put_options_default, z_put_options_t,
+    z_querier_get, z_querier_get_matching_status, z_querier_get_options_default,
+    z_querier_get_options_t, z_querier_loan, z_querier_move, z_query_reply,
+    z_query_reply_options_default, z_query_reply_options_t, z_reply_is_ok, z_reply_ok,
+    z_sample_encoding, z_session_loan, z_undeclare_querier, z_undeclare_subscriber,
+    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
+    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
-use wz_host_test_support::free_port;
+
+use crate::streams::Streams;
+use crate::world::{Node, World};
 
 const QUERY_KEY: &std::ffi::CStr = c"demo/encoding/absent/query";
 const PUT_KEY: &std::ffi::CStr = c"demo/encoding/absent/put";
@@ -133,30 +143,20 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, _ctx: *mut c_vo
     SAMPLES.lock().unwrap().push(read);
 }
 
-unsafe fn open_with(key: u8, endpoint: &std::ffi::CStr) -> Option<z_owned_session_t> {
+/// A session of `world` over `streams` whose `key` names the streams' locator.
+unsafe fn open(world: &World, streams: &Arc<Streams>, key: u8) -> Node {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
+        zp_config_insert(z_config_loan_mut(&mut cfg), key, Streams::LOCATOR.as_ptr()),
         Z_OK
     );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    (z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK).then_some(session)
-}
-
-/// A session dialling `endpoint`, retried while the listener comes up.
-unsafe fn dial(endpoint: &std::ffi::CStr) -> z_owned_session_t {
-    for _ in 0..250 {
-        if let Some(session) = open_with(Z_CONFIG_CONNECT_KEY, endpoint) {
-            return session;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("the dialling z_open never succeeded");
+    streams.carry(&mut cfg);
+    world.open(&mut cfg).expect("a session of the world opens")
 }
 
 /// One plain get through `querier`; returns once its closure's drop has run.
-unsafe fn get(querier: &z_owned_querier_t) {
+unsafe fn get(world: &World, querier: &z_owned_querier_t) {
     let before = GETS_ENDED.load(Ordering::SeqCst);
     let mut closure = std::mem::zeroed();
     assert_eq!(
@@ -179,13 +179,9 @@ unsafe fn get(querier: &z_owned_querier_t) {
         ),
         Z_OK
     );
-    for _ in 0..1500 {
-        if GETS_ENDED.load(Ordering::SeqCst) > before {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!("a get did not end within 15 s, past its own timeout");
+    world.until("the get's end", || {
+        GETS_ENDED.load(Ordering::SeqCst) > before
+    });
 }
 
 /// A get's reply that carried no encoding, after one of the same querier that carried an encoding
@@ -195,11 +191,13 @@ unsafe fn get(querier: &z_owned_querier_t) {
 #[test]
 fn a_reply_with_no_encoding_after_one_with_an_encoding_reads_as_the_default() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let endpoint = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
 
+    // SAFETY: fresh configs, sessions, a queryable and a querier of this frame, all released
+    // before it returns; each call is handed what the C API asks of it, as a C program hands it.
     unsafe {
-        let mut responder = open_with(Z_CONFIG_LISTEN_KEY, &endpoint).expect("listener z_open");
+        let responder = open(&world, &streams, Z_CONFIG_LISTEN_KEY);
         let mut queryable: z_owned_queryable_t = std::mem::zeroed();
         let mut qclosure = std::mem::zeroed();
         assert_eq!(
@@ -210,7 +208,7 @@ fn a_reply_with_no_encoding_after_one_with_an_encoding_reads_as_the_default() {
         assert_eq!(z_view_keyexpr_from_str(&mut qke, QUERY_KEY.as_ptr()), Z_OK);
         assert_eq!(
             z_declare_queryable(
-                z_session_loan(&responder),
+                z_session_loan(&*responder),
                 &mut queryable,
                 z_view_keyexpr_loan(&qke),
                 wz_capi_pico::z_closure_query_move(&mut qclosure),
@@ -219,34 +217,30 @@ fn a_reply_with_no_encoding_after_one_with_an_encoding_reads_as_the_default() {
             Z_OK
         );
 
-        let mut getter = dial(&endpoint);
+        let getter = open(&world, &streams, Z_CONFIG_CONNECT_KEY);
         let mut ke: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(z_view_keyexpr_from_str(&mut ke, QUERY_KEY.as_ptr()), Z_OK);
         let mut querier: z_owned_querier_t = std::mem::zeroed();
         assert_eq!(
             z_declare_querier(
-                z_session_loan(&getter),
+                z_session_loan(&*getter),
                 &mut querier,
                 z_view_keyexpr_loan(&ke),
                 std::ptr::null_mut(),
             ),
             Z_OK
         );
-        let mut status = z_matching_status_t { matching: false };
-        for _ in 0..500 {
+        world.until("the queryable to match the querier", || {
+            let mut status = z_matching_status_t { matching: false };
             assert_eq!(
                 z_querier_get_matching_status(z_querier_loan(&querier), &mut status),
                 Z_OK
             );
-            if status.matching {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(status.matching, "the queryable never matched the querier");
+            status.matching
+        });
 
-        get(&querier);
-        get(&querier);
+        get(&world, &querier);
+        get(&world, &querier);
 
         assert_eq!(
             REPLIES.lock().unwrap().clone(),
@@ -256,19 +250,13 @@ fn a_reply_with_no_encoding_after_one_with_an_encoding_reads_as_the_default() {
 
         z_undeclare_querier(z_querier_move(&mut querier));
         wz_capi_pico::z_undeclare_queryable(wz_capi_pico::z_queryable_move(&mut queryable));
-        z_close(z_session_loan_mut(&mut getter), std::ptr::null());
-        z_close(z_session_loan_mut(&mut responder), std::ptr::null());
-        z_session_drop(z_session_move(&mut getter));
-        z_session_drop(z_session_move(&mut responder));
+        world.close(getter);
+        world.close(responder);
     }
 }
 
 /// A put of `payload` on `key` through `session`, with `encoding` moved in when one is given.
-unsafe fn put(
-    session: &z_owned_session_t,
-    key: &z_view_keyexpr_t,
-    encoding: Option<&std::ffi::CStr>,
-) {
+unsafe fn put(session: &Node, key: &z_view_keyexpr_t, encoding: Option<&std::ffi::CStr>) {
     let mut payload = std::mem::zeroed();
     assert_eq!(
         z_bytes_copy_from_str(&mut payload, c"sample".as_ptr()),
@@ -283,7 +271,7 @@ unsafe fn put(
     }
     assert_eq!(
         z_put(
-            z_session_loan(session),
+            z_session_loan(&**session),
             z_view_keyexpr_loan(key),
             z_bytes_move(&mut payload),
             &options,
@@ -292,15 +280,9 @@ unsafe fn put(
     );
 }
 
-/// Wait until the subscriber has more than `count` samples.
-fn samples_past(count: usize) -> bool {
-    for _ in 0..500 {
-        if SAMPLES.lock().unwrap().len() > count {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    false
+/// How many samples the subscriber has.
+fn samples() -> usize {
+    SAMPLES.lock().unwrap().len()
 }
 
 /// A subscriber's sample that carried no encoding, after one that carried an encoding with a
@@ -308,11 +290,13 @@ fn samples_past(count: usize) -> bool {
 #[test]
 fn a_sample_with_no_encoding_after_one_with_an_encoding_reads_as_the_default() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let endpoint = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
 
+    // SAFETY: fresh configs, sessions and a subscriber of this frame, all released before it
+    // returns; each call is handed what the C API asks of it, as a C program hands it.
     unsafe {
-        let mut listener = open_with(Z_CONFIG_LISTEN_KEY, &endpoint).expect("listener z_open");
+        let listener = open(&world, &streams, Z_CONFIG_LISTEN_KEY);
         let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
         let mut closure = std::mem::zeroed();
         assert_eq!(
@@ -323,7 +307,7 @@ fn a_sample_with_no_encoding_after_one_with_an_encoding_reads_as_the_default() {
         assert_eq!(z_view_keyexpr_from_str(&mut ske, PUT_KEY.as_ptr()), Z_OK);
         assert_eq!(
             z_declare_subscriber(
-                z_session_loan(&listener),
+                z_session_loan(&*listener),
                 &mut subscriber,
                 z_view_keyexpr_loan(&ske),
                 wz_capi_pico::z_closure_sample_move(&mut closure),
@@ -332,22 +316,24 @@ fn a_sample_with_no_encoding_after_one_with_an_encoding_reads_as_the_default() {
             Z_OK
         );
 
-        let mut publisher = dial(&endpoint);
+        let publisher = open(&world, &streams, Z_CONFIG_CONNECT_KEY);
+        world.until("the publisher's link to come up", || {
+            world.faces_up(&publisher) > 0
+        });
         let mut ke: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(z_view_keyexpr_from_str(&mut ke, PUT_KEY.as_ptr()), Z_OK);
         // Put with the encoding until the subscriber's declaration has reached the publisher.
-        let mut reached = false;
         for _ in 0..250 {
-            put(&publisher, &ke, Some(CARRIED));
-            if samples_past(0) {
-                reached = true;
+            if samples() > 0 {
                 break;
             }
+            put(&publisher, &ke, Some(CARRIED));
+            world.for_ms(20);
         }
-        assert!(reached, "the subscriber never received a sample");
-        let before = SAMPLES.lock().unwrap().len();
+        assert!(samples() > 0, "the subscriber never received a sample");
+        let before = samples();
         put(&publisher, &ke, None);
-        assert!(samples_past(before), "the plain sample never arrived");
+        world.until("the plain sample", || samples() > before);
 
         let samples = SAMPLES.lock().unwrap().clone();
         assert!(
@@ -361,9 +347,7 @@ fn a_sample_with_no_encoding_after_one_with_an_encoding_reads_as_the_default() {
         );
 
         z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber));
-        z_close(z_session_loan_mut(&mut publisher), std::ptr::null());
-        z_close(z_session_loan_mut(&mut listener), std::ptr::null());
-        z_session_drop(z_session_move(&mut publisher));
-        z_session_drop(z_session_move(&mut listener));
+        world.close(publisher);
+        world.close(listener);
     }
 }

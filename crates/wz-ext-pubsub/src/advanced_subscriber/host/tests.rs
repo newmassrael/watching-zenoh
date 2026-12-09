@@ -13,13 +13,15 @@ use std::sync::{Arc, Barrier, Mutex, Weak};
 use std::time::Duration;
 
 use wz_capi_port::cancellation::TokenRef;
-use wz_capi_port::column::{Column, Entry};
+use wz_capi_port::column::{Ask, AskOn, Column, Entry};
 use wz_capi_port::IdentifiedLoan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
     FilteredWrite, LivelinessSink, MatchId, MatchingSink, OrderKind, Refusal, ReplyCallback,
     SessionApi, SubId, SubscriberSink, Tick, TickerId, WireKey,
 };
+use wz_session_core::cache_chunk::{plan_of, CacheTable, CHUNK_BYTES, HOLD_BACK_CHUNKS};
+use wz_session_core::chunks::ChunkId;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::link::RxBytes;
@@ -146,7 +148,7 @@ pub(crate) struct Script {
     /// The columns attached, by the row's word: walked under the column's own lock, as an engine
     /// walks them.
     columns: Mutex<Vec<(u64, Arc<ScriptColumn>)>>,
-    /// The columns' places whose walks and hand-outs a thread makes now, by that thread, read
+    /// The columns' places whose walks a thread makes now, by that thread, read
     /// apart from `columns`, whose entry the row's retraction takes out while a walk holds it.
     walking: Mutex<Vec<(usize, std::thread::ThreadId)>>,
     /// The jobs stopped, which run no more.
@@ -171,8 +173,8 @@ impl Default for ScriptRows {
     }
 }
 
-/// A column the script holds: the machine, the lock its walks and hand-outs are made under, and
-/// the thread that holds it.
+/// A column the script holds: the machine, the lock its walks are made under, its turn, and the
+/// thread that holds it.
 struct ScriptColumn {
     column: Column,
     lock: Mutex<()>,
@@ -182,7 +184,7 @@ struct ScriptColumn {
 }
 
 impl ScriptColumn {
-    /// Whether the calling thread walks or hands on this column now.
+    /// Whether the calling thread walks this column now.
     fn held_here(&self) -> bool {
         *self.holder.lock().unwrap() == Some(std::thread::current().id())
     }
@@ -725,7 +727,7 @@ impl wz_capi_port::SessionApi for Script {
     }
 
     fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
-        // A cancellation made inside a hand-out of the owner's column waits for no call: a call of
+        // A cancellation made inside a walk of the owner's column waits for no call: a call of
         // a get waits for the column this thread holds.
         let held_here = self.walking.lock().unwrap().iter().any(|&(at, thread)| {
             wz_capi_port::GetsOwner::of_place(at as *const u8) == owner
@@ -792,10 +794,6 @@ impl wz_capi_port::SessionApi for Script {
         let Some(held) = found else {
             return;
         };
-        let lent = match &entry {
-            Entry::Sample(sample) => Some(*sample),
-            _ => None,
-        };
         // Read before the lock, as a reply that paused on the clock (`pause_now`) has found the
         // column and not yet taken the machine.
         let now = self.now_ms();
@@ -819,10 +817,7 @@ impl wz_capi_port::SessionApi for Script {
         if stands {
             // SAFETY: the walks of the column are made one at a time under its lock, or inside
             // this thread's hold of it.
-            unsafe {
-                held.column.walk(entry, now);
-                held.column.hand_out(lent);
-            }
+            unsafe { held.column.walk(entry, now) };
         }
         if !nested {
             *held.holder.lock().unwrap() = None;
@@ -938,7 +933,7 @@ fn recording(script: &Arc<Script>, options: AdvancedSubscriberOptions) -> Record
         &engine(script),
         "demo/data",
         options,
-        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload[0]),
+        move |s: Delivery<'_>| d.lock().unwrap().push(first_byte(&s)),
         move |miss| m.lock().unwrap().push(miss.nb()),
     )
     .expect("the subscriber declares on the scripted engine");
@@ -1010,9 +1005,9 @@ fn counting_scope(tell: &mut dyn FnMut()) {
     SCOPE_DEPTH.fetch_sub(1, SeqCst);
 }
 
-/// A host's scope is entered once for each hole a hand-out tells, and every listener row of the
-/// subscription is called inside it. Turned red by a hand-out that calls the rows outside the
-/// scope, or enters it for no hole.
+/// A host's scope is entered once for each hole a walk tells, and every listener row of the
+/// subscription is called inside it. Turned red by a walk that calls the rows outside the scope,
+/// or enters it for no hole.
 #[test]
 fn the_miss_listeners_are_called_in_their_hosts_scope() {
     use std::sync::atomic::Ordering::SeqCst;
@@ -1350,7 +1345,7 @@ fn undeclaring(
         "demo/data",
         AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
         move |s: Delivery<'_>| {
-            let v = s.view().payload[0];
+            let v = first_byte(&s);
             d.lock().unwrap().push(v);
             if v != at {
                 return;
@@ -1427,11 +1422,11 @@ fn an_undeclare_inside_a_sample_a_gets_end_flushes_returns() {
 }
 
 /// A program whose sample callback puts, asks a get and undeclares the subscriber on its own
-/// session has its call back: the callback runs as a hand-out of the machine's column, with no
-/// lock of the engine held and no lock of the machine's own, so each call into the session is made
-/// as from anywhere, and the teardown waits for no call of the column it is inside of. Turned red
-/// by a hand-out made with the machine held (the put or the get re-entering it), or a teardown
-/// that waits for the hand-out it runs in: the call never returns.
+/// session has its call back: the callback runs inside a walk of the machine's column, in the
+/// column's turn, with no lock of the engine held and no lock of the machine's own, so each call
+/// into the session is made as from anywhere, and the teardown waits for no call of the column it
+/// is inside of. Turned red by a walk made under a lock the put or the get takes again, or a
+/// teardown that waits for the walk it runs in: the call never returns.
 #[test]
 fn a_callback_that_puts_gets_and_undeclares_on_its_own_session_returns() {
     let script = Script::new(1);
@@ -1527,7 +1522,7 @@ fn a_teardown_outside_a_delivery_waits_for_a_gets_call_on_another_thread() {
         "demo/data",
         AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
         move |s: Delivery<'_>| {
-            let v = s.view().payload[0];
+            let v = first_byte(&s);
             d.lock().unwrap().push(v);
             if v == 11 {
                 // Inside the recovered sample's call until the test has seen the teardown wait.
@@ -2862,9 +2857,19 @@ fn shared_on_key(
     delivered: &Arc<Mutex<Vec<u8>>>,
     base: &str,
 ) -> &'static super::Shared<Arc<wz_capi_port::PortEngine>> {
+    shared_holding_back_in(script, delivered, base, super::HoldBack::heap())
+}
+
+/// [`shared_on_key`] holding samples back in `hold_back`.
+fn shared_holding_back_in(
+    script: &Arc<Script>,
+    delivered: &Arc<Mutex<Vec<u8>>>,
+    base: &str,
+    hold_back: super::HoldBack,
+) -> &'static super::Shared<Arc<wz_capi_port::PortEngine>> {
     let d = Arc::clone(delivered);
     let on_sample = OnSample::boxed(Box::new(move |s: Delivery<'_>| {
-        d.lock().unwrap().push(s.view().payload[0])
+        d.lock().unwrap().push(first_byte(&s))
     }));
     let handle = Arc::downgrade(&engine(script));
     let base_keyexpr = base;
@@ -2879,12 +2884,13 @@ fn shared_on_key(
         super::Shared::write_in(
             place,
             handle,
+            hold_back,
             // Written as the host writes it: retransmitting, the startup get in flight, no
             // bound on the samples held back for it.
-            |cell, span| {
+            |cell, hold| {
                 State::write_in(
                     cell,
-                    super::HoldBack::inline(span),
+                    hold,
                     true,
                     1,
                     usize::MAX,
@@ -3049,16 +3055,21 @@ fn a_get_the_engine_refuses_ends_at_once() {
     );
 }
 
-/// Fill what the machine of `script`'s one subscriber keeps of what its engine refused, so its
-/// next walk's staging takes nothing: the walk's own hand-out empties it. The machine is the
+/// Make `walk` with every place of the [`super::Afters`] of `script`'s one subscriber a get takes
+/// counted as taken, so each get its walks ask is refused, then give them back. The machine is the
 /// subscriber's part, its column's place.
-fn fill_staging(script: &Script) {
+fn with_asks_refused(script: &Script, walk: impl FnOnce()) {
     let place = script.columns.lock().unwrap()[0].1.column.at();
-    // SAFETY: the part stands while the subscriber does, and no walk or hand-out of its column
-    // runs: this test's thread makes them all, and none is under way.
+    // SAFETY: the part stands while the subscriber does.
     let shared = unsafe { &*place.cast::<super::Shared<Arc<wz_capi_port::PortEngine>>>() };
-    // SAFETY: as above: the machine is this call's alone.
-    unsafe { (*shared.state.get()).fill_kept() };
+    let taken = |asks: usize| {
+        // SAFETY: no walk of the column runs: this test's thread makes them all, and none is under
+        // way.
+        unsafe { shared.with_afters(|afters| core::mem::replace(&mut afters.asks, asks)) }
+    };
+    assert_eq!(taken(super::AFTER_ASKS), 0, "no get was left to ask");
+    walk();
+    assert_eq!(taken(0), super::AFTER_ASKS, "a refused get takes no place");
 }
 
 /// The uhlc token of the test's publisher, its zid in the text of the contract the image reads.
@@ -3076,32 +3087,31 @@ fn timestamped_token() -> String {
     token
 }
 
-/// A recovery get the walk's staging can neither take nor keep does not go out, and its source's
-/// mark is taken back, so the source's next sample asks again. Turned red by a refused ask that
-/// leaves the mark standing (`stage_recovery`), which asks the source nothing again.
+/// A recovery get the walk has no place to keep does not go out, and its source's mark is taken
+/// back, so the source's next sample asks again. Turned red by a refused ask that leaves the mark
+/// standing (`ask_recovery`), which asks the source nothing again.
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
-fn a_recovery_ask_the_staging_cannot_keep_is_asked_again_by_the_next_sample() {
+fn a_recovery_ask_the_walk_cannot_keep_is_asked_again_by_the_next_sample() {
     let script = Script::new(1);
     let options = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
     let (_subscriber, delivered, _misses) = recording(&script, options);
     let mut live = script.callback(0);
     live(&sample(0, 10).record());
-    fill_staging(&script);
-    live(&sample(2, 12).record());
-    assert_eq!(script.get_count(), 0, "the full staging sent no get");
+    with_asks_refused(&script, || live(&sample(2, 12).record()));
+    assert_eq!(script.get_count(), 0, "the refused get went not out");
     live(&sample(3, 13).record());
     assert_eq!(script.get_count(), 1, "the next sample asks again");
     assert_eq!(script.gets.lock().unwrap()[0].parameters, "_sn=1..;_anyke");
     assert_eq!(*delivered.lock().unwrap(), [10], "the gap holds 12 and 13");
 }
 
-/// A late publisher's history get the walk's staging cannot keep does not go out, and its source's
+/// A late publisher's history get the walk has no place to keep does not go out, and its source's
 /// mark is taken back, so the publisher's next token asks again. Turned red by a refused ask that
 /// leaves the mark standing (`walk_late_publisher`).
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
-fn a_late_publishers_ask_the_staging_cannot_keep_is_asked_again_by_its_next_token() {
+fn a_late_publishers_ask_the_walk_cannot_keep_is_asked_again_by_its_next_token() {
     let script = Script::new(1);
     let options = AdvancedSubscriberOptions::new()
         .with_recovery(RecoveryConfig::new())
@@ -3115,8 +3125,7 @@ fn a_late_publishers_ask_the_staging_cannot_keep_is_asked_again_by_its_next_toke
         keyexpr: &token,
         token_id: 1,
     };
-    fill_staging(&script);
-    sink(put);
+    with_asks_refused(&script, || sink(put));
     assert_eq!(script.get_count(), 1, "the startup get alone");
     sink(put);
     assert_eq!(script.get_count(), 2, "the next token asks again");
@@ -3127,11 +3136,11 @@ fn a_late_publishers_ask_the_staging_cannot_keep_is_asked_again_by_its_next_toke
 }
 
 /// A timestamped publisher's history get, asked on the key the machine keeps of its token, lets the
-/// key go and takes its source's mark back when the walk's staging cannot keep it: refused more
+/// key go and takes its source's mark back when the walk has no place to keep it: refused more
 /// times than the span holds records, the next token still keeps its key and asks on it. Turned red
 /// by a refused ask that keeps the key (the span runs out of room) or leaves the mark standing.
 #[test]
-fn a_timestamped_ask_the_staging_cannot_keep_lets_its_key_go_and_is_asked_again() {
+fn a_timestamped_ask_the_walk_cannot_keep_lets_its_key_go_and_is_asked_again() {
     let script = Script::new(1);
     let options = AdvancedSubscriberOptions::new()
         .with_recovery(RecoveryConfig::new())
@@ -3146,8 +3155,7 @@ fn a_timestamped_ask_the_staging_cannot_keep_lets_its_key_go_and_is_asked_again(
         token_id: 1,
     };
     for _ in 0..=State::inline_span_records() {
-        fill_staging(&script);
-        sink(put);
+        with_asks_refused(&script, || sink(put));
     }
     assert_eq!(script.get_count(), 1, "no refused get went out");
     sink(put);
@@ -3155,11 +3163,11 @@ fn a_timestamped_ask_the_staging_cannot_keep_lets_its_key_go_and_is_asked_again(
     assert_eq!(script.gets.lock().unwrap()[1].keyexpr, token);
 }
 
-/// A history get of a publisher whose id the key does not spell, refused by the walk's staging,
+/// A history get of a publisher whose id the key does not spell, which the walk has no place for,
 /// takes the history's mark back: the history is not out, and a live sample is delivered at once.
 /// Turned red by a refused ask that leaves the history out, which holds every sample back.
 #[test]
-fn an_unidentified_publishers_ask_the_staging_cannot_keep_leaves_the_history_in() {
+fn an_unidentified_publishers_ask_the_walk_cannot_keep_leaves_the_history_in() {
     let script = Script::new(1);
     let options = AdvancedSubscriberOptions::new()
         .with_recovery(RecoveryConfig::new())
@@ -3167,11 +3175,12 @@ fn an_unidentified_publishers_ask_the_staging_cannot_keep_leaves_the_history_in(
     let (_subscriber, delivered, _misses) = recording(&script, options);
     script.end_leg(0, 0);
     let mut sink = script.token_callback(0);
-    fill_staging(&script);
-    sink(LivelinessSample {
-        kind: LivelinessSampleKind::Put,
-        keyexpr: "demo/data/@adv/pub/zz/7/_",
-        token_id: 1,
+    with_asks_refused(&script, || {
+        sink(LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: "demo/data/@adv/pub/zz/7/_",
+            token_id: 1,
+        });
     });
     assert_eq!(script.get_count(), 1, "the startup get alone");
     let mut live = script.callback(0);
@@ -3179,17 +3188,17 @@ fn an_unidentified_publishers_ask_the_staging_cannot_keep_leaves_the_history_in(
     assert_eq!(*delivered.lock().unwrap(), [10], "no history holds it");
 }
 
-/// A source's job whose start the walk's staging cannot keep is not taken as started: the next
-/// history end starts it, as each upstream's history end spawns the job of a source that has
-/// none (zenoh's spawns every source's). Turned red by a refused start that marks the source's
-/// job as running (`start_job`).
+/// A source's job whose start its engine refuses is not taken as started: the next history end
+/// starts it, as each upstream's history end spawns the job of a source that has none (zenoh's
+/// spawns every source's). Turned red by a refused start that marks the source's job as running
+/// (`start_job`, `start_source_job`).
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[cfg(any(
     feature = "periodic-jobs-per-source",
     not(feature = "periodic-jobs-at-declare")
 ))]
 #[test]
-fn a_source_job_the_staging_cannot_keep_is_started_at_the_next_history_end() {
+fn a_source_job_its_engine_refuses_is_started_at_the_next_history_end() {
     let script = Script::new(1);
     let options = jobs_per_source(AdvancedContract::Zenoh)
         .with_history(HistoryConfig::new().detect_late_publishers());
@@ -3197,16 +3206,18 @@ fn a_source_job_the_staging_cannot_keep_is_started_at_the_next_history_end() {
     script.end_leg(0, 0);
     let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
     let mut sink = script.token_callback(0);
-    fill_staging(&script);
+    script.no_tickers.store(true, Ordering::SeqCst);
     sink(LivelinessSample {
         kind: LivelinessSampleKind::Put,
         keyexpr: &token,
         token_id: 1,
     });
+    script.no_tickers.store(false, Ordering::SeqCst);
     assert!(
         script.tickers.lock().unwrap().is_empty(),
         "the refused start started nothing"
     );
+    assert_eq!(script.get_count(), 2, "the publisher's history get");
     sink(LivelinessSample {
         kind: LivelinessSampleKind::Put,
         keyexpr: "demo/data/@adv/pub/zz/7/_",
@@ -3214,14 +3225,14 @@ fn a_source_job_the_staging_cannot_keep_is_started_at_the_next_history_end() {
     });
     assert_eq!(
         script.get_count(),
-        2,
+        3,
         "a history get of the unidentified one"
     );
     assert!(
         script.tickers.lock().unwrap().is_empty(),
         "not while it is out"
     );
-    script.end_leg(1, 0);
+    script.end_leg(2, 0);
     assert_eq!(
         script.tickers.lock().unwrap().len(),
         1,
@@ -3421,7 +3432,7 @@ unsafe fn seen_sample(context: *mut core::ffi::c_void, sample: Delivery<'_>) {
     let seen = unsafe { &*context.cast_const().cast::<Seen>() };
     seen.samples.fetch_add(1, Ordering::SeqCst);
     seen.last
-        .store(u64::from(sample.view().payload[0]), Ordering::SeqCst);
+        .store(u64::from(first_byte(&sample)), Ordering::SeqCst);
 }
 
 /// # Safety
@@ -3598,7 +3609,7 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
         &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(move |s: Delivery<'_>| {
-                d.lock().unwrap().push(s.view().payload[0])
+                d.lock().unwrap().push(first_byte(&s))
             })),
             scope: None,
         },
@@ -3606,11 +3617,13 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
     )
     .expect("the subscriber declares in the lent core");
     // SAFETY: the declaration wrote the part in the core, which stands until it goes back.
-    let ring = unsafe { &*core.0.as_ptr() }.span();
-    let (start, base) = (ring.cast::<u8>().as_ptr() as usize, words.as_ptr() as usize);
-    assert!(
-        start >= base && start + ring.len() <= base + bytes,
-        "the ring is in the lent bytes"
+    let held = unsafe { &*core.0.as_ptr() }
+        .held()
+        .expect("a hold-back laid");
+    assert_eq!(
+        held.first_chunk_address(),
+        words.as_ptr() as usize,
+        "the hold-back's chunks are the lent bytes, from their first"
     );
 
     let mut callback = script.callback(0);
@@ -3628,6 +3641,147 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
     drop(callback);
     drop(script);
     assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
+}
+
+/// A session's table of chunks over the test's words, lent under a lock as an engine that keeps
+/// one lends it.
+struct SessionTable {
+    table: Mutex<CacheTable>,
+    _words: Vec<u64>,
+}
+
+impl SessionTable {
+    /// A table of `chunks` chunks, every one free.
+    fn of(chunks: usize) -> Self {
+        let bytes = chunks * CHUNK_BYTES;
+        let mut words = vec![0u64; bytes.div_ceil(8)];
+        let plan = plan_of(bytes).expect("a plan of whole chunks");
+        let base = core::ptr::NonNull::from(&mut words[..]).cast::<u8>();
+        // SAFETY: the words are zero, the table's alone, and stand while it does.
+        let table = unsafe { CacheTable::over(base, &plan) }.expect("aligned words");
+        Self {
+            table: Mutex::new(table),
+            _words: words,
+        }
+    }
+
+    /// How many of its chunks are free.
+    fn free(&self) -> usize {
+        self.table.lock().unwrap().free()
+    }
+
+    /// Give `share` back to the table; how many chunks it took back.
+    fn release(&self, share: CacheTable) -> usize {
+        let (mut share, mut released) = (Some(share), 0);
+        wz_capi_port::CacheChunks::with_cache_table(self, &mut |table| {
+            if let Some(share) = share.take() {
+                released = table.release(share);
+            }
+        });
+        released
+    }
+}
+
+impl wz_capi_port::CacheChunks for SessionTable {
+    fn with_cache_table(&self, with: &mut dyn FnMut(&mut CacheTable)) {
+        with(&mut self.table.lock().unwrap());
+    }
+}
+
+/// The share of its session's table a hold-back holds.
+fn share_of(hold_back: Result<super::HoldBack, super::HostError>) -> CacheTable {
+    match hold_back.map(|hold_back| hold_back.from) {
+        Ok(super::super::state::HoldFrom::Session(share)) => share,
+        other => panic!("a share of the session's table, not {other:?}"),
+    }
+}
+
+/// The chunks `share` holds free, by the table's indices, in order: each taken and given back.
+fn ids_of(share: &mut CacheTable) -> Vec<ChunkId> {
+    let mut ids = Vec::new();
+    while let Some(id) = share.take_chain(1) {
+        ids.push(id);
+    }
+    for id in &ids {
+        // SAFETY: a chain of one chunk taken just above, given up whole.
+        unsafe { share.give_chain(*id) };
+    }
+    ids.sort();
+    ids
+}
+
+/// A subscriber's hold-back is a share of its session's table reserved whole, refused by name
+/// once the table has too few chunks free, and the chunks a share gave back are the ones the next
+/// share takes. Turned red by a reservation that takes part of a share, a spent table that
+/// answers another refusal, or a release that loses a chunk.
+#[test]
+fn a_session_hold_back_is_reserved_whole_refused_once_spent_and_taken_again() {
+    const { assert!(HOLD_BACK_CHUNKS > 0, "the build holds samples back") };
+    let session = SessionTable::of(2 * HOLD_BACK_CHUNKS);
+    let chunks: Option<&dyn wz_capi_port::CacheChunks> = Some(&session);
+    let mut first = share_of(super::hold_back_of(chunks));
+    let second = share_of(super::hold_back_of(chunks));
+    assert_eq!(
+        (first.free(), second.free(), session.free()),
+        (HOLD_BACK_CHUNKS, HOLD_BACK_CHUNKS, 0)
+    );
+    assert_eq!(
+        super::hold_back_of(chunks).map(|_| ()),
+        Err(super::HostError::HoldBackSpent),
+        "the table is spent"
+    );
+    let given = ids_of(&mut first);
+    assert_eq!(given.len(), HOLD_BACK_CHUNKS);
+    assert_eq!(session.release(first), HOLD_BACK_CHUNKS);
+    assert_eq!(session.free(), HOLD_BACK_CHUNKS);
+    let mut again = share_of(super::hold_back_of(chunks));
+    assert_eq!(ids_of(&mut again), given, "the chunks given back, again");
+    assert_eq!(session.release(second), HOLD_BACK_CHUNKS);
+    assert_eq!(session.release(again), HOLD_BACK_CHUNKS);
+    assert_eq!(session.free(), 2 * HOLD_BACK_CHUNKS);
+}
+
+/// A subscriber over a share of its session's table holds its samples there and, as it goes,
+/// lets go of every record it holds and hands its share back whole, which the table takes back
+/// every chunk of. Turned red by a take-back that leaves a held record's chunks out of the share
+/// (`State::let_go_every_held`).
+#[test]
+fn a_subscriber_gives_its_session_share_back_whole_with_what_it_held() {
+    let session = SessionTable::of(HOLD_BACK_CHUNKS);
+    let share = share_of(super::hold_back_of(Some(&session)));
+    let script = Script::new(1);
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let shared = shared_holding_back_in(
+        &script,
+        &delivered,
+        "demo/data",
+        super::HoldBack::session(share),
+    );
+    for (sn, byte) in [(0, 10), (2, 12), (3, 13)] {
+        shared.walk(Entry::Sample(&sample(sn, byte).record()));
+    }
+    assert!(
+        delivered.lock().unwrap().is_empty(),
+        "held while the startup get is out"
+    );
+    // SAFETY: no walk runs meanwhile.
+    let free = unsafe { &*shared.share.get() }.free();
+    assert!(
+        free < HOLD_BACK_CHUNKS,
+        "the held samples take chunks of the share"
+    );
+    // SAFETY: no walk of the column runs from here on, as in the part's let-go.
+    let share = unsafe { super::take_share_back(shared) };
+    assert_eq!(share.free(), HOLD_BACK_CHUNKS, "every record let go of");
+    assert_eq!(session.release(share), HOLD_BACK_CHUNKS);
+    assert_eq!(session.free(), HOLD_BACK_CHUNKS);
+}
+
+/// The first byte of the payload `sample` carries, read where it lies, with no copy of the sample.
+fn first_byte(sample: &Delivery<'_>) -> u8 {
+    let mut byte = [0u8; 1];
+    sample.walked().payload.copy_into(&mut byte);
+    byte[0]
 }
 
 /// The core `lent_core` a host lends a subscriber, given back into `given`, with `words` lent it
@@ -3712,7 +3866,7 @@ fn lent_recording(
     let subscriber = declared_in_lent(
         script,
         lent,
-        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload[0]),
+        move |s: Delivery<'_>| d.lock().unwrap().push(first_byte(&s)),
         move |miss: Miss| m.lock().unwrap().push(miss.nb()),
     );
     (subscriber, delivered, misses)
@@ -3726,10 +3880,9 @@ fn other_source(sn: u32, v: u8) -> Sample {
 }
 
 /// A sample that gives up its source's wait when the lent ring is full goes on after what the
-/// source held, in order, on an engine that hands a walk's outs after the walk: the ring's records
-/// are still kept for the hand-out, so the walk's own sample finds no room to be copied into and
-/// is handed where the walk kept it. Turned red by a walk that drops its own sample when its copy
-/// finds no room (`Outlet::deliver`).
+/// source held, in order: the walk hands the held ones on, then its own sample, which it never
+/// copied. Turned red by a walk that drops its own sample when the ring has no room for it
+/// (`Outlet::hold_back`).
 #[test]
 fn a_sample_that_evicts_from_a_full_lent_ring_goes_on_after_what_it_evicts() {
     let given = AtomicU64::new(0);
@@ -3800,12 +3953,12 @@ fn a_sample_in_order_goes_on_while_another_sources_samples_fill_the_lent_ring() 
     assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
 }
 
-/// A recovered sample that finds the lent ring full of what waits for it cannot be handed after
-/// its walk, whose reply is lent for the walk alone: it is told as a hole of its source, before
-/// the samples that waited for it. Turned red by a walk that drops a sample its copy finds no room
-/// for and tells nothing (`Outlet::deliver`).
+/// A recovered sample that comes in order while the lent ring is full of what waits for it is
+/// handed on where its reply lies, in its walk, and what waited goes on after it: it needs no
+/// room in the ring, so nothing is told lost. Turned red by a walk that holds an in-order reply
+/// back, or tells it as a hole when the ring has no room for it.
 #[test]
-fn a_recovered_sample_the_lent_ring_has_no_room_for_is_told_as_a_hole() {
+fn a_recovered_sample_in_order_goes_on_while_the_lent_ring_is_full() {
     let given = AtomicU64::new(0);
     let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let mut words = Vec::new();
@@ -3826,8 +3979,8 @@ fn a_recovered_sample_the_lent_ring_has_no_room_for_is_told_as_a_hole() {
     assert_eq!(script.get_count(), 1, "the hole at sn 1 is asked for");
     script.reply(0, 0, &reply(1, 11));
     script.end_leg(0, 0);
-    assert_eq!(*delivered.lock().unwrap(), [10, 12, 13]);
-    assert_eq!(*misses.lock().unwrap(), [1], "sn 1 is told as lost");
+    assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 13]);
+    assert!(misses.lock().unwrap().is_empty(), "nothing was lost");
 
     drop(subscriber);
     drop(callback);
@@ -3840,94 +3993,216 @@ fn unsourced(payload: Vec<u8>) -> Sample {
     Sample::new_put("demo/data", payload)
 }
 
-/// A walk's own sample the lent ring has no room to copy is kept as its place: the walk's
-/// hand-out, lent the sample, hands it there, after what the walks before it kept; a hand-out lent
-/// none tells it as a hole of its source, or with no source counts it in the count its host lent.
-/// Turned red by a walk that drops its sample when its copy finds no room (`Outlet::deliver`), or
-/// a hand-out that lets a kept place go untold and uncounted (`hand_machine`).
+/// A subscriber in a lent core of a ring of `samples` one-byte records counting its losses in
+/// `losses`, whose callback records what it is handed and, handed `at`, puts `put` on its own
+/// session: each is walked into its column on the callback's thread, as an engine delivers a
+/// local put. The caller keeps `core`, `words`, `given` and `losses` past the script.
+fn putting_from_its_callback(
+    script: &Arc<Script>,
+    core: &mut SubscriberCore<Arc<wz_capi_port::PortEngine>>,
+    words: &mut Vec<u64>,
+    samples: usize,
+    (given, losses): (&AtomicU64, &AtomicU64),
+    (at, put): (u8, Vec<Sample>),
+) -> (
+    EngineSubscriber<Arc<wz_capi_port::PortEngine>>,
+    Arc<Mutex<Vec<u8>>>,
+) {
+    let lent = lent_core_over(
+        core,
+        words,
+        samples,
+        10,
+        crate::advanced_cache::Overflow::RefuseNew,
+        given,
+    );
+    // SAFETY: `losses` outlives the subscriber and every holder of its part, as the caller keeps
+    // it past the script.
+    let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(losses)) };
+    let delivered: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let session: Arc<Mutex<Option<SampleFn>>> = Arc::default();
+    let (d, s) = (Arc::clone(&delivered), Arc::clone(&session));
+    let subscriber = declared_in_lent(
+        script,
+        lent,
+        move |sample: Delivery<'_>| {
+            let value = first_byte(&sample);
+            d.lock().unwrap().push(value);
+            if value == at {
+                let mut session = s.lock().unwrap();
+                let deliver = session.as_mut().expect("the session's delivery");
+                for sample in &put {
+                    deliver(&sample.record());
+                }
+            }
+        },
+        |_| {},
+    );
+    *session.lock().unwrap() = Some(script.callback(0));
+    (subscriber, delivered)
+}
+
+/// A local put made inside the program's callback walks the subscriber's column again on the
+/// callback's thread: the entry is kept for its turn and walked after the walk it was made inside,
+/// so it is delivered in its source's order after what that walk let go. Here sn 1 fills the hole
+/// that holds sn 2 back, and its callback puts sn 3: 3 comes after the 2 the walk of 1 lets go.
+/// Turned red by a walk made inside a walk that is dropped (`keep_reentered`), walked before the
+/// walk around it ends, or not walked at all (`walk_machine`'s afters).
 #[test]
-fn a_walks_own_sample_kept_as_its_place_is_handed_lent_or_told_lost() {
-    let given = AtomicU64::new(0);
-    let losses = AtomicU64::new(0);
+fn a_local_put_inside_a_callback_is_delivered_in_order_after_its_walk() {
+    let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
     let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let mut words = Vec::new();
     let script = Script::new(1);
-    let lent = lent_core_over(
+    let (subscriber, delivered) = putting_from_its_callback(
+        &script,
         &mut core,
         &mut words,
-        2,
-        10,
-        crate::advanced_cache::Overflow::RefuseNew,
-        &given,
+        8,
+        (&given, &losses),
+        (11, vec![sample(3, 13)]),
     );
-    // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
-    let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
-    let delivered: Arc<Mutex<Vec<u8>>> = Arc::default();
-    let misses: Arc<Mutex<Vec<u32>>> = Arc::default();
-    let (d, m) = (Arc::clone(&delivered), Arc::clone(&misses));
-    let subscriber = declared_in_lent(
-        &script,
-        lent,
-        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload[0]),
-        move |miss: Miss| m.lock().unwrap().push(miss.nb()),
-    );
-    let column = script.columns.lock().unwrap()[0].1.column;
-    // Three walks with no hand-out between: the first two fill the ring of two records, the third
-    // finds no room and is kept as its place. Then one hand-out, lent the third sample or none.
-    let three_then_hand = |first: [Sample; 2], last: &Sample, lend: bool| {
-        for live in &first {
-            // SAFETY: the test's thread alone walks and hands on the column, which stands while
-            // its row does.
-            unsafe { column.walk(Entry::Sample(&live.record()), 0) };
-        }
-        let last = last.record();
-        // SAFETY: as above; what is lent is the sample of the walk just made.
-        unsafe {
-            column.walk(Entry::Sample(&last), 0);
-            column.hand_out(lend.then_some(&last));
-        }
-    };
-
-    three_then_hand(
-        [unsourced(vec![0]), unsourced(vec![1])],
-        &unsourced(vec![2]),
-        true,
-    );
+    let mut live = script.callback(0);
+    live(&sample(0, 10).record());
+    live(&sample(2, 12).record());
+    assert_eq!(*delivered.lock().unwrap(), [10], "sn 2 waits for sn 1");
+    live(&sample(1, 11).record());
     assert_eq!(
         *delivered.lock().unwrap(),
-        [0, 1, 2],
-        "the lent sample goes on in its place"
+        [10, 11, 12, 13],
+        "the put follows what the walk it was made inside let go"
     );
     assert_eq!(losses.load(Ordering::SeqCst), 0, "nothing is lost");
-
-    three_then_hand(
-        [unsourced(vec![3]), unsourced(vec![4])],
-        &unsourced(vec![5]),
-        false,
-    );
-    assert_eq!(
-        *delivered.lock().unwrap(),
-        [0, 1, 2, 3, 4],
-        "the place lent no sample hands none"
-    );
-    assert_eq!(
-        losses.load(Ordering::SeqCst),
-        1,
-        "a sample of no source is counted"
-    );
-
-    three_then_hand([sample(0, 10), sample(1, 11)], &sample(2, 12), false);
-    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4, 10, 11]);
-    assert_eq!(
-        *misses.lock().unwrap(),
-        [1],
-        "a sample of a source is told as its hole"
-    );
-    assert_eq!(losses.load(Ordering::SeqCst), 1);
-
     drop(subscriber);
     drop(script);
     assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
+}
+
+/// The walks made inside a walk are kept up to the subscriber's bound of them (`AFTER_ENTRIES`),
+/// and each past it is counted lost on the subscriber; those kept are delivered in the order made.
+/// Turned red by a bound that keeps more or fewer, or an entry past it neither kept nor counted.
+#[test]
+fn walks_made_inside_a_walk_past_their_bound_are_counted_lost() {
+    let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+    let mut words = Vec::new();
+    let script = Script::new(1);
+    let bound = super::AFTER_ENTRIES;
+    let past = u8::try_from(bound + 2).expect("a byte of payload");
+    let (subscriber, delivered) = putting_from_its_callback(
+        &script,
+        &mut core,
+        &mut words,
+        bound + 4,
+        (&given, &losses),
+        (0, (1..=past).map(|n| unsourced(vec![n])).collect()),
+    );
+    let mut live = script.callback(0);
+    live(&unsourced(vec![0]).record());
+    let kept: Vec<u8> = (0..=u8::try_from(bound).expect("a byte")).collect();
+    assert_eq!(*delivered.lock().unwrap(), kept, "the kept ones, in order");
+    assert_eq!(losses.load(Ordering::SeqCst), 2, "the two past the bound");
+    drop(subscriber);
+    drop(script);
+    assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
+}
+
+/// A walk made inside a walk whose sample the ring has no room to keep is counted lost on the
+/// subscriber, and the ones it had room for are delivered. Turned red by an entry kept with no
+/// record of its sample, or one dropped uncounted.
+#[test]
+fn a_walk_made_inside_a_walk_the_ring_has_no_room_for_is_counted_lost() {
+    let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+    let mut words = Vec::new();
+    let script = Script::new(1);
+    const {
+        assert!(
+            super::AFTER_ENTRIES >= 3,
+            "the bound is not what refuses here"
+        )
+    };
+    let (subscriber, delivered) = putting_from_its_callback(
+        &script,
+        &mut core,
+        &mut words,
+        2,
+        (&given, &losses),
+        (
+            0,
+            vec![unsourced(vec![1]), unsourced(vec![2]), unsourced(vec![3])],
+        ),
+    );
+    let mut live = script.callback(0);
+    live(&unsourced(vec![0]).record());
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2]);
+    assert_eq!(losses.load(Ordering::SeqCst), 1, "the one with no room");
+    drop(subscriber);
+    drop(script);
+    assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
+}
+
+/// The afters of a subscriber hand back what was kept in the order kept, round their places more
+/// than once, and bound each kind apart: a get past its bound is refused while an entry still
+/// finds a place, and the reverse, each refused one handed back. Turned red by a place taken round
+/// the ring wrong (`Afters::push`), which hands a kept thing out of order or loses one, a bound
+/// counted across both kinds, or a refusal that drops what it refused.
+#[test]
+fn afters_keep_their_order_round_their_places_and_bound_each_kind() {
+    use super::{After, Afters, Reentered, AFTER_ASKS, AFTER_ENTRIES};
+    let ask = |tag: u64| {
+        After::Ask(Ask {
+            tag,
+            on: AskOn::History,
+            range: None,
+        })
+    };
+    let entry = |tag: u64| After::Entry(Reentered::GetEnd(tag));
+    let tag_of = |after: After| match after {
+        After::Ask(ask) => ask.tag,
+        After::Entry(Reentered::GetEnd(tag)) => tag,
+        After::Entry(_) => u64::MAX,
+    };
+    let mut afters = Afters::new();
+    let mut next_in = 0u64;
+    let mut next_out = 0u64;
+    for round in 0..3 {
+        for _ in 0..AFTER_ASKS {
+            assert!(
+                afters.push(ask(next_in)).is_ok(),
+                "round {round}: an ask in its bound"
+            );
+            next_in += 1;
+        }
+        assert_eq!(
+            afters.push(ask(u64::MAX)).map_err(tag_of),
+            Err(u64::MAX),
+            "an ask past its bound is refused and handed back"
+        );
+        for _ in 0..AFTER_ENTRIES {
+            assert!(
+                afters.push(entry(next_in)).is_ok(),
+                "an entry keeps its own places"
+            );
+            next_in += 1;
+        }
+        assert_eq!(
+            afters.push(entry(u64::MAX)).map_err(tag_of),
+            Err(u64::MAX),
+            "an entry past its bound is refused and handed back"
+        );
+        // Half out, so the next round's places turn round the end of the ring.
+        for _ in 0..(AFTER_ASKS + AFTER_ENTRIES) / 2 {
+            assert_eq!(afters.pop().map(tag_of), Some(next_out));
+            next_out += 1;
+        }
+        while let Some(after) = afters.pop() {
+            assert_eq!(tag_of(after), next_out, "round {round}: in the order kept");
+            next_out += 1;
+        }
+    }
+    assert_eq!(next_out, next_in, "every kept thing came back");
+    assert!(afters.pop().is_none(), "nothing past what was kept");
 }
 
 /// A deterministic stream of numbers (xorshift64*), so a failing seed replays.
@@ -3957,20 +4232,15 @@ fn run_source(n: u8) -> EntityGlobalId {
 }
 
 /// Walk the sample `sn` of run source `n`, or of no source for `n` past the run's sources, its
-/// payload `n` and `sn`, and hand on what the walk kept, its gets asked of the script.
+/// payload `n` and `sn`, its gets asked of the script.
 fn send_once(column: Column, n: u8, sn: u16) {
     let [lo, hi] = sn.to_le_bytes();
     let mut live = Sample::new_put("demo/data", vec![n, lo, hi]);
     if n < RUN_SOURCES {
         live.source_info = Some(SourceInfo::new(&[0x80 + n], 7, u32::from(sn)));
     }
-    let lent = live.record();
-    // SAFETY: the test's thread alone walks and hands on the column, which stands while its row
-    // does; what is handed is what this walk kept, handed once.
-    unsafe {
-        column.walk(Entry::Sample(&lent), 0);
-        column.hand_out(Some(&lent));
-    }
+    // SAFETY: the test's thread alone walks the column, which stands while its row does.
+    unsafe { column.walk(Entry::Sample(&live.record()), 0) };
 }
 
 /// End every get the script was asked, until none is left.
@@ -3984,8 +4254,8 @@ fn settle(script: &Script) {
 }
 
 /// One property run: 400 random samples of the run's sources and of none, with gaps and
-/// reorders, walked into a subscriber of a lent ring of `samples` records, each walk's outs
-/// handed after it and its gets ended at random; then everything settled, and each source closed
+/// reorders, walked into a subscriber of a lent ring of `samples` records, its gets ended at
+/// random; then everything settled, and each source closed
 /// with one more sample. Each source's samples sent or skipped are delivered in order or told as
 /// its holes, and each sample of no source is delivered or counted lost.
 fn property_run(seed: u64, samples: usize, overflow: crate::advanced_cache::Overflow) {
@@ -4005,7 +4275,8 @@ fn property_run(seed: u64, samples: usize, overflow: crate::advanced_cache::Over
         &script,
         lent,
         move |s: Delivery<'_>| {
-            let payload = s.view().payload;
+            let mut payload = [0u8; 3];
+            s.walked().payload.copy_into(&mut payload);
             let sn = u16::from_le_bytes([payload[1], payload[2]]);
             d.lock().unwrap().push((payload[0], sn));
         },
@@ -4115,13 +4386,11 @@ fn property_run(seed: u64, samples: usize, overflow: crate::advanced_cache::Over
 }
 
 /// Random holes and samples of every source the table has rows for and of none, in random order,
-/// walked with each walk's outs handed after it into lent rings of one to four records of each
-/// overflow: the staging's queue never fills (its pushes assert so in a test build), each source's
-/// samples are delivered in order or told as its holes, and each sample of no source is delivered
-/// or counted. Turned red by a bound below what the staging keeps (`kept_outs`), a hole neither
-/// joined, kept nor counted (`Staging::keep_hole`), or a loss that goes untold and uncounted.
+/// walked into lent rings of one to four records of each overflow: each source's samples are
+/// delivered in order or told as its holes, and each sample of no source is delivered or counted.
+/// Turned red by a loss that goes untold and uncounted, or a sample delivered out of its order.
 #[test]
-fn random_holes_and_samples_over_many_walks_never_fill_the_staging_and_lose_nothing_untold() {
+fn random_holes_and_samples_over_many_walks_lose_nothing_untold() {
     use crate::advanced_cache::Overflow;
     for seed in 1..=24u64 {
         let samples = usize::try_from(seed % 4).expect("a small ring") + 1;
@@ -4546,4 +4815,22 @@ fn an_undeclaration_answers_the_first_subscription_not_ended() {
     assert_eq!(super::first_not_ended(Retracted, Closed), Closed);
     assert_eq!(super::first_not_ended(Closed, Unknown), Closed);
     assert_eq!(super::first_not_ended(Unknown, Retracted), Unknown);
+}
+
+/// A row of a subscriber's table of sources zeroed whole runs no job, and hands back the job it ran
+/// when it runs another or is taken, the job of id zero as any other. Turned red by a row that
+/// reads zero as a job (`(inverted != 0)` in `SourceJob::job` dropped) or keeps its id as given.
+#[test]
+fn a_source_row_zeroed_runs_no_job_and_hands_back_the_one_it_ran() {
+    let row = super::SourceJob {
+        tag: AtomicU64::new(0),
+        id: AtomicU64::new(0),
+    };
+    assert_eq!(row.take(), None, "a zeroed row runs no job");
+    assert_eq!(row.run(7, 0), None, "a first job replaces none");
+    assert_eq!(row.tag.load(Ordering::Relaxed), 7);
+    assert_eq!(row.run(8, 5), Some(0), "the job of id zero is a job");
+    assert_eq!(row.tag.load(Ordering::Relaxed), 8);
+    assert_eq!(row.take(), Some(5));
+    assert_eq!(row.take(), None, "a taken row runs none");
 }

@@ -1,20 +1,26 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `windows-longpaths`: every hosted job that may run on Windows lets git write long paths
-//! before it checks out.
+//! `workflow-preamble`: every hosted job runs, before it checks out, the steps its rows ask of
+//! it: git writes long paths on Windows, and the tools' pools take the runner's CPUs.
 //!
 //! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
-//! windows_longpaths_gate`. It is the port of the script of the same name, whose output it gave
-//! byte for byte; that script is deleted, and the rule is this file's.
+//! workflow_preamble_gate`. It began as the port of a script that held the longpaths row alone,
+//! whose output it gave byte for byte; that script is deleted, and the rules are this file's.
 //!
 //! # The rule
+//!
+//! Each row of [`ROWS`] names a step and the jobs that owe it; a job that owes it runs it before
+//! its first checkout, and, where the row says so, runs it even when it checks nothing out: the
+//! steps a job owes before anything else, its preamble.
 //!
 //! Every hosted job that may run on Windows lets git write long paths before it checks out. A job
 //! may run on Windows when its `runs-on` names windows, or when `runs-on` is an expression and the
 //! job's own text names a Windows runner image; such a job that checks out (`actions/checkout`)
-//! must run `git config --system core.longpaths true` before its first checkout. The workflows are
-//! read as text: the job blocks are the two-space keys under `jobs:`.
+//! must run `git config --system core.longpaths true` before its first checkout. Every job that
+//! runs steps writes `WZ_JOBS` to `GITHUB_ENV` ([`JOBS_STEP`]) before its first checkout, and
+//! whether it checks out or not. The workflows are read as text: the job blocks are the two-space
+//! keys under `jobs:`.
 //!
 //! # Differences from the script
 //!
@@ -50,8 +56,8 @@ pub const SELFTEST_READS: Reads = Reads {
 };
 
 /// The script's docstring, which it prints for an argv it does not take.
-pub const DOC: Docstring = r#"R4796 (no register item) -- every hosted job that may run on Windows lets git write long paths
-before it checks out.
+pub const DOC: Docstring = r#"R4796 (no register item) -- every hosted job runs, before it checks out, the steps its rows
+ask of it: git writes long paths on Windows, and the tools' pools take the runner's CPUs.
 
 Git for Windows keeps the 260-character path limit unless `core.longpaths` is set, and the SCE
 submodule holds file names past it (docs/adr/0170-... of SCE is 214 characters), so a checkout with
@@ -60,8 +66,13 @@ submodules on a Windows runner fails before the job does anything. Round 4796 ad
 later without it went red on every run (the pinned-library package job of platform.yml, and the
 release's Windows packages), and nothing refused it. This gate holds the rule for every job.
 
-    wz-verify windows_longpaths_gate --check      every workflow under .github/workflows
-    wz-verify windows_longpaths_gate --selftest   each rule on workflows made here
+The tools' pools take as many workers as the runner gives (scripts/lib/jobs.py), and a hosted
+job's runner is the job's alone, so every job that runs steps writes WZ_JOBS=<its CPUs> to
+GITHUB_ENV before its first checkout, whether it checks out or not. Why each job carries its own
+copy of that line, where a shared action would hold it once, is the head of ci.yml.
+
+    wz-verify workflow_preamble_gate --check      every workflow under .github/workflows
+    wz-verify workflow_preamble_gate --selftest   each rule on workflows made here
 
 A job may run on Windows when its `runs-on` names windows, or when `runs-on` is an expression
 and the job's own text names a Windows runner image (a matrix row). Such a job that checks out
@@ -74,12 +85,52 @@ other workflow gates of this tree read them.
 pub const WORKFLOWS: &str = ".github/workflows";
 /// The step that must come before the first checkout.
 pub const STEP: &str = "git config --system core.longpaths true";
+/// The step that gives the tools' pools the runner's CPUs (`scripts/lib/jobs.py`); macOS has no
+/// `nproc`.
+pub const JOBS_STEP: &str =
+    r#"echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV""#;
+
+/// A step the jobs a row covers run before their first checkout.
+pub struct Row {
+    /// The step's text, as its `run:` line holds it.
+    pub step: &'static str,
+    /// What the step does, as the summary says it.
+    pub does: &'static str,
+    /// Which jobs owe the step, as the findings and the summary name them.
+    pub owers: &'static str,
+    /// Whether a job owes it.
+    pub owes: fn(&Body<'_>) -> bool,
+    /// Whether a job that checks nothing out owes it still.
+    pub without_checkout: bool,
+}
+
+/// The longpaths step: Windows jobs, before a checkout.
+pub const LONGPATHS: Row = Row {
+    step: STEP,
+    does: "lets git write long paths",
+    owers: "may run on Windows",
+    owes: may_run_on_windows,
+    without_checkout: false,
+};
+
+/// The pools' step: every job that runs steps, before a checkout or without one.
+pub const POOLS: Row = Row {
+    step: JOBS_STEP,
+    does: "gives the tools' pools the runner's CPUs",
+    owers: "runs steps",
+    owes: runs_steps,
+    without_checkout: true,
+};
+
+/// The rows the gate holds, in the order it reports them.
+pub const ROWS: [&Row; 2] = [&LONGPATHS, &POOLS];
 
 static JOB_KEY: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^  ([A-Za-z_][A-Za-z0-9_-]*):\s*(?:#.*)?$", pyre::NONE));
 static RUNS_ON: LazyLock<Re> = LazyLock::new(|| Re::new(r"^    runs-on:\s*(.*)$", pyre::NONE));
 static WINDOWS_IMAGE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"\bwindows-(?:latest|\d{4}|11-arm)\b", pyre::NONE));
+static STEPS: LazyLock<Re> = LazyLock::new(|| Re::new(r"^    steps:\s*(?:#.*)?$", pyre::NONE));
 static CHECKOUT: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^\s*(?:-\s+)?uses:\s*actions/checkout@", pyre::NONE));
 
@@ -136,50 +187,59 @@ pub fn may_run_on_windows(body: &Body<'_>) -> bool {
             .any(|(_, line)| WINDOWS_IMAGE.is_match(&line.to_lowercase()))
 }
 
-/// The findings of one workflow.
-pub fn findings_of(name: &str, text: &str) -> Vec<String> {
+/// Whether a job runs steps of its own (a job that calls a reusable workflow runs none).
+pub fn runs_steps(body: &Body<'_>) -> bool {
+    body.iter().any(|(_, line)| STEPS.match_(line).is_some())
+}
+
+/// The findings of one workflow by one row.
+pub fn findings_of(row: &Row, name: &str, text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for (job, body) in jobs_of(text) {
-        if !may_run_on_windows(&body) {
+        if !(row.owes)(&body) {
             continue;
         }
-        let Some(first) = body
+        let first = body
             .iter()
             .find(|(_, line)| CHECKOUT.match_(line).is_some())
-            .map(|(number, _)| *number)
-        else {
-            continue;
-        };
+            .map(|(number, _)| *number);
         let step = body
             .iter()
-            .filter(|(_, line)| line.contains(STEP) && !py::lstrip(line).starts_with('#'))
+            .filter(|(_, line)| line.contains(row.step) && !py::lstrip(line).starts_with('#'))
             .map(|(number, _)| *number)
             .min();
-        if step.is_none_or(|step| step > first) {
-            out.push(format!(
-                "{name}: job {job} may run on Windows and checks out at line {first} before any \
-                 step runs `{STEP}`"
-            ));
+        let (step_text, owers) = (row.step, row.owers);
+        match (first, step) {
+            (Some(first), step) if step.is_none_or(|step| step > first) => out.push(format!(
+                "{name}: job {job} {owers} and checks out at line {first} before any step runs \
+                 `{step_text}`"
+            )),
+            (None, None) if row.without_checkout => out.push(format!(
+                "{name}: job {job} {owers} and no step of it runs `{step_text}`"
+            )),
+            _ => {}
         }
     }
     out
 }
 
-/// The findings of every workflow, (name, text) sorted by name, and how many jobs may run on
-/// Windows; none at all is a finding too.
-pub fn scan(workflows: &[(String, &str)]) -> (Vec<String>, usize) {
+/// The findings of every workflow by one row, (name, text) sorted by name, and how many jobs owe
+/// its step; none at all is a finding too.
+pub fn scan(row: &Row, workflows: &[(String, &str)]) -> (Vec<String>, usize) {
     let mut findings = Vec::new();
     let mut judged = 0;
     for (name, text) in workflows {
         judged += jobs_of(text)
             .iter()
-            .filter(|(_, body)| may_run_on_windows(body))
+            .filter(|(_, body)| (row.owes)(body))
             .count();
-        findings.extend(findings_of(name, text));
+        findings.extend(findings_of(row, name, text));
     }
     if judged == 0 {
-        findings
-            .push("no job of any workflow may run on Windows; the reader is broken".to_string());
+        findings.push(format!(
+            "no job of any workflow {}; the reader is broken",
+            row.owers
+        ));
     }
     (findings, judged)
 }
@@ -207,22 +267,34 @@ fn workflows(corpus: &Corpus) -> wz_corpus::Result<Vec<(String, &str)>> {
 fn check(corpus: &Corpus) -> Report {
     let files = match workflows(corpus) {
         Ok(files) => files,
-        Err(e) => return Report::refused(format!("windows-longpaths: FAIL {e}")),
+        Err(e) => return Report::refused(format!("workflow-preamble: FAIL {e}")),
     };
-    let (findings, judged) = scan(&files);
+    let scans: Vec<(&Row, Vec<String>, usize)> = ROWS
+        .iter()
+        .map(|row| {
+            let (findings, judged) = scan(row, &files);
+            (*row, findings, judged)
+        })
+        .collect();
     let mut report = Report::default();
-    for line in &findings {
-        report.out(format!("windows-longpaths: FAIL {line}"));
-    }
-    if !findings.is_empty() {
+    for line in scans.iter().flat_map(|(_, findings, _)| findings) {
+        report.out(format!("workflow-preamble: FAIL {line}"));
         report.code = 1;
+    }
+    if report.code != 0 {
         return report;
     }
-    report.out(format!(
-        "windows-longpaths: OK -- {judged} job(s) may run on Windows, each lets git write long \
-         paths before it checks out"
-    ));
+    for (row, _, judged) in &scans {
+        report.out(format!(
+            "workflow-preamble: OK -- {judged} job(s) {}, each {} before it checks out",
+            row.owers, row.does
+        ));
+    }
     report
+}
+
+fn jobs_step_lines() -> String {
+    format!("      - name: Give the tools' pools the runner's CPUs\n        shell: bash\n        run: {JOBS_STEP}\n")
 }
 
 fn step_lines() -> String {
@@ -251,7 +323,8 @@ fn selftest_failures() -> Vec<&'static str> {
         }
     };
     let step = step_lines();
-    let windows = |steps: &str| findings_of("w", &workflow("a", "windows-latest", steps, ""));
+    let windows =
+        |steps: &str| findings_of(&LONGPATHS, "w", &workflow("a", "windows-latest", steps, ""));
     expect(
         "a Windows job with the step first passes",
         windows(&format!("{step}{CHECKOUT_LINES}")).is_empty(),
@@ -272,6 +345,7 @@ fn selftest_failures() -> Vec<&'static str> {
     expect(
         "a matrix row on Windows makes the job a Windows job",
         !findings_of(
+            &LONGPATHS,
             "w",
             &workflow("m", "${{ matrix.os }}", CHECKOUT_LINES, matrix),
         )
@@ -279,11 +353,17 @@ fn selftest_failures() -> Vec<&'static str> {
     );
     expect(
         "a Linux job needs no step",
-        findings_of("w", &workflow("l", "ubuntu-latest", CHECKOUT_LINES, "")).is_empty(),
+        findings_of(
+            &LONGPATHS,
+            "w",
+            &workflow("l", "ubuntu-latest", CHECKOUT_LINES, ""),
+        )
+        .is_empty(),
     );
     expect(
         "a Windows job that checks nothing out needs no step",
         findings_of(
+            &LONGPATHS,
             "w",
             &workflow("n", "windows-latest", "      - run: echo\n", ""),
         )
@@ -293,7 +373,7 @@ fn selftest_failures() -> Vec<&'static str> {
         "on: push\njobs:\n  a:\n    runs-on: windows-latest\n    steps:\n{step}{CHECKOUT_LINES}  \
          b:\n    runs-on: windows-latest\n    steps:\n{CHECKOUT_LINES}"
     );
-    let jobs: Vec<String> = findings_of("w", &two)
+    let jobs: Vec<String> = findings_of(&LONGPATHS, "w", &two)
         .iter()
         .map(|f| {
             py::split_ws(f)
@@ -302,23 +382,64 @@ fn selftest_failures() -> Vec<&'static str> {
         })
         .collect();
     expect("the step of one job does not cover the next", jobs == ["b"]);
-    let (found, judged) = scan(&[]);
+    let (found, judged) = scan(&LONGPATHS, &[]);
     expect(
         "a tree with no Windows job is refused as a broken reader",
         judged == 0 && found.iter().any(|line| line.contains("reader is broken")),
+    );
+    let pools = jobs_step_lines();
+    let linux = |steps: &str| findings_of(&POOLS, "w", &workflow("p", "ubuntu-22.04", steps, ""));
+    expect(
+        "a job with the pools' step first passes",
+        linux(&format!("{pools}{CHECKOUT_LINES}")).is_empty(),
+    );
+    expect(
+        "a job that checks out before the pools' step is refused",
+        !linux(&format!("{CHECKOUT_LINES}{pools}")).is_empty(),
+    );
+    expect(
+        "a job with steps and no pools' step is refused, a checkout or none",
+        !linux(CHECKOUT_LINES).is_empty() && !linux("      - run: echo\n").is_empty(),
+    );
+    expect(
+        "a job that checks nothing out may run the pools' step anywhere",
+        linux(&format!("      - run: echo\n{pools}")).is_empty(),
+    );
+    expect(
+        "the pools' step only in a comment is no step",
+        !linux(&format!("      # {JOBS_STEP}\n{CHECKOUT_LINES}")).is_empty(),
+    );
+    let reusable = "on: push\njobs:\n  r:\n    uses: ./.github/workflows/x.yml\n";
+    expect(
+        "a job that calls a reusable workflow runs no step and owes none",
+        findings_of(&POOLS, "w", reusable).is_empty(),
+    );
+    expect(
+        "a Windows job owes the pools' step too",
+        !findings_of(
+            &POOLS,
+            "w",
+            &workflow(
+                "a",
+                "windows-latest",
+                &format!("{step}{CHECKOUT_LINES}"),
+                "",
+            ),
+        )
+        .is_empty(),
     );
     failures
 }
 
 /// The gate.
-pub struct WindowsLongpaths;
+pub struct WorkflowPreamble;
 
 /// The gate, as the registry finds it.
-pub const GATE: &dyn Gate = &WindowsLongpaths;
+pub const GATE: &dyn Gate = &WorkflowPreamble;
 
-impl Gate for WindowsLongpaths {
+impl Gate for WorkflowPreamble {
     fn origin(&self) -> Origin {
-        Origin::Retired("wz-verify windows_longpaths_gate")
+        Origin::Retired("wz-verify workflow_preamble_gate")
     }
 
     fn wired(&self) -> bool {
@@ -340,7 +461,7 @@ impl Gate for WindowsLongpaths {
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
             Ok(corpus) => check(corpus),
-            Err(e) => Report::refused(format!("windows-longpaths: FAIL {e}")),
+            Err(e) => Report::refused(format!("workflow-preamble: FAIL {e}")),
         }
     }
 
@@ -348,10 +469,10 @@ impl Gate for WindowsLongpaths {
         let failures = selftest_failures();
         let mut report = Report::default();
         for label in &failures {
-            report.out(format!("windows-longpaths selftest: FAIL {label}"));
+            report.out(format!("workflow-preamble selftest: FAIL {label}"));
         }
         if failures.is_empty() {
-            report.out("windows-longpaths selftest: PASS");
+            report.out("workflow-preamble selftest: PASS");
         } else {
             report.code = 1;
         }
@@ -376,8 +497,8 @@ impl Gate for WindowsLongpaths {
 #[cfg(test)]
 mod tests {
     use super::{
-        check, findings_of, jobs_of, may_run_on_windows, selftest_failures, step_lines, workflow,
-        Body, WindowsLongpaths, CHECKOUT_LINES, DOC,
+        check, findings_of, jobs_of, jobs_step_lines, may_run_on_windows, selftest_failures,
+        step_lines, workflow, Body, WorkflowPreamble, CHECKOUT_LINES, DOC, LONGPATHS, POOLS,
     };
     use crate::gate::{Context, Gate};
     use std::path::PathBuf;
@@ -386,16 +507,16 @@ mod tests {
     #[test]
     fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
         assert!(super::GATE.wired());
-        assert_eq!(super::GATE.name(), "windows_longpaths_gate");
+        assert_eq!(super::GATE.name(), "workflow_preamble_gate");
     }
 
     #[test]
-    fn windows_longpaths_gate_selftest_holds() {
+    fn workflow_preamble_gate_selftest_holds() {
         assert_eq!(selftest_failures(), Vec::<&str>::new());
     }
 
     #[test]
-    fn windows_longpaths_gate_reads_jobs_under_jobs_only() {
+    fn workflow_preamble_gate_reads_jobs_under_jobs_only() {
         let text = "on: push\njobs:\n  a:  # first\n    runs-on: x\n# a comment\n\n  b:\n    runs-on: y\n  a:\n    runs-on: z\nenv:\n  c:\n";
         let jobs = jobs_of(text);
         let names: Vec<&str> = jobs.iter().map(|(n, _)| n.as_str()).collect();
@@ -406,7 +527,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_longpaths_gate_tells_a_windows_job() {
+    fn workflow_preamble_gate_tells_a_windows_job() {
         let body = |lines: &[&'static str]| -> Body<'static> {
             lines.iter().enumerate().map(|(i, l)| (i + 1, *l)).collect()
         };
@@ -427,8 +548,9 @@ mod tests {
     }
 
     #[test]
-    fn windows_longpaths_gate_names_the_job_and_its_checkout_line() {
+    fn workflow_preamble_gate_names_the_job_and_its_checkout_line() {
         let findings = findings_of(
+            &LONGPATHS,
             "ci.yml",
             &workflow("build", "windows-latest", CHECKOUT_LINES, ""),
         );
@@ -436,17 +558,33 @@ mod tests {
             findings,
             ["ci.yml: job build may run on Windows and checks out at line 7 before any step runs `git config --system core.longpaths true`"]
         );
+        let findings = findings_of(
+            &POOLS,
+            "ci.yml",
+            &workflow("echo", "ubuntu-22.04", "      - run: echo\n", ""),
+        );
+        assert_eq!(
+            findings,
+            [
+                r#"ci.yml: job echo runs steps and no step of it runs `echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"`"#
+            ]
+        );
     }
 
     #[test]
-    fn windows_longpaths_gate_checks_the_corpus_workflows() {
+    fn workflow_preamble_gate_checks_the_corpus_workflows() {
         let good = workflow(
             "a",
             "windows-latest",
-            &format!("{}{CHECKOUT_LINES}", step_lines()),
+            &format!("{}{}{CHECKOUT_LINES}", jobs_step_lines(), step_lines()),
             "",
         );
-        let bad = workflow("b", "windows-latest", CHECKOUT_LINES, "");
+        let bad = workflow(
+            "b",
+            "windows-latest",
+            &format!("{}{CHECKOUT_LINES}", jobs_step_lines()),
+            "",
+        );
         let corpus = Corpus::in_memory(vec![
             (".github/workflows/z.yml", good.as_str()),
             (".github/workflows/nested/x.yml", bad.as_str()),
@@ -456,7 +594,7 @@ mod tests {
         assert_eq!(report.code, 0, "{}", report.stdout);
         assert_eq!(
             report.stdout,
-            "windows-longpaths: OK -- 1 job(s) may run on Windows, each lets git write long paths before it checks out\n"
+            "workflow-preamble: OK -- 1 job(s) may run on Windows, each lets git write long paths before it checks out\nworkflow-preamble: OK -- 1 job(s) runs steps, each gives the tools' pools the runner's CPUs before it checks out\n"
         );
         let corpus = Corpus::in_memory(vec![
             (".github/workflows/b.yml", bad.as_str()),
@@ -466,24 +604,25 @@ mod tests {
         assert_eq!(report.code, 1);
         assert!(report
             .stdout
-            .starts_with("windows-longpaths: FAIL b.yml: job b may run on Windows"));
+            .starts_with("workflow-preamble: FAIL b.yml: job b may run on Windows"));
         let report = check(&Corpus::in_memory(vec![(
             ".github/workflows/a.yml",
             "on: push\n",
         )]));
         assert_eq!(
             report.stdout,
-            "windows-longpaths: FAIL no job of any workflow may run on Windows; the reader is broken\n"
+            "workflow-preamble: FAIL no job of any workflow may run on Windows; the reader is broken\nworkflow-preamble: FAIL no job of any workflow runs steps; the reader is broken\n"
         );
     }
 
     #[test]
-    fn windows_longpaths_gate_prints_its_doc_for_another_argv() {
+    fn workflow_preamble_gate_prints_its_doc_for_another_argv() {
         let cx = Context::new(PathBuf::from("/nonexistent-root"));
-        let report = WindowsLongpaths.main(&cx, &["--check".to_string(), "x".to_string()]);
+        let report = WorkflowPreamble.main(&cx, &["--check".to_string(), "x".to_string()]);
         assert_eq!(report.code, 2);
         assert_eq!(report.stdout, format!("{DOC}\n"));
         assert!(DOC.starts_with("R4796 (no register item) -- every hosted job"));
+        assert!(DOC.contains("the head of ci.yml"));
         assert!(DOC.ends_with("as the\nother workflow gates of this tree read them.\n"));
     }
 }

@@ -175,7 +175,7 @@ async fn run_get(
             // fixture can read a host's answer and not only count it. A text
             // body is every admin leg this tree serves; a binary one is logged
             // by length alone rather than guessed at.
-            match std::str::from_utf8(reply.payload) {
+            match std::str::from_utf8(&reply.payload.as_cow()) {
                 Ok(text) => {
                     for line in text.lines() {
                         log::info!("{BINARY}: STEP {n} BODY #{seen} {line}");

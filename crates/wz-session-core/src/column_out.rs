@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-//! What a subscriber's machine, held by its engine as a column of the subscriber's row, hands on
-//! once the session's lock is let go ([`ColumnOut`]): a record the machine holds, handed to the
-//! subscriber's callback where it lies; a hole, told to its miss listeners; a get it asks; a
-//! source's periodic job to start or stop.
+//! What a subscriber's machine, held by its engine as a column of the subscriber's row, asks of
+//! its engine as it walks: a get ([`Ask`]), on its history, a source or a key it keeps; a
+//! source's periodic job to start or stop ([`JobOut`]).
 
 use crate::entity_global_id::EntityGlobalId;
 
@@ -79,26 +78,6 @@ pub struct Ask {
     pub on: AskOn,
     /// The sequence numbers asked for; `None` for a history get.
     pub range: Option<SnRange>,
-}
-
-/// One thing a subscriber's machine hands on after the session's lock, in the order it staged it.
-#[derive(Clone, Copy, Debug)]
-pub enum ColumnOut {
-    /// The record the machine holds at this place of its span, handed to the subscriber's
-    /// callback where it lies: the machine keeps it until it is handed.
-    Held(usize),
-    /// A hole: `nb` samples of `source` were lost.
-    Miss {
-        /// The publisher.
-        source: EntityGlobalId,
-        /// How many.
-        nb: u32,
-    },
-    /// A get to ask.
-    Ask(Ask),
-    /// A periodic job of one of the machine's sources to start or stop: a job is started and
-    /// stopped on the engine, which only a call made outside its lock may do.
-    Job(JobOut),
 }
 
 /// A periodic job of one source of a subscriber's machine, named by the source's tag, which the

@@ -472,6 +472,56 @@ fn a_full_table_refuses_before_an_id_is_spent_and_hands_the_callback_back() {
     assert_eq!(token.id, 2);
 }
 
+/// A row whose callback the tables make where they write it is made once, of what its ask held,
+/// only once the table admits it; a full table hands back what the ask held, the callback never
+/// made, and spends no id. Turned red by a maker called before the table admits the row, or more
+/// than once (`SessionTables::declare_listener_on`, `SubscriberPlace::put_made`), or by a
+/// refusal that hands back anything but the ask's own value.
+#[test]
+fn a_row_made_where_it_is_written_is_made_once_and_a_refusal_hands_its_parts_back_unmade() {
+    let mut tables = of_build::<Calls>();
+    tables.limit_to(&TableRows {
+        subscribers: 1,
+        ..rows()
+    });
+    let made = &Cell::new(0);
+    let maker = || {
+        move |parts: EntityCallback<u16, u16, (), u16>| -> SubscriberCallback<Calls> {
+            made.set(made.get() + 1);
+            match parts {
+                EntityCallback::Samples(part) => Listener::Samples(u32::from(part) * 10),
+                _ => unreachable!("only a subscriber is asked"),
+            }
+        }
+    };
+    let declared = tables
+        .declare_listener_on(
+            "a",
+            KeyForm::default(),
+            ListenerAsk::subscriber(Locality::Any, 7),
+            maker(),
+            RowLinks::ANY,
+        )
+        .unwrap();
+    assert_eq!(declared.id, 1);
+    assert_eq!(made.get(), 1, "the row's callback is made once");
+    assert_eq!(reached(&tables, "a", false), std::vec![70]);
+    let refused = tables
+        .declare_listener_on(
+            "b",
+            KeyForm::default(),
+            ListenerAsk::subscriber(Locality::Any, 8),
+            maker(),
+            RowLinks::ANY,
+        )
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::TableFull);
+    assert!(matches!(refused.callback, EntityCallback::Samples(8)));
+    assert_eq!(made.get(), 1, "a refused row's callback is never made");
+    let token = tables.declare_token("c", KeyForm::default()).unwrap();
+    assert_eq!(token.id, 2, "the refusal spent no id");
+}
+
 #[test]
 fn spent_entity_ids_refuse_a_declaration_rather_than_wrap() {
     let mut tables = of_build::<Calls>();
@@ -2940,7 +2990,7 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
     );
     assert_eq!(
         (taken.record().keyexpr, taken.record().payload),
-        ("a", b"two".as_slice())
+        ("a", crate::byte_run::RunRef::from(b"two"))
     );
     assert!(!tables.take_held_into(first.handle, &mut taken));
     assert!(tables.cancel_get(second.handle, |_| {}).is_some());
