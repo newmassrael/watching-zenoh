@@ -6305,25 +6305,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Whether the session's own entities of `plane` that hear what the session itself sends
     /// reach `key`.
-    // Out of line: a write filter's answer and the matching listeners' walk both read it, and each
-    // would carry a copy of the walks over the subscribers and the queryables.
-    #[inline(never)]
     pub fn local_declares(&self, plane: Plane, key: &str) -> bool {
-        match plane {
-            Plane::Subscribers => self.entity_rows().any(|(_, row)| {
-                row.callback.samples().is_some()
-                    && row.origin.allows_local()
-                    && keyexpr_intersects(text(&row.key.key), key)
-            }),
-            // Tables that keep no queryable walk none.
-            Plane::Queryables { complete_required } => {
-                Self::QUERYABLE_ROWS
-                    && self.queryables().iter().any(|(_, row)| {
-                        row.origin.allows_local()
-                            && answers(text(&row.key.key), row.complete, key, complete_required)
-                    })
-            }
-        }
+        self.own_reach(plane, key, true)
     }
 
     /// Whether the session's own entities of `plane` reach `key`, whatever their origin, as
@@ -6333,18 +6316,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// session itself sends, which is what a write reads to know whether it is delivered.
     #[cfg(feature = "key-matching-listener")]
     pub fn local_matches(&self, plane: Plane, key: &str) -> bool {
-        match plane {
-            Plane::Subscribers => self.subscribers().iter().any(|(_, row)| {
-                row.callback.samples().is_some() && keyexpr_intersects(text(&row.key.key), key)
-            }),
-            // Tables that keep no queryable walk none.
-            Plane::Queryables { complete_required } => {
-                Self::QUERYABLE_ROWS
-                    && self.queryables().iter().any(|(_, row)| {
-                        answers(text(&row.key.key), row.complete, key, complete_required)
-                    })
-            }
+        self.own_reach(plane, key, false)
+    }
+
+    /// Whether an entity of the session's own of `plane`'s kind reaches `key`: of those that
+    /// hear what the session itself sends alone where `local_only`.
+    // Out of line, and one scan of the one table of entities for both planes, the plane's kind
+    // read off each row: a write filter's answer, the matching listeners' walk and the matching
+    // status each read it, and each would carry a scan of its own for each kind.
+    #[inline(never)]
+    fn own_reach(&self, plane: Plane, key: &str, local_only: bool) -> bool {
+        // Tables that keep no queryable walk none.
+        if matches!(plane, Plane::Queryables { .. }) && !Self::QUERYABLE_ROWS {
+            return false;
         }
+        self.entity_rows().any(|(_, row)| {
+            (!local_only || row.origin.allows_local())
+                && match plane {
+                    Plane::Subscribers => {
+                        row.callback.samples().is_some()
+                            && keyexpr_intersects(text(&row.key.key), key)
+                    }
+                    Plane::Queryables { complete_required } => {
+                        row.callback.queries().is_some()
+                            && answers(text(&row.key.key), row.complete, key, complete_required)
+                    }
+                }
+        })
     }
 
     /// Whether what `plane` counts on `key` is declared: by a peer, or with `count_local` by
