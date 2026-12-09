@@ -69,9 +69,11 @@ consequences:
 | RocksDB engine | `rocksdb_engine.py` store | `build-rocksdb-engine.sh` | the store entry | the non-default test legs; already per machine |
 | `zenoh-c` | fixture store | `install-zenoh-c.sh` (the published archive, arm `unstable-shm`, and the tag's source, each held to the pin's SHA-256), `zenoh-c-oracle.pin`, `artifact-root.sh`; the version and checksum overrides keyed, a handed-in archive or source and the proxies passed unkeyed (`passes`) | `target/zenoh-c` (headers, `libzenohc.so`), `target/zenoh-c-ref` (the source tree and examples) | `zenoh_c_oracle`, `zenoh_c_prefix` and `zenoh_c_shared_library` (a named `WZ_ZENOH_C_PREFIX` with `WZ_ZENOH_C_EXAMPLES` or `WZ_ZENOH_C_REF` first); `zenoh-c-fixture.sh` for lanes M, C1cc, C1cd, C1ce, `install-zenoh-c-arm.sh`, `check-capi-c-opaque-arms.sh`, `pico-compare.sh`; the Python readers through `zenoh_c_archive_arm.oracle_prefix`/`oracle_source` |
 | `zenoh-c-unstable` | fixture store, requires `zenoh-c` | `install-zenoh-c-arm.sh unstable` (built from the `zenoh-c` fixture's source, staged in the entry), `zenoh-c-oracle-arm.sh`, `artifact-root.sh`, `upstream_release_distance.py`, `upstream_releases.json`; the `zenoh-c` key; cc, cmake, rustup; CC, CFLAGS, LDFLAGS | `target/zenoh-c-unstable` | lane C1ce (a named `WZ_ZENOH_C_UNSTABLE_PREFIX` first); a direct `install-zenoh-c-arm.sh unstable` asks the store |
-| `wz-ap-demo`, `wz-e2e-*` | cargo store | `build-wz-fixture.sh package <package>` (default features) | `crates/target/fixtures/<package>/debug/<package>` | `workspace_binary` (a lane's build in `crates/target/{debug,release}` first) |
+| `wz-ap-demo`, `wz-e2e-*` | cargo store, located (`build-wz-fixture.sh package <package> --where`) | `build-wz-fixture.sh package <package>`: the default features and the form the test names (`WZ_FIXTURE_FEATURES`, a comma list, sorted and made unique) | `crates/target/fixtures/<package>/debug/<package>` for the default form, `<package>+<first 12 of the list's sha256>/` for another, with the list in `features` beside it | `workspace_binary` (a lane's build in `crates/target/{debug,release}` first), `workspace_binary_with` and `wz_ap_demo_binary_with` (the form a test states, never the lane's build); `feature_closure.py` reads the forms tests state (`DEMO_FEATURES`) as builds CI makes |
 | `wz-hold-a-listener`, `wz-dial-a-listener` | cargo store | `build-wz-fixture.sh hold-a-listener|dial-a-listener` | `crates/target/fixtures/{hold,dial}-a-listener/debug/examples/...` | the two C1co listener tests (a named `WZ_PICO_*_BIN` first); lane C1co |
 | `wz-capi-pico-reference`, `-default` | cargo store, the reference form requires `zenoh-pico` | `build-wz-fixture.sh pico-library <form>` | `crates/target/wz-capi-pico-coop`, `crates/target/wz-capi-pico-default-nostd` | `wz_capi_pico_cdylib_of`; an unstated `WZ_PICO_LIBRARY_FORM` reads the reference form |
+| `wz-capi-pico-arm-<arm>` (`st`, `default`, `local`, `mcdecl`, `reth`, `integration`) | cargo store, requires `zenoh-pico` | `build-wz-fixture.sh pico-arm <arm>`: `pico_build_arm`, the features and policies the arm's config.h states | `crates/target/wz-capi-pico-<arm>-coop` | `PicoHeaderArm::wz_cdylib` (`wz_fixture`); lanes E, M and Z ask for it in place of their own builds |
+| `wz-declared-node-slot-group` | cargo store | `build-wz-fixture.sh declared-node slot-group` (`wz_package.py --artifact declared-node`) | `crates/target/fixtures/declared-node/slot-group/bin/declared-node` | `wz_declared_group_pico_interop.rs`; lane M's `group-package` leg |
 | `pico-forms` | cargo store | `pico-additional-forms.sh` (default feature list), `artifact-root.sh`, `wz_config.py` | `crates/target/pico-forms/{single,split}/...`, `crates/target/pico-forms/include` | `pico_additional_split_wire.rs`; lane Epico |
 | `wz-capi-c-oracle` | cargo store, located (`build-wz-fixture.sh capi-c oracle --where`) | `build-wz-fixture.sh capi-c oracle`: the arm read from the oracle's header (`WZ_ZENOH_C_PREFIX`, else the `zenoh-c` fixture, made first) by `wz_config.py --drop-in-features c`, the engine `WZ_CAPI_C_ENGINE` (coop unless named), the observation plane; `wz-builds.sh` | `crates/target/fixtures/wz-capi-c-oracle/<engine>-<digest of the cargo words>/debug/libwz_capi_c.{so,a}` and `capabilities-on` beside the profile | `wz_capi_c_cdylib`, `wz_capi_c_staticlib`, `wz_capi_c_capabilities_on`; lanes C1cc (coop, and tokio for the capability doors), C1ce, C1cd, M (tokio) |
 | `wz-capi-c-default`, `wz-capi-c-lifecycle` | cargo store | `build-wz-fixture.sh capi-c default|lifecycle` | `crates/target/fixtures/wz-capi-c-{default,lifecycle}/debug/libwz_capi_c.so` | `wz_capi_c_default_cdylib`, `wz_capi_c_lifecycle_cdylib` (a named `WZ_CAPI_C_LIFECYCLE_LIB` first); lanes C1cc, Z |
@@ -92,7 +94,8 @@ consequences:
    thing in one target directory and cargo's fingerprint is the key. Each fixture has a target
    directory of its own, so a test's build never waits on the `cargo test` that runs it. Left: a
    test that needs a binary at a non-default feature set declares that form as a fixture of its
-   own, and `built_fixture.rs` moves onto the store.
+   own (done: a package fixture is built in the form a test names, above, and Layer M's seven demo
+   builds are gone), and `built_fixture.rs` moves onto the store (left).
 3. **Decline classes.** Done for `_runci_skip`: its first word is the class, and the helper and
    `lane_decline_read --audit` (the static gate, script and port) both refuse any other word.
    - environment: hardware, a kernel module, a privilege, a host tool of the machine;
@@ -111,6 +114,18 @@ consequences:
    engine), the default form and the lifecycle form, each in a target directory of its own, so
    the lanes no longer restore a shared path after them. Left: the release form the throughput
    differential reads (lane P, `wz_capi_c_release_cdylib`), after the network steps below.
+5. **What a C library leaves its program.** Done: each recipe of wz's C libraries (the zenoh-c
+   ABI's oracle, default and lifecycle forms, the pico library's reference, default and arm forms)
+   reads the library it made with `shipped_names.py --imports`, and a shipped ELF is held to the
+   same rule by `--check`. A strong symbol the library leaves undefined must be bound to a symbol
+   version of a library it needs (`elf_facts.unbound_imports`); any other refuses every program
+   that links it, so the fixture fails where it is made, with the symbol named. The symbols a
+   library leaves to its program on purpose are its row of `deploy/library_imports.json`, and a
+   library with no row is refused. First found: the zenoh-c ABI's tokio form with
+   `identity-make` left `critical-section`'s hooks, through wz-tls-rustls pulling in the
+   cooperative runtime; that crate's identity material is now apart from its channel. Which crate
+   may link which, and which link-time hooks a crate needs and another provides, is the crate-layer
+   lane's, which extends this table.
 
 ## Network fixtures: a test that needs a network states it and runs in its own
 
@@ -150,14 +165,21 @@ tests).
   `sudo -n` it uses a named `ip netns` and steps down to the tree's owner, the way
   `NetnsPair::test_inside` already does. It sets `WZ_NET_FIXTURE=<network>`, and inside the
   sandbox `WZ_NETNS_SANDBOX=1`, so that `NetnsPair` builds its pair inside that stack.
-- **The test enters it itself.** The door is `wz_codegen_build::network::enter(name, test)`,
-  beside `ensure_fixture`, in the crate every test crate already reaches. When
-  `WZ_NET_FIXTURE` already names the network, it returns and the body runs. Otherwise it re-runs
-  the same test binary on that one test (`--exact <libtest name> --ignored --nocapture`)
-  under `netns_fixture_exec`, and fails unless the child ran exactly one test and passed it. A
-  `skip:` line counts as not passed, the rule `rerun_tests_inside` already holds. The outer
-  call then returns `Entered`, and the test returns without running its body a second time.
-  `libtest_path` moves into the same crate, so the name rule has one home.
+- **The test enters it itself.** The door is `wz_codegen_build::enter_network(network,
+  &libtest_name!(test), fixtures)`, beside `ensure_fixture`, in the crate every test crate
+  already reaches. When `WZ_NET_FIXTURE` already names the network, it returns `Here` and the
+  body runs. Otherwise it makes the store fixtures the test lists, then re-runs the same test
+  binary on that one test (`--exact <libtest name> --ignored --nocapture`) under
+  `netns_fixture_exec`, and fails unless the child ran exactly one test and passed it. A `skip:`
+  line counts as not passed, the rule `rerun_tests_inside` already holds. The outer call then
+  returns `RanInChild`, and the test returns without running its body a second time.
+- **A stack of its own has no route out**, so what a recipe fetches is made before it. Inside a
+  network (`WZ_NET_FIXTURE` set) a store fixture that is missing is a failure that names the
+  door's list, and a fixture cargo builds from this tree (store `cargo`) builds offline
+  (`CARGO_NET_OFFLINE`), from the tree and the local registry, so it is not listed.
+- **The stack has its own `/sys`.** The sandbox mounts a sysfs of its network namespace, so a
+  test that lists the host's devices (`/sys/class/net`) sees the stack's (`wzhost0`), not the
+  machine's. A `--net` fixture whose mount fails exits 4; a plain sandbox only warns.
 - **No network is a FAIL.** The test fails with the reason: no `bwrap`, a policy that refuses a
   user namespace, or no non-interactive sudo. `netns_topology_probe` already words this, and it is
   never a skip. The lane stops probing for it: Layer M's `netns_wrap`, the `netns.probe`
@@ -214,11 +236,15 @@ not kept by hand.
    The `[[network]]` declaration and its check in `fixtures.py`, with selftest. The Rust door
    `wz_codegen_build::network`, with unit tests: the inside/outside decision, the refusal of an
    undeclared name, a child that skipped or ran nothing, and a host with no privilege.
-2. **N2** (done, to be measured by name). The four wz-runtime-tokio scouting tests enter the profile, including the
-   `IP_MULTICAST_ALL` arm. Run them by name on the host where the lane failed. This step
-   measures the three open points above.
-3. **N3.** The rest of the multicast-loopback rows, one crate per commit. Their Layer M legs stay
-   as they are, because the test does the entering.
+2. **N2** (done, measured by name). The four wz-runtime-tokio scouting tests enter the profile,
+   including the `IP_MULTICAST_ALL` arm, and pass in it.
+3. **N3** (done for these rows, measured by name). The multicast-loopback rows of wz-runtime-tokio,
+   wz-integration-tests (each listing the store fixtures it reads), wz-capi-c's scouting tests,
+   wz-capi-pico's `connect_group_roundtrip` and wz-ap-demo's scout role. Their Layer M legs stay
+   as they are, because the test does the entering. Left in this step: the cooperative groups of
+   wz-capi-coop (`host_group::`) and wz-runtime-posix's `multicast::tests::`, unit tests of their
+   crates' libraries, which enter the same way once their crates take wz-codegen-build as a
+   development dependency.
 4. **N4.** The `+pairs` rows. Layer M's `netns_wrap`, the `netns.probe` leg and its decline
    go away.
 5. **N5.** `raw-ethernet`. Layer M's `reth_wrap` and its decline go away.
