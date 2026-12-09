@@ -824,6 +824,9 @@ README = PACKAGE_DOCS / "README.md"
 # repository from the facts `capi_manual.py --export` writes, and added there (owner, 2026-12-09).
 # Nor does any text of it carry the revision history (`revision_history_findings`).
 HISTORY_WORDS = 8
+# The texts a package carries that are zenoh-pico's words and not the core's, as `stage_pico_headers`
+# lays them out: the design words of the core are not looked for there.
+UPSTREAM_TEXTS = ("include/zenoh-pico.h", "include/zenoh-pico/")
 CATALOG_SAMPLE = "config/message-catalog.sample.json5"
 
 # A file a package ships that states its licence, copyright or notices, by its name.
@@ -3381,9 +3384,12 @@ def source_text_findings(stage: pathlib.Path, naming: Naming, licensing: Licensi
     (`shipped_names.core_name_path_findings`), every name the package gives itself its own
     (`package_own_words`, the additional library's among them, so the texts either form ships are
     read alike), and, in the headers and the configuration documents, a directory of the source
-    tree and a default name the package does not ship under (`renamed_away`)."""
+    tree and a default name the package does not ship under (`renamed_away`); and in every text the
+    core writes for a package, zenoh-pico's headers apart (`UPSTREAM_TEXTS`), a word of the core's
+    design (`shipped_names.design_word_path_findings`)."""
     own = package_own_words((naming.library, naming.ext_library), naming.ext_header, naming.crate, licensing.own)
     out = shipped_names.core_name_path_findings(stage, own, stage)
+    out += shipped_names.design_word_path_findings(stage, stage, UPSTREAM_TEXTS)
     for directory in SHIPPED_TEXT_DIRS:
         if (stage / directory).is_dir():
             out += shipped_names.text_path_findings(stage / directory, stage, renamed_away(naming))
@@ -5961,6 +5967,14 @@ def selftest() -> int:
             expect(f"texts in {label} that name the package by its own words alone hold nothing "
                    f"({source_text_findings(stage, naming, CHECK_LICENSING)})",
                    source_text_findings(stage, naming, CHECK_LICENSING) == [])
+            (stage / "README.md").write_text("Each door of the library.\n", encoding="utf-8")
+            (stage / "include" / "zenoh-pico").mkdir()
+            (stage / "include" / "zenoh-pico" / "api.h").write_text("/* a door */\n", encoding="utf-8")
+            found = source_text_findings(stage, naming, CHECK_LICENSING)
+            expect(f"a word of the core's design in a text the core writes is a finding in {label}, and in "
+                   f"zenoh-pico's headers none ({found})",
+                   [f.split(": ")[:2] for f in found] == [["README.md:1", shipped_names.DESIGN_WORD_KIND]])
+            (stage / "README.md").unlink()
             node.write_text(node_red, encoding="utf-8")
             example.write_text(example_red, encoding="utf-8")
             found = [finding.split(": ")[:2] for finding in source_text_findings(stage, naming, CHECK_LICENSING)]

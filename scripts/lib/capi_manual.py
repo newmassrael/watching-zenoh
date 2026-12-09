@@ -21,8 +21,8 @@ keyed by, so a manual kept elsewhere reads them at the commit it pins.
   on its line, or, for the owned, loaned and moved types of a handle and its loan, move and drop
   functions, the comment of its owned type;
 - no comment of a shipped header and no help of a limit or a policy says a word of the core's own
-  design (INTERNAL_WORDS): a rule's id, after 'rule' or bare as a heading of the conventions names
-  it (CONVENTIONS), 'door' for a function, a path of its design documents;
+  design (shipped_names.DESIGN_WORDS): a rule's id, after 'rule' or bare as a heading of the
+  conventions names it (CONVENTIONS), 'door' for a function, a path of its design documents;
 - the register reads;
 - the export holds to its committed schema, and the schema to its version: its digest is the one
   'deploy/capi-reference-versions.json' recorded for that version, and every version recorded at
@@ -92,6 +92,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wz_config import read_decl_toml  # noqa: E402
 import abi_register  # noqa: E402  (the register's reader, and what a revision says to a reader)
+import shipped_names  # noqa: E402  (the words of the core's design no shipped text says)
 
 ROOT = Path(__file__).resolve().parents[2]
 # The export of the reference facts (`--export`): its schema, whose `$id` names its version, and the
@@ -566,23 +567,10 @@ def documentation_findings(headers: list[Header], rel: str) -> list[str]:
     return out
 
 
-# The words of the core's own design that a text a package ships does not say. A shipped header's
-# comments and the help of a limit or a policy are read by a program's author, who has the headers
-# and not the core's design documents: a rule's id names a row of those documents, and "door" is
-# their word for what the headers declare, a function. A name that spells the word inside it (the
-# capability switch-doors) is a name and not the word.
-INTERNAL_WORDS = (
-    (re.compile(r"\b[Rr]ules? [A-Z][0-9]+[a-z]?(?:(?:,| and|, and) [A-Z][0-9]+[a-z]?)*\b"),
-     "the id of a rule of the core's design; say what the rule asks"),
-    (re.compile(r"(?<![\w-])doors?(?![\w-])", re.I), "the core's word for a function; say function"),
-    (re.compile(r"\bdocs/design/"), "a design document of the core, which no package ships"),
-)
-# The document the rules' ids are the headings of ('### E2. ...'): an id a text names bare, with no
-# 'rule' before it ('the L2 forms'), is read against them, so a word that merely looks like one
-# (C11, E2E) is not taken for one.
+# The document the rules' ids are the headings of ('### E2. ...'): an id a comment names bare, with
+# no 'rule' before it ('the L2 forms'), is read against them (`shipped_names.design_words`).
 CONVENTIONS = Path("docs/design/zext-conventions.md")
 RULE_HEADING = re.compile(r"^### ([A-Z][0-9]+[a-z]?)\. ", re.M)
-BARE_RULE = "the id of a rule of the core's design, named bare; say what the rule asks"
 C_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 CONFIG_ROWS = (("limits", "limit"), ("policies", "policy"))
 
@@ -593,33 +581,20 @@ def rule_ids(root: Path) -> tuple[str, ...]:
     return tuple(RULE_HEADING.findall(path.read_text(encoding="utf-8"))) if path.is_file() else ()
 
 
-def internal_words(text: str, ids: tuple[str, ...] = ()) -> list[tuple[int, str, str]]:
-    """(line, word, why) of each word of `INTERNAL_WORDS` in `text`, and of each of the rule ids
-    `ids` it names bare, outside those words; its lines counted from 1."""
-    found = []
-    for pattern, why in INTERNAL_WORDS:
-        found += [(match.start(), match.end(), match.group(0), why) for match in pattern.finditer(text)]
-    if ids:
-        bare = re.compile(r"(?<![\w.-])(?:" + "|".join(map(re.escape, ids)) + r")(?![\w-])")
-        found += [(match.start(), match.end(), match.group(0), BARE_RULE) for match in bare.finditer(text)
-                  if not any(start <= match.start() < end for start, end, _, _ in found)]
-    return sorted((text.count("\n", 0, start) + 1, word, why) for start, _, word, why in found)
-
-
 def vocabulary_findings(headers: list[Header], config: dict, rel: str, ids: tuple[str, ...] = ()) -> list[str]:
-    """Each word of `INTERNAL_WORDS`, and each rule id of `ids` named bare, in a comment of a shipped
-    header or in the help of a limit or a policy of the declaration: the texts a package's headers
-    and a manual carry to a program's author."""
+    """Each word of the core's design (`shipped_names.design_words`), and each rule id of `ids` named
+    bare, in a comment of a shipped header or in the help of a limit or a policy of the declaration:
+    the texts a package's headers and a manual carry to a program's author."""
     out = []
     for header in headers:
         text = header.path.read_text(encoding="utf-8")
         for comment in C_COMMENT.finditer(text):
             first = text.count("\n", 0, comment.start())
-            for line, word, why in internal_words(comment.group(0), ids):
+            for line, word, why in shipped_names.design_words(comment.group(0), ids):
                 out.append(f"{rel}/{header.shown}:{first + line}: says {word!r}, {why}")
     for key, noun in CONFIG_ROWS:
         for row in config.get(key, []):
-            for _, word, why in internal_words(str(row.get("help", "")), ids):
+            for _, word, why in shipped_names.design_words(str(row.get("help", "")), ids):
                 out.append(f"deploy/wz-config.toml: the help of {noun} {row.get('id')} says {word!r}, {why}")
     return out
 
@@ -2597,19 +2572,6 @@ def selftest() -> int:
 
             expect("the clean fixture's reference says no word of the core's design",
                    not any("says" in f for f in reference_check(root, None)[1]), reference_check(root, None)[1])
-            expect("a rule's id, 'door' in any case and a design document are the words; a name that "
-                   "spells one inside it, and a longer word, are not",
-                   [(n, w) for n, w, _ in internal_words("pointer types of the doors (rule D1)\nA Door, "
-                                                         "rules E2a, L6 and V5; docs/design/x.md")]
-                   == [(1, "doors"), (1, "rule D1"), (2, "Door"), (2, "docs/design/"), (2, "rules E2a, L6 and V5")]
-                   and internal_words("switch-doors, testing-doors, a doorway, rule of thumb, rule 1") == [])
-            ids = ("L2", "V3a")
-            expect("a rule's id named bare is a word, once where 'rule' names it too; C11, E2E and a "
-                   "longer id are not",
-                   [(n, w) for n, w, _ in internal_words("the L2 forms\n(rule V3a), V3a.\nC11, E2E, L2b, L2-x",
-                                                         ids)]
-                   == [(1, "L2"), (2, "V3a"), (2, "rule V3a")]
-                   and internal_words("the L2 forms") == [])
             put(root / CONVENTIONS, "# Conventions\n\n### L2. Every handle has the full set of forms\n")
             found = reference_with(a_path, FIXTURE_A.replace("/* A handle, opaque.", "/* A handle (the L2 forms), opaque."))
             expect("the ids are the headings of the conventions in the tree, read bare in a shipped comment",

@@ -48,6 +48,9 @@ checked file by file.
   name is written in, four bytes or more, as ASCII and as UTF-16LE (`token_runs`), so its exports,
   its imports and its strings alike. Only the package's own words are no finding: the names its
   maker gives it (its libraries, its header, its crate) and the licence it ships.
+* In a text the core writes for a package (`design_word_path_findings`): a word of the core's own
+  design (`DESIGN_WORDS`): a rule's id, 'door' for a function, a path of its design documents.
+  Another project's text the package carries (zenoh-pico's headers) is not read.
 * The compiler's message for a value of a type that has none (`attempted to instantiate uninhabited
   type`): an unoptimised build keeps it wherever its code declares such a value made, naming the
   type by its crate's path, and no type that has no value may reach such code in any image (owner,
@@ -194,6 +197,19 @@ _TOKEN_RUN_UTF16 = re.compile(rb"(?:[A-Za-z0-9_.:$-]\x00){2,}")
 SOURCE_DIRECTORY = re.compile(r"(?<![A-Za-z0-9_.-])(?:vendor|docs|deploy)[\\/][A-Za-z0-9_.-]")
 SOURCE_DIRECTORY_KIND = "a directory of the source tree"
 ABSENT_KIND = "a file the package ships under another name"
+#: The words of the core's own design, which no text the core writes for a package says: a
+#: program's author has the package and not the core's design documents. A rule's id names a row of
+#: those documents, "door" is their word for what the headers declare, a function, and a path under
+#: docs/design/ is one of them. A name that spells the word inside it (the capability switch-doors)
+#: is a name and not the word.
+DESIGN_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b[Rr]ules? [A-Z][0-9]+[a-z]?(?:(?:,| and|, and) [A-Z][0-9]+[a-z]?)*\b"),
+     "the id of a rule of the core's design; say what the rule asks"),
+    (re.compile(r"(?<![\w-])doors?(?![\w-])", re.I), "the core's word for a function; say function"),
+    (re.compile(r"\bdocs/design/"), "a design document of the core, which no package ships"),
+)
+DESIGN_WORD_KIND = "a word of the core's design"
+BARE_RULE = "the id of a rule of the core's design, named bare; say what the rule asks"
 
 
 @dataclass(frozen=True)
@@ -397,6 +413,43 @@ def core_name_path_findings(path: pathlib.Path, own: Iterable[str] = (), root: p
     return core_name_findings(path.read_bytes(), name, own, content=name not in names_only)
 
 
+def design_words(text: str, ids: Iterable[str] = ()) -> list[tuple[int, str, str]]:
+    """(line, word, why) of each word of `DESIGN_WORDS` in `text`, and of each rule id of `ids` it
+    names bare, outside those words; its lines counted from 1. A bare id is read only against the
+    ids a caller gives, so a word that merely looks like one (C11, E2E) is not taken for one."""
+    found = []
+    for pattern, why in DESIGN_WORDS:
+        found += [(match.start(), match.end(), match.group(0), why) for match in pattern.finditer(text)]
+    ids = tuple(ids)
+    if ids:
+        bare = re.compile(r"(?<![\w.-])(?:" + "|".join(map(re.escape, ids)) + r")(?![\w-])")
+        found += [(match.start(), match.end(), match.group(0), BARE_RULE) for match in bare.finditer(text)
+                  if not any(start <= match.start() < end for start, end, _, _ in found)]
+    return sorted((text.count("\n", 0, start) + 1, word, why) for start, _, word, why in found)
+
+
+def design_word_path_findings(path: pathlib.Path, root: pathlib.Path | None = None,
+                              upstream: Iterable[str] = ()) -> list[str]:
+    """`design_words` of a text file, or of every text file under a directory (`is_text`), each
+    named by its path from `root` (the path itself when not given) with the line; a file whose path
+    is in `upstream`, or under a directory of it (one ending in '/'), is another project's words and
+    is not read."""
+    upstream = tuple(upstream)
+    if path.is_dir():
+        out: list[str] = []
+        for child in sorted(p for p in path.rglob("*") if p.is_file()):
+            out += design_word_path_findings(child, root or path, upstream)
+        return out
+    name = path.relative_to(root).as_posix() if root is not None else str(path)
+    if any(name == u or (u.endswith("/") and name.startswith(u)) for u in upstream):
+        return []
+    data = path.read_bytes()
+    if not is_text(data):
+        return []
+    return [f"{name}:{line}: {DESIGN_WORD_KIND}: {word!r}, {why}"
+            for line, word, why in design_words(data.decode("utf-8"))]
+
+
 def text_run_findings(run: str, absent: Iterable[str] = ()) -> list[tuple[str, str]]:
     """(rule, what matched) of one run of a shipped text: a directory of the source tree, and a file
     name of `absent`, the files the package ships under another name. The core's names are read
@@ -597,6 +650,29 @@ def selftest() -> int:
            findings(clean, rule, "f") == [])
     expect("runs are read as ASCII and as UTF-16LE, four characters or more",
            runs(b"ab\x00abcd\x00\x00" + "path".encode("utf-16-le")) == ["abcd", "path"])
+    expect("a rule's id, 'door' in any case and a design document are the core's design words, a list of "
+           "ids one word; a name that spells one inside it, and a longer word, are not",
+           [(n, w) for n, w, _ in design_words("pointer types of the doors (rule D1)\nA Door, "
+                                               "rules E2a, L6 and V5; docs/design/x.md")]
+           == [(1, "doors"), (1, "rule D1"), (2, "Door"), (2, "docs/design/"), (2, "rules E2a, L6 and V5")]
+           and design_words("switch-doors, testing-doors, a doorway, rule of thumb, rule 1") == [])
+    expect("a rule's id named bare is a design word, once where 'rule' names it too; C11, E2E and a "
+           "longer id are not, and no id is read bare unless the caller gives it",
+           [(n, w) for n, w, _ in design_words("the L2 forms\n(rule V3a), V3a.\nC11, E2E, L2b, L2-x",
+                                               ("L2", "V3a"))]
+           == [(1, "L2"), (2, "V3a"), (2, "rule V3a")]
+           and design_words("the L2 forms") == [])
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = pathlib.Path(tmp)
+        (tree / "include" / "upstream").mkdir(parents=True)
+        (tree / "README.md").write_text("Intro.\nEach door of the library.\n", encoding="utf-8")
+        (tree / "include" / "upstream" / "u.h").write_text("/* a door */\n", encoding="utf-8")
+        (tree / "lib.dll").write_bytes(b"\x00door\x00")
+        found = design_word_path_findings(tree, tree, ("include/upstream/",))
+        expect("a shipped text says a design word at its line; another project's text and a file that is "
+               "no text are not read",
+               found == ["README.md:2: a word of the core's design: 'door', the core's word for a function; "
+                         "say function"])
 
     def one(data: bytes, kind: str) -> bool:
         found = findings(data, rule, "f")
