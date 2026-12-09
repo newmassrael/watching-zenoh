@@ -461,6 +461,11 @@ EXPLAIN_NAME_WIDTH = 140
 EXPLAIN_OWNER_SYMBOLS = 20
 EXPLAIN_OWNER_SYMBOLS_SHOWN = 3
 EXPLAIN_SCHEMA = 6
+# The register fact_owner_gate holds: the layer of each crate above L3. --explain reads the wz
+# bytes of each layer from it as a reading beside the areas, which grades nothing.
+FACT_OWNERS = ROOT / "deploy" / "fact_owners.json"
+# The wz bytes of no crate the register places: L3 and below, and bytes of no owner.
+REST_OF_LAYERS = "(L3 and below, or no owner)"
 DEMANGLER = "c++filt"
 EXPLAIN_DIR = "size-ledger"
 UNCLASSIFIED_AREA = "(unclassified)"
@@ -4081,11 +4086,33 @@ def symbol_bytes(tallied: Tally, area: str) -> int | None:
     return tallied.by_area.get(area)
 
 
+def fact_layers(path: pathlib.Path = FACT_OWNERS) -> dict[str, str]:
+    """The layer of each crate the fact register places above L3, by the name its symbols carry
+    (`wz_capi_coop`); empty when the register cannot be read, which fact_owner_gate refuses on its
+    own, so the reading has no layer and counts every byte as the rest."""
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))["layers"]
+        return {row["crate"].replace("-", "_"): row["layer"] for row in rows}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def layer_bytes(pieces: Iterable[Piece], layers: Mapping[str, str]) -> dict[str, int]:
+    """The wz bytes of `pieces` by the layer `layers` gives the crate of their owner, each layer
+    it names listed in its order, and REST_OF_LAYERS for every other byte."""
+    out = {layer: 0 for layer in dict.fromkeys(layers.values())}
+    out[REST_OF_LAYERS] = 0
+    for piece in pieces:
+        krate = "" if piece.owner is None else piece.owner.split("::")[0]
+        out[layers.get(krate, REST_OF_LAYERS)] += piece.size
+    return out
+
+
 def explain_report(case_id: str, pin: str, toolchain: str, date: str, areas: list[str],
                    pieces: Mapping[str, list[Piece]], demangled: Mapping[str, str],
                    by_symbol: Mapping[str, Tally],
                    sources: Mapping[str, Mapping[str, tuple[str | None, str | None]]],
-                   origins: Mapping[str, str]) -> dict:
+                   origins: Mapping[str, str], layers: Mapping[str, str] | None = None) -> dict:
     """Each area's explanation on both sides, then the unclassified and the unattributed bytes'
     when there are any, and every source file of each side with its owner, how the owner was read
     and its bytes. The wz side of each area, and the whole wz library (`origins` of the report),
@@ -4104,6 +4131,7 @@ def explain_report(case_id: str, pin: str, toolchain: str, date: str, areas: lis
         report["areas"][area]["wz"]["origins"] = origin_bytes(
             [p for p in pieces["wz"] if piece_area(p) == area], origins)
     report["origins"] = origin_bytes(pieces["wz"], origins)
+    report["layers"] = layer_bytes(pieces["wz"], fact_layers() if layers is None else layers)
     for side in SIDES:
         held: dict[str, int] = {}
         for piece in pieces[side]:
@@ -4229,6 +4257,10 @@ def explain_lines(report: dict, previous: object) -> list[str]:
                                ("bytes", "bodies"), lambda row: row["owner"])
         lines += explain_owner_bodies("zenoh-pico files by the bodies that hold their bytes",
                                       pico["owners"], EXPLAIN_FILES)
+    if isinstance(report.get("layers"), dict):
+        lines.append("  size-ledger explain: wz bytes by the layer deploy/fact_owners.json places "
+                     "their crate in (a reading; it grades nothing): "
+                     + ", ".join(f"{layer} {value} B" for layer, value in report["layers"].items()))
     lines.append(f"  size-ledger explain: every wz byte by who wrote its source: "
                  f"{origin_text(report['origins'], previous_origins(previous, None))}")
     return lines
@@ -7433,6 +7465,34 @@ def cmd_selftest() -> int:
            and previous_origins({"areas": {"x": {"wz": {"bytes": 1}}}}, "x") == {}
            and previous_origins({"origins": [1]}, None) == {}
            and previous_origins(None, "x") == {})
+    lreport = explain_report(
+        "c", "p", "cc 1", "2026-11-25", ["x"], {"wz": xpieces, "pico": ppieces}, xnames,
+        {"wz": tally(sum((list(b.names) for b in xbodies), []), xrules, ["x"]),
+         "pico": tally(psymbols, prules, ["x"])},
+        {"wz": xsources, "pico": psources},
+        {"/s/m.rs": GENERATED, "/s/n.rs": HAND_WRITTEN, "/s/z.c": HAND_WRITTEN},
+        {"wz_y": "L0", "wz_x": "L4"})
+    owned_x = sum(p.size for p in xpieces
+                  if p.owner is not None and p.owner.split("::")[0] == "wz_x")
+    with tempfile.TemporaryDirectory(prefix="wz-size-ledger-layers-") as held_layers:
+        register = pathlib.Path(held_layers) / "fact_owners.json"
+        register.write_text(json.dumps({"layers": [{"crate": "wz-x", "layer": "L4"}]}),
+                            encoding="utf-8")
+        read_layers = fact_layers(register)
+        unread_layers = fact_layers(pathlib.Path(held_layers) / "absent.json")
+    expect("--explain reads the wz bytes by the layer the fact register places their crate in, "
+           "every layer listed, the rest apart, the parts adding up to the library",
+           owned_x > 0
+           and lreport["layers"] == {"L0": 0, "L4": owned_x,
+                                     REST_OF_LAYERS: sum(p.size for p in xpieces) - owned_x}
+           and layer_bytes(xpieces, {}) == {REST_OF_LAYERS: sum(p.size for p in xpieces)}
+           and read_layers == {"wz_x": "L4"} and unread_layers == {}
+           and "  size-ledger explain: wz bytes by the layer deploy/fact_owners.json places their "
+               f"crate in (a reading; it grades nothing): L0 0 B, L4 {owned_x} B, "
+               f"{REST_OF_LAYERS} {sum(p.size for p in xpieces) - owned_x} B"
+               in explain_lines(lreport, None)
+           and not any("by the layer" in line for line in explain_lines({"areas": {}, "origins":
+                       xreport["origins"]}, None)))
     expect("a table prints the head of its list and says how long the list is",
            explain_table("t", [{"bytes": 3, "k": "a"}, {"bytes": 2, "k": "b"},
                                {"bytes": 1, "k": "c"}], 2, ("bytes",), lambda r: r["k"])

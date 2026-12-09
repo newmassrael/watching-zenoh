@@ -3572,6 +3572,169 @@ pub fn answer_router_admin_query(
     answer_router_admin_query_in(&mut key, &mut body, view, out, ctx).outcome
 }
 
+/// The region a peer's hat holds its graph for, as upstream's `Region` displays it
+/// (`commons/zenoh-protocol/src/core/region.rs` @ `Region::North => write!(f, "north"),`).
+#[cfg(feature = "alloc")]
+const NORTH_REGION: &str = "north";
+
+/// What a node's admin space answers beside its root's own facts at one query, read off the
+/// session as it stands: the root's `sessions` and the members of its groups, each declaration
+/// the entity legs answer, and the router legs' graphs, successor routes and table planes
+/// ([`AdminRouterCtx`]). The rows are the admin documents', built here for every engine's space
+/// to answer from, so no engine keeps a table of them.
+#[cfg(feature = "alloc")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdminReading {
+    /// The root's `sessions` rows of the faces of links ([`AdminReading::rows_of_faces`]).
+    pub sessions: Vec<AdminSession>,
+    /// The members of the groups the session joined, listed after the sessions.
+    pub multicast_peers: Vec<AdminMulticastPeer>,
+    /// Each declaration the entity legs answer.
+    pub declarations: Vec<AdminDeclaration>,
+    /// `(region, graph)` for each `linkstate` leg ([`AdminRouterCtx::linkstate`]).
+    pub linkstate: Vec<(String, String)>,
+    /// Each `(source, destination, successor)` route ([`AdminRouterCtx::successors`]).
+    pub successors: Vec<(String, String, String)>,
+    /// Each plane of the router tables ([`AdminRouterCtx::limits`]).
+    pub limits: Vec<AdminTableLimit>,
+}
+
+#[cfg(feature = "alloc")]
+impl AdminReading {
+    /// The graphs a node of role `whatami` answers `linkstate` for, of the `regions` its session
+    /// holds one of: a client's hat holds none, as upstream's
+    /// (@ `.filter(|(_, hat)| hat.mode().is_peer() || hat.mode().is_router())`), and a peer's
+    /// that holds none answers an empty graph (`zenoh/src/net/routing/hat/peer/mod.rs` @
+    /// `.unwrap_or_else(|| "graph {}".to_string())`).
+    pub fn linkstate_of(
+        whatami: wz_session_core::WhatAmI,
+        regions: Vec<(String, String)>,
+    ) -> Vec<(String, String)> {
+        match whatami {
+            wz_session_core::WhatAmI::Client => Vec::new(),
+            _ if regions.is_empty() => {
+                alloc::vec![(String::from(NORTH_REGION), String::from("graph {}"))]
+            }
+            _ => regions,
+        }
+    }
+
+    /// The root's rows of `faces`, each with the region the engine placed its peer in: a
+    /// `sessions` row for each face of a link, and a member row for each member of a group the
+    /// session joined, as upstream lists its unicast transports and then each multicast
+    /// transport's peers (`zenoh/src/net/runtime/adminspace.rs` @
+    /// `let transport_multicast_peer_to_json =`).
+    #[cfg(target_has_atomic = "ptr")]
+    pub fn rows_of_faces(
+        faces: Vec<(wz_session_core::face::FaceSnapshot, Option<String>)>,
+    ) -> (Vec<AdminSession>, Vec<AdminMulticastPeer>) {
+        use wz_session_core::WhatAmI;
+        let mut sessions = Vec::new();
+        let mut members = Vec::new();
+        for (face, region) in faces {
+            let peer_zid_hex = wz_session_core::zid_hex::zid_to_zenoh_hex(&face.zid);
+            let role = WhatAmI::from_wire(face.whatami).map(WhatAmI::to_str);
+            let links = face
+                .links
+                .iter()
+                .map(|link| AdminLink {
+                    src: link.src.clone(),
+                    dst: link.dst.clone(),
+                })
+                .collect();
+            if face.is_multicast {
+                // A Join of no role the protocol defines admits no member, so a member always
+                // has one.
+                let Some(role) = role else { continue };
+                members.push(AdminMulticastPeer {
+                    peer_zid_hex,
+                    whatami: String::from(role),
+                    group: face
+                        .links
+                        .first()
+                        .and_then(|link| link.group.as_ref())
+                        .map(|group| group.locator.clone()),
+                    links,
+                });
+            } else {
+                sessions.push(AdminSession {
+                    peer_zid_hex,
+                    whatami: role.map(String::from),
+                    links,
+                    shm: face.is_shm,
+                    // A weight is a router graph's, which no row of a face holds.
+                    weight: None,
+                    region,
+                });
+            }
+        }
+        (sessions, members)
+    }
+}
+
+#[cfg(all(test, feature = "alloc", target_has_atomic = "ptr"))]
+mod reading_tests {
+    use super::*;
+    use wz_session_core::face::{FaceSnapshot, LinkSnapshot};
+    use wz_session_core::WhatAmI;
+
+    /// A client answers no graph, a peer without one an empty graph, and a peer with one its
+    /// graph. Turned red by a client given a graph or a peer left without one.
+    #[test]
+    fn admin_reading_gives_a_peer_a_graph_and_a_client_none() {
+        let held = alloc::vec![(String::from(NORTH_REGION), String::from("graph { 0 }"))];
+        assert!(AdminReading::linkstate_of(WhatAmI::Client, held.clone()).is_empty());
+        assert_eq!(
+            AdminReading::linkstate_of(WhatAmI::Peer, held.clone()),
+            held
+        );
+        assert_eq!(
+            AdminReading::linkstate_of(WhatAmI::Peer, Vec::new()),
+            alloc::vec![(String::from("north"), String::from("graph {}"))]
+        );
+    }
+
+    /// A face of a link is a session row with its region, and a member of a group a member row
+    /// with its group; a member of no role is left out. Turned red by a member listed as a
+    /// session, a region left out or a member with no role listed.
+    #[test]
+    fn admin_reading_makes_faces_sessions_and_members_a_groups() {
+        let link = LinkSnapshot::unicast("tcp/127.0.0.1:1", "tcp/127.0.0.1:2", None, 512);
+        let unicast = FaceSnapshot {
+            zid: [0x22; 16],
+            whatami: WhatAmI::Peer.to_wire(),
+            is_qos: true,
+            is_multicast: false,
+            is_shm: false,
+            links: alloc::vec![link.clone()],
+            closed_whole: false,
+        };
+        let member = FaceSnapshot {
+            is_multicast: true,
+            whatami: WhatAmI::Client.to_wire(),
+            ..unicast.clone()
+        };
+        let roleless = FaceSnapshot {
+            is_multicast: true,
+            whatami: 0xff,
+            ..unicast.clone()
+        };
+        let (sessions, members) = AdminReading::rows_of_faces(alloc::vec![
+            (unicast, Some(String::from("north"))),
+            (member, None),
+            (roleless, None),
+        ]);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].peer_zid_hex, "22".repeat(16));
+        assert_eq!(sessions[0].whatami.as_deref(), Some("peer"));
+        assert_eq!(sessions[0].region.as_deref(), Some("north"));
+        assert_eq!(sessions[0].links[0].dst, "tcp/127.0.0.1:2");
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].whatami, "client");
+        assert_eq!(members[0].group, None);
+    }
+}
+
 // The keys of the documents wz serves that upstream does not are `wz_session_core::wz_root`'s, so a host
 // that serves one without the rest of the admin space names the same key.
 #[cfg(feature = "alloc")]

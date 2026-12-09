@@ -34,7 +34,7 @@ the structure itself costs the other 200 KB.
 
 P1. **One fact, one owner.** Every piece of session state (a declaration, a subscription, a
 pending query, a key, a link's sequence numbers) lives in exactly one table, in exactly one layer.
-Other layers name it by a handle; none keeps a copy.
+Other layers name it by a handle; none keeps a copy. `fact_owner_gate` holds where each is kept.
 
 P2. **Sans-I/O cores, drivers outside.** The protocol is a pure state machine over bytes and time
 (`process(input, now) -> effects`); it performs no I/O, takes no lock, spawns nothing. Drivers

@@ -4776,6 +4776,13 @@ layer_c0_test_discipline() {
     # drives each rule over a fixture crate.
     _runci_leg totality_debt_gate.selftest -- bash scripts/wz-verify.sh totality_debt_gate --selftest
     _runci_leg totality_debt_gate --after totality_debt_gate.selftest -- bash scripts/wz-verify.sh totality_debt_gate --check
+    # Each fact of a session has one owning layer (docs/c-abi-architecture.md P1 and the table of
+    # section 5 step 6): a type or static of a crate above L3 that keeps rows does so in a place
+    # deploy/fact_owners.json gives its layer a fact in, or waits there, under its fact and the
+    # step that moves it, in a list that only shrinks. The selftest drives each rule over a
+    # fixture tree.
+    _runci_leg fact_owner_gate.selftest -- bash scripts/wz-verify.sh fact_owner_gate --selftest
+    _runci_leg fact_owner_gate --after fact_owner_gate.selftest -- bash scripts/wz-verify.sh fact_owner_gate --check
     # A `mod NAME;` whose file opens with inner docs carries no outer doc: rustdoc reads the two as
     # one text and resolves its links in the parent's scope, where the module's own names are not,
     # the findings Layers C1bz and C1bzr count after a build and report with no source location.
