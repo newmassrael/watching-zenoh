@@ -40,7 +40,13 @@
 //!   enforced;
 //! - one reception supervisor: the rows of the program's storage it may use, as many as the
 //!   runtime's `E2E_SUPERVISED_STREAMS` lends it. The storage is the program's, so this is the
-//!   bound of what is used of it.
+//!   bound of what is used of it;
+//! - one receiving judge's sender slots, as many as the runtime's `E2E_SENDER_SLOTS` lends it, in a
+//!   build with `e2e-sender-demux`, each slot its judge;
+//! - one instance keyer: its key fields, as many as the runtime's `INSTANCE_KEY_FIELDS` lends it,
+//!   each the keyer's own row, whose listed values are beside it and not counted, so the row is not
+//!   enforced; and its instances, as many as the runtime's `INSTANCES_PER_MESSAGE` lends it, each the
+//!   length of the instance's last value, which is kept in the program's storage.
 //!
 //! A session that only dials holds one link. A listening session on the tokio engine accepts links
 //! to no bound, and a session on a group rejoins the messages of every member, so their link rows
@@ -186,7 +192,9 @@ const ABI_ROWS: usize = 4;
 /// The rows of the machines the process holds apart from any session, one for each this build has.
 const PROCESS_ROWS: usize = cfg!(feature = "supervision") as usize
     + cfg!(feature = "message-catalog") as usize
-    + cfg!(feature = "e2e-supervision") as usize;
+    + cfg!(feature = "e2e-supervision") as usize
+    + cfg!(feature = "e2e-sender-demux") as usize
+    + 2 * cfg!(feature = "instance-key") as usize;
 
 const _: () = assert!(
     wz_session_core::session_memory::SESSION_TABLE_ROWS + ABI_ROWS + PROCESS_ROWS
@@ -318,6 +326,39 @@ fn push_process_rows(memory: &mut SessionMemory, process: &ProcessRows) {
             basis: c"E2E_SUPERVISED_STREAMS",
             count: Some(process.e2e_supervised_streams),
             entry_bytes: core::mem::size_of::<wz_session_core::stream_supervisor::StreamSlot>(),
+            enforced: true,
+        },
+    );
+    #[cfg(feature = "e2e-sender-demux")]
+    put(
+        memory,
+        MemoryRow {
+            part: c"e2e receiver sender slots",
+            basis: c"E2E_SENDER_SLOTS",
+            count: Some(process.e2e_sender_slots()),
+            entry_bytes: wz_app_frame::e2e_receiver::SLOT_BYTES,
+            enforced: true,
+        },
+    );
+    #[cfg(feature = "instance-key")]
+    put(
+        memory,
+        MemoryRow {
+            part: c"instance keyer fields",
+            basis: c"INSTANCE_KEY_FIELDS",
+            count: Some(process.instance_key_fields()),
+            entry_bytes: wz_app_frame::instance_key::KEY_FIELD_BYTES,
+            enforced: false,
+        },
+    );
+    #[cfg(feature = "instance-key")]
+    put(
+        memory,
+        MemoryRow {
+            part: c"instance keyer instances",
+            basis: c"INSTANCES_PER_MESSAGE",
+            count: Some(process.instances_per_message()),
+            entry_bytes: wz_app_frame::instance_key::INSTANCE_BYTES,
             enforced: true,
         },
     );
@@ -597,14 +638,21 @@ mod tests {
     }
 
     /// The rows of the process's machines follow the rows its runtime lends them: a runtime that
-    /// lends fewer catalog entries and stream rows reports fewer bytes for them, and the
-    /// supervisor's storage, which the build's value sizes, stays as it was.
+    /// lends fewer catalog entries, stream rows, sender slots, key fields and instances reports
+    /// fewer bytes for them, and the supervisor's storage, which the build's value sizes, stays as
+    /// it was.
     #[test]
     fn the_process_rows_follow_what_the_runtime_lends() {
         let lowered = ProcessRows {
             supervision_checkpoints: 1,
             message_catalog_entries: 1,
             e2e_supervised_streams: 1,
+            #[cfg(feature = "e2e-sender-demux")]
+            e2e_sender_slots: 1,
+            #[cfg(feature = "instance-key")]
+            instance_key_fields: 1,
+            #[cfg(feature = "instance-key")]
+            instances_per_message: 1,
             ..ProcessRows::BUILD
         };
         let basis = MemoryBasis::default();
@@ -643,6 +691,44 @@ mod tests {
                 Some((Some(ProcessRows::BUILD.e2e_supervised_streams), entry))
             );
             assert_eq!(row(&low, c"stream supervisor rows"), Some((Some(1), entry)));
+        }
+        #[cfg(feature = "e2e-sender-demux")]
+        {
+            let entry = wz_app_frame::e2e_receiver::SLOT_BYTES;
+            assert_eq!(
+                row(&build, c"e2e receiver sender slots"),
+                Some((Some(ProcessRows::BUILD.e2e_sender_slots()), entry))
+            );
+            assert_eq!(
+                row(&low, c"e2e receiver sender slots"),
+                Some((Some(1), entry))
+            );
+        }
+        #[cfg(feature = "instance-key")]
+        {
+            use wz_app_frame::instance_key::{INSTANCE_BYTES, KEY_FIELD_BYTES};
+            assert_eq!(
+                row(&build, c"instance keyer fields"),
+                Some((
+                    Some(ProcessRows::BUILD.instance_key_fields()),
+                    KEY_FIELD_BYTES
+                ))
+            );
+            assert_eq!(
+                row(&low, c"instance keyer fields"),
+                Some((Some(1), KEY_FIELD_BYTES))
+            );
+            assert_eq!(
+                row(&build, c"instance keyer instances"),
+                Some((
+                    Some(ProcessRows::BUILD.instances_per_message()),
+                    INSTANCE_BYTES
+                ))
+            );
+            assert_eq!(
+                row(&low, c"instance keyer instances"),
+                Some((Some(1), INSTANCE_BYTES))
+            );
         }
         assert_eq!(
             low.rows().len(),

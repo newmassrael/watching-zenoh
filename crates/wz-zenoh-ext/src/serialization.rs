@@ -18,12 +18,14 @@
 // (`wz_session_core::serde_format`) in place of `to_le_bytes` and the `leb128` crate, a run of
 // numbers is written and read in blocks by those rules in place of transmuting the slice, a
 // sequence whose length is more than the bytes left is read without reserving that length first,
-// a dropped `ZReadIter` stops at an element that fails at the end of the payload, and upstream's
-// tests are replaced by `serialization/tests.rs`.
+// a dropped `ZReadIter` stops at an element that fails at the end of the payload, a serializer is
+// held to the process's quota of serialized bytes (`ZSerializer::try_serialize` and
+// `ZSerializeError`, wz's own), and upstream's tests are replaced by `serialization/tests.rs`.
 
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    convert::Infallible,
     fmt,
     hash::Hash,
     io::{Read, Seek, SeekFrom, Write},
@@ -31,23 +33,38 @@ use std::{
     mem::MaybeUninit,
 };
 
+pub use wz_session_core::serde_codec::ZSerializeError;
 use wz_session_core::serde_format::{
-    bool_byte, bool_of, put_fixed, put_run, put_varint, take_fixed, take_run, take_varint, Sink,
-    Source,
+    bool_byte, bool_of, put_fixed, put_run, put_varint, take_fixed, take_run, take_varint, Quota,
+    QuotaExceeded, Sink, Source,
 };
 use zenoh::bytes::{ZBytes, ZBytesReader, ZBytesWriter};
 
-// The serializer's storage as a sink of the format's rules. A private adapter, not an impl on
-// `ZSerializer` or `ZBytesWriter`, so the public surface stays upstream's. Its refusal is what
+// The payload a serializer writes, as storage the process's quota is held over. Its refusal is what
 // `ZBytesWriter` declares as a `std::io::Write`, which this file unwraps where upstream's does.
-struct Writer<'w>(&'w mut ZBytesWriter);
+#[derive(Debug)]
+struct Payload(ZBytesWriter);
+
+impl Sink for Payload {
+    type Refusal = std::io::Error;
+
+    #[inline]
+    fn put(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.0.write_all(bytes)
+    }
+}
+
+// What the format's rules write into: the serializer's payload, or the count of a value measured
+// before it is written. A private adapter, not an impl on `ZSerializer`, so the public surface
+// stays upstream's.
+struct Writer<'s>(&'s mut ZSerializer);
 
 impl Sink for Writer<'_> {
     type Refusal = std::io::Error;
 
     #[inline]
     fn put(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        self.0.write_all(bytes)
+        self.0.put(bytes)
     }
 }
 
@@ -83,6 +100,18 @@ impl Source for Reader<'_, '_> {
     fn take(&mut self, buf: &mut [u8]) -> bool {
         buf.len() <= self.0.remaining() && self.0.read_exact(buf).is_ok()
     }
+}
+
+/// What upstream's serializer, whose signature refuses nothing, does with a value past the
+/// process's quota: it panics, naming the limit, its value and the form that answers the refusal
+/// instead, as `Vec::push` aborts where `Vec::try_reserve` answers.
+#[cold]
+#[track_caller]
+fn past_the_quota(quota: usize) -> ! {
+    panic!(
+        "a value passes SERIALIZE_QUOTA_BYTES, the process's quota of {quota} bytes a serializer \
+         takes: ZSerializer::try_serialize answers it as an error"
+    )
 }
 
 /// Error occurring in deserialization.
@@ -237,19 +266,111 @@ pub fn z_deserialize<T: Deserialize>(zbytes: &ZBytes) -> Result<T, ZDeserializeE
 ///
 /// [1]: https://github.com/eclipse-zenoh/roadmap/blob/main/rfcs/ALL/Serialization.md
 #[derive(Debug)]
-pub struct ZSerializer(ZBytesWriter);
+pub struct ZSerializer {
+    /// The payload, under the process's quota as it held it when the serializer was made.
+    payload: Quota<Payload>,
+    /// The count of the value being measured before it is written, which its writes go to.
+    #[cfg(feature = "serialize-quota")]
+    measuring: Option<wz_session_core::serde_format::Measure>,
+    /// Whether a value measured within the quota is being written, so the values it is made of
+    /// are not measured again.
+    #[cfg(feature = "serialize-quota")]
+    admitted: bool,
+}
 
 impl ZSerializer {
-    /// Instantiate a [`ZSerializer`].
+    /// Instantiate a [`ZSerializer`], under the process's quota of serialized bytes as it holds
+    /// it now.
     pub fn new() -> Self {
-        Self(ZBytes::writer())
+        Self::over(Quota::of_process(Payload(ZBytes::writer())))
+    }
+
+    /// A serializer writing into `payload`.
+    fn over(payload: Quota<Payload>) -> Self {
+        Self {
+            payload,
+            #[cfg(feature = "serialize-quota")]
+            measuring: None,
+            #[cfg(feature = "serialize-quota")]
+            admitted: false,
+        }
     }
 
     /// Serialize the given object into a [`ZSerializer`].
     ///
     /// Serialization doesn't take the ownership of the data.
+    ///
+    /// # Panics
+    /// Where its encoding passes the process's quota of serialized bytes, which
+    /// [`Self::try_serialize`] answers as an error.
     pub fn serialize<T: Serialize>(&mut self, t: T) {
-        t.serialize(self)
+        if let Err(refused) = self.try_serialize(t) {
+            past_the_quota(refused.quota());
+        }
+    }
+
+    /// Serialize the given object, or refuse it whole, writing nothing of it, where its encoding
+    /// passes the process's quota of serialized bytes: it is measured before it is written. wz's
+    /// own, beside upstream's [`Self::serialize`], as `Vec::try_reserve` is beside `Vec::push`. A
+    /// build whose serializers keep no quota (without `serialize-quota`) refuses no value.
+    pub fn try_serialize<T: Serialize>(&mut self, t: T) -> Result<(), ZSerializeError> {
+        #[cfg(feature = "serialize-quota")]
+        if let (false, false, Some(quota), Some(room)) = (
+            self.admitted,
+            self.measuring.is_some(),
+            self.payload.quota(),
+            self.payload.room(),
+        ) {
+            self.measuring = Some(wz_session_core::serde_format::Measure::new());
+            t.serialize(self);
+            let measured = self.measuring.take().map_or(0, |count| count.bytes());
+            if measured > room {
+                return Err(QuotaExceeded::<Infallible>::Past { quota }.into());
+            }
+            self.admitted = true;
+            t.serialize(self);
+            self.admitted = false;
+            return Ok(());
+        }
+        t.serialize(self);
+        Ok(())
+    }
+
+    /// Write `bytes`: counted while a value is measured, and otherwise into the payload. A write
+    /// past the quota is reached only outside a measured value, by a type's `serialize` called
+    /// on its own, and panics, as [`Self::serialize`] does.
+    fn put(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        #[cfg(feature = "serialize-quota")]
+        if let Some(count) = self.measuring.as_mut() {
+            count.take(bytes.len());
+            return Ok(());
+        }
+        match self.payload.put(bytes) {
+            Ok(()) => Ok(()),
+            #[cfg(feature = "serialize-quota")]
+            Err(QuotaExceeded::Past { quota }) => past_the_quota(quota),
+            Err(QuotaExceeded::Inner(refused)) => Err(refused),
+        }
+    }
+
+    /// Append `bytes` as slices of the payload, held to the quota as a write is.
+    fn append(&mut self, bytes: ZBytes) {
+        let n = bytes.len();
+        #[cfg(feature = "serialize-quota")]
+        if let Some(count) = self.measuring.as_mut() {
+            count.take(n);
+            return;
+        }
+        let appended = self.payload.take_with(n, |payload| {
+            payload.0.append(bytes);
+            Ok::<(), Infallible>(())
+        });
+        match appended {
+            Ok(()) => {}
+            #[cfg(feature = "serialize-quota")]
+            Err(QuotaExceeded::Past { quota }) => past_the_quota(quota),
+            Err(QuotaExceeded::Inner(never)) => match never {},
+        }
     }
 
     /// Serialize the given iterator into a [`ZSerializer`].
@@ -271,7 +392,7 @@ impl ZSerializer {
 
     /// Finish serialization by returning a [`ZBytes`].
     pub fn finish(self) -> ZBytes {
-        self.0.finish()
+        self.payload.into_inner().0.finish()
     }
 }
 
@@ -388,7 +509,7 @@ impl<T: Deserialize> Drop for ZReadIter<'_, '_, T> {
 impl Serialize for ZBytes {
     fn serialize(&self, serializer: &mut ZSerializer) {
         serializer.serialize(VarInt(self.len()));
-        serializer.0.append(self.clone());
+        serializer.append(self.clone());
     }
 }
 
@@ -396,12 +517,12 @@ macro_rules! impl_num {
     ($($ty:ty),* $(,)?) => {$(
         impl Serialize for $ty {
             fn serialize(&self, serializer: &mut ZSerializer) {
-                put_fixed(*self, &mut Writer(&mut serializer.0)).unwrap();
+                put_fixed(*self, &mut Writer(serializer)).unwrap();
             }
             // The run's bytes by the format's rules, gathered in blocks: what upstream writes by
             // transmuting the slice on a little-endian target, on any target.
             fn serialize_n(slice: &[Self], serializer: &mut ZSerializer) where Self: Sized {
-                put_run(slice, &mut Writer(&mut serializer.0)).unwrap();
+                put_run(slice, &mut Writer(serializer)).unwrap();
             }
         }
         impl Deserialize for $ty {
@@ -634,7 +755,7 @@ impl_tuple!(
 pub struct VarInt<T>(pub T);
 impl Serialize for VarInt<usize> {
     fn serialize(&self, serializer: &mut ZSerializer) {
-        put_varint(&mut Writer(&mut serializer.0), self.0 as u64).unwrap();
+        put_varint(&mut Writer(serializer), self.0 as u64).unwrap();
     }
 }
 impl Deserialize for VarInt<usize> {

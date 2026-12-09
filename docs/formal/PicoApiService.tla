@@ -1,11 +1,13 @@
 ------------------------------ MODULE PicoApiService ------------------------------
 (***************************************************************************)
-(* What a program written to zenoh-pico's API may rely on (level 1 of SCE  *)
-(* ADR 0115, D1): a session opened and closed; the publishers,             *)
-(* subscribers, queryables and liveliness tokens it declares and           *)
-(* undeclares; the samples a put or a delete delivers; the replies to a get *)
-(* and its end; what a liveliness subscriber is told. No table, lock,      *)
-(* sequence number, task or frame is in it.                                *)
+(* What a program written to zenoh-pico's API may rely on, in the          *)
+(* environment its parts name: a session opened and closed; the            *)
+(* publishers, subscribers, queryables and liveliness tokens it declares   *)
+(* and undeclares; the samples a put or a delete delivers; the replies to  *)
+(* a get and its end; what a liveliness subscriber is told. No table,      *)
+(* lock, sequence number, task or frame is in it. It refines ApiService,   *)
+(* the promise of SCE ADR 0115, D1 (Refines, D2), and each of its parts is *)
+(* needed for that: with one taken out, the promise is broken.             *)
 (*                                                                         *)
 (* The session whose callbacks run is the session of this module: its      *)
 (* subscribers, liveliness subscribers, queryables and gets. Publishers and *)
@@ -385,5 +387,16 @@ NoFalseDeath == ~falseDeath
 
 \* Every get ends.
 GetsEnd == \A g \in Queries : (get[g] = "pending") ~> (get[g] = "ended")
+
+(* The promise *)
+
+\* The reliable BLOCK samples in flight to s: what ApiService calls due to it.
+InFlight(s) == UNION {{pending[x][j] : j \in 1..Len(pending[x])} : x \in {y \in Ways : y[1] = s}}
+Due == [s \in Subs |-> {id \in InFlight(s) : puts[id].cls = "reliable_block"}]
+
+Promise == INSTANCE ApiService WITH due <- Due
+
+\* Every behaviour of this module is one of ApiService: checked as a property.
+Refines == Promise!Spec
 
 =============================================================================

@@ -52,7 +52,10 @@ holds it to the dispatch table, `lane_digest.py` puts each entry into its lane's
                                           workspace), "<ws>:<name>", or "<ws>:*" (every member
                                           of the workspace whose root directory is <ws>)
     legs     = "scripts/lib/x.toml"       optional: a tracked row table of legs
-                                          (`row_table.legs`) whose legs are what the lane runs
+                                          (`row_table.legs`) whose legs are what the lane runs;
+                                          the lane's function runs them through
+                                          `_runci_table_legs` (scripts/run-ci.sh), which reads
+                                          a run that reached none of them as red
 
 Every value is on one line (the floor interpreter's reader, `wz_config.read_decl_toml`).
 `wz-lanes/2` added `tier` to `wz-lanes/1`, `wz-lanes/3` added `sample` and `sample_reason`,

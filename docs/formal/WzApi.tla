@@ -8,6 +8,10 @@
 (* the mapping of the API promise's samples and queries onto the life      *)
 (* promise that docs/formal/README.md says was not written.                *)
 (*                                                                         *)
+(* Its promise (ApiRefines) is WzApiService's with the life's beside it:   *)
+(* ApiService and DELIVERED, and EntityLifecycleService. That every        *)
+(* behaviour is one of WzApiService is checked as well (RefinesData).      *)
+(*                                                                         *)
 (* Where the two meet:                                                     *)
 (*   a declaration (and a get) is taken by both at once, and refused by    *)
 (*     the life alone once a close has begun;                              *)
@@ -176,6 +180,9 @@ ApiSpec == ApiInit /\ [][ApiNext]_apiVars
 \* Checked as properties: every behaviour is one of each promise.
 RefinesData == WzSpec
 RefinesLife == L!Spec
+
+\* The promise of one session of wz's C API: WzApiService's, and the life's.
+ApiRefines == WzRefines /\ RefinesLife
 
 (***************************************************************************)
 (* Mutants. Each is a step that a configuration which must fail puts in    *)

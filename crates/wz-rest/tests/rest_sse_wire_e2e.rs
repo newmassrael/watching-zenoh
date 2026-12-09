@@ -28,19 +28,12 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+use wz_host_test_support::free_port;
 use zenoh::bytes::Encoding;
 use zenoh::{Config, Session};
 
 const SSE_KEY: &str = "demo/rest/sse";
 const PAYLOAD: &[u8] = b"sse-hello";
-
-/// A port of the loopback no socket holds now.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("the host lends a port")
-        .port()
-}
 
 /// A peer of this process that scouts nothing, listening on `listen` or
 /// dialling `connect`.

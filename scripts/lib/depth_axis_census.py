@@ -846,7 +846,7 @@ CITATION = re.compile(
 # pins move.
 # WHY IT WAS LATE, recorded because the cause is structural and not an oversight
 # anyone could have avoided by being careful: Layer C0 is fail-fast, and at
-# R2572 it died at 14s on a python-floor lint (`facade_forward_gate.py` imported
+# R2572 it died at 14s on a python-floor lint (`facade_forward_gate` imported
 # `tomllib`), so this census never ran and the hosted job reported the OTHER
 # defect. No local gate ran it either — R2576 measured it at 1.08s and put it in
 # `.githooks/pre-push`, beside `grading_pin_ratchet`, which is the sibling

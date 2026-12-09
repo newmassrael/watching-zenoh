@@ -1502,6 +1502,21 @@ cadence = "nightly"
 packages = ["crates/wz-fuzz:*"]
 
 [[lane]]
+id = "Fzl"
+fn = "layer_fzl_fuzz_lint"
+class = "E"
+# Presubmit so that a landing which adds a capability to the release profile, or moves a door of
+# the library, is judged by the fuzz targets that build on both. Measured per package with bx
+# (2026-12-09, clippy of each member): 12 to 76 s, the six together under the unit budget.
+tier = "presubmit"
+cadence = "nightly"
+reason = "it resolves the release profile with kconfiglib, which provision-kconfiglib.sh installs on the machine and the key does not hold"
+# Every member of the fuzz workspace, whose graph holds wz-capi-pico and the crates the other
+# targets reach, and what the resolution of the pico package's features reads besides.
+packages = ["crates/wz-fuzz:*"]
+decl = ["configs/profiles/host-peer-ext-admin.conf", "configs/zenoh-pico_defconfig", "deploy/Kconfig", "deploy/Kconfig.*"]
+
+[[lane]]
 id = "Vcov"
 fn = "layer_vcov_coverage"
 class = "E"

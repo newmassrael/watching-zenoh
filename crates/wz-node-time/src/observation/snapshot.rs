@@ -189,10 +189,11 @@ pub fn poll(messages: impl FnOnce() -> Option<BuildMessageReading>) -> bool {
     };
     // The event ring's loss is the library's to say, not the program's source's: a build with the
     // ring states how many events it refused, so a reader of the snapshot is told of a log that is
-    // losing events beside the load that may be the reason.
+    // losing events beside the load that may be the reason. No log open is no count, not a count
+    // of none.
     #[cfg(feature = "event-ring")]
     let reading = ResourceReading {
-        events_dropped: Some(crate::event_log::global().dropped()),
+        events_dropped: super::events::dropped().ok(),
         ..reading
     };
     let messages = messages().unwrap_or_else(BuildMessageReading::empty);
@@ -200,15 +201,15 @@ pub fn poll(messages: impl FnOnce() -> Option<BuildMessageReading>) -> bool {
     true
 }
 
-/// How many bytes [`read_latest`] writes: the size of the snapshot of this build, which grows with
-/// `SNAPSHOT_HISTOGRAM_BUCKETS`.
+/// The most bytes [`read_latest`] writes: the size of a snapshot of the build's
+/// `SNAPSHOT_HISTOGRAM_BUCKETS`, which a record of fewer buckets stays under.
 pub fn size() -> usize {
     BuildSnapshot::SIZE
 }
 
-/// Copy the latest snapshot into `out` and return its length. The record is little-endian.
-/// [`Refusal::Unavailable`] before the first snapshot, [`Refusal::Full`] when `out` is smaller than
-/// [`size`].
+/// Copy the latest snapshot into `out` and return its length, which its header states with its
+/// bucket count. The record is little-endian. [`Refusal::Unavailable`] before the first snapshot,
+/// [`Refusal::Full`] when `out` is smaller than [`size`].
 pub fn read_latest(out: &mut [u8]) -> Result<usize, Refusal> {
     let doors = locked();
     let Some(latest) = doors.sampler.latest() else {

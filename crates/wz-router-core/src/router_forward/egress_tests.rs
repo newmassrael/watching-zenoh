@@ -113,7 +113,9 @@ impl RoomLink {
         self.sent.load(Ordering::SeqCst)
     }
 
-    /// How many bytes the link was given so far, without taking the frames' lock.
+    /// How many bytes the link was given so far, without taking the frames' lock. Only a chain of
+    /// fragments is written off the thread that sent it, so a build without them has no reader.
+    #[cfg(feature = "transport-fragmentation")]
     pub(super) fn written(&self) -> usize {
         self.written.load(Ordering::SeqCst)
     }
@@ -627,6 +629,38 @@ fn a_droppable_put_is_not_held() {
         rig.link.sent(),
         rig.baseline,
         "it was dropped for want of room"
+    );
+}
+
+/// A held message that the destination's session refuses when it is offered room is dropped, and
+/// the face it gated is read again, since the destination no longer holds it. Turned red by a pass
+/// that releases the gates only when a held message left.
+#[test]
+fn a_held_message_its_session_refuses_is_dropped_and_releases_the_face_it_gated() {
+    let rig = Rig::filling(true);
+    forward_frame(&rig.fwd, SOURCE, a_destinations_worth());
+    assert_eq!(rig.fwd.egress_held(), FILL);
+    assert!(
+        rig.fwd.read_gate(SOURCE).is_some(),
+        "the face that filled the destination is not read"
+    );
+
+    // The session closes its send gate, as for a link it retires: every send is refused.
+    rig.dest.vacate_link();
+    rig.link.set_full(false);
+    rig.fwd.woken();
+    assert_eq!(rig.fwd.egress_held(), 0, "nothing is held");
+    assert_eq!(rig.fwd.egress_held_bytes(), 0, "and the pool is given back");
+    assert_eq!(
+        rig.fwd.egress_abandoned(),
+        FILL,
+        "every held message was dropped"
+    );
+    assert_eq!(rig.link.sent(), rig.baseline, "none was written");
+    assert_eq!(rig.fwd.egress_gated_faces(), 0);
+    assert!(
+        rig.fwd.read_gate(SOURCE).is_none(),
+        "the face it gated is read again"
     );
 }
 
@@ -1276,7 +1310,9 @@ fn a_request_and_a_response_are_probed_and_come_back_whole_when_there_is_no_room
 }
 
 /// A message larger than the whole budget of a destination is held, alone: a queue that refused it
-/// could never send it. It gates the face that sent it all the same, and leaves when there is room.
+/// could never send it. It gates the face that sent it all the same, and when there is room it is
+/// offered the link, which takes it as a chain of fragments, or, in a build without them, refuses
+/// it as larger than a batch; either way the destination is drained and the face is read again.
 #[test]
 fn a_message_larger_than_a_destinations_whole_budget_is_held_alone_and_gates_its_face() {
     let rig = Rig::new(true);
@@ -1299,30 +1335,40 @@ fn a_message_larger_than_a_destinations_whole_budget_is_held_alone_and_gates_its
     rig.fwd.woken();
     assert!(
         rig.fwd.read_gate(SOURCE).is_none(),
-        "when the destination has room the message leaves and the face is read"
+        "when the destination has room the message is offered it and the face is read"
     );
     assert_eq!(rig.fwd.egress_held(), 0);
     assert_eq!(rig.fwd.egress_held_bytes(), 0);
+    // No frame of a session without fragmentation carries more than a batch, and the payload is
+    // larger than one, so the session refuses the message and it is dropped.
+    #[cfg(not(feature = "transport-fragmentation"))]
+    {
+        assert_eq!(rig.fwd.egress_abandoned(), 1, "the session refused it");
+        assert_eq!(rig.link.sent(), rig.baseline, "and none of it was written");
+    }
     // A message this large leaves as a chain of fragments, sent off the router's threads, so it is
     // written after the pass that let it go: it is waited for, and the bytes are counted, every
     // byte of the payload on the link. The wait reads the link's byte count, which takes no lock:
     // it once copied the frames under their lock on every turn, and the chain's sender, which
     // takes that lock to write each fragment, waited on the test for seconds at a time.
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(10) && rig.link.written() <= size {
-        std::thread::yield_now();
+    #[cfg(feature = "transport-fragmentation")]
+    {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(10) && rig.link.written() <= size {
+            std::thread::yield_now();
+        }
+        assert!(rig.link.sent() > rig.baseline, "it was written");
+        let written = rig.link.bytes().len();
+        assert_eq!(
+            written,
+            rig.link.written(),
+            "the count is of the frames kept"
+        );
+        assert!(
+            written > size,
+            "all of it: {written} bytes written for a payload of {size}"
+        );
     }
-    assert!(rig.link.sent() > rig.baseline, "it was written");
-    let written = rig.link.bytes().len();
-    assert_eq!(
-        written,
-        rig.link.written(),
-        "the count is of the frames kept"
-    );
-    assert!(
-        written > size,
-        "all of it: {written} bytes written for a payload of {size}"
-    );
 }
 
 /// The router's pool is a budget of its own: destinations that are each under their budget, but

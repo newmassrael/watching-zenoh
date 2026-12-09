@@ -1260,7 +1260,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "liveliness-get")]
         let mut key = wz_session_core::wireexpr_resolve::KeyexprRow::new_static();
         let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
-        let lent = held.0.hand().lend_token(
+        let lent = held.0.hand().control().lend_token(
             face,
             record,
             #[cfg(feature = "liveliness-get")]
@@ -11092,7 +11092,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let ended = self.dispatch_declare(&mut held, records, record);
         drop(held);
         if let Some(news) = news {
-            self.hand_peer_token(news, false);
+            self.hand_peer_token(news, super::registry::face_leg(records.face.at()), false);
         }
         ended
     }
@@ -11126,7 +11126,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         self.takes.record_entries[RecordKind::Declare as usize].fetch_add(1, Ordering::Relaxed);
         records.dispatch_record_by(&mut held.0.hand(), |hand, face| {
-            hand.dispatch_declare_record(face, record);
+            hand.control().dispatch_declare_record(face, record);
         });
         self.ended_gets(&held.0)
     }
@@ -14069,8 +14069,9 @@ mod given_up_for_room {
     use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
 
     use super::super::plan::{Draft, FaceLegs, LegsOf, OnFull, PlanRoom};
-    use super::super::replay::{Gone, Told};
+    use super::super::replay::Told;
     use super::{entries_from, refused_for_room};
+    use wz_session_control::Change;
 
     struct NoFaces;
 
@@ -14114,21 +14115,21 @@ mod given_up_for_room {
             let mut draft = Draft::new(&mut slot, &NoFaces);
             assert_eq!(draft.entry(None, |_| Some(Told::Own)), Some(0));
             assert_eq!(
-                draft.entry(Some(row(1)), |plan| Some(Told::Keyexpr {
-                    id: 1,
-                    key: plan.copy("a/b")?,
-                })),
+                draft.entry(Some(row(1)), |plan| Some(Told::Change(Change::Keyexpr(
+                    1,
+                    plan.copy("a/b")?
+                )))),
                 Some(1)
             );
             assert_eq!(
-                draft.entry(None, |_| Some(Told::Gone(Gone::Keyexpr(7)))),
+                draft.entry(None, |_| Some(Told::Change(Change::KeyexprGone(7)))),
                 Some(2)
             );
             assert_eq!(
-                draft.entry(Some(row(2)), |plan| Some(Told::Keyexpr {
-                    id: 2,
-                    key: plan.copy("c/d")?,
-                })),
+                draft.entry(Some(row(2)), |plan| Some(Told::Change(Change::Keyexpr(
+                    2,
+                    plan.copy("c/d")?
+                )))),
                 Some(3)
             );
             draft.fails_whole(row(2));
@@ -14177,21 +14178,21 @@ mod given_up_for_room {
             let mut draft = Draft::new(&mut slot, &NoFaces);
             assert_eq!(draft.entry(None, |_| Some(Told::Own)), Some(0));
             assert_eq!(
-                draft.entry(Some(row(1)), |plan| Some(Told::Keyexpr {
-                    id: 1,
-                    key: plan.copy("a/b")?,
-                })),
+                draft.entry(Some(row(1)), |plan| Some(Told::Change(Change::Keyexpr(
+                    1,
+                    plan.copy("a/b")?
+                )))),
                 Some(1)
             );
             assert_eq!(
-                draft.entry(None, |_| Some(Told::Gone(Gone::Keyexpr(7)))),
+                draft.entry(None, |_| Some(Told::Change(Change::KeyexprGone(7)))),
                 Some(2)
             );
             assert_eq!(
-                draft.entry(Some(row(2)), |plan| Some(Told::Keyexpr {
-                    id: 2,
-                    key: plan.copy("c/d")?,
-                })),
+                draft.entry(Some(row(2)), |plan| Some(Told::Change(Change::Keyexpr(
+                    2,
+                    plan.copy("c/d")?
+                )))),
                 Some(3)
             );
         }
@@ -14230,7 +14231,10 @@ mod given_up_for_room {
         {
             let mut draft = Draft::new(&mut slot, &NoFaces);
             assert_eq!(draft.entry(None, |_| Some(Told::Own)), Some(0));
-            assert_eq!(draft.entry(None, |_| Some(Told::Final(5))), Some(1));
+            assert_eq!(
+                draft.entry(None, |_| Some(Told::Change(Change::Final(5)))),
+                Some(1)
+            );
         }
         let plan = slot.plan();
         assert!(!plan.holds_final(0b01), "CONTROL: the own message");

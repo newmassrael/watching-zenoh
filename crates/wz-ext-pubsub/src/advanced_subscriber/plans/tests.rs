@@ -572,7 +572,7 @@ fn a_recovered_record_reads_the_reply_where_it_lies() {
 fn a_heartbeat_number_is_read_as_the_serializer_writes_it() {
     use wz_session_core::serde_codec::{z_deserialize, z_serialize};
     for n in [0u32, 1, 0x0102_0304, u32::MAX] {
-        let payload = z_serialize(&n);
+        let payload = z_serialize(&n).expect("a test runs under no serialization quota");
         assert_eq!(heartbeat_number(&payload), Some(n));
         assert_eq!(
             z_deserialize::<u32>(&payload).ok(),

@@ -298,7 +298,7 @@ fn heard_before<Abi: EngineCallbacks>(
 ) -> std::collections::HashMap<String, u64> {
     let mut heard = std::collections::HashMap::new();
     let mut cursor = HistoryCursor::default();
-    while let Some((next, token, key)) = registry::next_history_token(app, faces, id, cursor) {
+    while let Some((next, _, token, key)) = registry::next_history_token(app, faces, id, cursor) {
         heard.entry(key.to_owned()).or_insert(token);
         cursor = next;
     }
@@ -1748,7 +1748,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 keyexpr: &keyexpr,
                 token_id,
             };
-            self.call_pinned(&mut calls, true, Walk::Token(sample, None), false);
+            self.call_pinned(&mut calls, true, Walk::Token(sample, None, None), false);
         }
     }
 

@@ -14,8 +14,11 @@ use std::ffi::{c_char, c_int, c_void, CStr};
 
 use crate::abi::{z_loaned_bytes_t, z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t, Handle};
 use crate::ffi::guarded;
+#[cfg(feature = "serialize-quota")]
+use crate::result::Z_EIO;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
 use crate::string::owned_string_from;
+use wz_session_core::serde_format::{Quota, QuotaExceeded, Sink};
 
 /// The owned payload behind a bytes handle.
 ///
@@ -1567,24 +1570,55 @@ impl WriterState {
     }
 
     /// The finished payload: any still-open run becomes a final slice.
-    fn finish(mut self) -> BytesState {
+    pub(crate) fn finish(mut self) -> BytesState {
         self.seal();
         BytesState::from_parts(Payload::Owned(self.buf), self.sealed)
     }
 }
 
-/// Read the [`WriterState`] behind a loaned writer / serializer.
+/// The buffer as storage of the format's rules: it grows, so it takes every write.
+impl Sink for WriterState {
+    type Refusal = core::convert::Infallible;
+
+    fn put(&mut self, bytes: &[u8]) -> Result<(), Self::Refusal> {
+        self.buf.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn reserve(&mut self, n: usize) {
+        self.buf.reserve(n);
+    }
+}
+
+/// What a writer's handle holds: its buffer under the quota it was made with. A serializer is
+/// made under the process's quota of serialized bytes (`SERIALIZE_QUOTA_BYTES`), which every
+/// write through it is held to, the writer's doors among them, and a plain writer under none.
+pub(crate) type HeldWriter = Quota<WriterState>;
+
+/// The code a write the writer refused answers: zenoh-c's writer answers a write it could not make
+/// with `Z_EIO` (zenoh-c 1.10.2 `src/zbytes.rs`, `z_bytes_writer_write_all`:
+/// `Err(_) => Z_EIO,`), and a write past the quota is one it cannot make. The buffer refuses
+/// nothing, so a build whose serializers keep no quota has no refusal to answer.
+pub(crate) fn refusal_code(refused: QuotaExceeded<core::convert::Infallible>) -> ZResult {
+    match refused {
+        #[cfg(feature = "serialize-quota")]
+        QuotaExceeded::Past { .. } => Z_EIO,
+        QuotaExceeded::Inner(never) => match never {},
+    }
+}
+
+/// Read the [`HeldWriter`] behind a loaned writer / serializer.
 ///
 /// # Safety
-/// `handle` must be null or a live `Box::into_raw::<WriterState>` pointer.
-pub(crate) unsafe fn writer_state<'a>(handle: Handle) -> Option<&'a mut WriterState> {
+/// `handle` must be null or a live `Box::into_raw::<HeldWriter>` pointer.
+pub(crate) unsafe fn writer_state<'a>(handle: Handle) -> Option<&'a mut HeldWriter> {
     if handle.is_null() {
         return None;
     }
     // SAFETY: the caller's contract. The C closure contract makes a writer
     // single-owner: it is reached only through the one `z_owned_bytes_writer_t`
     // the caller stack-allocated.
-    Some(unsafe { &mut *(handle as *mut WriterState) })
+    Some(unsafe { &mut *(handle as *mut HeldWriter) })
 }
 
 /// Construct an empty writer (zenoh-c `z_bytes_writer_empty`).
@@ -1599,7 +1633,7 @@ pub unsafe extern "C" fn z_bytes_writer_empty(
         if this_.is_null() {
             return Z_ENULL;
         }
-        let handle = Box::into_raw(Box::new(WriterState::new_empty())) as Handle;
+        let handle = Box::into_raw(Box::new(Quota::unbounded(WriterState::new_empty()))) as Handle;
         // SAFETY: the caller's contract.
         unsafe { *this_ = crate::abi::z_owned_bytes_writer_t::from_handle(handle) };
         Z_OK
@@ -1660,10 +1694,10 @@ pub unsafe extern "C" fn z_bytes_writer_write_all(
             return Z_ENULL;
         }
         // SAFETY: the caller's contract — `len` readable bytes at `src`.
-        state
-            .buf
-            .extend_from_slice(unsafe { std::slice::from_raw_parts(src, len) });
-        Z_OK
+        match state.put(unsafe { std::slice::from_raw_parts(src, len) }) {
+            Ok(()) => Z_OK,
+            Err(past) => refusal_code(past),
+        }
     })
 }
 
@@ -1699,15 +1733,21 @@ pub unsafe extern "C" fn z_bytes_writer_append(
         let Some(incoming) = taken else {
             return Z_ENULL;
         };
-        state.seal();
-        let base = state.buf.len();
-        state.buf.extend_from_slice(&incoming.payload);
-        // The appended payload's OWN slice arrangement is preserved, so
-        // appending a three-slice payload adds three slices rather than one.
-        for end in incoming.bounds.as_slice() {
-            state.sealed.push(base + end);
+        let appended = state.take_with(incoming.payload.len(), |state| {
+            state.seal();
+            let base = state.buf.len();
+            state.buf.extend_from_slice(&incoming.payload);
+            // The appended payload's OWN slice arrangement is preserved, so
+            // appending a three-slice payload adds three slices rather than one.
+            for end in incoming.bounds.as_slice() {
+                state.sealed.push(base + end);
+            }
+            Ok(())
+        });
+        match appended {
+            Ok(()) => Z_OK,
+            Err(past) => refusal_code(past),
         }
-        Z_OK
     })
 }
 
@@ -1757,20 +1797,20 @@ pub unsafe extern "C" fn z_bytes_writer_finish(
         if bytes.is_null() {
             return Z_ENULL;
         }
-        let handle = Box::into_raw(Box::new(state.finish())) as Handle;
+        let handle = Box::into_raw(Box::new(state.into_inner().finish())) as Handle;
         // SAFETY: the caller's contract.
         unsafe { *bytes = z_owned_bytes_t::from_handle(handle) };
         Z_OK
     });
 }
 
-/// Reclaim the [`WriterState`] behind a moved writer, nulling the slot.
+/// Reclaim the [`HeldWriter`] behind a moved writer, nulling the slot.
 ///
 /// # Safety
 /// `moved` must be null or a valid moved writer.
 pub(crate) unsafe fn take_writer(
     moved: *mut crate::abi::z_moved_bytes_writer_t,
-) -> Option<WriterState> {
+) -> Option<HeldWriter> {
     if moved.is_null() {
         return None;
     }
@@ -1779,8 +1819,8 @@ pub(crate) unsafe fn take_writer(
     if handle.is_null() {
         return None;
     }
-    // SAFETY: a live `Box<WriterState>` this crate leaked.
-    let state = unsafe { Box::from_raw(handle as *mut WriterState) };
+    // SAFETY: a live `Box<HeldWriter>` this crate leaked.
+    let state = unsafe { Box::from_raw(handle as *mut HeldWriter) };
     unsafe { (*moved)._this = crate::abi::z_owned_bytes_writer_t::null_value() };
     Some(*state)
 }

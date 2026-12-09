@@ -2005,7 +2005,9 @@ impl Stages {
         self.progress.store(0, Ordering::SeqCst);
     }
 
-    /// How far the stage running got.
+    /// How far the stage running got. Its one reader is a test of the read task's thread
+    /// (`routed_ping`).
+    #[cfg(feature = "threads")]
     pub(crate) fn at(&self, progress: usize) {
         self.progress.store(progress, Ordering::SeqCst);
     }

@@ -100,10 +100,14 @@ runs on a hosted runner that holds nothing but this run.
 THE CONTROL runs first: each scenario is run with zenoh-pico in the place of the library too, and a
 scenario the control cannot pass is NOT-MEASURED (the host cannot carry it): never a pass, and never
 a red of the library. What a host is known not to carry is declared (`HOST_CANNOT_CARRY`, each row
-with its reason): with the control, such a scenario whose control fails is NOT-CARRIED, and one whose
-control passes FAILs until its row is dropped. `--no-control` skips the control, for a narrowed run by
-hand and for a push, which then does not play a declared scenario (NOT-CARRIED) rather than read the
-host's failure as the library's.
+with its reason), and with the control such a scenario is judged on rates, not on one play: the
+control and the library play it in alternate pairs, read by Wald's sequential test on failure rates
+(`sequential_rates`, `Runner.pairs`). The library failing it more often than the control FAILs; the
+control failing it as seldom as on a host that carries it FAILs until the row is dropped; the control
+failing it as often as on a host that does not is NOT-CARRIED; neither decided is NOT-MEASURED. Its
+first pair plays in its turn, its further pairs after every other scenario in the time the deadline
+leaves. `--no-control` skips the control, for a narrowed run by hand and for a push, which then does
+not play a declared scenario (NOT-CARRIED) rather than read the host's failure as the library's.
 
 THE DEADLINE (`--until`, seconds since the epoch) is the caller's own limit: a scenario whose plays
 could outlast it is not started and is NOT-MEASURED with the reason, so the limit never cuts a play
@@ -175,6 +179,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import pico_windows_package as pwp  # noqa: E402  the package's reader and compiler, the library's build pieces
 from artifact_root import artifact  # noqa: E402  where the checkout's products are
 import wz_config  # noqa: E402  the declaration, the feature table and the reference's switches
+import sequential_rates  # noqa: E402  Wald's test on failure rates, for a scenario a host does not carry
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
@@ -270,7 +275,9 @@ class Program:
     and is linked with an Mbed TLS crypto library (`Library.crypto`). `iface_lo`: how many times its
     text writes the group interface `#iface=lo`, which a host with no interface of that name builds
     as its own loopback's name (`with_loopback`). `arms`: the threading arms it plays in, True
-    zenoh-pico's multi-threaded one (`Z_FEATURE_MULTI_THREAD 1`)."""
+    zenoh-pico's multi-threaded one (`Z_FEATURE_MULTI_THREAD 1`). `needs_off`: the other switches its
+    text gates its code on being off (`gate_needs_off`); against a header that states one of them on
+    it compiles to the stub `main` its gate leaves (`played_by_header`)."""
 
     path: str
     body: str | None = "z_open"
@@ -282,6 +289,7 @@ class Program:
     crypto: bool = False
     iface_lo: int = 0
     arms: tuple[bool, ...] = (True,)
+    needs_off: tuple[str, ...] = ()
 
     @property
     def name(self) -> str:
@@ -326,6 +334,10 @@ def win(name: str, **kw) -> Program:
 # `Z_FEATURE_MULTI_THREAD`, and what a verdict line calls each.
 BOTH_ARMS = (True, False)
 ARM_WORDS = {True: "multi-threaded", False: "single-threaded"}
+
+# The switch the peer tests' gates need off: they are written for a build that does not deliver a
+# session's own puts to its own subscribers.
+NO_LOCAL_DELIVERY = ("Z_FEATURE_LOCAL_SUBSCRIBER",)
 
 # The API tests that need no network have no stub arm, so they import no particular call. They play in
 # both threading arms, as upstream's build of each runs them (its CMake's tests, which its CI job
@@ -474,7 +486,8 @@ PROGRAM_LIST = (
        test("z_condvar_wait_until_test", body="z_condvar_wait_until"),
        test("z_test_fragment_tx", iface_lo=1), test("z_test_fragment_rx", iface_lo=1), test("z_perf_tx", iface_lo=1),
        test("z_perf_rx", iface_lo=1),
-       test("z_test_peer_unicast", task_calls=True), test("z_test_peer_multicast", task_calls=True, iface_lo=4),
+       test("z_test_peer_unicast", task_calls=True, needs_off=NO_LOCAL_DELIVERY),
+       test("z_test_peer_multicast", task_calls=True, iface_lo=4, needs_off=NO_LOCAL_DELIVERY),
        test("z_tls_config_test", tls=True, crypto=True, corrections=tls_guard("#if Z_FEATURE_LINK_TLS == 1\n"))]
     + [Program(f"tests/cpp/{n}.cpp", body=body) for n, body in CXX_TESTS.items()]
     + [example(c11, n) for n in C11_EXAMPLES]
@@ -1378,12 +1391,25 @@ SCRIPTS_NOT_PLAYED = {
 
 # The scenarios a host cannot carry: zenoh-pico itself, in the library's place, fails them there
 # (read on both widths by Platform run 47994178989's `pico-upstream-windows`, x64 and x86).
-# A run with the control plays each and reads its control: a failure is the expected NOT-CARRIED,
-# and a pass makes the scenario FAIL until its row is dropped, so a row outlives no fix of the host.
-# A run without it (ci.yml's push) does not play them, since its failure there would read as the
-# library's.
-_PERF_END = ("zenoh-pico's z_perf_rx never prints that its test ended: the sender's last packet does not "
-             "reach it within the bound on this host, with zenoh-pico on both sides")
+# A run with the control plays each in alternate pairs with the library until Wald's test decides
+# (`Runner.pairs`): a control failing at the rate of a host that does not carry it is the expected
+# NOT-CARRIED, one failing at the rate of a host that does makes the scenario FAIL until its row is
+# dropped, so a row outlives no fix of the host, and a library failing more often than the control
+# FAILs. A run without it (ci.yml's push) does not play them, since its failure there would read as
+# the library's.
+_PERF_END = ("zenoh-pico's z_perf_rx mostly does not print that its test ended: the samples stop reaching it "
+             "before the sender's last packet, with zenoh-pico on both sides (11 of 12 control plays of "
+             "Platform runs 47994178989, 48069704321 and 48121151063)")
+# The scenarios above are judged on samples, at the error rates and on at most the pairs of the
+# classification of a failing lane (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md,
+# section 8.2, step 3; `sequential_rates`).
+SEQUENTIAL_PAIRS = 60
+# The control's failure rate on a host that carries the scenario, and on one that does not.
+HOST_CARRIES = 0.05
+HOST_CANNOT = 0.25
+# Where only one play of a pair fails, the chance it is the library's when the library's odds of
+# failing are nine times the control's.
+LIBRARY_WORSE = 0.9
 _MSVC_C_INIT = ("{path} initializes a file-scope pointer from another, which C does not take as a "
                 "constant and MSVC's cl refuses (C2099), whatever header it is compiled against")
 HOST_CANNOT_CARRY = {
@@ -1921,6 +1947,21 @@ def scenario_findings(sc: Scenario) -> list[str]:
     return findings
 
 
+GATE_OFF_RE = re.compile(r"\b(Z_FEATURE_[A-Z0-9_]+)\s*==\s*0\b")
+DIRECTIVE_IF_RE = re.compile(r"^\s*#\s*(?:el)?if\b")
+
+
+def gate_needs_off(text: str) -> set[str]:
+    """The switches a program's text gates code on being off: each `Z_FEATURE_X == 0` of an `#if` or
+    `#elif`, its continued lines joined, but the threading switch, which `Program.arms` answers."""
+    out: set[str] = set()
+    for line in text.replace("\\\n", " ").splitlines():
+        if DIRECTIVE_IF_RE.match(line):
+            out |= set(GATE_OFF_RE.findall(line))
+    out.discard(pwp.THREAD_MACRO)
+    return out
+
+
 def table_findings(pico: pathlib.Path) -> list[str]:
     """Where the program table and the scenarios disagree with the vendored tree or with each
     other."""
@@ -1941,6 +1982,12 @@ def table_findings(pico: pathlib.Path) -> list[str]:
     for path in sorted(PROGRAMS):
         if subjects.get(path, 0) != 1:
             findings.append(f"{path} is the subject of {subjects.get(path, 0)} scenarios, not one")
+        src = pico / path
+        if src.is_file():
+            gated = gate_needs_off(src.read_text(encoding="utf-8"))
+            if gated != set(PROGRAMS[path].needs_off):
+                findings.append(f"{path} gates code on {', '.join(sorted(gated)) or 'no switch'} off, and the "
+                                f"table says {', '.join(sorted(PROGRAMS[path].needs_off)) or 'none'}")
     return findings + script_findings(pico)
 
 
@@ -1973,6 +2020,8 @@ class Library:
     crypto: Crypto | None = None
     # Its threading arm, as its header states it (`header_multi_thread`).
     multi: bool = True
+    # The pico switches its header states on (`wz_config.pico_flag_states`).
+    on: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -2118,36 +2167,8 @@ class Windows:
     def compile(self, program: Program, lib: Library, work: pathlib.Path) -> Compiled:
         src = prepared(program, work, self.loopback() if program.iface_lo else None)
         crypto = lib.crypto if program.crypto and lib.crypto is not None else Crypto([], [])
-        includes = (list(lib.includes) + ([PICO / "tests"] if program.set == "tests" else [])
-                    + list(crypto.includes))
-        if program.set in ("c11", "c99"):
-            includes.append(MSVC_POSIX)
         exe = work / f"{program.name}.exe"
-        # zenoh-pico's Windows build is C11 with `ZENOH_WINDOWS` (`cl_script` gives both); the C11
-        # atomics of the throughput and latency programs are behind their own switch; `/MD` is the C
-        # runtime zenoh-pico's own DLL is built against; the programs' text is UTF-8. A C++ program is
-        # compiled as C++14, the oldest standard cl names, with the exceptions model CMake gives it,
-        # and the harness units beside it as C11, each in a cl of its own language (cl takes one
-        # standard a call, D8016), so neither is compiled with the other's meaning; one link joins them.
-        common = ["/MD", "/utf-8"] + [f'/I"{d}"' for d in includes]
-        c_words = ["/experimental:c11atomics"]
-        units = [f'"{u}"' for u in units_of(program, lib)]
-        links = [f'"{x}"' for x in lib.link + crypto.link] + [f'/Fe:"{exe}"']
-        if not program.cxx:
-            words = common + c_words + [f'"{src}"'] + units + links
-            calls = [(program.name, " ".join(words), pwp.C_STD)]
-        else:
-            # Each object is written in `work`, where cl runs, under its source's stem.
-            objects = []
-            calls = []
-            for lang, std, words, sources in (("cxx", CXX_STD, ["/EHsc", "/TP"], [src]),
-                                              ("c", pwp.C_STD, c_words + ["/TC"], units_of(program, lib))):
-                if not sources:
-                    continue
-                args = common + words + ["/c"] + [f'"{s}"' for s in sources]
-                calls.append((f"{program.name}-{lang}", " ".join(args), std))
-                objects += [f'"{work / (pathlib.Path(s).stem + ".obj")}"' for s in sources]
-            calls.append((program.name, " ".join(["/MD"] + objects + links), pwp.C_STD))
+        calls = cl_calls(program, lib, crypto, src, exe, work)
         said = ""
         for name, args, std in calls:
             ok, said = self.cl(work, name, args, std)
@@ -2164,6 +2185,48 @@ class Windows:
         if not self.run_in_vs(work, "imports", [f'dumpbin /nologo /imports "{exe}" > "{listing}"']):
             return None
         return dumpbin_imports(listing.read_text(encoding="utf-8", errors="replace"))
+
+
+def cl_calls(program: Program, lib: Library, crypto: Crypto, src: pathlib.Path, exe: pathlib.Path,
+             work: pathlib.Path) -> list[tuple[str, str, str]]:
+    """The `cl` calls that build `program` from `src` against `lib` into `exe`, each its name, its
+    arguments and its one standard (`pwp.cl_script`), in the order they run in `work`."""
+    includes = (list(lib.includes) + ([PICO / "tests"] if program.set == "tests" else [])
+                + list(crypto.includes))
+    if program.set in ("c11", "c99"):
+        includes.append(MSVC_POSIX)
+    # zenoh-pico's Windows build is C11 with `ZENOH_WINDOWS` (`cl_script` gives both); the C11
+    # atomics of the throughput and latency programs are behind their own switch; `/MD` is the C
+    # runtime zenoh-pico's own DLL is built against; the programs' text is UTF-8. A C++ program is
+    # compiled as C++14, the oldest standard cl names, with the exceptions model CMake gives it,
+    # and the harness units beside it as C11, each in a cl of its own language (cl takes one
+    # standard a call, D8016), so neither is compiled with the other's meaning; one link joins them.
+    runtime = ["/MD", "/utf-8"]
+    common = runtime + [f'/I"{d}"' for d in includes]
+    c_words = ["/experimental:c11atomics"]
+    units = [f'"{u}"' for u in units_of(program, lib)]
+    links = [f'"{x}"' for x in lib.link + crypto.link] + [f'/Fe:"{exe}"']
+    if not program.cxx:
+        words = common + c_words + [f'"{src}"'] + units + links
+        return [(program.name, " ".join(words), pwp.C_STD)]
+    # `tests/cpp` takes the library as the imported target of its installed package, whose include
+    # directories CMake gives as system ones, `/external:I` at `/external:W0`: a warning raised
+    # inside the library's headers is not the program's. zenoh-pico's C headers raise one in C++
+    # that cl makes an error by default (C4576, a C compound literal), so compiled with `/I` the
+    # program does not build against zenoh-pico itself.
+    cxx_words = runtime + ["/external:W0"] + [f'/external:I"{d}"' for d in lib.includes] + ["/EHsc", "/TP"]
+    # Each object is written in `work`, where cl runs, under its source's stem.
+    objects = []
+    calls = []
+    for lang, std, words, sources in (("cxx", CXX_STD, cxx_words, [src]),
+                                      ("c", pwp.C_STD, common + c_words + ["/TC"], units_of(program, lib))):
+        if not sources:
+            continue
+        args = words + ["/c"] + [f'"{s}"' for s in sources]
+        calls.append((f"{program.name}-{lang}", " ".join(args), std))
+        objects += [f'"{work / (pathlib.Path(s).stem + ".obj")}"' for s in sources]
+    calls.append((program.name, " ".join(["/MD"] + objects + links), pwp.C_STD))
+    return calls
 
 
 def prepared(program: Program, work: pathlib.Path, adapter: str | None = None) -> pathlib.Path:
@@ -2214,6 +2277,7 @@ def packaged_library(top: pathlib.Path, manifest: dict, name: str) -> tuple[Libr
             raise Refusal(f"{name} has no {path.relative_to(top).as_posix()}")
     lib.tls = header_tls(header.read_text(encoding="utf-8"))
     lib.multi = header_multi_thread(header.read_text(encoding="utf-8"), f"{name}'s config.h")
+    lib.on = frozenset(wz_config.pico_flag_states(header.read_text(encoding="utf-8"))[0])
     return lib, features, arch
 
 
@@ -2260,7 +2324,8 @@ def host_library(profile: str, scratch: pathlib.Path) -> tuple[Library, list[str
     (arm / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
     link = ["-L", str(libdir), f"-l{pwp.LIBRARY}", f"-Wl,-rpath,{libdir}"]
     return (Library(LIBRARY, f"{said} without std ({target})", [arm], link, [], header_tls(header),
-                    multi=header_multi_thread(header, f"the config.h of {said}")), features)
+                    multi=header_multi_thread(header, f"the config.h of {said}"),
+                    on=frozenset(wz_config.pico_flag_states(header)[0])), features)
 
 
 def export_pico(into: pathlib.Path) -> pathlib.Path:
@@ -3440,6 +3505,40 @@ class Built:
     said: str = ""
 
 
+@dataclass
+class Paired:
+    """The samples of a scenario its host is declared not to carry, on a run with the control: the
+    control and the library played in alternate pairs (`Runner.pairs`), read by two tests, whether the
+    control's failure rate is a carrying host's or not (`host`), and whether the library fails more
+    often than the control (`rates`)."""
+
+    sc: Scenario | ScriptCase
+    uncarried: str
+    host: sequential_rates.RateTest = field(
+        default_factory=lambda: sequential_rates.RateTest(HOST_CARRIES, HOST_CANNOT))
+    rates: sequential_rates.PairTest = field(default_factory=lambda: sequential_rates.PairTest(LIBRARY_WORSE))
+    pairs: int = 0
+    library_failed: int = 0
+    control_failed: int = 0
+    last_library: str = ""
+    last_control: str = ""
+    shown_library: str = ""
+    shown_control: str = ""
+    unmeasured: str = ""
+
+    def decided(self) -> bool:
+        """Whether no further pair can change the verdict: the library failing more often FAILs whatever
+        the host's rate, a carrying host's rate FAILs the row whatever the library's, and NOT-CARRIED
+        takes both the rate of a host that does not carry it and a library that fails no more often."""
+        if self.unmeasured or self.rates.verdict() == sequential_rates.H1 or self.host.verdict() == sequential_rates.H0:
+            return True
+        return self.rates.verdict() == sequential_rates.H0 and self.host.verdict() == sequential_rates.H1
+
+    def counts(self) -> str:
+        return (f"in {self.pairs} alternate pair(s) of plays the library failed {self.library_failed} "
+                f"and zenoh-pico in its place {self.control_failed}")
+
+
 class Runner:
     def __init__(self, host, subject: Library, reference: Library, zenohd: pathlib.Path, scratch: pathlib.Path,
                  control: bool, network: Network | None = None, group_batch: int | None = None,
@@ -3547,10 +3646,12 @@ class Runner:
         why = played.findings
         return "; ".join(why), True, diagnostics(case, tag, played.records, played.router_log) if why else ""
 
-    def scenario(self, sc: Scenario | ScriptCase) -> str:
-        """PASS, FAIL or NOT-MEASURED for the scenario or script case on the library under test; under a
-        line that is not a pass, the tails of what its processes printed. A script case that runs its
-        programs under a host tool this host lacks measures nothing, on either library."""
+    def scenario(self, sc: Scenario | ScriptCase, opened: list[Paired] | None = None) -> str | None:
+        """PASS, FAIL, NOT-MEASURED or NOT-CARRIED for the scenario or script case on the library under
+        test; under a line that is not a pass, the tails of what its processes printed. A script case
+        that runs its programs under a host tool this host lacks measures nothing, on either library.
+        A scenario judged on pairs (`pairs`) that its first pair does not decide is put on `opened`,
+        when one is given, for its caller to play on later, and has no verdict yet (None)."""
         reference, subject = self.libs[REFERENCE], self.libs[LIBRARY]
         tool = sc.tool if isinstance(sc, ScriptCase) else ()
         if tool and shutil.which(tool[0]) is None:
@@ -3575,37 +3676,98 @@ class Runner:
             self.line(sc, subject, f"NOT-MEASURED: the run's deadline leaves {max(left, 0.0):.0f} s, less than the "
                                    f"{need:.0f} s its plays can take")
             return "NOT-MEASURED"
-        stale = ""
         if self.control and uncontrolled:
             self.line(sc, reference, f"NOT-MEASURED: {uncontrolled}")
+        elif self.control and uncarried is not None:
+            paired = Paired(sc, uncarried)
+            self.pair(paired)
+            if opened is None or paired.decided():
+                return self.pairs(paired, 1)
+            opened.append(paired)
+            return None
         elif self.control:
             why, _, shown = self.attempt(sc, {"subject": REFERENCE, "peer": REFERENCE}, "control")
             self.line(sc, reference, "PASS" if not why else f"FAIL: {why}")
-            if why and uncarried is not None:
-                self.line(sc, subject, f"NOT-CARRIED: the control did not pass, as this host is declared not to "
-                                       f"carry it ({uncarried})")
-                print(shown, flush=True)
-                return "NOT-CARRIED"
             if why:
                 self.line(sc, subject, f"NOT-MEASURED: the control did not pass, so the host cannot carry it ({why}); "
                                        "HOST_CANNOT_CARRY does not declare it")
                 print(shown, flush=True)
                 return "NOT-MEASURED"
-            if uncarried is not None:
-                stale = (f"HOST_CANNOT_CARRY declares that this host cannot carry it ({uncarried}), and the control "
-                         "passed, so the declaration is to be dropped")
         why, measured, shown = self.attempt(sc, {"subject": LIBRARY, "peer": REFERENCE}, "subject")
-        if stale:
-            self.line(sc, subject, f"FAIL: {stale}" + (f"; the library: {why}" if why else ""))
-            if why:
-                print(shown, flush=True)
-            return "FAIL"
         if not why:
             self.line(sc, subject, "PASS")
             return "PASS"
         verdict = "NOT-MEASURED" if not measured else "FAIL"
         self.line(sc, subject, f"{verdict}: {why}")
         print(shown, flush=True)
+        return verdict
+
+    def pair(self, paired: Paired) -> None:
+        """One more pair of plays of a scenario judged on pairs, the control's and then the library's,
+        added to both tests. A library's play that measured nothing ends the sampling."""
+        n = paired.pairs + 1
+        sc = paired.sc
+        control_why, _, control_shown = self.attempt(sc, {"subject": REFERENCE, "peer": REFERENCE}, f"control-{n}")
+        why, measured, shown = self.attempt(sc, {"subject": LIBRARY, "peer": REFERENCE}, f"subject-{n}")
+        if why and not measured:
+            paired.unmeasured, paired.shown_library = why, shown
+            return
+        paired.pairs = n
+        if control_why:
+            paired.control_failed += 1
+            paired.last_control, paired.shown_control = control_why, control_shown
+        if why:
+            paired.library_failed += 1
+            paired.last_library, paired.shown_library = why, shown
+        paired.host.add(bool(control_why))
+        paired.rates.add(bool(why), bool(control_why))
+
+    def pairs(self, paired: Paired, share: int) -> str:
+        """The verdict of a scenario its host is declared not to carry, on a run with the control: pairs
+        are played until the two tests decide it (`Paired.decided`), `SEQUENTIAL_PAIRS` are played, or
+        the scenario's share of the time the run's deadline leaves (one part in `share`) is less than
+        a pair's plays can take."""
+        need = self.need_s(paired.sc, False)
+        left = self.left_s()
+        stop_at = None if left is None else time.time() + max(left, 0.0) / max(share, 1)
+        while not paired.decided() and paired.pairs < SEQUENTIAL_PAIRS:
+            if stop_at is not None and stop_at - time.time() < need:
+                break
+            self.pair(paired)
+        return self.paired_verdict(paired)
+
+    def paired_verdict(self, paired: Paired) -> str:
+        """The lines and the verdict of a scenario judged on pairs, from what its two tests read: the
+        library failing more often FAILs; else the control failing at a carrying host's rate FAILs the
+        row; else the control failing at the rate of a host that does not carry it is NOT-CARRIED;
+        else NOT-MEASURED, with the counts."""
+        reference, subject = self.libs[REFERENCE], self.libs[LIBRARY]
+        sc, counts = paired.sc, paired.counts()
+        if paired.pairs:
+            self.line(sc, reference, f"FAIL: it failed {paired.control_failed} of {paired.pairs} plays; the last: "
+                                     f"{paired.last_control}" if paired.control_failed
+                      else f"PASS: it passed {paired.pairs} of {paired.pairs} plays")
+        rates, host = paired.rates.verdict(), paired.host.verdict()
+        if paired.unmeasured:
+            verdict, why = "NOT-MEASURED", paired.unmeasured + (f" ({counts} before)" if paired.pairs else "")
+        elif rates == sequential_rates.H1:
+            verdict, why = "FAIL", (f"the library fails it more often than zenoh-pico in its place on this host "
+                                    f"({counts}); the last: {paired.last_library}")
+        elif host == sequential_rates.H0:
+            verdict, why = "FAIL", (f"HOST_CANNOT_CARRY declares that this host cannot carry it ({paired.uncarried}), "
+                                    f"and zenoh-pico in the library's place fails it at {HOST_CARRIES:.0%} or less "
+                                    f"({counts}), so the declaration is to be dropped")
+        elif host == sequential_rates.H1:
+            verdict, why = "NOT-CARRIED", (f"zenoh-pico in the library's place fails it at {HOST_CANNOT:.0%} or more "
+                                           f"on this host, as declared ({paired.uncarried}); {counts}; "
+                                           + ("the library fails it no more often" if rates == sequential_rates.H0
+                                              else "whether the library fails it more often is not decided"))
+        else:
+            verdict, why = "NOT-MEASURED", f"whether this host carries it is not decided ({counts})"
+        self.line(sc, subject, f"{verdict}: {why}")
+        shown = paired.shown_library or paired.shown_control
+        if shown:
+            print(shown, flush=True)
         return verdict
 
     def need_s(self, sc: Scenario | ScriptCase, uncontrolled: bool) -> float:
@@ -3633,11 +3795,26 @@ class Runner:
 
     def tally(self, scenarios: list[Scenario | ScriptCase]) -> dict[str, int]:
         """How many of the scenarios pass, fail, are not measured and are not carried by this host as
-        declared, on the library under test."""
+        declared, on the library under test, played in the order `by_need` gives. A scenario judged
+        on pairs (`pairs`) plays its first pair in that order and the pairs that decide it after every
+        other scenario, each in an even share of the time the deadline leaves."""
         tally = {"PASS": 0, "FAIL": 0, "NOT-MEASURED": 0, "NOT-CARRIED": 0}
-        for sc in scenarios:
-            tally[self.scenario(sc)] += 1
+        opened: list[Paired] = []
+        for sc in self.by_need(scenarios):
+            verdict = self.scenario(sc, opened)
+            if verdict is not None:
+                tally[verdict] += 1
+        for i, paired in enumerate(opened):
+            tally[self.pairs(paired, len(opened) - i)] += 1
         return tally
+
+    def by_need(self, scenarios: list[Scenario | ScriptCase]) -> list[Scenario | ScriptCase]:
+        """The scenarios in the order they play: the longest their plays can take first (`need_s`),
+        the table's order among equals. A scenario starts only where the deadline leaves it that long,
+        and its plays take far less: played last, a long one is refused a time the short ones before
+        it did not use; played first, it is reserved while the run is young, so the run needs its
+        plays' own time and the shortest reservation after them."""
+        return sorted(scenarios, key=lambda sc: -self.need_s(sc, bool(self.uncontrolled(sc))))
 
 
 def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] = run_provider) -> int:
@@ -3671,7 +3848,10 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
             target = host_triple()
             subject, features = host_library(args.host_library, scratch)
             network = linux_network()
-        scenarios = selected(host_name, sets, only, subject.multi)
+        scenarios, gated = played_by_header(selected(host_name, sets, only, subject.multi), subject.on)
+        for sc, off in gated:
+            say(f"pico-upstream on {host.name} {host.width}: {sc.id} on {subject.label}: not played: its gate "
+                f"needs {', '.join(off)} off, and the library's header states {'it' if len(off) == 1 else 'them'} on")
         say(f"pico-upstream on {host.name} {host.width}: {subject.label} is zenoh-pico's "
             f"{ARM_WORDS[subject.multi]} arm; {len(scenarios)} scenario(s) of that arm play")
         say(f"pico-upstream on {host.name} {host.width}: the scenarios play "
@@ -3698,6 +3878,22 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
         tally = runner.tally(scenarios)
         say_tally(host, subject, scenarios, tally, args.no_control)
         return 0 if run_passed(tally, len(scenarios)) else 1
+
+
+def played_by_header(scenarios: list[Scenario | ScriptCase], on: frozenset[str]) \
+        -> tuple[list[Scenario | ScriptCase], list[tuple[Scenario | ScriptCase, list[str]]]]:
+    """The scenarios a library whose header states the switches `on` on plays, and those it does not,
+    each with the switches its programs' gates need off that the header states on: built against that
+    header such a program is the stub `main` its gate leaves, which calls nothing of the library."""
+    kept: list[Scenario | ScriptCase] = []
+    left: list[tuple[Scenario | ScriptCase, list[str]]] = []
+    for sc in scenarios:
+        off = sorted({switch for path in programs_of([sc]) for switch in PROGRAMS[path].needs_off} & on)
+        if off:
+            left.append((sc, off))
+        else:
+            kept.append(sc)
+    return kept, left
 
 
 def programs_of(scenarios: list[Scenario | ScriptCase]) -> set[str]:
@@ -3785,17 +3981,24 @@ def selftest() -> int:
                and len(why) > 40, (host, sc_id))
 
     class Played(Runner):
-        """A runner on a Windows host whose plays give the verdicts `results` names by tag."""
+        """A runner on a Windows host whose plays give the verdicts `results` names by the tag's first
+        word: one verdict for every play, or a list the plays take in turn. A play of a word in
+        `unmeasured` measured nothing."""
 
-        def __init__(self, control: bool, results: dict[str, str], until: float | None = None):
+        def __init__(self, control: bool, results: dict[str, str | list[str]], until: float | None = None,
+                     unmeasured: tuple[str, ...] = ()):
             super().__init__(types.SimpleNamespace(name="windows", width="x64"),
                              Library(LIBRARY, "w", [], [], []), Library(REFERENCE, "p", [], [], []),
                              pathlib.Path("zenohd"), pathlib.Path("."), control, until=until)
-            self.results, self.played, self.lines = results, [], []
+            self.results, self.played, self.lines, self.unmeasured = results, [], [], unmeasured
 
         def attempt(self, sc, letters, tag):
+            word = tag.split("-")[0]
+            turn = sum(1 for t in self.played if t.split("-")[0] == word)
             self.played.append(tag)
-            return self.results[tag], True, ""
+            given = self.results[word]
+            why = given if isinstance(given, str) else given[turn % len(given)]
+            return why, word not in self.unmeasured, ""
 
         def line(self, sc, lib, verdict):
             self.lines.append(verdict)
@@ -3806,12 +4009,50 @@ def selftest() -> int:
         alone = Played(False, {"subject": "the peer did not end"})
         expect("a run without the control plays no scenario its host is declared not to carry",
                alone.scenario(uncarried) == "NOT-CARRIED" and alone.played == [], alone.played)
+        pairs_of = lambda n: [f"{word}-{i}" for i in range(1, n + 1) for word in ("control", "subject")]  # noqa: E731
         ruled = Played(True, {"control": "the peer did not end", "subject": ""})
-        expect("a declared scenario whose control fails is not carried, and the library is not played",
-               ruled.scenario(uncarried) == "NOT-CARRIED" and ruled.played == ["control"], ruled.played)
+        expect("a declared scenario whose control fails and whose library passes is not carried, after the three "
+               "pairs that put the control's rate at a host's that cannot carry it and the library's no higher",
+               ruled.scenario(uncarried) == "NOT-CARRIED" and ruled.played == pairs_of(3)
+               and "no more often" in ruled.lines[-1], (ruled.played, ruled.lines))
+        both = Played(True, {"control": "the peer did not end", "subject": "the peer did not end"})
+        expect("a declared scenario both fail every time is not carried, the library's rate undecided after the "
+               "most pairs", both.scenario(uncarried) == "NOT-CARRIED" and both.played == pairs_of(SEQUENTIAL_PAIRS)
+               and "not decided" in both.lines[-1], (len(both.played), both.lines))
         stale = Played(True, {"control": "", "subject": ""})
-        expect("a declared scenario whose control passes fails, whatever the library does, so its row is dropped",
-               stale.scenario(uncarried) == "FAIL" and "HOST_CANNOT_CARRY" in stale.lines[-1], stale.lines)
+        expect("a declared scenario whose control passes the twenty pairs that put its rate at a carrying host's "
+               "fails, so its row is dropped", stale.scenario(uncarried) == "FAIL" and stale.played == pairs_of(20)
+               and "HOST_CANNOT_CARRY" in stale.lines[-1], (len(stale.played), stale.lines))
+        once = Played(True, {"control": ["", "the peer did not end", "the peer did not end", "the peer did not end"],
+                             "subject": ""})
+        expect("one pass of the control among failures does not drop the row",
+               once.scenario(uncarried) == "NOT-CARRIED" and once.played == pairs_of(6), (once.played, once.lines))
+        worse = Played(True, {"control": ["the peer did not end", ""], "subject": "the subject did not end"})
+        expect("a library that fails each pair the control passes fails after the eight such pairs that decide it "
+               "fails more often", worse.scenario(uncarried) == "FAIL" and worse.played == pairs_of(16)
+               and "more often" in worse.lines[-1], (len(worse.played), worse.lines))
+        lost = Played(True, {"control": "the peer did not end", "subject": "the router did not come up"},
+                      unmeasured=("subject",))
+        expect("a library's play that measured nothing ends the pairs, not measured",
+               lost.scenario(uncarried) == "NOT-MEASURED" and lost.played == pairs_of(1)
+               and "router" in lost.lines[-1], (lost.played, lost.lines))
+        pair_s = Played(True, {}).need_s(uncarried, False)
+        shared = Played(True, {"control": "the peer did not end", "subject": "the peer did not end"},
+                        until=time.time() + 1.5 * pair_s)
+        opened: list[Paired] = []
+        first = shared.scenario(uncarried, opened)
+        expect("a declared scenario its first pair does not decide waits on the run's list, without a verdict yet",
+               first is None and len(opened) == 1 and shared.played == pairs_of(1), shared.played)
+        expect("its further pairs stop when its share of the time the deadline leaves is less than a pair needs",
+               shared.pairs(opened[0], 2) == "NOT-MEASURED" and shared.played == pairs_of(1)
+               and "not decided" in shared.lines[-1], (shared.played, shared.lines))
+        mixed = Played(True, {"control": "", "subject": ""})
+        mixed_tally = mixed.tally([by_id["c11/z_sub"], uncarried])
+        expect("a run plays a declared scenario's first pair in its turn and the pairs that decide it after the rest",
+               mixed.played[:4] == ["control-1", "subject-1", "control", "subject"]
+               and mixed.played[4:] == pairs_of(20)[2:]
+               and mixed_tally == {"PASS": 1, "FAIL": 1, "NOT-MEASURED": 0, "NOT-CARRIED": 0},
+               (mixed.played[:6], mixed_tally))
         unruled = Played(True, {"control": "it exited 1", "subject": ""})
         expect("a control that fails a scenario no row declares leaves it not measured, and says it is undeclared",
                unruled.scenario(carried) == "NOT-MEASURED" and "does not declare it" in unruled.lines[-1],
@@ -3826,6 +4067,10 @@ def selftest() -> int:
         timely = Played(False, {"subject": ""}, until=time.time() + carried.bound_s + ROUTER_READY_S + 60.0)
         expect("one play that fits the deadline is played",
                timely.scenario(carried) == "PASS" and timely.played == ["subject"], timely.lines)
+        client, encoding, sub = by_id["tests/z_client_test"], by_id["tests/z_api_encoding_test"], by_id["c11/z_sub"]
+        order = Played(False, {"subject": ""}).by_need([sub, encoding, client, carried])
+        expect("a run plays the longest reservation first, and the table's order among equal ones",
+               order == [client, encoding, carried, sub], [sc.id for sc in order])
     expect("a run passes when each scenario passed or is not carried as declared, and not with one not measured",
            run_passed({"PASS": 3, "FAIL": 0, "NOT-MEASURED": 0, "NOT-CARRIED": 1}, 4)
            and not run_passed({"PASS": 3, "FAIL": 0, "NOT-MEASURED": 1, "NOT-CARRIED": 0}, 4)
@@ -3995,6 +4240,29 @@ def selftest() -> int:
     expect("the C++ test is compiled as C++, in the tests set",
            PROGRAMS["tests/cpp/z_cpp_clone_test.cpp"].cxx and set_of("tests/cpp/z_cpp_clone_test.cpp") == "tests"
            and not PROGRAMS["tests/z_client_test.c"].cxx)
+    expect("a gate's off switches are read from #if and #elif, continued lines joined, but the threading one",
+           gate_needs_off("#if Z_FEATURE_A == 1 && \\\n    Z_FEATURE_LOCAL_SUBSCRIBER == 0\n#elif Z_FEATURE_B==0\n"
+                          "#if Z_FEATURE_MULTI_THREAD == 0\nint x = Z_FEATURE_C == 0;\n")
+           == {"Z_FEATURE_LOCAL_SUBSCRIBER", "Z_FEATURE_B"})
+    peer, sub = SCENARIO_BY_ID["tests/z_test_peer_unicast"], SCENARIO_BY_ID["c11/z_sub"]
+    kept, left = played_by_header([peer, sub], frozenset({"Z_FEATURE_LOCAL_SUBSCRIBER", "Z_FEATURE_QUERY"}))
+    expect("a header that states on a switch a program's gate needs off does not play it, and says which",
+           kept == [sub] and left == [(peer, ["Z_FEATURE_LOCAL_SUBSCRIBER"])], (kept, left))
+    expect("a header that states none of them on plays every scenario",
+           played_by_header([peer, sub], frozenset({"Z_FEATURE_QUERY"})) == ([peer, sub], []))
+    inc, work = pathlib.Path("inc"), pathlib.Path("work")
+    lib_w = Library(LIBRARY, "w", [inc], ["w.lib"], [])
+    cxx_calls = cl_calls(PROGRAMS["tests/cpp/z_cpp_clone_test.cpp"], lib_w, Crypto([], []), pathlib.Path("t.cpp"),
+                         work / "t.exe", work)
+    c_calls = cl_calls(PROGRAMS["tests/z_client_test.c"], lib_w, Crypto([], []), pathlib.Path("c.c"), work / "c.exe",
+                       work)
+    expect("a C++ program takes the library's headers as system ones at no warning level, as CMake does an "
+           "imported target's", len(cxx_calls) == 3 and f'/external:I"{inc}"' in cxx_calls[0][1]
+           and "/external:W0" in cxx_calls[0][1] and f'/I"{inc}"' not in cxx_calls[0][1] and cxx_calls[0][2] == CXX_STD,
+           cxx_calls)
+    expect("its C units, and a C program, take the library's headers as their own",
+           len(c_calls) == 1 and all(f'/I"{inc}"' in args and "/external:" not in args
+                                     for _, args, _ in (cxx_calls[1], c_calls[0])), (cxx_calls, c_calls))
     expect("a set the host does not run is refused", refused(lambda: selected("linux", ["windows"], None)))
     expect("an unknown id is refused", refused(lambda: selected("linux", None, ["c11/z_nothing"])))
     expect("an id narrows to its one scenario",

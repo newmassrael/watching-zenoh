@@ -3072,25 +3072,13 @@ where
 
 /// The kind of an entity the session declares on a link, as data: the one send of every
 /// entity's declaration and retraction reads it ([`SessionLinkActions::send_declare_entity`],
-/// [`SessionLinkActions::send_undeclare_entity`]), so an engine that tells a declaration from a
-/// row of its tables names the kind and writes no send per kind.
+/// [`SessionLinkActions::send_undeclare_entity`]).
 #[cfg(any(
     feature = "declare-subscriber",
     feature = "declare-queryable",
     feature = "declare-token"
 ))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeclaredKind {
-    /// A subscriber.
-    #[cfg(feature = "declare-subscriber")]
-    Subscriber,
-    /// A queryable.
-    #[cfg(feature = "declare-queryable")]
-    Queryable,
-    /// A liveliness token.
-    #[cfg(feature = "declare-token")]
-    Token,
-}
+pub use crate::declare_form::DeclaredKind;
 
 #[cfg(all(
     wz_egress_gate,

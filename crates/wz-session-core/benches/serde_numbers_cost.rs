@@ -72,13 +72,15 @@ where
     let one_write = per_value(|| {
         let mut s = ZSerializer::new();
         for v in values {
-            s.serialize(black_box(*v));
+            s.serialize(black_box(*v))
+                .expect("a bench runs under no serialization quota");
         }
         black_box(s.finish());
     });
     let mut s = ZSerializer::new();
     for v in values {
-        s.serialize(*v);
+        s.serialize(*v)
+            .expect("a bench runs under no serialization quota");
     }
     let one_bytes = s.finish();
     let one_read = per_value(|| {
@@ -89,9 +91,9 @@ where
     });
     let run: Vec<T> = values.to_vec();
     let run_write = per_value(|| {
-        black_box(z_serialize(black_box(&run)));
+        black_box(z_serialize(black_box(&run)).expect("a bench runs under no serialization quota"));
     });
-    let run_bytes = z_serialize(&run);
+    let run_bytes = z_serialize(&run).expect("a bench runs under no serialization quota");
     assert_eq!(
         z_deserialize::<Vec<T>>(&run_bytes).expect("written above"),
         run

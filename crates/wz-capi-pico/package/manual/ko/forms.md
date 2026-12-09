@@ -1,4 +1,4 @@
-<!-- source-sha256: 0f1ce53a5dcc02ca89de9b3ba5fcd3f4007a56d2aa0bb15cbc7c6dbd4b59492a -->
+<!-- source-sha256: a7956a911c7a80d0aa79b03b98425086800ff3357bfc40f634fba45a576b34a4 -->
 # 라이브러리 한 개 또는 두 개
 
 패키지는 두 형태 중 하나이며, 패키지 이름과 `manifest.json` 의 `form` 이 그것을 밝힙니다. 둘 다 같은 소스와

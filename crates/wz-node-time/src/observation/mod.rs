@@ -17,7 +17,9 @@
 //! This module has no `z_` name, no `#[no_mangle]` and no result code, for the reason the engine
 //! port has none: both ABIs typedef their result to `int8_t` and then disagree about the
 //! values, so returning one ABI's constant from shared code would be a wrong-code bug in the
-//! other. A refusal is a [`Refusal`], and each ABI maps it.
+//! other. A refusal is a [`Refusal`], and each ABI maps it; the two instruments that lie in the
+//! block an ABI's first object opens, the event log and the clock registry, refuse with their own
+//! (`events::LogRefusal`, `clock::ClockRefusal`), which name that block not being open.
 //!
 //! The callbacks a program hands in are the exception that proves the rule: their C signatures
 //! are the same in every ABI (a function pointer taking the program's own `void *`), so the types
@@ -38,8 +40,7 @@ pub enum Refusal {
     /// An argument is not one the door takes: a handle that is not registered, an event or a
     /// checkpoint that does not exist, a timeout out of range.
     Invalid,
-    /// A bounded thing has no room: the clocks are all registered, a full log refused an event, or
-    /// the program's buffer is smaller than the record.
+    /// A bounded thing has no room: the program's buffer is smaller than the record.
     Full,
     /// There is nothing to give yet, or the instrument would not do it now: no snapshot has been
     /// taken, a checkpoint that cannot be stopped.

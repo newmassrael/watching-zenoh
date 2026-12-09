@@ -508,7 +508,7 @@ fn the_policy_trusted_only_stamps_nothing_until_a_reference_is_reported_and_afte
 #[cfg(feature = "clock-source")]
 #[test]
 fn a_node_reads_a_source_registered_after_it_was_built_and_none_it_stamps_nothing() {
-    use crate::clock_registry::ClockRegistry;
+    use crate::clock_registry::{ClockRegistry, ClockSlot};
     // The two clocks the test registers in turn, as one type a registry holds in place.
     enum Registered {
         Ahead(AheadEpoch),
@@ -525,7 +525,9 @@ fn a_node_reads_a_source_registered_after_it_was_built_and_none_it_stamps_nothin
             }
         }
     }
-    let registry: &'static ClockRegistry<Registered, 2> = Box::leak(Box::new(ClockRegistry::new()));
+    let places = Vec::from_iter((0..2).map(|_| ClockSlot::new())).leak();
+    let registry: &'static ClockRegistry<'static, Registered> =
+        Box::leak(Box::new(ClockRegistry::over(places)));
     let node = NodeHlc::for_node_with_registry_by(
         &[0x05],
         WhatAmI::Router,
@@ -578,8 +580,10 @@ fn a_node_reads_a_source_registered_after_it_was_built_and_none_it_stamps_nothin
 #[cfg(feature = "clock-source")]
 #[test]
 fn nodes_over_one_registry_share_its_standing_and_the_host_reports_through_either() {
-    use crate::clock_registry::ClockRegistry;
-    let registry: &'static ClockRegistry<UnsetEpoch, 1> = Box::leak(Box::new(ClockRegistry::new()));
+    use crate::clock_registry::{ClockRegistry, ClockSlot};
+    let places = Vec::from_iter([ClockSlot::new()]).leak();
+    let registry: &'static ClockRegistry<'static, UnsetEpoch> =
+        Box::leak(Box::new(ClockRegistry::over(places)));
     let build = |zid: u8| {
         NodeHlc::for_node_with_registry_by(
             &[zid],

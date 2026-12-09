@@ -477,6 +477,8 @@ fn a_begun_dial_meets_the_listener_on_one_thread_and_no_roots_refuse_it() {
 /// for a dropped handshake follows, whose first integer says the failure was neither a stall nor a
 /// want of room and whose second is the channel's own code, which a failed handshake has. The log
 /// is read from its end as it stood, and the library is held, so no other test's handshake is read.
+/// The process's instruments are opened over the host's pages first, as an ABI's first object
+/// opens them.
 #[cfg(feature = "event-ring")]
 #[test]
 fn a_connection_that_is_no_handshake_is_dropped_and_the_event_log_is_told() {
@@ -491,9 +493,13 @@ fn a_connection_that_is_no_handshake_is_dropped_and_the_event_log_is_told() {
     let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
     let (_server, listener, port) = bind(&listen_config(&server, None));
 
+    wz_node_time::instruments::open_on_host_pages().expect("the process's instruments open");
+    let read = |cursor: &mut u64, args: &mut [u64]| {
+        events::read(cursor, args).expect("the log is open and nothing lets it go")
+    };
     let mut cursor = 0u64;
     let mut args = [0u64; 4];
-    while events::read(&mut cursor, &mut args) != Read::Empty {}
+    while read(&mut cursor, &mut args) != Read::Empty {}
 
     let mut junk = std::net::TcpStream::connect(at(port)).expect("the port accepts");
     junk.write_all(&[b'G'; 200]).expect("the bytes leave");
@@ -510,7 +516,7 @@ fn a_connection_that_is_no_handshake_is_dropped_and_the_event_log_is_told() {
             Ok(Some(_)) => panic!("bytes that are no handshake made a stream"),
             Err(e) => panic!("the listener broke: {e:?}"),
         }
-        match events::read(&mut cursor, &mut args) {
+        match read(&mut cursor, &mut args) {
             Read::Record {
                 level,
                 arg_count,

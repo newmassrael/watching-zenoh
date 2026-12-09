@@ -7,6 +7,7 @@ use zenoh::{Config, Wait};
 
 use super::*;
 use crate::tests::{answers, answers_once};
+use wz_host_test_support::free_port;
 
 /// The volumes a test's documents declare: the memory backend, and no other.
 fn memory_volumes(volume: &VolumeDecl) -> Result<Box<dyn Volume>, String> {
@@ -16,14 +17,6 @@ fn memory_volumes(volume: &VolumeDecl) -> Result<Box<dyn Volume>, String> {
             "no storage backend '{other}' is compiled into this build"
         )),
     }
-}
-
-/// A port of the loopback no socket holds now.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("the host lends a port")
-        .port()
 }
 
 /// A peer listening on `port` whose admin space is on and grants the write, opened with `plugin`
