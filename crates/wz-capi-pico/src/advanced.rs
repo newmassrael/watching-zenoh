@@ -1566,6 +1566,8 @@ pub unsafe extern "C" fn ze_declare_advanced_subscriber(
 ///
 /// # Safety
 /// The doors' arguments, as `ze_declare_advanced_subscriber` takes them.
+// Out of line: the advanced subscriber's two doors declare through this one body.
+#[inline(never)]
 pub(crate) unsafe fn declare_advanced_subscriber(
     zs: *const z_loaned_session_t,
     subscriber: *mut ze_owned_advanced_subscriber_t,
