@@ -535,7 +535,8 @@ only by the rows the gate prints for a run, committed with the run's record.
 
 **W over P.** The table is committed: `deploy/pico_perf_ceiling.json`. Its rows are exactly the rows of
 the default matrix (every transport arm P has, both batchings, both workloads, sizes 8, 64 and 1024), which
-Layer C0 holds (`perf_matrix.py --check-table`) with the gate's selftest, on every hosted run. Its rows
+Layer C0pm holds (`perf_matrix.py --check-table`) with the gate's selftest, on every hosted run and, as a presubmit
+lane, before any branch that moves it lands. Its rows
 are null until a run on a quiet host fills them, as above.
 
 **One table per platform.** A run on Windows is judged against a table of its own, never this one (section 6):
@@ -567,8 +568,8 @@ again over the same result to see it pass, and commit the table with the run's r
 `WZ_PERF_EXTERNAL_LIB`, `WZ_PERF_EXTERNAL_INCLUDE` and `WZ_PERF_EXTERNAL_TABLE` set as well, the same run
 prints the W over X table to keep outside the repository.
 
-**Where it runs.** Each run of the matrix judges itself, and Layer C0 holds the gate's selftest and the
-committed table's population on every hosted run. The matrix itself is not a layer of
+**Where it runs.** Each run of the matrix judges itself, and Layer C0pm holds the gate's selftest and the
+committed table's population on every hosted run and before a branch that moves them lands. The matrix itself is not a layer of
 `scripts/run-ci.sh`: every layer there is run by the hosted workflow (`scripts/lib/unwired_lane_lint.py`),
 and a hosted runner can neither pin two sides of four CPUs that share no core nor keep them free of other
 work, which section 4's validity check requires. The host that runs it is one nothing else is admitted to
@@ -635,7 +636,7 @@ with `platform` `windows-x64`, the engine `coop`, `stdlib` `nostd` and `preset` 
 the platform it was made on (`record.platform`; a reading that states none is Linux's, as every one before the
 field was) and a table the platform its rows were filled on (`platform`, Linux when absent). The gate judges a
 reading only against a table of its own platform and refuses any other (exit 2); without `--table` it reads the
-committed table of the reading's platform. Layer C0 holds the population of every committed table.
+committed table of the reading's platform. Layer C0pm holds the population of every committed table.
 
 **The x86 width.** A package built for `i686-pc-windows-msvc` (`pico_windows_package.py --build OUT --preset
 zenoh-pico --arch x86`, and its udp package with `--with udp-listen --arch x86`) is planned as the platform
