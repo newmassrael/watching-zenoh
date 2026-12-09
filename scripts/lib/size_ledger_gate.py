@@ -360,9 +360,9 @@ Each case `--check`, `--measure` or `--explain` reads leaves its FRAMES RECORD
 as this gate read them for its areas, with the sha256 of that build's bytes. inline_copies_gate.py,
 the leg after this one, reads its inline copies from that record, so a case's `.debug_info` is
 parsed once in the layer; a record that cannot be written is a finding.
-With `--shards N --shard K`, or the part of the fleet that names that shard (`--part shard-K-of-N`,
-capability_cost_gate.py "The parts of the fleet"), a case is read only on the shard the cost gate
-deals it to, and every shard checks the ledger itself, which needs no build. A case is read from its
+With `--shards N --shard K`, or a part of the fleet (`--part case-<id>` or `--part shard-K-of-N`,
+capability_cost_gate.py "The parts of the fleet"), a case is read only by the run the cost gate
+deals it to, and every run checks the ledger itself, which needs no build. A case is read from its
 own target directory (`capability_cost_gate.case_target`), where the cost gate built it and no other
 case builds. `--per-feature` builds a library and a reference for each step, one after another in
 the directory of the ledger's base case, so it is run by hand on one host and in no layer. Layer C0
@@ -4895,10 +4895,10 @@ def rust_roots(prefixes: build_normalization.Prefixes) -> list[tuple[str, pathli
     return roots
 
 
-def shard_case_ids(shards: int, shard: int) -> list[str]:
+def shard_case_ids(selection: cost.Selection) -> list[str]:
     weights = census_shard_plan.read_weights(cost.CASE_WEIGHTS.read_text(encoding="utf-8"))
     notes: list[str] = []
-    ids = cost.shard_cases(shards, shard, weights, notes)
+    ids = cost.selection_cases(selection, weights, notes)
     for note in notes:
         print(f"  size-ledger: {note}", file=sys.stderr)
     return ids
@@ -4948,7 +4948,7 @@ class Listings:
     lines: re.Pattern[str] | None = None
 
 
-def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str] = (),
+def cmd_run(mode: str, shard: cost.Selection | None, only: Iterable[str] = (),
             listed: Listings | None = None) -> int:
     """`mode` is check, measure or explain; only check grades the rows. `only` names the cases
     of the ledger to read, every case when it names none; `listed` what explain lists whole."""
@@ -4988,14 +4988,14 @@ def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str] = (),
     chosen = [case_id for case_id in cases if not named or case_id in named]
     if shard is not None:
         try:
-            planned = set(shard_case_ids(*shard))
+            planned = set(shard_case_ids(shard))
         except (OSError, ValueError) as e:
             print(f"  size-ledger: {cost.CASE_WEIGHTS.name}: {e}", file=sys.stderr)
             return 2
         for case_id in chosen:
             if case_id not in planned:
-                print(f"  size-ledger: {case_id} is built on another shard of {shard[0]}; this "
-                      f"shard checked the ledger itself")
+                print(f"  size-ledger: {case_id} is not built by {cost.selection_name(shard)}; "
+                      f"this run checked the ledger itself")
         chosen = [case_id for case_id in chosen if case_id in planned]
         if not chosen:
             return rc
@@ -8305,6 +8305,13 @@ def cmd_selftest() -> int:
                (7, [("a::faces", 7)], "a::faces::step")]
            and shown_[0].endswith("2 bodies whose owner or name matches 'x', 87 B")
            and shown_[1] == f"          80  b::other 50 + a::state 30  {long_}")
+    # Red if a part of one case reads another case, or a name that is no part is taken.
+    case_part = parse_request(["g", "--check", "--part", "case-pico-client-coop-nostd"])
+    expect("a part of one case reads that case alone, and a name that is no part is refused",
+           isinstance(case_part, Request) and case_part.shard == "case-pico-client-coop-nostd"
+           and shard_case_ids("case-pico-client-coop-nostd") == ["pico-client-coop-nostd"]
+           and parse_request(["g", "--check", "--part", "case-no-such-case"]) == 2
+           and parse_request(["g", "--check", "--part", "case-pico-client", "--shards", "2"]) == 2)
     expect("--bodies goes with --explain of a case's library alone, and as a regular expression",
            parse_request(["g", "--check", "--bodies", "a"]) == 2
            and parse_request(["g", "--explain", "--bodies", "("]) == 2
@@ -8677,7 +8684,7 @@ class Request:
     runs on, what --explain lists whole, and a Windows case's DLL with its PDB and twin."""
     mode: str
     ids: tuple[str, ...]
-    shard: tuple[int, int] | None
+    shard: cost.Selection | None
     listed: Listings
     dll: pathlib.Path | None = None
     pdb: pathlib.Path | None = None
@@ -8727,7 +8734,7 @@ def parse_request(argv: list[str]) -> Request | int:
         return Request(argv[1][2:], tuple(args.ids), None, listed, pathlib.Path(args.dll),
                        None if args.pdb is None else pathlib.Path(args.pdb),
                        None if args.twin is None else pathlib.Path(args.twin))
-    shard = None
+    shard: cost.Selection | None = None
     if argv[1] == "--per-feature" and (args.part is not None or args.shards is not None
                                        or args.shard is not None):
         print("  size-ledger: --per-feature reads its chains on one host, not on a shard",
@@ -8738,10 +8745,11 @@ def parse_request(argv: list[str]) -> Request | int:
             print("  size-ledger: give a part or --shards N --shard K, not both", file=sys.stderr)
             return 2
         try:
-            shard = cost.part_shard(args.part)
+            cost.part_cases(args.part, {}, [])
         except ValueError as e:
             print(f"  size-ledger: {e}", file=sys.stderr)
             return 2
+        shard = args.part
     elif args.shards is not None or args.shard is not None:
         if args.shards is None or args.shard is None or not 0 <= args.shard < args.shards:
             print("  size-ledger: give --shards N and --shard K with 0 <= K < N", file=sys.stderr)
