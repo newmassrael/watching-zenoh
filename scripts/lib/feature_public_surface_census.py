@@ -863,6 +863,9 @@ FAMILY_DIFFERENTIAL_MANIFEST = ROOT / "conformance" / "differential" / "Cargo.to
 # `wz-storage-volumes` as well: who names it (the tokio engine's storage manager, the Rust API's
 # storage host and the demo) and who turns its features on is a claim no predicate above holds a
 # row to.
+#
+# `wz-session-control` too: the cooperative engine is the one crate that names it and turns its
+# `group` on, a claim no predicate above holds a row to.
 PROSE_ONLY: frozenset[str] = frozenset(
     {
         "wz-auth",
@@ -875,6 +878,7 @@ PROSE_ONLY: frozenset[str] = frozenset(
         "wz-node-time",
         "wz-open-plan",
         "wz-platform",
+        "wz-session-control",
         "wz-shm-host",
         "wz-storage-volumes",
         "wz-tls-mbedtls",

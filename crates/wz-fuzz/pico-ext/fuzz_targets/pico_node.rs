@@ -36,12 +36,15 @@
 //! is healthy exactly when a checkpoint is supervised and every supervised one is armed.
 //!
 //! Every input leaves the instruments as it found them: its clocks unregistered, its checkpoints
-//! stopped, the hook cleared and the ring read to its end and released.
+//! stopped, the hook cleared and the ring read to its end and released. The ring is the process's
+//! instruments', which the process's first object opens: the target makes one config before the
+//! first input, as a program does before it calls a door of the log.
 
 #![no_main]
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use libfuzzer_sys::fuzz_target;
@@ -55,6 +58,20 @@ use wz_capi_pico::result::{Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_OVERFLOW, 
 use wz_capi_pico::supervision::*;
 use wz_fuzz_ingress_common::units;
 use wz_fuzz_pico_ext::{stated, Reader};
+
+/// Make a config and drop it once for the process: its first object, which opens the ring.
+fn first_object() {
+    static MADE: Once = Once::new();
+    MADE.call_once(|| {
+        let mut config = std::mem::MaybeUninit::<wz_capi_pico::z_owned_config_t>::uninit();
+        // SAFETY: `config` is writable; made, it is dropped once.
+        unsafe {
+            assert_eq!(wz_capi_pico::z_config_default(config.as_mut_ptr()), Z_OK);
+            let mut config = config.assume_init();
+            wz_capi_pico::z_config_drop(wz_capi_pico::z_config_move(&mut config));
+        }
+    });
+}
 
 /// The most clocks one input registers.
 const CLOCKS: usize = 8;
@@ -129,6 +146,7 @@ struct Ring {
 }
 
 fuzz_target!(|data: &[u8]| {
+    first_object();
     let mut ring = Ring {
         cursor: 0,
         written: Vec::new(),
@@ -364,9 +382,8 @@ fuzz_target!(|data: &[u8]| {
             None => break,
         };
     }
-    assert_eq!(
-        zext_supervision_get_healthy(),
-        false,
+    assert!(
+        !zext_supervision_get_healthy(),
         "nothing supervised is healthy"
     );
     for handle in handles {

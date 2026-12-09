@@ -2069,7 +2069,8 @@ fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link() {
     type Holder = EngineHold<IpEngine>;
     // Each departed place a retraction's callback found: its place, and whether it held a link,
     // the peer's facts and a live gate.
-    type Seen = Arc<Mutex<Vec<Vec<(usize, bool, bool, bool)>>>>;
+    // `None` where the callback found the session gone, which no retraction of this test may.
+    type Seen = Arc<Mutex<Vec<Option<Vec<(usize, bool, bool, bool)>>>>>;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, endpoint) = world_listening(&sim, |_| {});
@@ -2089,16 +2090,15 @@ fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link() {
                             put.fetch_add(1, Ordering::SeqCst);
                             return;
                         }
-                        let Some(engine) =
-                            <Holder as wz_capi_port::EngineHolder>::upgrade(&session)
-                        else {
-                            return;
-                        };
-                        let places = engine
-                            .departed_places()
-                            .iter()
-                            .map(|p| (p.at, p.link_held, p.facts_held, p.gate_live))
-                            .collect();
+                        let places = <Holder as wz_capi_port::EngineHolder>::upgrade(&session).map(
+                            |engine| {
+                                engine
+                                    .departed_places()
+                                    .iter()
+                                    .map(|p| (p.at, p.link_held, p.facts_held, p.gate_live))
+                                    .collect()
+                            },
+                        );
                         into.lock().unwrap().push(places);
                     }),
                 ),
@@ -2124,10 +2124,14 @@ fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link() {
         });
         let seen = seen.lock().unwrap().clone();
         assert!(
-            seen.iter().any(|places| !places.is_empty()),
+            seen.iter().all(Option::is_some),
+            "each retraction's callback found its session: {seen:?}"
+        );
+        assert!(
+            seen.iter().flatten().any(|places| !places.is_empty()),
             "CONTROL: a retraction is handed while the departed place is kept: {seen:?}"
         );
-        for (at, link, facts, gate) in seen.iter().flatten().copied() {
+        for (at, link, facts, gate) in seen.iter().flatten().flatten().copied() {
             assert!(!link, "the departed place {at} holds no link");
             assert!(
                 !facts,

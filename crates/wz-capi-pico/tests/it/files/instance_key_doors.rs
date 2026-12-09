@@ -496,6 +496,10 @@ fn a_report_of_drops_is_an_event_of_the_nodes_log() {
     let _program = crate::programs::admit();
     use wz_capi_pico::event_log::*;
     unsafe {
+        // The log is the process's instruments', which the first object opens.
+        let mut first: wz_capi_pico::z_owned_config_t = std::mem::zeroed();
+        assert_eq!(wz_capi_pico::z_config_default(&mut first), Z_OK);
+        wz_capi_pico::z_config_drop(wz_capi_pico::z_config_move(&mut first));
         let k = keyer(SCHEMA_SET, DESCRIPTION, None).expect("made");
         // A tilt in no list, reported at once as the first drop.
         let key = index(&k, &reading(12, 9, b""), 0);

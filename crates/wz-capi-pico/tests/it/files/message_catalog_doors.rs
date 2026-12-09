@@ -182,7 +182,7 @@ fn a_refused_catalog_is_a_code_and_a_reason_that_names_the_rule() {
         "replay_depth: 6",
         &format!(
             "replay_depth: {}",
-            wz_session_core::caps::REPLAY_DEPTH_MAX + 1
+            wz_session_core::caps::CATALOG_REPLAY_DEPTH_MAX + 1
         ),
     );
     let (rc, why) = catalog(&deep).unwrap_err();

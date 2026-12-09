@@ -173,7 +173,8 @@
         "ci.yml:analyzer-crates",
         "ci.yml:analyzer-docs",
         "nightly.yml:reduced-docs",
-        "nightly.yml:z8-upstream"
+        "nightly.yml:z8-upstream",
+        "nightly.yml:z8-examples"
       ],
       "budget_mb": 700,
       "measured_mb": 659,

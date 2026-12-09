@@ -551,6 +551,20 @@ impl ApplicationLayerObserver {
         observer
     }
 
+    /// Whether this observer's application half is one the faces of a node share
+    /// ([`Self::sharing`]) rather than its own: what a runtime asks before it installs on the half
+    /// what belongs to the half, not to one face, which the node then installs once.
+    pub fn shares_application_half(&self) -> bool {
+        #[cfg(feature = "shared-application-half")]
+        {
+            matches!(self.app, AppHalf::Shared(_))
+        }
+        #[cfg(not(feature = "shared-application-half"))]
+        {
+            false
+        }
+    }
+
     /// Say which link this face came in on: the rows of the shared half hear its peer, and are
     /// told to it, by their links ([`crate::link_restriction::RowLinks::admits`]).
     #[cfg(feature = "shared-application-half")]
@@ -3149,17 +3163,36 @@ mod shared_half_tests {
         Arc::new(TestHalf(Mutex::new(SlotObserver::new())))
     }
 
-    fn token(id: u64) -> DriverLoopOutcome {
+    fn frame(declare: crate::transport_profile::owned::DeclareOwned) -> DriverLoopOutcome {
         DriverLoopOutcome::FramePayload {
             priority: crate::qos::Priority::DEFAULT,
             reliable: true,
             sn: 0,
-            messages: vec![NetworkMessage::Declare(Box::new(
-                fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some("t/a"))),
-            ))],
+            messages: vec![NetworkMessage::Declare(Box::new(declare))],
             has_ext: false,
             extensions: crate::driver_loop::FrameExtensions::new(),
         }
+    }
+
+    fn token(id: u64) -> DriverLoopOutcome {
+        frame(fx::declare_envelope_decl_token(fx::decl_token(
+            id,
+            0,
+            Some("t/a"),
+        )))
+    }
+
+    fn retracted(id: u64) -> DriverLoopOutcome {
+        frame(fx::declare_envelope_undecl_token(fx::undecl_token(id)))
+    }
+
+    type Told = Arc<Mutex<Vec<(LivelinessSampleKind, u64)>>>;
+
+    fn recorder(told: &Told) -> BoxedLivelinessSampleSink {
+        let told = Arc::clone(told);
+        BoxedLivelinessSampleSink::new(move |sample| {
+            told.lock().unwrap().push((sample.kind, sample.token_id));
+        })
     }
 
     /// A liveliness subscriber registered through one face is the other face's too, and a key
@@ -3167,15 +3200,15 @@ mod shared_half_tests {
     /// first face's loss, its `Delete` at the second's. Red on observers that keep a half each
     /// (`ApplicationLayerObserver::sharing` building its own), where the second face holds no
     /// subscriber, and on a half that tells each face's token as it comes, where the first loss
-    /// tells `Delete`.
+    /// tells `Delete`. Both are told under the id `0` the half names a key by: red on a half that
+    /// tells a face's token id (`5`, `7`).
     #[test]
     fn two_faces_over_one_half_tell_a_key_they_both_hold_once() {
         let limits = crate::limits::SessionLimits::defaults();
         let half = half();
         let mut first = ApplicationLayerObserver::sharing(Arc::clone(&half), &limits);
         let mut second = ApplicationLayerObserver::sharing(half, &limits);
-        let told: Arc<Mutex<Vec<LivelinessSampleKind>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&told);
+        let told: Told = Arc::new(Mutex::new(Vec::new()));
         first
             .with_parts(|app, face| {
                 app.liveliness_subscribers.register(
@@ -3183,9 +3216,7 @@ mod shared_half_tests {
                     9,
                     "t/a",
                     false,
-                    BoxedLivelinessSampleSink::new(move |sample| {
-                        sink.lock().unwrap().push(sample.kind);
-                    }),
+                    recorder(&told),
                 )
             })
             .expect("a table of the build's bound has room");
@@ -3200,27 +3231,77 @@ mod shared_half_tests {
         crate::driver_loop::deliver_frame(&token(7), |event| {
             second.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
         });
-        assert_eq!(*told.lock().unwrap(), vec![LivelinessSampleKind::Put]);
+        assert_eq!(*told.lock().unwrap(), vec![(LivelinessSampleKind::Put, 0)]);
         assert_eq!(first.flush_liveliness_on_link_loss(), 1);
         assert_eq!(
             *told.lock().unwrap(),
-            vec![LivelinessSampleKind::Put],
+            vec![(LivelinessSampleKind::Put, 0)],
             "the second face still holds the key"
         );
         assert_eq!(second.flush_liveliness_on_link_loss(), 1);
         assert_eq!(
             *told.lock().unwrap(),
-            vec![LivelinessSampleKind::Put, LivelinessSampleKind::Delete]
+            vec![
+                (LivelinessSampleKind::Put, 0),
+                (LivelinessSampleKind::Delete, 0)
+            ]
         );
     }
 
-    /// An observer made alone keeps a half of its own: nothing registered on another is seen.
-    /// Red on `new` handing out a half another observer shares.
+    /// A history subscriber registered in the half after a face's peer declared a token is
+    /// replayed the key's `Put` from the half's presence and, when the peer retracts the token,
+    /// told its `Delete` under the same id, `0`: a subscriber that pairs a `Delete` with the
+    /// `Put` it was told hears the key go. Red on a half that tells the retraction under the
+    /// face's token id (`(Delete, 5)`), which such a subscriber drops as a token it never heard
+    /// of.
+    #[test]
+    fn a_history_replayed_from_the_half_hears_the_key_go_under_its_id() {
+        let limits = crate::limits::SessionLimits::defaults();
+        let mut face = ApplicationLayerObserver::sharing(half(), &limits);
+        crate::driver_loop::deliver_frame(&token(5), |event| {
+            face.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+        });
+        let told: Told = Arc::new(Mutex::new(Vec::new()));
+        let replayed = face
+            .with_app(|app| {
+                let registered = app.liveliness_subscribers.register_unreplayed(
+                    9,
+                    "t/a",
+                    true,
+                    recorder(&told),
+                )?;
+                assert!(registered, "a new row");
+                Ok::<_, crate::registry_error::RegisterError>(app.token_presence.replay_to(
+                    &mut *app.liveliness_subscribers,
+                    &mut (),
+                    9,
+                ))
+            })
+            .expect("a table of the build's bound has room");
+        assert_eq!(replayed, 1);
+        assert_eq!(*told.lock().unwrap(), vec![(LivelinessSampleKind::Put, 0)]);
+        crate::driver_loop::deliver_frame(&retracted(5), |event| {
+            face.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+        });
+        assert_eq!(
+            *told.lock().unwrap(),
+            vec![
+                (LivelinessSampleKind::Put, 0),
+                (LivelinessSampleKind::Delete, 0)
+            ]
+        );
+    }
+
+    /// An observer made alone keeps a half of its own: nothing registered on another is seen, and
+    /// it says it shares none, as one made over a half says it does. Red on `new` handing out a
+    /// half another observer shares, or on `shares_application_half` reading the wrong form.
     #[test]
     fn an_observer_made_alone_shares_no_half() {
         let limits = crate::limits::SessionLimits::defaults();
         let mut shared = ApplicationLayerObserver::sharing(half(), &limits);
         let alone = ApplicationLayerObserver::with_limits(&limits);
+        assert!(shared.shares_application_half());
+        assert!(!alone.shares_application_half());
         shared
             .with_app(|app| app.subscribers.register("demo/a", |_| {}))
             .expect("a table of the build's bound has room");

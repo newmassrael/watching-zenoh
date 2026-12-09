@@ -164,6 +164,19 @@ pub(crate) unsafe fn push_one_erased(
     }
 }
 
+/// The rows of the column at `column`, `None` before its first value took them, and the values it
+/// holds, whatever its row type and bound: what a body compiled once for every row type reads a
+/// table's columns by, as [`room_for_one_erased`] grows them.
+///
+/// # Safety
+/// `column` points at a live [`FirstUse`] of some `T` and `N`, which nothing changes during the
+/// call.
+pub(crate) unsafe fn first_erased(column: NonNull<u8>) -> (Option<NonNull<u8>>, usize) {
+    let column = column.cast::<FirstUse<u8, 0>>().as_ptr();
+    // SAFETY: the caller's contract, the fields reached as in `room_for_one_erased`.
+    unsafe { ((*column).rows, (*column).len as usize) }
+}
+
 /// The sequence of the on-use policy: at most `count` values, at most `N`, in rows taken from the
 /// allocator at the first value, all at once (see the module).
 // `repr(C)`: its fields are of no row type, so they lie at the same offsets for every `T` and `N`,

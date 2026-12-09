@@ -27,6 +27,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
 use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::pylib::layer_e_oracle_scope_gate;
 use crate::pylib::retarget_test_refs;
 use crate::pylib::test_sources;
 use crate::text::py_str;
@@ -51,10 +52,8 @@ pub const SELFTEST_READS: Reads = Reads {
 const TESTS_REL: &str = "crates/wz-integration-tests/tests";
 const RUNCI_REL: &str = "scripts/run-ci.sh";
 
-/// The lane whose sweep runs a fixture without naming it, and the command the token list is
-/// scraped out of.
-const SWEEP_FN: &str = "layer_e_ap_demo_round_trip() {";
-const SWEEP_CMD: &str = "cargo test -p wz-integration-tests --quiet -- --ignored";
+/// The command line of Layer E's sweep, as the selftest's fixtures write it.
+const SWEEP_CMD: &str = "cargo test -p wz-integration-tests -- --ignored";
 
 static TEST_ATTR: LazyLock<Re> = LazyLock::new(|| Re::new(r"#\[(?:tokio::)?test\b", pyre::NONE));
 static IGNORE_ATTR: LazyLock<Re> = LazyLock::new(|| Re::new(r"#\[ignore\b", pyre::NONE));
@@ -68,31 +67,15 @@ static RUST_COMMENT: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\s*(?://|/\*|\*)
 static BASH_COMMENT: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\s*#", pyre::NONE));
 static NAMED_TEST: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"--test\s+([A-Za-z0-9_]+)", pyre::NONE));
-static SKIP_TOKEN: LazyLock<Re> =
-    LazyLock::new(|| Re::new(r"--skip\s+([A-Za-z0-9_]+)", pyre::NONE));
 
-/// Layer E's own `--skip` list, scraped from its own invocation; an error says why it cannot be
-/// read.
+/// Layer E's own `--skip` list, read by the one reader of it (`layer_e_oracle_scope_gate::tokens_in`),
+/// which Layer E's count of a family and the gate of what its sweep may select read too; an error
+/// says why it cannot be read.
 pub fn skip_tokens(runci: &str) -> Result<Vec<String>, String> {
-    let Some(at) = runci.find(&format!("\n{SWEEP_FN}")) else {
-        return Err(format!(
-            "{} was not found in run-ci.sh, so the token list Layer E sweeps with cannot be read",
-            SWEEP_FN.trim_end_matches(['(', ')', ' ', '{'])
-        ));
-    };
-    // `text[at:text.find("\n}", at)]`: a missing close drops the last character, as -1 does.
-    let end = match runci[at..].find("\n}") {
-        Some(e) => at + e,
-        None => runci.char_indices().last().map_or(0, |(i, _)| i).max(at),
-    };
-    let body = &runci[at..end];
-    if !body.contains(SWEEP_CMD) {
-        return Err(format!(
-            "Layer E no longer runs `{SWEEP_CMD}`, so what its sweep reaches is not what this gate \
-             grades against"
-        ));
-    }
-    let tokens: BTreeSet<String> = SKIP_TOKEN.findall(body).into_iter().collect();
+    let tokens: BTreeSet<String> = layer_e_oracle_scope_gate::tokens_in(runci)
+        .map_err(|why| format!("the token list Layer E sweeps with cannot be read: {why}"))?
+        .into_iter()
+        .collect();
     if tokens.is_empty() {
         return Err("Layer E's sweep names no --skip token".to_string());
     }
@@ -482,8 +465,11 @@ mod tests {
         assert_eq!(
             skip_tokens("nothing here\n"),
             Err(
-                "layer_e_ap_demo_round_trip was not found in run-ci.sh, so the token list Layer \
-                 E sweeps with cannot be read"
+                "the token list Layer E sweeps with cannot be read: expected exactly ONE `cargo \
+                 test -p wz-integration-tests -- --ignored` invocation carrying `--skip` tokens \
+                 in scripts/run-ci.sh, found 0. Zero means the lane was renamed or restructured \
+                 and this gate grades a sweep that no longer exists -- repoint it, do not delete \
+                 it. Several means the scope is split and picking one would be a guess."
                     .to_string()
             )
         );

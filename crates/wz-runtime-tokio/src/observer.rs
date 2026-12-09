@@ -69,6 +69,28 @@ impl<R: Runtime> SharedHalf<R> {
     pub fn fires(&self) -> &DeferredFireQueue<R> {
         &self.fires
     }
+
+    /// Open upstream's `demux{zid}` and `register_subscriber` / `register_queryable` spans for
+    /// every declaration the links of the node `zid` tell this half, where the build has them
+    /// (`tracing-spans`). Called once by the node that made the half: every face registers what
+    /// its link declares in the half, so the half's sinks open each declaration's spans once, and
+    /// a face over the half opens none of its own.
+    pub fn open_routing_spans(&self, zid: &[u8]) {
+        #[cfg(all(
+            feature = "tracing-spans",
+            any(feature = "declare-subscriber", feature = "declare-queryable")
+        ))]
+        {
+            let zid_hex = wz_session_core::zid_hex::zid_to_zenoh_hex(zid);
+            self.lock
+                .hold(&mut |half| crate::session_spans::open_on(half, &zid_hex));
+        }
+        #[cfg(not(all(
+            feature = "tracing-spans",
+            any(feature = "declare-subscriber", feature = "declare-queryable")
+        )))]
+        let _ = zid;
+    }
 }
 
 thread_local! {

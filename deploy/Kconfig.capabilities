@@ -605,6 +605,13 @@ config WZ_CAP_INSTANCE_KEY
 	  The instance of a message a sample is, read from fields of its payload: a stream of the end-to-end doors and a last value per instance, samples of no instance dropped and counted (zext_instance_keyer_*, wz-own doors; INSTANCE_KEY_FIELDS, INSTANCES_PER_MESSAGE).
 	  Exported by: pico.
 
+config WZ_CAP_SERIALIZE_QUOTA
+	bool "serialize-quota"
+	default n
+	help
+	  A quota of the bytes one serializer's storage takes, stated at run time (SERIALIZE_QUOTA_BYTES): a value past it is refused whole, nothing of it written, and counted (wz-own). Off, a serializer refuses no value, as upstream's do.
+	  Exported by: pico, c.
+
 config WZ_CAP_CONFIG_VERDICT
 	bool "config-verdict"
 	default n

@@ -66,7 +66,7 @@ mod subscriber_ext;
 pub use crate::serialization::VarInt;
 pub use crate::serialization::{
     z_deserialize, z_serialize, Deserialize, Serialize, ZDeserializeError, ZDeserializer,
-    ZReadIter, ZSerializer,
+    ZReadIter, ZSerializeError, ZSerializer,
 };
 #[cfg(feature = "unstable")]
 #[allow(deprecated)]

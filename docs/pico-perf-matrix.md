@@ -278,6 +278,8 @@ mode builds everything it runs: the reference (cached by the cost gate's key und
 | `PICO_CMP_CLIENT_CPUS` | from the topology | the CPUs ping and pub are pinned to |
 | `PICO_CMP_SERVER_CPUS` | from the topology | the CPUs pong and sub are pinned to |
 | `PICO_CMP_PINGS` | `20000` | the round trips counted per rtt cell |
+| `PICO_CMP_PERF_WARMUP_MS` | `3000` | the warm-up of a cell, before its counted part (section 4, where a cell's time goes) |
+| `PICO_CMP_PERF_WINDOW_S` | `5` | a throughput cell's window |
 | `PICO_CMP_STDLIB` | the release's form | arm W's standard library, `std` or `nostd` (section 1) |
 | `WZ_PERF_EXTERNAL_*` | unset | arm X and its table (section 1, section 5) |
 
@@ -348,8 +350,23 @@ A run is left in `target/pico-compare/perf-runs/host-<UTC time>/` under the arti
 | `schema` | `wz-pico-perf/1` |
 | `record` | the tree and whether it had changes, host, kernel, CPU model, thread count, compilers, pinning, sizes, repetitions, round trips, warm-up, window, timeout, the foreign-use limit, start and end time, `builds`: the reference's pin, toolchain, switches, linker arguments and C flags and any switch pico built otherwise, the wz features of both wz builds, arm W's engine (`wz_engine`), standard library (`wz_stdlib`) and the size case it was built as (`wz_build`), `engine` and `stdlib` read from them, and `external`: arm X's `status` (`built` with its label, paths and digests, or `not-measured` with `why`) |
 | `metrics` | each figure and which way it is better (`lower` or `higher`) |
-| `cells` | every cell: `arm`, `transport`, `batching`, `workload`, `size`, `rep`, `status`, and `figures` and `foreign_share` when measured or `why` when not |
+| `cells` | every cell: `arm`, `transport`, `batching`, `workload`, `size`, `rep`, `status`, and `figures` and `foreign_share` when measured or `why` when not, and `timing` when it ran (below) |
 | `summary` | per transport, batching, workload and size: for each arm the measured and lost repetitions and the median of each figure, `w_over_p`, W's median over P's for each figure both arms have, and `w_over_x` alike when the run has arm X |
+
+**Where a cell's time goes.** Each cell that ran carries `timing`: its whole wall-clock seconds (`wall_s`) and,
+for each run of it (a disturbed host's runs again, a reference's runs at a paced rate), the seconds between the
+steps the runner takes, named by the step that ended each (`ready_s`, the server side listed; `client_s`, the
+ping ended or the publisher said its result; `mark_s`, the subscriber said its mark; `teardown_s`, both sides
+stopped), beside what the programs said they spent (`probe_measured_s`, the measured round trips;
+`probe_putting_s` and `probe_window_s`, the publisher's putting and the subscriber's window), all on
+`CLOCK_MONOTONIC`. `perf_matrix.py phases perf.json` sums them by transport, workload and batching: the server's
+start, the client's open and close, the warm-up, the measured part, a publisher's tail past the window, the wait
+for the mark, the stop, the runs after the first and the waits between them. It is the table a change of a
+cell's length is read from; the length itself (`--warmup-ms`, `--window-s`, `--pings`; `PICO_CMP_PERF_WARMUP_MS`,
+`PICO_CMP_PERF_WINDOW_S` and `PICO_CMP_PINGS` through `scripts/pico-compare.sh perf`) changes only on a reading
+of the same cells at both lengths that moves no verdict of the gate: `perf_matrix.py lengths LONG SHORT` reads two
+such runs, refuses a pair that differs in anything but the length, prints each row's verdict and interval at both
+and the interval's width over its point, and exits 1 when the shorter length moved a verdict.
 
 **Status.** `measured`: the cell gave its figures while its CPUs were free. `lost`: it did not, and
 `why` says what its programs printed (a transport the arm could not open, no peer in ten seconds, a

@@ -94,6 +94,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("e2e-receiver", &["core", "pico"]),
     ("e2e-sender-demux", &["core", "pico"]),
     ("instance-key", &["core", "pico"]),
+    ("serialize-quota", &["core", "pico", "c"]),
     ("config-verdict", &["core", "c"]),
     ("identity-make", &["core", "c"]),
     ("lifecycle-doors", &["core", "c"]),
@@ -468,6 +469,11 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "MESSAGE_CATALOG_ENTRIES",
         "WZ_LIMIT_MESSAGE_CATALOG_ENTRIES",
         64,
+    ),
+    (
+        "CATALOG_REPLAY_DEPTH_MAX",
+        "WZ_LIMIT_CATALOG_REPLAY_DEPTH_MAX",
+        32,
     ),
     ("INSTANCE_KEY_FIELDS", "WZ_LIMIT_INSTANCE_KEY_FIELDS", 2),
     (

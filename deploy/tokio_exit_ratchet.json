@@ -71,6 +71,7 @@
         "resource-snapshot",
         "router-node",
         "scout",
+        "serialize-quota",
         "shared-key-ids",
         "stats",
         "switch-doors",

@@ -1982,6 +1982,22 @@ abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "The instance of a message a sample is, read from fields of its payload: a stream of the end-to-end doors and a last value per instance, samples of no instance dropped and counted (zext_instance_keyer_*, wz-own doors; INSTANCE_KEY_FIELDS, INSTANCES_PER_MESSAGE)."
 
+# Off by default, as in every original: upstream's serializers grow without a bound and refuse no
+# value. On, each serializer (each C ABI's, zenoh-ext's and the codec's own) is held to the quota
+# the process's runtime limits state (SERIALIZE_QUOTA_BYTES, read by it alone), and a value whose
+# encoding would pass what is left is refused whole and counted. Off, a serializer keeps no count
+# and no quota, so a build that names nothing compiles the serializers its original has, and a
+# statement of SERIALIZE_QUOTA_BYTES is refused by name.
+[[capability]]
+id = "serialize-quota"
+kconfig = "WZ_CAP_SERIALIZE_QUOTA"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
+implies = []
+help = "A quota of the bytes one serializer's storage takes, stated at run time (SERIALIZE_QUOTA_BYTES): a value past it is refused whole, nothing of it written, and counted (wz-own). Off, a serializer refuses no value, as upstream's do."
+
 [[capability]]
 id = "config-verdict"
 kconfig = "WZ_CAP_CONFIG_VERDICT"
@@ -5489,10 +5505,10 @@ read = "snapshot"
 wire = "none"
 help = '''
 The network interfaces one link names as the ones its local address sits on,
-read from the stack once when the link is made (link-interfaces). A fixed
-image holds this many names in each link; on the heap the list is refused
-past it. A link whose stack names more is reported as on interfaces it could
-not tell, never on a part of them.
+read from the stack once when the link is made (link-interfaces). Every
+link holds this many names in place, on the heap as in a fixed image, so a
+link made after the open takes no memory for them. A link whose stack names
+more is reported as on interfaces it could not tell, never on a part of them.
 '''
 
 [limit.upstream]
@@ -6176,9 +6192,12 @@ default = 24
 storage = "both"
 scope = ["runtime", "session"]
 binding_heap = "open"
-binding_fixed = "build"
-read = "build"
-# `wire` is visible: the bucket count is part of the snapshot's format.
+binding_fixed = "open"
+# The counters count in the build's buckets and the sampler folds them into this many when it takes
+# a snapshot, so a session's value only chooses how fine the record it writes is: the record states
+# its own count in its header, and a reader reads the count from there.
+read = "snapshot"
+# `wire` is visible: the bucket count is part of the snapshot's format, written in its header.
 wire = "visible"
 help = '''
 How many buckets the snapshot's message-interval histogram has, each 8 bytes.
@@ -6186,7 +6205,8 @@ Bucket 0 holds intervals of 0 and 1 microsecond, bucket b the intervals from
 2^b to 2^(b+1) - 1 microseconds, and the last bucket everything above it, so 24
 buckets tell intervals up to about 8 seconds apart and 32 cover the whole range.
 More buckets spread the tail of the distribution further out and make the
-snapshot longer. At least 1 and at most 32.
+snapshot longer; the snapshot states its count in its header. At least 1 and at
+most 32; a run-time document may only lower the build's value.
 '''
 
 [limit.upstream]
@@ -6297,20 +6317,22 @@ kind = "parameter"
 range = [0, 4294967295]
 default = 0
 storage = "quota"
-scope = "message"
+scope = "runtime"
 binding_heap = "open"
-binding_fixed = "none"
+binding_fixed = "open"
+# Every serializer reads it when it is made, from the process's runtime limits (the snapshot of
+# wz-session-core's process_limits, ProcessRows): each C ABI's, zenoh-ext's and serialize_into's.
 read = "snapshot"
-read_by_feature = "ext-pubsub-serde-codec"
+# Only a serializer that keeps a quota reads it.
+read_by = "serialize-quota"
 wire = "none"
 help = '''
-The most bytes the storage of one message's serialized values takes under the
-quota its session's limits state (`Quota::held_to`): a value written there by
-`serialize_into` whose encoding would pass what is left is refused whole, before
-a byte of it is written, and counted. 0 states no quota, so every write fits, as
-in upstream's codec, whose `z_serialize` fails on no value; every preset states
-none. A build that serializes values a peer or the program does not bound states
-one.
+The most bytes the storage of one serializer takes under the quota the process's
+runtime limits state (`Quota::held_to`): a value a serializer writes whose
+encoding would pass what is left is refused whole, before a byte of it is
+written. 0 states no quota, so every write fits, as in upstream's codecs, whose
+serializers fail on no value; every preset states none. A process that
+serializes values a peer or the program does not bound states one.
 '''
 
 [limit.upstream]
@@ -6327,14 +6349,21 @@ default = 64
 storage = "both"
 scope = "runtime"
 binding_heap = "open"
-binding_fixed = "build"
-read = "build"
+binding_fixed = "open"
+# The process's event log is no entity of a session: its owner opens when the ABI's first object
+# reserves the process's block, and carves the ring's slots from it at the rows the process's
+# runtime limits lend it (the snapshot of wz-session-core's process_limits, ProcessRows), under
+# the build's value.
+read = "snapshot"
+# Only a build with the event log reads it.
+read_by = "event-ring"
 wire = "none"
 help = '''
 How many event records the node's event ring holds. When the ring is full,
 the event-ring-full policy decides which record is lost: the oldest or the
 newest. Each record is a few words, a fixed size, so the ring's memory is this
-number times that size. At least 1.
+number times that size. At least 1. A run-time document may only lower the
+build's value.
 '''
 
 [limit.upstream]
@@ -6412,19 +6441,27 @@ id = "CLOCK_SOURCES"
 kconfig = "WZ_LIMIT_CLOCK_SOURCES"
 kind = "bound"
 driven = "local"
+on_heap = "capacity"
 default = 1
-storage = "quota"
+storage = "both"
 scope = "runtime"
 binding_heap = "open"
-binding_fixed = "none"
-read = "build"
+binding_fixed = "open"
+# The registry of the clocks a program registers is no entity of a session: the process's
+# instruments hold it, and their opening lays its slots in the block the ABI's first object
+# reserves, after the event log's, at the rows the process's runtime limits lend it (the snapshot of
+# wz-session-core's process_limits, ProcessRows), under the build's value.
+read = "snapshot"
+# Only a build with the registry reads it.
+read_by = "clock-source"
 wire = "none"
 help = '''
 How many clock sources an application can register with the node at once, when
 the clock-source capability is on. A node reads its time from the registered
 sources in the order they were registered, and the first that can say what time
 it is answers; with none registered it reads the system clock. 0 registers
-none, which leaves the system clock as the only source.
+none, which leaves the system clock as the only source. A run-time document
+may only lower the build's value.
 '''
 
 [limit.upstream]
@@ -6441,20 +6478,22 @@ default = 8
 storage = "both"
 # One receiving judge of the e2e-sender-demux capability: the program sizes its slots when it makes
 # the judge, at most this many, and a frame of one sender more is not judged and is counted.
-scope = "entity"
+scope = "runtime"
 binding_heap = "open"
 binding_fixed = "build"
-# Read from the build: the judge is no entity of a session. `zext_e2e_receiver_new` and the
-# catalog's receiver door make it from a profile with no session, a program makes it before it
-# opens one, and the replay subscriber takes one made apart; no SessionLimits is in reach.
-read = "build"
+# The judge is no entity of a session: `zext_e2e_receiver_new`, the catalog's receiver door and
+# `zext/e2e` make it with no session, so it reads the slots the process's runtime limits lend it
+# (the snapshot of wz-session-core's process_limits, ProcessRows), under the build's value.
+read = "snapshot"
+# Only a judge that keeps slots by sender reads it.
+read_by = "e2e-sender-demux"
 wire = "none"
 help = '''
 How many senders one receiving judge of end-to-end protected frames keeps a
 counter for, when the e2e-sender-demux capability is on. Each slot is one
 sender, bound by a list or taken by the first intact frame of a sender in
 arrival order; a frame of a sender no slot holds is not judged and is counted.
-At least 1.
+At least 1. A run-time document may only lower the build's value.
 '''
 
 [limit.upstream]
@@ -6517,6 +6556,35 @@ zenoh = "none"
 reason = "No key of upstream's configuration states it: the message catalog is a wz capability."
 
 [[limit]]
+id = "CATALOG_REPLAY_DEPTH_MAX"
+kconfig = "WZ_LIMIT_CATALOG_REPLAY_DEPTH_MAX"
+kind = "bound"
+driven = "local"
+default = 32
+# A catalog keeps each message's depth as a number and sizes nothing by it: the replay cache made on
+# a session sizes its rings, under that session's REPLAY_DEPTH_MAX.
+storage = "quota"
+scope = "runtime"
+binding_heap = "open"
+binding_fixed = "open"
+# `zext_message_catalog_new` reads a catalog with no session in reach, so it judges each message's
+# depth against what the process's runtime limits lend a catalog (the snapshot of wz-session-core's
+# process_limits, ProcessRows).
+read = "snapshot"
+wire = "none"
+help = '''
+The deepest replay one message of a message catalog may state, when the
+message-catalog capability is on: a catalog whose message states a deeper one,
+or a depth of 0, is refused when it is read. A session's replay cache judges the
+depth again against that session's REPLAY_DEPTH_MAX when it is made. At least 1.
+A run-time document may only lower the build's value.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: the message catalog is a wz capability."
+
+[[limit]]
 id = "INSTANCE_KEY_FIELDS"
 kconfig = "WZ_LIMIT_INSTANCE_KEY_FIELDS"
 kind = "bound"
@@ -6526,14 +6594,16 @@ default = 2
 storage = "both"
 # One keyer of the instance-key capability: the program names its key fields when it makes the
 # keyer, at most this many, and a description that names more is refused.
-scope = "entity"
+scope = "runtime"
 binding_heap = "open"
 binding_fixed = "build"
-# Read from the build: the keyer is no entity of a session. The doors that make a keyer
+# The keyer is no entity of a session: the doors that make one
 # (`zext_instance_keyer_from_descriptor_set`, `zext_instance_keyer_new`) and the catalog read a
-# description with no session, and a program makes a keyer before it opens one; no SessionLimits is
-# in reach.
-read = "build"
+# description with no session, so they read what the process's runtime limits lend a keyer (the
+# snapshot of wz-session-core's process_limits, ProcessRows), under the build's value.
+read = "snapshot"
+# Only a keyer reads it.
+read_by = "instance-key"
 wire = "none"
 help = '''
 How many fields of a payload one message's instance key names, when the
@@ -6557,21 +6627,24 @@ default = 32
 storage = "both"
 # One keyer of the instance-key capability: the product of the lengths of its value lists, which
 # sizes the streams of the end-to-end doors and the last values kept for the message.
-scope = "entity"
+scope = "runtime"
 binding_heap = "open"
 binding_fixed = "build"
-# Read from the build: the keyer is no entity of a session. The doors that make a keyer
+# The keyer is no entity of a session: the doors that make one
 # (`zext_instance_keyer_from_descriptor_set`, `zext_instance_keyer_new`) and the catalog read a
-# description with no session, and a program makes a keyer before it opens one; no SessionLimits is
-# in reach.
-read = "build"
+# description with no session, so they read what the process's runtime limits lend a keyer (the
+# snapshot of wz-session-core's process_limits, ProcessRows), under the build's value.
+read = "snapshot"
+# Only a keyer reads it.
+read_by = "instance-key"
 wire = "none"
 help = '''
 How many instances one message's instance key may tell apart, when the
 instance-key capability is on: the product of the lengths of the lists of
 values its key fields may take. Each instance is a stream of the end-to-end
 doors and a last value, so this bounds the state kept per message. A
-description whose lists make more is refused. At least 1.
+description whose lists make more is refused. At least 1. A run-time document
+may only lower the build's value.
 '''
 
 [limit.upstream]

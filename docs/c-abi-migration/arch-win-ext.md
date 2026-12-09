@@ -218,8 +218,8 @@ formatting machinery of refusals written as text (`core::fmt`, 9,393).
   than into a `Vec` (step D5).
 - **message-catalog** (129,924). Read once, yet its parse is level-3 code inlined into the door, its
   keys are kept twice and its refusals drag `core::fmt` and `alloc`'s ordered map in. Design: the
-  catalog is `wz-app-schema`'s value, read once into tables sized by the limit the build states
-  (`limits_with_messages`), each key stored once with its terminating NUL so the door lends a
+  catalog is `wz-app-schema`'s value, read once into tables sized by the limits the runtime lends
+  (`limits_lent`), each key stored once with its terminating NUL so the door lends a
   pointer into it (step D2); a refusal is a typed cause with the document path as offsets, written
   as text only by the door that hands it to C, through one writer (step D3).
 

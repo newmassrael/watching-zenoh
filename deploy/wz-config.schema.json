@@ -1928,6 +1928,22 @@
               "x-zext-binding-fixed": "none",
               "x-zext-wire": "timing"
             },
+            "SNAPSHOT_HISTOGRAM_BUCKETS": {
+              "description": "How many buckets the snapshot's message-interval histogram has, each 8 bytes.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 32,
+              "default": 24,
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "both",
+              "x-zext-scope": [
+                "runtime",
+                "session"
+              ],
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "visible"
+            },
             "SUPERVISION_CHECKPOINTS": {
               "description": "How many checkpoints the node's supervisor watches.",
               "type": "integer",
@@ -1980,16 +1996,67 @@
               "x-zext-wire": "timing"
             },
             "SERIALIZE_QUOTA_BYTES": {
-              "description": "The most bytes the storage of one message's serialized values takes under the quota its session's limits state (`Quota::held_to`): a value written there by `serialize_into` whose encoding would pass what is left is refused whole, before a byte of it is written, and counted.",
+              "description": "The most bytes the storage of one serializer takes under the quota the process's runtime limits state (`Quota::held_to`): a value a serializer writes whose encoding would pass what is left is refused whole, before a byte of it is written.",
               "type": "integer",
               "minimum": 0,
               "maximum": 4294967295,
               "default": 0,
               "x-zext-kind": "parameter",
               "x-zext-storage": "quota",
-              "x-zext-scope": "message",
+              "x-zext-scope": "runtime",
               "x-zext-binding-heap": "open",
-              "x-zext-binding-fixed": "none",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
+            },
+            "EVENT_RING_SLOTS": {
+              "description": "How many event records the node's event ring holds.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1073741823,
+              "default": 64,
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
+            },
+            "CLOCK_SOURCES": {
+              "description": "How many clock sources an application can register with the node at once, when the clock-source capability is on.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
+            },
+            "E2E_SENDER_SLOTS": {
+              "description": "How many senders one receiving judge of end-to-end protected frames keeps a counter for, when the e2e-sender-demux capability is on.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
               "x-zext-wire": "none"
             },
             "REPLAY_DEPTH_MAX": {
@@ -2013,6 +2080,63 @@
             },
             "MESSAGE_CATALOG_ENTRIES": {
               "description": "How many messages one message catalog declares, when the message-catalog capability is on.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
+            },
+            "CATALOG_REPLAY_DEPTH_MAX": {
+              "description": "The deepest replay one message of a message catalog may state, when the message-catalog capability is on: a catalog whose message states a deeper one, or a depth of 0, is refused when it is read.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
+            },
+            "INSTANCE_KEY_FIELDS": {
+              "description": "How many fields of a payload one message's instance key names, when the instance-key capability is on.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
+            },
+            "INSTANCES_PER_MESSAGE": {
+              "description": "How many instances one message's instance key may tell apart, when the instance-key capability is on: the product of the lengths of the lists of values its key fields may take.",
               "oneOf": [
                 {
                   "type": "integer",

@@ -80,51 +80,28 @@ const MANIFEST_FEATURES: [(&str, &str, bool); 2] = [
     ("zenoh-c-no-unstable-api", "UNSTABLE_API", false),
     ("zenoh-c-shared-memory", "SHARED_MEMORY", true),
 ];
-/// The manifest features that select no arm (the script's `CAPABILITY_FEATURES`, whose
-/// comments give each one's reason).
-const CAPABILITY_FEATURES: &[&str] = &[
-    "peer",
-    "scout",
-    "query",
-    "queryable",
-    "liveliness",
-    "liveliness-get",
-    "advanced",
-    "group",
-    "gossip",
-    "link-udp",
-    "timestamping",
-    "auth_pubkey",
-    "transport_multilink",
-    "transport_quic",
-    "transport_quic_datagram",
-    "transport_tls",
-    "transport_unixsock-stream",
-    "transport_ws",
-    "transport_serial",
-    "transport_unixpipe",
-    "transport_vsock",
-    "stats",
-    "e2e-sender",
-    "transport_compression",
-    "auth_usrpwd",
-    "interceptors",
-    "config-verdict",
-    "multicast-transport",
-    "router-node",
-    "clock-source",
-    "event-ring",
-    "supervision",
-    "resource-snapshot",
-    "identity-make",
-    "lifecycle-doors",
-    "switch-doors",
-    "segment-sender",
-    "rx-callback-offload",
-    "shared-key-ids",
-    "time-base",
-    "advanced-periodic-at-declare",
-];
+/// The script whose module-level `CAPABILITY_FEATURES` and `ENGINE_FEATURES` hold the manifest
+/// features that select no arm, each with its reason in a comment: one table, which this port
+/// and the script's importers read alike and `retired_script_gate` declares as the script's data.
+pub const SCRIPT: &str = "scripts/lib/zenoh_c_archive_arm.py";
+/// The script's tables of the features that select no arm.
+const UNARMED_TABLES: [&str; 2] = ["CAPABILITY_FEATURES", "ENGINE_FEATURES"];
+
+/// The manifest features the script's tables say select no arm.
+pub fn unarmed_features(label: &str, source: &str) -> Result<BTreeSet<String>, Raised> {
+    let tree = wz_corpus::pyparse::parse(source)
+        .map_err(|e| Raised::value(format!("{label} does not parse ({e})")))?;
+    let mut out = BTreeSet::new();
+    for name in UNARMED_TABLES {
+        let items = crate::gates::retired_script_gate::assigned(&tree, name)
+            .and_then(|value| crate::gates::retired_script_gate::string_items(&tree, value))
+            .ok_or_else(|| {
+                Raised::value(format!("{label}: {name} is no module-level set of strings"))
+            })?;
+        out.extend(items);
+    }
+    Ok(out)
+}
 pub const CAPI_C_MANIFEST: &str = "crates/wz-capi-c/Cargo.toml";
 pub const RUNCI: &str = "scripts/run-ci.sh";
 const ORACLE_FN: &str = "_runci_build_capi_c_for_oracle";
@@ -834,6 +811,7 @@ fn sorted_list(set: &BTreeSet<String>) -> String {
 pub fn check_lattice(
     manifest: (&str, &str),
     runci: (&str, &str),
+    unarmed: &BTreeSet<String>,
     switches: &dyn Fn() -> Result<Vec<Switch>, Raised>,
 ) -> Result<(u8, Vec<String>, Vec<String>), Raised> {
     let mut rc = 0;
@@ -848,7 +826,7 @@ pub fn check_lattice(
     let classified: BTreeSet<&str> = MANIFEST_FEATURES.iter().map(|(f, _, _)| *f).collect();
     for extra in declared
         .iter()
-        .filter(|f| !classified.contains(*f) && !CAPABILITY_FEATURES.contains(f))
+        .filter(|f| !classified.contains(*f) && !unarmed.contains(**f))
     {
         fail.push(format!(
             "  archive-arm FAIL: {CAPI_C_MANIFEST} declares `{extra}`, which\n    \
@@ -1090,9 +1068,12 @@ fn cmd_check(cx: &Context, report: &mut Report) -> Result<u8, Raised> {
 
     let runci_label = at(RUNCI);
     let runci_text = py::universal_newlines(tree_text(corpus, RUNCI, &runci_label)?);
+    let script_label = at(SCRIPT);
+    let unarmed = unarmed_features(&script_label, tree_text(corpus, SCRIPT, &script_label)?)?;
     let (lattice_rc, lattice_report, lattice_fail) = check_lattice(
         (&manifest_label, &manifest_text),
         (&runci_label, &runci_text),
+        &unarmed,
         &|| decl_switches(corpus),
     )?;
     for line in lattice_fail {
@@ -1497,10 +1478,18 @@ fn good_decl() -> Vec<Switch> {
     ]
 }
 
+/// The fixture's features that select no arm: the two engines, as the script's `ENGINE_FEATURES`.
+fn fixture_unarmed() -> BTreeSet<String> {
+    ["engine-tokio", "os-host"].map(str::to_string).into()
+}
+
 fn lattice(manifest: &str, runci: &str, decl: Vec<Switch>) -> (u8, String) {
-    match check_lattice(("lat.toml", manifest), ("lat.sh", runci), &|| {
-        Ok(decl.clone())
-    }) {
+    match check_lattice(
+        ("lat.toml", manifest),
+        ("lat.sh", runci),
+        &fixture_unarmed(),
+        &|| Ok(decl.clone()),
+    ) {
         Ok((code, _, failures)) => (code, failures.join("\n")),
         Err(raised) => (2, raised.line()),
     }
@@ -1541,6 +1530,21 @@ fn lattice_cases() -> Cases {
         &mut cases,
         "an unclassified feature is refused",
         rc == 1 && why.contains("does not classify"),
+    );
+    // Red if an engine is left out of the classification: an engine selects no arm, so a
+    // manifest that declares both engines, the default naming one, passes.
+    let (rc, _) = lattice(
+        &GOOD_MANIFEST.replace(
+            "\n[dependencies]",
+            "engine-tokio = []\nos-host = []\n\n[dependencies]",
+        ),
+        GOOD_RUNCI,
+        good_decl(),
+    );
+    case(
+        &mut cases,
+        "the two engine features are classified, neither an arm",
+        rc == 0,
     );
     let (rc, why) = lattice(GOOD_MANIFEST, &GOOD_RUNCI.replace(SHM_LEG, ""), good_decl());
     case(
@@ -1954,16 +1958,26 @@ mod tests {
 
     #[test]
     fn the_lattice_reports_its_population() {
-        let (rc, report, failures) =
-            check_lattice(("m", GOOD_MANIFEST), ("r", GOOD_RUNCI), &|| Ok(good_decl())).unwrap();
+        let (rc, report, failures) = check_lattice(
+            ("m", GOOD_MANIFEST),
+            ("r", GOOD_RUNCI),
+            &fixture_unarmed(),
+            &|| Ok(good_decl()),
+        )
+        .unwrap();
         assert_eq!((rc, failures.len()), (0, 0));
         assert_eq!(
             report,
             ["  archive-arm: 4 arm(s) from 2 axis(es), all additively reachable from the default \
               []; divergence ['zenoh-c-shared-memory'] run by 1 of 2 wz-capi-c test leg(s)"]
         );
-        let raised = check_lattice(("m", "[package]\n"), ("r", GOOD_RUNCI), &|| Ok(good_decl()))
-            .unwrap_err();
+        let raised = check_lattice(
+            ("m", "[package]\n"),
+            ("r", GOOD_RUNCI),
+            &fixture_unarmed(),
+            &|| Ok(good_decl()),
+        )
+        .unwrap_err();
         assert_eq!(raised.line(), "ValueError: m: no [features] table");
     }
 

@@ -125,6 +125,7 @@ capabilities! {
     119 "tls-material-at-link"
     120 "tls-empty-roots-refused"
     121 "link-accessors"
+    122 "serialize-quota"
 }
 
 retired_capabilities! {

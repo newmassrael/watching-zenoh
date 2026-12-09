@@ -8365,11 +8365,14 @@ struct OneSession {
 // SAFETY: every field is `ZeroEmpty`.
 unsafe impl ZeroEmpty for OneSession {}
 
-/// Tables of the region policy of all zero bytes are empty and refuse nothing they are asked to
-/// read; lent their rows and the key arena by their set, each holds its build's bound of rows and
-/// keeps its keys in the region's key arena. Turned red by a table that reads rows it was not lent,
-/// by tables that keep no key arena, by a zero field that is not an empty one, or, under
-/// AddressSanitizer, by a key the tables handed out still held when the block goes back.
+/// Tables of the region policy of all zero bytes are empty, refuse nothing they are asked to read
+/// and are no table to declare in until their set lends them rows; lent their rows and the key
+/// arena by their set and held by the open to the rows its limits resolved, each holds that bound
+/// of rows and keeps its keys in the region's key arena. Turned red by a table that reads rows it
+/// was not lent, by a declaration taken before the rows are lent, by tables that keep no key
+/// arena, by a zero field that is not an empty one, by a kind held to a bound other than the
+/// open's (`limit_to` left out), or, under AddressSanitizer, by a key the tables handed out still
+/// held when the block goes back.
 #[test]
 fn region_tables_of_zero_bytes_lent_their_rows_and_keys_declare_and_undeclare() {
     let layout = std::alloc::Layout::new::<OneSession>();
@@ -8386,9 +8389,14 @@ fn region_tables_of_zero_bytes_lent_their_rows_and_keys_declare_and_undeclare() 
     // SAFETY: the tables field alone, projected from the block; the rows and the key arena are
     // reached only through the tables from here on, the key arena staying in the block until it is
     // given back below.
-    // SAFETY: the tables field alone, projected from the block, read before anything writes it.
-    let unlent = unsafe { &*core::ptr::addr_of!((*session).tables) };
+    // SAFETY: the tables field alone, projected from the block, before anything writes it.
+    let unlent = unsafe { &mut *core::ptr::addr_of_mut!((*session).tables) };
     assert!(unlent.subscribers().is_empty());
+    let refused = unlent
+        .declare_subscriber("a/b", Locality::Any, KeyForm::default(), 0)
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::TableFull);
+    assert_eq!(unlent.next_entity_id(), Some(1), "the refusal spent no id");
     // SAFETY: the tables of the zeroed block, which hold no value; their rows are laid out apart
     // and go back after the tables are dropped below.
     let rows = unsafe {
@@ -8404,6 +8412,8 @@ fn region_tables_of_zero_bytes_lent_their_rows_and_keys_declare_and_undeclare() 
     // The one table of entities is laid out at the bound of every kind it holds; a subscriber's
     // rows are held to their own bound in it, which the declaration past them meets.
     assert_eq!(tables.subscribers_table().capacity(), SUBSCRIBER_ROWS);
+    // The open holds the tables to the rows its limits resolved, here the build's own.
+    tables.limit_to(&crate::built_tables::rows());
     let first = tables
         .declare_subscriber("a/b", Locality::Any, KeyForm::default(), 1)
         .unwrap();

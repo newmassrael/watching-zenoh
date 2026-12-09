@@ -647,7 +647,7 @@ impl PlacedNodeHlc {
             let stamping = policy.clock_quality_stamping();
             #[cfg(feature = "clock-source")]
             {
-                let registry = &crate::clock_registry::GLOBAL;
+                let registry = crate::instruments::clocks();
                 Self::over_source_bounded(
                     zid,
                     whatami,

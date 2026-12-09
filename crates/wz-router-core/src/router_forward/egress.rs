@@ -1097,16 +1097,17 @@ impl<
             holding.iter().copied().collect()
         });
         let faces = &self.tables.faces;
-        let mut took = false;
+        let mut lessened = false;
         for id in holding {
             let Some(state) = faces.get(&id) else {
                 L::with(&self.credit.holding, |holding| holding.remove(&id));
                 continue;
             };
-            took |= self.drain_destination(id, state.send_face());
+            lessened |= self.drain_destination(id, state.send_face());
         }
-        // Only a pass that moved something can have brought a destination under its threshold.
-        if took {
+        // Only a pass after which a destination holds less can have brought it under its
+        // threshold.
+        if lessened {
             self.release_gates();
         }
     }
@@ -1128,15 +1129,15 @@ impl<
     }
 
     /// Offer what destination `id` holds the room its link has now, and stop watching the link
-    /// once it holds nothing. Whether anything left.
+    /// once it holds nothing. Whether it holds less than before: a message left or was dropped.
     fn drain_destination(&self, id: FaceId, face: SendFace<'_, F, L>) -> bool {
         // Both lanes, data first (see [`Credit`]), and both taken until the face is let go of
         // below: a message held for it between a check of one lane and a check of the other
         // would otherwise find the face gone from `holding` and never be offered room.
         let mut data = face.runtime.held.data.guard();
         let mut control = face.runtime.held.control.guard();
-        let mut took = self.drain_queue(face, Lane::Data, &mut data);
-        took |= self.drain_queue(face, Lane::Control, &mut control);
+        let mut lessened = self.drain_queue(face, Lane::Data, &mut data);
+        lessened |= self.drain_queue(face, Lane::Control, &mut control);
         if data.is_empty() && control.is_empty() {
             wz_session_core::diag_debug!(
                 "router: node={} destination={} peer={} drained: its link has room again",
@@ -1148,16 +1149,17 @@ impl<
             // Nothing held, so nothing to be told: the writer stops paying for the call.
             face.runtime.actions.watch_link_room(None);
         }
-        took
+        lessened
     }
 
     /// Offer one lane of a destination the room it may have now, oldest first, until it has none.
-    /// Whether anything left. A lane whose chain is still being sent is not offered anything:
-    /// what it holds waits behind the chain, and the chain's end wakes the loop for it.
+    /// Whether the lane holds less than before: a message left, or its session refused it and it
+    /// was dropped. A lane whose chain is still being sent is not offered anything: what it holds
+    /// waits behind the chain, and the chain's end wakes the loop for it.
     fn drain_queue(&self, face: SendFace<'_, F, L>, lane: Lane, queue: &mut EgressQueue) -> bool {
-        let mut took = false;
+        let mut lessened = false;
         if face.runtime.chain_in_flight[lane.index()].load(Ordering::SeqCst) {
-            return took;
+            return lessened;
         }
         while let Some(held) = queue.pop_front() {
             let Held {
@@ -1179,7 +1181,7 @@ impl<
                     self.credit.held_bytes.sub(cost);
                     self.credit.released.bump();
                     self.note_sent(was_push);
-                    took = true;
+                    lessened = true;
                 }
                 Err(Unsent::NoRoom) => {
                     queue.push_front(Held {
@@ -1201,7 +1203,7 @@ impl<
                     self.send_chain_off_thread(face.runtime, msg, reliable, express, priority);
                     self.credit.released.bump();
                     self.note_sent(was_push);
-                    took = true;
+                    lessened = true;
                     break;
                 }
                 Err(Unsent::Failed(e)) => {
@@ -1214,10 +1216,11 @@ impl<
                     self.credit.held.sub(1);
                     self.credit.held_bytes.sub(cost);
                     self.credit.abandoned.bump();
+                    lessened = true;
                 }
             }
         }
-        took
+        lessened
     }
 
     /// Close every destination whose oldest held message has waited its `wait_before_close`, as

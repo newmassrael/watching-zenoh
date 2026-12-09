@@ -3,10 +3,22 @@
 
 //! `prose-features`: a cargo command written down in this tree names features that exist.
 //!
-//! The port of `scripts/lib/prose_feature_gate.py`, whose docstring states the class, the one
-//! instrument it is, and what is out of the population. `scripts/run-ci.sh` runs it with
-//! `--check`. The package features are read from `cargo metadata --no-deps` in `crates/`,
-//! through the corpus's run of it.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh prose_feature_gate
+//! --check`. It is the port of the script of the same name, whose output it gave byte for byte;
+//! that script is deleted, and the rule is this file's. The package features are read from
+//! `cargo metadata --no-deps` in `crates/`, through the corpus's run of it.
+//!
+//! # The rule
+//!
+//! A renamed feature is caught at every site the build loads, by rustc at a cfg and by cargo in
+//! a manifest, and at none it does not, such as a comment or a document that spells a cargo
+//! command. A cargo invocation is a form prose already uses, so each one written in a tracked
+//! file has its package resolved and every feature it names judged against `cargo metadata`. A
+//! form is judged rather than a name banned: prose that describes a rename by quoting the old
+//! name is no finding. The frozen ledger (`docs/.atomic/`) is outside the population, since an
+//! entry that quotes a name retired after it was written is correct and stays. A claim about the
+//! dependency graph in free prose has no form to judge and is not covered. The scan reads this
+//! file too, so it holds no false example: the selftest assembles its fixtures.
 //!
 //! Deliberate differences:
 //!
@@ -64,7 +76,7 @@ const UNRESOLVED_DECLARED: &[((&str, &str), &str)] = &[
     (("scripts/lib/preflight_shapes.py", "x"), "the same fixture, a set of two invented features of `wz-a` read as one shape"),
     (("scripts/lib/preflight_shapes.py", "y"), "the same fixture, the second feature of that set"),
     (("scripts/lib/preflight_shapes.py", "q"), "the same fixture, a build of `wz-a` with a test file stating another feature"),
-    (("scripts/lib/preflight_shapes.py", "both"), "the same fixture's build that its lane refuses to see succeed, of an invented package `wz-refused`, which the selftest asserts is no shape"),
+    (("scripts/lib/preflight_shapes.py", "both"), "the same fixture's build that its lane refuses to see succeed, of an invented package named wz-refused, which the selftest asserts is no shape"),
     (("scripts/run-ci.sh", "scouting-static"), concat!("a layer BANNER (`scripts/run-ci.sh` @ `Layer C1k — car", "go test ... --features scouting-static`), which names the lane rather than issuing it")),
     (("scripts/run-ci.sh", "transport-multilink"), "prose quoting the demo-cfg-site clippy step, again without a `-p`"),
 ];
@@ -372,7 +384,11 @@ pub struct ProseFeature;
 
 impl Gate for ProseFeature {
     fn origin(&self) -> Origin {
-        Origin::Script("scripts/lib/prose_feature_gate.py")
+        Origin::Retired("wz-verify prose_feature_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
     }
 
     fn reads(&self) -> Option<Reads> {
@@ -393,7 +409,7 @@ impl Gate for ProseFeature {
             [one] if one == "--check" => check(cx),
             _ => {
                 let mut report = Report::default();
-                report.out("usage: prose_feature_gate.py --check | --selftest");
+                report.out("usage: wz-verify prose_feature_gate --check | --selftest");
                 report.code = 2;
                 report
             }
@@ -445,7 +461,7 @@ mod tests {
         assert_eq!(report.code, 2);
         assert_eq!(
             report.stdout,
-            "usage: prose_feature_gate.py --check | --selftest\n"
+            "usage: wz-verify prose_feature_gate --check | --selftest\n"
         );
     }
 }

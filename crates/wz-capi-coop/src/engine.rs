@@ -197,6 +197,7 @@ pub use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusa
 
 use crate::open_source::{Counted, EndpointList, OpenInput, OpenSource};
 use wz_runtime_coop::locator_text::parse_listen_locator;
+use wz_session_control::ControlMsg;
 #[cfg(all(feature = "admission-retry", feature = "listen"))]
 use wz_session_core::admission_retry::{AdmissionRetry, Offered, RetryPasses};
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
@@ -5333,12 +5334,19 @@ impl LinkLeg<'_> {
             match after_probe(answer) {
                 AfterProbe::WaitForRoom => return LegSent::of(outcome, LegFate::NoRoom),
                 AfterProbe::Next => {
-                    let fate = if answer == ProbeAnswer::Sent {
-                        LegFate::Took
-                    } else {
-                        LegFate::TookNothing
+                    let took = answer == ProbeAnswer::Sent;
+                    return LegSent {
+                        outcome,
+                        fate: if took {
+                            LegFate::Took
+                        } else {
+                            LegFate::TookNothing
+                        },
+                        // A probe that took the put wrote it from the same parts the send after
+                        // it would have, the head among them.
+                        #[cfg(test)]
+                        planned: took && parts.takes_head(key),
                     };
-                    return LegSent::of(outcome, fate);
                 }
                 AfterProbe::SendAsOwn => {}
             }
@@ -5676,7 +5684,7 @@ fn retraction_of<K: KeyBacking>(
         id,
         names: facts.and_then(Retracting::names),
         #[cfg(feature = "group")]
-        groups: facts.map(group::Gone::of),
+        groups: facts.map(group::gone_of),
         #[cfg(feature = "interest-answer")]
         key: facts.map(Retracting::key),
     })
@@ -5897,16 +5905,6 @@ fn plane_of(plane: FilterPlane) -> Plane {
     match plane {
         FilterPlane::Subscribers => Plane::Subscribers,
         FilterPlane::Queryables { complete_required } => Plane::Queryables { complete_required },
-    }
-}
-
-/// The port's plane of the tables' `plane`: what a group is asked again by for a write filter
-/// (`Groups::ask_filters_of`), whose row keeps the tables' plane.
-#[cfg(feature = "group")]
-fn filter_plane_of(plane: Plane) -> FilterPlane {
-    match plane {
-        Plane::Subscribers => FilterPlane::Subscribers,
-        Plane::Queryables { complete_required } => FilterPlane::Queryables { complete_required },
     }
 }
 
@@ -10572,7 +10570,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 let wire = group::wire_key_of(tables.filter_wire_of(row));
                 let ask = group::FilterAsk {
                     id: u64::from(id),
-                    plane: filter_plane_of(row.plane()),
+                    plane: row.plane(),
                     keyexpr: row.key(),
                     names: wire.names_in(row.key()),
                 };
@@ -12793,7 +12791,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[inline(never)]
     fn lose_link(&mut self, id: FaceId) {
-        Dispatch::over(&mut *self).lose_face(id);
+        Dispatch::over(&mut *self).control().lose_face(id);
     }
 }
 
@@ -18709,7 +18707,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 let ask = filter_ask.map(|(plane, wire)| group::FilterAsk {
                     id: u64::from(declared.id),
-                    plane,
+                    plane: plane_of(plane),
                     keyexpr,
                     names: wire.names_in(keyexpr),
                 });
@@ -20491,12 +20489,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand `sample` to the liveliness subscriber `call` was begun on, made where this engine hands
     /// the call: a side row's is walked through the column of the row its route names, a callback's
-    /// handed to it, neither once the subscriber was undeclared.
+    /// handed to it, through the leg `leg` names where the token came through one, neither once the
+    /// subscriber was undeclared.
     #[cfg(feature = "liveliness")]
     pub(super) fn tell_token(
         &self,
         call: &LivelinessCall<Abi::Liveliness>,
         sample: LivelinessSample<'_>,
+        leg: Option<u64>,
     ) {
         #[cfg(feature = "advanced")]
         if let Some(row) = call.route() {
@@ -20509,7 +20509,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return;
         }
-        call.hand(sample);
+        match leg {
+            Some(leg) => call.hand_through(leg, sample),
+            None => call.hand(sample),
+        }
     }
 }
 
@@ -21839,7 +21842,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(wz_one_lock, wz_behind_waiters))]
         self.behind_waiting_sends();
         #[cfg(not(wz_plans))]
-        let told = self.live_on_link(|core, tx| core.redeclare(&mut Legs::now(tx, None)));
+        let told = self.live_on_link(|core, tx| {
+            let now_ms = core.engine.clock.now_us() / 1000;
+            core.redeclare(now_ms, &mut Legs::now(tx, None))
+        });
         told.ok_or(wz_capi_port::RedeclareRefusal::Closed)
     }
 
@@ -22498,11 +22504,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's [`SessionDrive::send_keep_alive`].
     pub fn send_keep_alive(&self) -> Result<(), SessionClosed> {
-        let keep_alive = |actions: &LinkActions<C, SinkOf<L>>| {
-            actions.send_keep_alive();
-            true
-        };
-        self.planned_with(Some(&keep_alive), |core, legs| {
+        self.planned_with(Some(&ControlMsg::KeepAlive), |core, legs| {
             // A link that is down has no lease to keep; the session is not closed.
             let mut entry = None;
             for (at, wire) in core.established_wires_at() {
