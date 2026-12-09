@@ -12,6 +12,7 @@
 #   bash scripts/build-wz-fixture.sh capi-c <form>         the zenoh-c ABI's library,
 #                                                          default|lifecycle|oracle
 #   bash scripts/build-wz-fixture.sh capi-c oracle --where where the oracle form is
+#   bash scripts/build-wz-fixture.sh declared-node <node>  the packaged node a declaration names
 #
 # Each runs the build scripts/lib/wz-builds.sh states, the one the lanes of scripts/run-ci.sh run,
 # into the target directory those lanes read. Cargo's fingerprint is the key: a build whose inputs
@@ -32,7 +33,8 @@ source scripts/lib/wz-builds.sh
 refuse() {
     echo "build-wz-fixture: $*" >&2
     echo "  usage: build-wz-fixture.sh package <package> | hold-a-listener | dial-a-listener |" >&2
-    echo "         pico-library reference|default | capi-c default|lifecycle|oracle [--where]" >&2
+    echo "         pico-library reference|default | capi-c default|lifecycle|oracle [--where] |" >&2
+    echo "         declared-node <node>" >&2
     exit 2
 }
 
@@ -76,6 +78,10 @@ case "${1:-}" in
                 ;;
             *) refuse "capi-c names no form: '${2:-}'" ;;
         esac
+        ;;
+    declared-node)
+        [[ -n "${2:-}" ]] || refuse "declared-node names no node"
+        wz_build_declared_node "$2" "$WZ_ARTIFACTS/crates/target/fixtures/declared-node/$2"
         ;;
     *)
         refuse "'${1:-}' is no fixture this recipe builds"

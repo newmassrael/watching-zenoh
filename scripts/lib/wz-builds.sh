@@ -18,6 +18,16 @@ wz_build_package() {
     (cd crates && cargo build -p "$1" --target-dir "$2" --quiet)
 }
 
+# wz_build_declared_node <node> <dir>: the node `<node>` declares, packaged for this host by
+# `wz_package.py` as a deployer receives it, into `<dir>` (its executable at `<dir>/bin/declared-node`).
+# The packager refuses a directory that holds anything, so the last package is removed first; cargo's
+# fingerprint keeps the build itself from running again.
+wz_build_declared_node() {
+    rm -rf "$2"
+    python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc --artifact declared-node \
+        --node "$1" --out "$2"
+}
+
 # wz_build_hold_a_listener <target dir>: the `hold_a_listener` example of a pico build that listens
 # (`os-host` with `peer`), the node a client-only build and the real zenoh-pico dial (Layer C1co,
 # `crates/wz-integration-tests/tests/it/files/pico_dials_a_wz_listener.rs`). In the multi-threaded

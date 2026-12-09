@@ -21970,22 +21970,10 @@ PY
     # as pico joins and as its lease runs out, and puts back together a put pico cuts into a
     # Fragment chain (and drops one past the reassembly slot), and says its member table is full
     # when a peer past its rows is turned away.
-    local group_pkg=""
-    _m_group_dir() {
-        group_pkg="$(_runci_lane_mktemp -d)"
-    }
-    _m_group_executable() {
-        [ -x "$group_pkg/slot-group/bin/declared-node" ] && return 0
-        echo "  Mgrp FAIL: the packaged slot-group is not executable"
-        return 1
-    }
-    _runci_leg group-package.dir -- _m_group_dir
-    _runci_leg group-package --after group-package.dir -- python3 scripts/lib/wz_package.py \
-        --platform linux-x86_64-glibc --artifact declared-node --node slot-group --out "$group_pkg/slot-group"
-    _runci_leg group-package.executable --after group-package -- _m_group_executable
+    # The packaged node is the test fixture `wz-declared-node-slot-group`, which the test asks for.
+    _runci_leg group-package -- _runci_fixture wz-declared-node-slot-group
     wz_test_args wz-integration-tests wz_declared_group_pico_interop
-    _runci_leg mgrp --after group-package.executable -- _runci_guarded_test Mgrp env \
-        WZ_DECLARED_NODE_GROUP="$group_pkg/slot-group/bin/declared-node" \
+    _runci_leg mgrp --after group-package -- _runci_guarded_test Mgrp \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         -- --ignored --quiet --test-threads=1
     # Open-debt item 913 — upstream's own multicast peer test (`tests/z_test_peer_multicast.c`):
