@@ -11379,6 +11379,44 @@ mod tests {
         }
     }
 
+    /// A link whose reader owes it answers it had no room for is waited on for its input as well
+    /// as its room: its read goes on while it owes, so input it is sent wakes its owner as room
+    /// does. CONTROL: the same link owing nothing is waited on for its input alone. Turned red by a
+    /// wait for its room alone (`LinkWait::room`), under which two sessions that each owe the
+    /// other answers wait for the room only the other's read makes, and neither reads.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_link_owed_answers_is_waited_on_for_its_input_and_its_room() {
+        let on = WaitOn::Socket(3);
+        for (owed, waited) in [
+            (false, LinkWait::input(on)),
+            (true, LinkWait::input_or_room(on)),
+        ] {
+            let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+            let end = Rc::new(HeldEnd::default());
+            let row = site_face_row(Some(held_parts(&aborted, &ended)), &end);
+            // SAFETY: the row is never let go of, so it outlives every read of the link.
+            let link = Link::Placed(unsafe { PlacedLink::new(row, Some(on), Some(on)) });
+            let face = SiteFace {
+                id: 100,
+                link,
+                life: idle_life(),
+            };
+            let mut faces: Supervised<Net, SiteFace> =
+                Supervised::new(Net, face, 1, 2).expect("the heap holds two waits");
+            row.site.facts().tell(ReadFacts {
+                waits_for_room: owed,
+                ..ReadFacts::default()
+            });
+            match faces.idle_wait(&(), 10, &mut || 0u64, [], None) {
+                IdleWait::Input { on: asked, .. } => {
+                    assert_eq!(asked, [waited], "owed {owed}");
+                }
+                _ => panic!("a wait on the link (owed {owed})"),
+            }
+        }
+    }
+
     /// A wait tells each link its owner waits on whether it found input in the link's stack, and a
     /// move tells each that its stack is read again; a link that waits in its own loop is told
     /// nothing, nor is any link by a read that made no wait. Turned red by a wait that tells a link

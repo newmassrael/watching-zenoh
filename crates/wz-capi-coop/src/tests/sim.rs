@@ -298,6 +298,9 @@ struct NetState {
     withheld: BTreeSet<SocketAddr>,
     /// The peers whose withheld room takes one write more (`room_for_one_write`).
     one_write: BTreeSet<SocketAddr>,
+    /// The most bytes a stream end holds unread before the stream to it takes no more
+    /// (`Sim::bound_streams`); `None` holds any.
+    window: Option<usize>,
     next_id: usize,
     next_port: u16,
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
@@ -376,8 +379,21 @@ impl NetState {
     /// Whether the stream end `on` names takes more bytes: every one does but one to a peer the
     /// test withholds the room of, as a stream to a peer that reads nothing stops taking them.
     fn has_room(&self, on: WaitOn) -> bool {
-        !matches!(on, WaitOn::Socket(id)
-            if self.streams.get(&id).is_some_and(|end| self.withheld(end.peer)))
+        let WaitOn::Socket(id) = on else {
+            return true;
+        };
+        self.streams
+            .get(&id)
+            .is_none_or(|end| !self.withheld(end.peer) && self.unread_room(end.other) > 0)
+    }
+
+    /// How many bytes more the stream end `other` holds unread before its window is full
+    /// (`Sim::bound_streams`): any number where no window is set.
+    fn unread_room(&self, other: usize) -> usize {
+        match (self.window, self.streams.get(&other)) {
+            (Some(window), Some(end)) => window.saturating_sub(end.inbox.len()),
+            _ => usize::MAX,
+        }
     }
 
     /// Whether the streams to `peer` take no bytes now: its room is withheld and not given for a
@@ -519,9 +535,10 @@ impl NetState {
         Some((id, end.local, end.peer))
     }
 
-    /// Write `bytes` from the stream end `id` to the other end: how many the stream took, all of
-    /// them, or none while the room of its peer is withheld. A stream either end has ended takes
-    /// nothing more, as a connection reset fails its writes.
+    /// Write `bytes` from the stream end `id` to the other end: how many the stream took, as
+    /// many as the other end's window holds (all of them where no window is set), or none while the
+    /// room of its peer is withheld. A stream either end has ended takes nothing more, as a
+    /// connection reset fails its writes.
     fn write(&mut self, id: usize, bytes: &[u8]) -> Result<usize, StreamReset> {
         let (ended, other) = self
             .streams
@@ -537,6 +554,7 @@ impl NetState {
         if let Some(peer) = self.streams.get(&id).map(|end| end.peer) {
             self.one_write.remove(&peer);
         }
+        let bytes = &bytes[..bytes.len().min(self.unread_room(other))];
         let other = self.streams.get_mut(&other).ok_or(StreamReset)?;
         other.inbox.extend(bytes);
         #[cfg(all(
@@ -2482,6 +2500,15 @@ impl Sim {
     ))]
     pub(super) fn tapped(&self) -> StreamTap {
         self.net.state().tapped.clone().unwrap_or_default()
+    }
+
+    /// From now on a stream end holds at most `bytes` its reader has not read: the stream to it
+    /// takes no more past them and more again as its reader reads, as a host's socket buffers do.
+    /// Two sessions that each stop reading the other fill each other's window and are left with no
+    /// room either way.
+    #[cfg(all(wz_finals_kept, feature = "listen", feature = "query"))]
+    pub(super) fn bound_streams(&self, bytes: usize) {
+        self.net.state().window = Some(bytes);
     }
 
     /// Give back the room [`Self::withhold_room`] withheld from the streams to `peer`.

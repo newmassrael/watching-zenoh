@@ -725,6 +725,174 @@ fn a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole() {
     });
 }
 
+/// While its link to the router takes no bytes, the session reads on: the queries the router sends
+/// after the one whose answers its link owes are kept, as many as one batch of the session's
+/// holds, and the first past them is refused, answered by its Final alone. Once the link takes
+/// bytes again each kept query reaches the callback in its turn and is answered, and the refused
+/// one's Final reaches the router; the link stays up. CONTROL: no query before the refused one is
+/// refused. Turned red by a read that stops while its link is owed answers (the query is never
+/// read), by a query past the kept ones left unanswered, or by a kept query lost.
+#[cfg(wz_finals_kept)]
+#[test]
+fn a_query_past_those_kept_while_the_link_has_no_room_is_refused_with_its_final() {
+    /// More queries than any batch of the build holds.
+    const MOST: u32 = 8192;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(CoopConfig {
+            zid: config_zid(0xf6),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        let asked: Arc<Mutex<u32>> = Arc::default();
+        let count = asked.clone();
+        declare(&engine, "demo/past/**", move |engine, query, row| {
+            *count.lock().unwrap() += 1;
+            let _ = reply_own(engine, query, row, b"one");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        let mut sent = 0;
+        while engine.queries_refused() == 0 {
+            assert!(sent < MOST, "a query past those kept is refused");
+            sent += 1;
+            router.send(Command::Query(sent, "demo/past/a"));
+            sim.turn();
+            sim.steps_until(&engine, 0, "the query to be read", || {
+                sim.waiting_for_the_session() == 0 || engine.queries_refused() >= 1
+            });
+        }
+        assert!(
+            sent > 2,
+            "CONTROL: the queries before it are kept, none refused"
+        );
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        assert_eq!(engine.queries_refused(), 1, "the one query refused");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            sent - 1,
+            "every query before it reaches the callback"
+        );
+        let answers = router.seen(|s| {
+            s.answers
+                .iter()
+                .copied()
+                .zip(s.answer_ids.iter().copied())
+                .collect::<Vec<_>>()
+        });
+        let of_refused: Vec<_> = answers
+            .iter()
+            .filter(|(_, rid)| *rid == sent)
+            .map(|(answer, _)| *answer)
+            .collect();
+        assert_eq!(
+            of_refused,
+            ["final"],
+            "the refused query has its Final alone"
+        );
+        assert_eq!(
+            answers
+                .iter()
+                .filter(|(answer, _)| *answer == "final")
+                .count(),
+            sent as usize,
+            "every query has its Final"
+        );
+        assert_eq!(engine.faces_up(), 1, "the link stays up");
+    });
+}
+
+/// Two sessions that each ask the other gets whose replies fill the stream between them, each
+/// stream end holding a few kilobytes unread as a host's socket buffers do, both finish: each get
+/// ends with its Final, each reply a callback made reaches the get it answers, and both links stay
+/// up. A session whose link is owed answers it had no room for reads on, so what its peer wrote to
+/// it leaves the stream and the peer finds room for what it owes in turn. CONTROL: each callback
+/// answers. Turned red by a read that stops while its link is owed answers
+/// (`DirectSink::takes_another`) or a wait for that link's room alone (`LinkSupervisor::idle_wait`):
+/// each session then waits for room only the other's read makes, and neither reads.
+#[cfg(all(wz_finals_kept, feature = "listen", feature = "query"))]
+#[test]
+fn two_sessions_that_fill_each_others_stream_with_answers_both_finish() {
+    use super::get::{ask, remote_get, Leg};
+    use super::sim::IpEngine;
+    use std::net::{IpAddr, Ipv4Addr};
+    use wz_session_core::WhatAmI;
+    /// The most a stream end holds unread: a few of the sessions' batches.
+    const WINDOW: usize = 4096;
+    /// The gets each session asks of the other at once.
+    const GETS: usize = 6;
+    /// The replies each query is answered with, and the payload of each: together past the window.
+    const REPLIES: usize = 4;
+    const PAYLOAD: usize = 768;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.bound_streams(WINDOW);
+        let open = |last: u8, id: u8, dial: Option<String>| {
+            let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+            sim.open_ip_on(
+                at,
+                CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(id),
+                    listen: vec![format!("tcp/{at}:0")],
+                    endpoints: dial.into_iter().collect(),
+                    ..super::client_config()
+                },
+            )
+        };
+        let a = open(2, 0xa1, None);
+        let a_at = a.listening().pop().expect("one port is bound");
+        let b = open(3, 0xb2, Some(a_at));
+        let made: [Arc<Mutex<usize>>; 2] = Default::default();
+        for (engine, key, made) in [
+            (&a, "demo/mutual/a/**", &made[0]),
+            (&b, "demo/mutual/b/**", &made[1]),
+        ] {
+            let made = made.clone();
+            declare(engine, key, move |engine, query, row| {
+                for _ in 0..REPLIES {
+                    if reply_own(engine, query, row, &[0x5a; PAYLOAD]).is_ok() {
+                        *made.lock().unwrap() += 1;
+                    }
+                }
+            });
+        }
+        let (a, b) = (sim.hand(a), sim.hand(b));
+        sim.turns_until("each session to hold its face to the other", || {
+            a.faces_up() == 1 && b.faces_up() == 1
+        });
+        sim.turns_to_rest();
+        let (of_a, of_b): (&IpEngine, &IpEngine) = (&a, &b);
+        let mut legs: [Vec<Arc<Mutex<Leg>>>; 2] = Default::default();
+        for _ in 0..GETS {
+            legs[0].push(ask(of_a, "demo/mutual/b/x", &remote_get(), None).1);
+            legs[1].push(ask(of_b, "demo/mutual/a/x", &remote_get(), None).1);
+        }
+        sim.turns_until("every get to end", || {
+            legs.iter().flatten().all(|leg| leg.lock().unwrap().ended)
+        });
+        sim.turns_to_rest();
+        assert_eq!((a.faces_up(), b.faces_up()), (1, 1), "both links stay up");
+        let heard = |legs: &[Arc<Mutex<Leg>>]| -> usize {
+            legs.iter()
+                .map(|leg| leg.lock().unwrap().replies.len())
+                .sum()
+        };
+        let made = made.map(|made| *made.lock().unwrap());
+        assert!(
+            made.iter().all(|&made| made >= GETS),
+            "CONTROL: each callback answers"
+        );
+        assert_eq!(heard(&legs[0]), made[1], "A hears every reply B made");
+        assert_eq!(heard(&legs[1]), made[0], "B hears every reply A made");
+    });
+}
+
 /// While the session's link to the router takes no bytes, a callback's replies past the ones the
 /// session holds for that link are refused to it, the first of them counted, and the replies held
 /// reach the router once the link takes bytes again, the query's Final after them. The CONTROL is
