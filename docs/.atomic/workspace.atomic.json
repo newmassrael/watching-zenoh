@@ -14410,6 +14410,29 @@
         "Prove Layer Fzl red on the old pico_e2e import once main is green.",
         "tsets-1208 and itcoop12-families-r land after their rebase."
       ]
+    },
+    "Round 4986": {
+      "decision_summary": "serialize-quota is held apart over the release twin as a door.\nIt adds no export; it acts only when a program writes its quota.\nconfig-limits sets the precedent the door rule already states.\nLayer Fzl was proven: red on each fuzz defect, green on main.",
+      "changes_bullets": [
+        "pwpq-1209: RELEASE_DOORS holds serialize-quota.",
+        "pwpq-1209: two Windows ceiling rows wait, unfilled, for a reading.",
+        "pwpq-1209: release proof table 9.1 names the door."
+      ],
+      "verification_bullets": [
+        "pico_windows_package --selftest and --check: OK.",
+        "release_proof_ledger_gate --check on the branch: exit 0.",
+        "Layer Fzl with the old Cargo.toml: red, features did not resolve.",
+        "Layer Fzl with the old pico_e2e import: red, zext_e2e_verdict_t.",
+        "Layer Fzl on c4d3349b1: exit 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Dispatch Platform on the landed commit for the two door rows.",
+        "Read whether the release DLL row grew with serialize-quota."
+      ]
     }
   },
   "inventory_entries": {
