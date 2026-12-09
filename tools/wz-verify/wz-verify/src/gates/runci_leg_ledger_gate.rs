@@ -126,6 +126,9 @@ static TOP_FUNCTION: LazyLock<Re> =
 static DECLINE_HELPER: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^_[a-z0-9_]+_unavailable$", pyre::NONE));
 static SKIP_WORD: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bSKIP\b", pyre::NONE));
+/// A command substitution with none inside it, read as one word of the line around it: the
+/// words of `echo "[$(date)] X SKIP"` are those of one `echo`.
+static COMMAND_SUBSTITUTION: LazyLock<Re> = LazyLock::new(|| Re::new(r"\$\([^()]*\)", pyre::NONE));
 /// What marks the leg running as one that declined.
 const DECLINES: &str = "_runci_leg_declines";
 static SETTLE: LazyLock<Re> =
@@ -728,14 +731,20 @@ fn own_declines(lines: &[&str]) -> Numbered {
     logical(&numbered)
         .into_iter()
         .filter(|(n, line)| {
+            let line = COMMAND_SUBSTITUTION.sub(line, |_| "_".to_string());
             !in_decline_helper(&owner, *n)
-                && simple_commands(line).iter().any(|words| {
-                    let words = command_words(words);
-                    matches!(words.first().map(String::as_str), Some("echo" | "printf"))
-                        && words[1..].iter().any(|w| SKIP_WORD.is_match(w))
-                })
+                && simple_commands(&line)
+                    .iter()
+                    .any(|w| prints_skip(w.as_slice()))
         })
         .collect()
+}
+
+/// Whether a simple command is an `echo` or `printf` with `SKIP` among its words.
+fn prints_skip(words: &[String]) -> bool {
+    let words = command_words(words);
+    matches!(words.first().map(String::as_str), Some("echo" | "printf"))
+        && words[1..].iter().any(|w| SKIP_WORD.is_match(w))
 }
 
 /// The `_*_unavailable` helpers that never call `_runci_leg_declines`: a leg one of them declines
@@ -1218,6 +1227,11 @@ fn arms() -> Vec<Arm> {
             Some("prints its own decline"),
         ),
         arm(
+            "a SKIP line after a command substitution in the same echo",
+            in_b("echo \"[$(date)] Layer B SKIP (resume)\""),
+            Some("prints its own decline"),
+        ),
+        arm(
             "a decline printed through _runci_skip",
             in_b("_runci_skip \"Layer B SKIP (no tool)\""),
             None,
@@ -1452,7 +1466,7 @@ mod tests {
     #[test]
     fn every_selftest_arm_behaves_as_claimed() {
         let all = arms();
-        assert_eq!(all.len(), 56);
+        assert_eq!(all.len(), 57);
         for arm in &all {
             let (ok, findings) = behaves(arm);
             assert!(ok, "{}: {findings:?}", arm.label);
@@ -1461,7 +1475,7 @@ mod tests {
         assert_eq!(report.code, 0);
         assert!(report
             .stdout
-            .ends_with("runci-leg-ledger selftest: 56/56 arm(s) behaved as claimed\n"));
+            .ends_with("runci-leg-ledger selftest: 57/57 arm(s) behaved as claimed\n"));
         assert!(report.stdout.starts_with(
             "  ok   a clean ledger lane and a one-gate stopper pass\n  ok   the open names"
         ));
