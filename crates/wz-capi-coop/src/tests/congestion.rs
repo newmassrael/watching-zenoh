@@ -2054,6 +2054,208 @@ mod stalled_link {
         });
     }
 
+    /// The row of the subscriber `sender` declared last, as its tables hold it.
+    #[cfg(wz_send_lock)]
+    fn last_subscriber(sender: &EngineHold<IpEngine>) -> Option<wz_capi_port::EntityRow> {
+        sender.read_tables(|tables| {
+            tables
+                .subscribers()
+                .iter()
+                .map(|(handle, _)| wz_session_core::session_tables::DeclaredRow::of(handle))
+                .last()
+                .map(|row| wz_capi_port::EntityRow::from_bits(row.to_bits()))
+        })
+    }
+
+    /// Where the faces share the session's send lock, a declaration retracted while it still waits
+    /// for its link's room is taken back by its retraction, and the peer is told neither: a peer
+    /// told neither holds what a peer told both does. The retraction is made inside the
+    /// declaration's wait, the link given its room just before it, and returns without waiting;
+    /// the declaration returns declared. CONTROL: the retraction ran inside the wait, after
+    /// blocking publishes filled the link. Turned red by a retraction kept behind the declaration
+    /// it retracts (the peer is told both), and by a declaration told under the session's lock,
+    /// refused by its full link.
+    #[cfg(wz_send_lock)]
+    #[test]
+    fn a_declaration_retracted_while_it_waits_is_told_to_the_peer_as_neither() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xc1);
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let retracted = Rc::new(std::cell::Cell::new(None));
+            {
+                let retracted = Rc::clone(&retracted);
+                let sender = EngineHold::clone(&sender);
+                sim.beside_withheld_room(move || {
+                    super::super::sim::room_again(STAND_IN_AT);
+                    retracted.set(last_subscriber(&sender).map(|row| sender.undeclare_entity(row)));
+                });
+            }
+            let before = peer.seen(|seen| seen.subscriber_changes.len());
+            let declared = subscribe(&sender, "demo/stall/t");
+            assert!(
+                declared.is_ok(),
+                "the subscriber is declared: {declared:?} (seed {seed:#x})"
+            );
+            assert_eq!(
+                retracted.get(),
+                Some(wz_capi_port::Retraction::Retracted),
+                "CONTROL: the subscriber was retracted inside its declaration's wait (seed {seed:#x})"
+            );
+            let open = rested_with_room(&sim, &sender);
+            let told = peer.seen(|seen| seen.subscriber_changes[before..].to_vec());
+            assert!(
+                told.is_empty(),
+                "the peer is told neither the declaration nor its retraction: {told:?} \
+                 (seed {seed:#x})"
+            );
+            assert!(open, "the session is kept (seed {seed:#x})");
+        });
+    }
+
+    /// Where the faces share the session's send lock, a retraction kept behind a declaration that
+    /// still waits for its link's room is written after it: the peer is told the declaration, then
+    /// the retraction of the other subscriber, in the order they were made, though the retraction's
+    /// own wait is the one the link's room came back in. CONTROL: the retracted subscriber was told
+    /// to the peer before, and the retraction ran inside the declaration's wait. Turned red by a
+    /// retraction written ahead of a declaration kept before it on the same face, and by a
+    /// declaration told under the session's lock, refused by its full link.
+    #[cfg(wz_send_lock)]
+    #[test]
+    fn a_retraction_kept_behind_a_waiting_declaration_is_told_after_it() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xc2);
+            let first = subscribe(&sender, "demo/stall/first").expect("CONTROL: the subscriber");
+            sim.rest(&sender);
+            let told = peer.seen(|seen| seen.subscriber_changes.clone());
+            assert_eq!(
+                told.len(),
+                1,
+                "CONTROL: the first subscriber was told (seed {seed:#x})"
+            );
+            let first_id = told[0].1;
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let retracted = Rc::new(std::cell::Cell::new(None));
+            {
+                let retracted = Rc::clone(&retracted);
+                let sender = EngineHold::clone(&sender);
+                sim.beside_withheld_room(move || {
+                    super::super::sim::beside_the_next_withheld_room(|| {
+                        super::super::sim::room_again(STAND_IN_AT);
+                    });
+                    retracted.set(Some(sender.undeclare_entity(first)));
+                });
+            }
+            let second = subscribe(&sender, "demo/stall/second");
+            assert!(
+                second.is_ok(),
+                "the second subscriber is declared: {second:?} (seed {seed:#x})"
+            );
+            assert_eq!(
+                retracted.get(),
+                Some(wz_capi_port::Retraction::Retracted),
+                "CONTROL: the first subscriber was retracted inside the wait (seed {seed:#x})"
+            );
+            let open = rested_with_room(&sim, &sender);
+            let told = peer.seen(|seen| seen.subscriber_changes[1..].to_vec());
+            let second_id = told
+                .iter()
+                .find(|(declared, _)| *declared)
+                .map(|(_, id)| *id)
+                .unwrap_or_else(|| panic!("the second subscriber is told (seed {seed:#x})"));
+            assert_eq!(
+                told,
+                [(true, second_id), (false, first_id)],
+                "the declaration kept first is told first (seed {seed:#x})"
+            );
+            assert!(open, "the session is kept (seed {seed:#x})");
+        });
+    }
+
+    /// Declare a subscriber on a key of nearly the longest length the session takes, numbered
+    /// `depth`, the next declaration set beside its wait for room, until one is not declared: that
+    /// one gives the link its room back. Each answer is put in `answers` once its declaration
+    /// returns, the innermost first.
+    #[cfg(wz_send_lock)]
+    fn declare_inside_the_last(
+        sender: &EngineHold<IpEngine>,
+        answers: &Rc<RefCell<Vec<Result<wz_capi_port::EntityRow, wz_capi_port::Refusal>>>>,
+        depth: usize,
+    ) {
+        if depth < NESTED_AT_MOST {
+            let next = EngineHold::clone(sender);
+            let into = Rc::clone(answers);
+            super::super::sim::beside_the_next_withheld_room(move || {
+                declare_inside_the_last(&next, &into, depth + 1);
+            });
+        }
+        let prefix = format!("demo/{depth:02}/");
+        let key = format!(
+            "{prefix}{}",
+            "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES - 8 - prefix.len())
+        );
+        let answer = subscribe(sender, &key);
+        if answer.is_err() {
+            // Declared at once, with no wait to run what was set beside it.
+            super::super::sim::beside_the_next_withheld_room(|| {});
+            super::super::sim::room_again(STAND_IN_AT);
+        }
+        answers.borrow_mut().push(answer);
+    }
+
+    /// How deep declarations are made inside each other's waits at most
+    /// (`declare_inside_the_last`): past what the keep of changes holds.
+    #[cfg(wz_send_lock)]
+    const NESTED_AT_MOST: usize = 32;
+
+    /// Where the faces share the session's send lock, a declaration the keep of changes that wait
+    /// for their links' room has no room for is refused with an error its caller reads, never
+    /// answered declared and dropped unsaid, and the session and its link are kept: each
+    /// declaration kept before it is told to the peer once the link has room. Each declaration is
+    /// made inside the wait of the one before it, each key nearly the longest the session takes,
+    /// so the keep's text runs out within a few. CONTROL: a declaration was kept waiting before the
+    /// refused one. Turned red by a declaration the keep has no room for answered as declared, its
+    /// subscriber never told, and by one refused as its link's refusal, which ends the link.
+    #[cfg(wz_send_lock)]
+    #[test]
+    fn a_declaration_the_keep_has_no_room_for_is_refused_with_an_error() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xc3);
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let answers = Rc::new(RefCell::new(Vec::new()));
+            let before = peer.seen(|seen| seen.subscribers.len());
+            declare_inside_the_last(&sender, &answers, 0);
+            let answers = answers.borrow();
+            let declared = answers.iter().filter(|answer| answer.is_ok()).count();
+            let refused = answers.len() - declared;
+            assert!(
+                declared >= 1,
+                "CONTROL: a declaration was kept waiting: {answers:?} (seed {seed:#x})"
+            );
+            assert_eq!(
+                (refused, answers.first().is_some_and(Result::is_err)),
+                (1, true),
+                "the one declaration the keep had no room for is refused: {answers:?} \
+                 (seed {seed:#x})"
+            );
+            let open = rested_with_room(&sim, &sender);
+            assert_eq!(
+                peer.seen(|seen| seen.subscribers.len()) - before,
+                declared,
+                "each declaration kept is told to the peer (seed {seed:#x})"
+            );
+            assert!(open, "the session is kept (seed {seed:#x})");
+        });
+    }
+
     /// A blocking publish waiting for room on a full link is not overtaken by a blocking publish
     /// made later on another thread: the room for one write that comes during the wait is the
     /// waiting publish's, and the peer hears every publish made before the later one. Both leave
