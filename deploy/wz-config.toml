@@ -2047,6 +2047,20 @@ implies = []
 help = "A node's lifecycle verbs from a client: the key a verb is asked by and the answer read back (wz_capi_c_lifecycle_key, wz_capi_c_lifecycle_read, wz-own doors over lifecycle_wire)."
 
 [[capability]]
+id = "layout-doors"
+kconfig = "WZ_CAP_LAYOUT_DOORS"
+# Off by default: zenoh-c has no layout report, its program reads a type's size from
+# zenoh_opaque.h at compile time, and the table and its walk cost the client library about 1.5 KB
+# of code (nm, capic-client-coop). The gates that hold this library's types to upstream's read the
+# report out of a build that turns it on (Layer C1ch's and C1cc's plane, the opaque arms).
+default = "off"
+os_needs = []
+upstream_off = ["zenoh", "zenoh-c"]
+abis = ["core", "c"]
+implies = []
+help = "This build's footprint of each zenoh-c type it lays out, with the type's name, read out of the library by a tool in another language (wz_capi_c_layout, wz_capi_c_layout_name, wz-own doors)."
+
+[[capability]]
 id = "segment-sender"
 kconfig = "WZ_CAP_SEGMENT_SENDER"
 # Off by default: neither zenoh-c nor zenoh-pico has such doors, and they link the piece writer of

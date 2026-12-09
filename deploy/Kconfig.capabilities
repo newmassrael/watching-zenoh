@@ -634,6 +634,13 @@ config WZ_CAP_LIFECYCLE_DOORS
 	  A node's lifecycle verbs from a client: the key a verb is asked by and the answer read back (wz_capi_c_lifecycle_key, wz_capi_c_lifecycle_read, wz-own doors over lifecycle_wire).
 	  Exported by: c.
 
+config WZ_CAP_LAYOUT_DOORS
+	bool "layout-doors"
+	default n
+	help
+	  This build's footprint of each zenoh-c type it lays out, with the type's name, read out of the library by a tool in another language (wz_capi_c_layout, wz_capi_c_layout_name, wz-own doors).
+	  Exported by: c.
+
 config WZ_CAP_SEGMENT_SENDER
 	bool "segment-sender"
 	default n

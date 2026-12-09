@@ -290,6 +290,9 @@ CAPABILITY_FEATURES = frozenset({
     # A node's lifecycle verbs from a client (`wz_capi_c_lifecycle_*`): two wz-own doors and the
     # structs they take, no zenoh-c type; off in the default and in every arm.
     "lifecycle-doors",
+    # The layout report (`wz_capi_c_layout`, `wz_capi_c_layout_name`): two wz-own doors that read
+    # the types' footprints and move none; off in the default and in every arm.
+    "layout-doors",
     # The statements of a call beyond the zenoh-c options (`wz_capi_c_*_ext`): seven wz-own doors
     # and the structs they take, no zenoh-c type; off in the default and in every arm.
     "switch-doors",

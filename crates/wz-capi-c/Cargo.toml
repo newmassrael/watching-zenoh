@@ -544,6 +544,13 @@ identity-make = ["transport_tls", "dep:wz-runtime-posix", "dep:wz-tls-rustls", "
 # 19 KB (hosted C1cs); a client that asks a node's verbs turns it on. The doors are pure calls
 # over the caller's memory, which reach no session, so it selects neither engine.
 lifecycle-doors = []
+# `wz_capi_c_layout` and `wz_capi_c_layout_name` (`src/layout.rs`): this build's footprint of each
+# zenoh-c type it lays out, with the type's name, which the gates that hold the types to upstream's
+# read out of the library. OFF by default: zenoh-c has no such doors, a program learns a type's size
+# from its header, and the doors' table and its walk cost the client library about 1.5 KB of code
+# (nm, capic-client-coop); the builds those gates read turn it on. The doors read the crate's own types and reach no session, so it selects neither
+# engine.
+layout-doors = []
 # `wz_capi_c_segment_sender_*` (`src/segment_sender.rs`): one message of the application's own cut
 # into the pieces a declared segment profile describes, put on a publisher or handed to a callback.
 # OFF by default: zenoh-c has no such doors, and they link the piece writer of `wz-app-frame`; a

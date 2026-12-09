@@ -216,6 +216,7 @@
 "wz-capi-c:*:ad9df26f clock-source" = ""
 "wz-capi-c:*:ad9df26f event-ring" = ""
 "wz-capi-c:*:ad9df26f identity-make" = ""
+"wz-capi-c:*:ad9df26f layout-doors" = ""
 "wz-capi-c:*:ad9df26f lifecycle-doors" = ""
 "wz-capi-c:*:ad9df26f resource-snapshot" = ""
 "wz-capi-c:*:ad9df26f rx-callback-offload" = ""
