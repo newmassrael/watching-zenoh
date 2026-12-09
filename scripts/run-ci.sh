@@ -11177,34 +11177,42 @@ layer_c1z_cargo_test_storage_driver() {
 # Response directly and needs neither), so it is deliberately narrower rather
 # than a hand-copy that can silently diverge (the C1bk mistake, R311y319).
 layer_c1d_cargo_test_pubsub() {
-    (cd crates \
-        && cargo test -p wz-session-core --features codec-push,codec-declare,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp --quiet \
-        && cargo test -p wz-session-core --features codec-push,codec-declare,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp,pubsub-encoding,pubsub-source-info,pubsub-priority,pubsub-congestion-control,pubsub-express --quiet \
-        && cargo test -p wz-session-core --features codec-push,pubsub-put --quiet \
-        && cargo test -p wz-session-core --features codec-push,pubsub-delete --quiet \
-        && cargo test -p wz-session-core --features codec-response,query-reply --quiet) || return 1
+    _c1d_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1d || return 1
+    _runci_leg test-session-core.codec-push.codec-declare..pubsub-attachment.pubsub-timestamp -- \
+        _c1d_cargo test -p wz-session-core --features codec-push,codec-declare,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp --no-fail-fast --quiet
+    _runci_leg test-session-core.codec-push.codec-declare..pubsub-congestion-control.pubsub-express -- \
+        _c1d_cargo test -p wz-session-core --features codec-push,codec-declare,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp,pubsub-encoding,pubsub-source-info,pubsub-priority,pubsub-congestion-control,pubsub-express --no-fail-fast --quiet
+    _runci_leg test-session-core.codec-push.pubsub-put -- \
+        _c1d_cargo test -p wz-session-core --features codec-push,pubsub-put --no-fail-fast --quiet
+    _runci_leg test-session-core.codec-push.pubsub-delete -- \
+        _c1d_cargo test -p wz-session-core --features codec-push,pubsub-delete --no-fail-fast --quiet
+    _runci_leg test-session-core.codec-response.query-reply -- \
+        _c1d_cargo test -p wz-session-core --features codec-response,query-reply --no-fail-fast --quiet
     # The receive match cache left out (`MATCH_MEMO_SLOTS` of 0): every message is matched, and
     # what is delivered is what the cached build delivers. The three tests are the memory's own
     # (it follows the subscriptions and the locality; a repeated key is matched once with slots
     # and every time without; a frame of repeated keys is delivered as the owned path delivers
     # it), and the second states both builds' scan count, so only this arm sees the other half.
-    _runci_guarded_test "C1d match cache out" \
+    _runci_leg match-cache-out -- _runci_guarded_test "C1d match cache out" \
         env WZ_LIMIT_MATCH_MEMO_SLOTS=0 \
         cargo test -p wz-session-core --features codec-push,codec-declare,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp \
-        --lib --quiet -- match_mem repeated_key || return 1
+        --lib --quiet -- match_mem repeated_key
     # The wildcard-addressed delivery witnesses of the receive paths that match by intersection:
     # the subscriber table's one, the switchboard's one and the liveliness subscriber's three (a
     # declared token, a replayed one, and the token outside the subscriber's space). No module
     # filter pins them, so they are named.
-    _runci_guarded_test "C1d intersection witnesses" \
+    _runci_leg intersection-witnesses -- _runci_guarded_test "C1d intersection witnesses" \
         cargo test -p wz-session-core --features codec-push,codec-declare,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp,switchboard \
         --lib --quiet -- --exact \
         pubsub::tests::dispatch_fires_a_concrete_subscriber_on_a_wildcard_addressed_put \
         switchboard::tests::a_wildcard_addressed_sample_fires_a_concrete_row \
         declare::liveliness_subscriber::tests::decl_token_on_a_wildcard_reaches_a_concrete_subscriber \
         declare::liveliness_subscriber::tests::a_history_subscriber_is_replayed_a_wildcard_token_it_intersects \
-        declare::liveliness_subscriber::tests::a_wildcard_token_outside_the_subscribers_space_reaches_nobody \
-        || return 1
+        declare::liveliness_subscriber::tests::a_wildcard_token_outside_the_subscribers_space_reaches_nobody
+    _runci_legs_close
 }
 
 # ─── Layer C1bi — pubsub-qos: the merged QoS-byte gate (R311y307) ───────
