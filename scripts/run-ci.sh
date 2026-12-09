@@ -9293,17 +9293,20 @@ layer_c1ai_cargo_test_liveliness_history() {
 # The datagram sibling of C1ac's hosting.
 #
 layer_c1aj_cargo_test_quic_datagram() {
-    _runci_guarded_test "C1aj locator" cargo test -p wz-session-core --features alloc --lib locator --quiet \
-        || return 1
+    _c1aj_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1aj || return 1
+    _runci_leg locator -- _runci_guarded_test "C1aj locator" cargo test -p wz-session-core --features alloc --lib locator --quiet
     wz_test_args wz-runtime-tokio quic_datagram_e2e
-    _runci_guarded_test "C1aj quic_datagram_e2e" cargo test -p wz-runtime-tokio --features transport-link-quic-datagram "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg quic-datagram-e2e -- _runci_guarded_test "C1aj quic_datagram_e2e" cargo test -p wz-runtime-tokio --features transport-link-quic-datagram "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio link_endpoints_pairing
-    _runci_guarded_test "C1aj link_endpoints_pairing" cargo test -p wz-runtime-tokio --features transport-link-quic-datagram "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-quic-datagram --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features transport-link-quic-datagram --quiet -- -D warnings)
+    _runci_leg link-endpoints-pairing -- _runci_guarded_test "C1aj link_endpoints_pairing" cargo test -p wz-runtime-tokio --features transport-link-quic-datagram "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.transport-link-quic-datagram -- \
+        _c1aj_cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-quic-datagram --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault.transport-link-quic-datagram -- \
+        _c1aj_cargo clippy -p wz-runtime-tokio --no-default-features --features transport-link-quic-datagram --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1ci — reliable UDP: the plaintext QUIC session, read off the wire ─
