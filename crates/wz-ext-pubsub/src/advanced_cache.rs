@@ -438,6 +438,8 @@ struct QueuedSamples<'t> {
 }
 
 impl HeldSamples for QueuedSamples<'_> {
+    // Out of line: an answer's count and its replies walk the queue through this one body.
+    #[inline(never)]
     fn for_each_held(&self, each: &mut dyn FnMut(Held<'_>)) {
         self.queue.each(self.table, &mut |kept| {
             let Some(record) = kept.record() else {

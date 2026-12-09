@@ -165,11 +165,16 @@ impl Chain {
     }
 
     /// The record after `id` in its chain, read in `chunks`.
+    // Out of line: every walk of a cache's queue and of a source's chain steps through this one
+    // body.
+    #[inline(never)]
     pub(crate) fn next(chunks: ChunkSpan<'_>, id: ChunkId) -> Option<ChunkId> {
         linked(get_u32(chunks.bytes(id), S_NEXT))
     }
 
     /// Link the record `id` after `before`, a record of the chain, or first for `None`.
+    // Out of line: a cache's keep and a source's hold link through this one body.
+    #[inline(never)]
     pub(crate) fn link_after(
         &mut self,
         table: &mut CacheTable,
@@ -328,6 +333,9 @@ impl ChunkQueue {
     }
 
     /// The chain of the queue's samples, oldest first.
+    // Out of line: every read of a queue's length, keep, walk and eviction reads it through this
+    // one body.
+    #[inline(never)]
     fn chain(&self, table: &CacheTable) -> Chain {
         let queue = chunk(table, self.queue);
         Chain {

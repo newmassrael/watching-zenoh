@@ -210,6 +210,8 @@ impl Held {
     }
 
     /// The number `order` reads off the record `id`.
+    // Out of line: every walk of a chain by its keys reads them through this one body.
+    #[inline(never)]
     fn key_at(&self, id: ChunkId, order: Order) -> u64 {
         let first = self.chunks.bytes(id);
         match order {
