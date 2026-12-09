@@ -1787,8 +1787,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> plan::LegsOf
     for DirectRows<L, C, Abi>
 {
-    fn legs_at(&self, at: usize) -> Option<&plan::FaceLegs> {
-        self.get(at).map(|face| &face.legs)
+    fn legs_at(&self, at: usize) -> Option<(&plan::FaceLegs, u16)> {
+        self.get(at).map(|face| (&face.legs, face.gate.link()))
     }
 }
 
@@ -2111,6 +2111,16 @@ pub(super) struct FaceGate(RowGate<LinkWord>);
 // SAFETY: an atomic word is written and read from any thread. A cell word is the form's of one
 // thread (no `threads`), whose every reader and writer of it is that thread.
 unsafe impl Sync for FaceGate {}
+
+#[cfg(wz_plans)]
+impl FaceGate {
+    /// The generation of the face's link, the low bits a plan's leg keeps (`plan::Leg::is_on`):
+    /// the face's one count of its links, which moves as the read retires a link and as the next
+    /// is placed.
+    fn link(&self) -> u16 {
+        self.0.generation() as u16
+    }
+}
 
 /// The cell the face's link lies in, which the face's send part keeps until no send holds the
 /// link (`DirectParts::held`), its drop retiring the face's gate before the link goes.
@@ -4021,10 +4031,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         #[cfg(feature = "threads")] placing: Option<&mut DirectPlacing<'_, L, C, Abi>>,
     ) {
         self.drop_pump(read);
-        // A plan's leg decided on this link is not written on the next: that link's replay tells
-        // its peer everything the session holds.
-        #[cfg(wz_plans)]
-        self.legs.link_changed();
         #[cfg(feature = "threads")]
         if let Some(placing) = placing {
             placing.empty();
@@ -12115,7 +12121,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Read with the place held: a refusal on the face leaves entries of the leg untold, under
         // the place (`Self::leg_refused`).
         let planned = face.legs.leg(slot.at());
-        let leg = planned.filter(|leg| face.legs.on_its_link(*leg));
+        // A leg decided on a link the gate has since retired is not written on the next: that
+        // link's replay tells its peer everything the session holds.
+        let leg = planned.filter(|leg| leg.is_on(face.gate.link()));
         // The operation's own message is told its outcome on the face whatever it is, so an
         // operation that asked the face takes it back; a leg written on no link is told as one
         // whose link ended before the write, which it is.
@@ -14113,7 +14121,7 @@ mod given_up_for_room {
     struct NoFaces;
 
     impl LegsOf for NoFaces {
-        fn legs_at(&self, _: usize) -> Option<&FaceLegs> {
+        fn legs_at(&self, _: usize) -> Option<(&FaceLegs, u16)> {
             None
         }
     }
