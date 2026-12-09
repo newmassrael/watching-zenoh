@@ -285,11 +285,10 @@ fn cycle(
     }
 }
 
-/// What one Put costs, per forward: `(hold allocations, hold bytes, release allocations,
-/// release bytes)` over `subscribers` faces, read from the second of two cycles of `n` Puts (the
+/// What a cycle of `n` Puts to `subscribers` faces costs, read from the second of two cycles (the
 /// first grows what the router keeps between cycles: its queues and sets). `None` for
 /// `WZ_CONGESTED_N=0`, which sets up and measures nothing.
-fn measure(case: &str, subscribers: usize, n: usize) -> Option<(usize, usize, usize, usize)> {
+fn measure(case: &str, subscribers: usize, n: usize) -> Option<Cycle> {
     let fwd = TokioRouter::with_clock(zid(0x01), router_clock());
     let publisher = FaceId(1);
     fwd.register(publisher, &client_over(Arc::new(NullLink), zid(0xAA)));
@@ -345,25 +344,14 @@ fn measure(case: &str, subscribers: usize, n: usize) -> Option<(usize, usize, us
     let first = cycle(case, &fwd, publisher, &mut subscribers, &batches);
     let second = cycle(case, &fwd, publisher, &mut subscribers, &batches);
     eprintln!("CONGESTED case={case} first_cycle={first:?} second_cycle={second:?}");
-    let per = |total: usize, what: &str| {
-        assert_eq!(
-            total % n,
-            0,
-            "{case}: {what} cost the same every forward ({total} over {n})"
-        );
-        total / n
-    };
-    Some((
-        per(second.hold_allocations, "holding"),
-        per(second.hold_bytes, "holding's bytes"),
-        per(second.release_allocations, "releasing"),
-        per(second.release_bytes, "releasing's bytes"),
-    ))
+    Some(second)
 }
 
-/// The cases and what one Put costs in each, per forward, as of the commit that recorded them:
-/// `(case, subscribers, hold allocations, hold bytes, release allocations, release bytes)`.
-/// Measured on a build host with `routing-router-hat` alone.
+/// The cases and what a cycle of [`PUTS`] Puts costs in each, as of the commit that recorded
+/// them: `(case, subscribers, hold allocations, hold bytes, release allocations, release bytes)`.
+/// A cycle and not one Put, because the first Put a destination holds in a cycle costs what the
+/// later ones do not (it asks the link to tell it of room). Measured on a build host with
+/// `routing-router-hat` alone.
 const BUDGET: [(&str, usize, usize, usize, usize, usize); 2] =
     [("block_k1", 1, 0, 0, 0, 0), ("block_k16", 16, 0, 0, 0, 0)];
 
@@ -372,6 +360,8 @@ const PUTS: usize = 64;
 
 #[test]
 fn congested_fan_out_cost() {
+    // Another count than [`PUTS`] is for the instruction difference of the module doc, and is
+    // printed and not held to the record.
     let n: usize = std::env::var("WZ_CONGESTED_N")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -381,17 +371,25 @@ fn congested_fan_out_cost() {
         let Some(got) = measure(case, subscribers, n) else {
             continue;
         };
+        let per = |total: usize| total as f64 / n as f64;
         eprintln!(
-            "CONGESTED case={case} subscribers={subscribers} hold_allocations_per_forward={} \
-             hold_bytes_per_forward={} release_allocations_per_forward={} \
-             release_bytes_per_forward={}",
-            got.0, got.1, got.2, got.3
+            "CONGESTED case={case} subscribers={subscribers} puts={n} \
+             hold_allocations_per_forward={:.2} hold_bytes_per_forward={:.1} \
+             release_allocations_per_forward={:.2} release_bytes_per_forward={:.1}",
+            per(got.hold_allocations),
+            per(got.hold_bytes),
+            per(got.release_allocations),
+            per(got.release_bytes)
         );
-        if got != (hold_a, hold_b, release_a, release_b) {
+        let recorded = Cycle {
+            hold_allocations: hold_a,
+            hold_bytes: hold_b,
+            release_allocations: release_a,
+            release_bytes: release_b,
+        };
+        if n == PUTS && got != recorded {
             off.push(format!(
-                "{case}: hold {} allocations and {} bytes, release {} and {} a forward; \
-                 recorded {hold_a}, {hold_b}, {release_a}, {release_b}",
-                got.0, got.1, got.2, got.3
+                "{case}: a cycle cost {got:?}, recorded {recorded:?}"
             ));
         }
     }
