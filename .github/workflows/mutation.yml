@@ -7,8 +7,9 @@
 # scope's counts held to its committed row. Not on a push: a scope takes hours, which no push can
 # wait on; Layer C0 holds the table itself on every push.
 #
-# The scopes are read from the table by the first job, so a scope added there is run here the next
-# night with no edit of this file. A red night is a debt item of its own (a missed mutant is a test
+# The scopes are read from the table by the first job, the plan (scripts/lib/lane_verdicts.py), which
+# writes the matrix of the scopes whose passes it does not reuse; a scope added there is run here the
+# next night with no edit of this file. A red night is a debt item of its own (a missed mutant is a test
 # to write, a lower kill rate a test that stopped noticing), not a red of the push it ran after.
 #
 # No cargo cache: cargo-mutants builds each scope in a copy of the workspace with its own target
@@ -45,28 +46,57 @@ env:
   WZ_DECLINED_EXPECT: ""
 
 jobs:
-  scopes:
-    name: the scopes of the mutation table
+  # THE PLAN (docs/design/hosted-verdict-flow.md, 2.7; scripts/lib/lane_verdicts.py). Every other job
+  # needs it: a job runs only when the plan names it, and a lane step is skipped when the plan reuses
+  # a hosted pass at its key; the step summary names each reuse and the run it reuses. A plan that
+  # cannot be made names every job. lane-verdicts.yml records the run's outcomes against it.
+  # It writes the matrix of `mutants`: the scopes of the table whose passes it does not reuse.
+  plan:
+    name: what this run reuses (lane reuse plan)
     runs-on: ubuntu-22.04
-    # The table is read by the gate's binary, which this job builds cold before it reads.
-    timeout-minutes: 30
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      statuses: write
     outputs:
-      scopes: ${{ steps.read.outputs.scopes }}
+      jobs: ${{ steps.plan.outputs.jobs }}
+      reuse: ${{ steps.plan.outputs.reuse }}
+      matrices: ${{ steps.plan.outputs.matrices }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.sha }}
 
-      - name: Read the scopes
-        id: read
-        run: |
-          scopes="$(bash scripts/wz-verify.sh mutation_ratchet_gate --parts-json)"
-          echo "scopes=$scopes" >> "$GITHUB_OUTPUT"
+      - name: Restore the manifest of hosted passes
+        uses: actions/cache/restore@v4
+        with:
+          path: lane-verdicts-store
+          key: lane-verdicts-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            lane-verdicts-
+
+      - name: Plan the run against the manifest
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WZ_RUN_INPUTS: ${{ toJSON(inputs) }}
+        run: >-
+          python3 scripts/lib/lane_verdicts.py --plan --workflow mutation.yml --out lane-verdicts-plan
+          --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
+          --apply --audit
+
+      - name: Keep the plan for the record
+        uses: actions/upload-artifact@v4
+        with:
+          name: lane-plan
+          path: lane-verdicts-plan/lane-plan.json
+          retention-days: 30
 
   mutants:
     name: mutants ${{ matrix.scope }}
-    needs: scopes
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'mutants') }}
+    needs: plan
     runs-on: ubuntu-22.04
     # A scope is cut so that it ends well inside this; its first measured night says how long
     # it takes, and a scope that comes near it is split in the table.
@@ -74,7 +104,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: ${{ fromJSON(needs.scopes.outputs.scopes) }}
+        scope: ${{ fromJSON(needs.plan.outputs.matrices).mutants }}
     env:
       WZ_CMUT_PART: ${{ matrix.scope }}
     steps:
