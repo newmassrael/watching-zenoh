@@ -452,13 +452,12 @@ impl SampleMarshal {
         self.bound.load(Ordering::Relaxed) & 0x0F
     }
 
-    /// The loaned view of the sample's attachment, null when it carried none.
+    /// The loaned view of the sample's attachment; a view of empty bytes when it carried none, as
+    /// zenoh-pico's sample holds the empty bytes by value then and lends their address.
     // Out of line: its door and `Self::bind_views` share this one body of the view's write.
     #[inline(never)]
     fn attachment_view(&self) -> *const z_loaned_bytes_t {
-        let Some(attachment) = self.parts().attachment else {
-            return core::ptr::null();
-        };
+        let attachment = self.parts().attachment.unwrap_or_default();
         // SAFETY: the attachment's bytes outlive this marshal, and the view written is its own.
         unsafe {
             let views = self.view(View::Attachment, |views| {
@@ -1009,13 +1008,15 @@ pub struct z_timestamp_t {
     pub time: u64,
 }
 
-/// The sample's ATTACHMENT, or NULL when it carried none (pico
-/// `z_sample_attachment`).
+/// The sample's ATTACHMENT (pico `z_sample_attachment`).
 ///
-/// NULL and empty are DIFFERENT and both reachable: a sample with no attachment
-/// yields NULL, and one with a zero-length attachment yields a valid payload of
-/// length 0. Collapsing them would make `if (z_sample_attachment(s))` — the
-/// idiom every pico attachment example uses — answer wrongly for one of the two.
+/// A sample that carried none lends EMPTY bytes rather than NULL: pico's
+/// `_z_sample_t.attachment` is a value, never a pointer, so its accessor cannot
+/// return NULL
+/// (`vendor/zenoh-pico/src/api/api.c` @ `z_sample_attachment(const z_loaned_sample_t *sample) { return &sample->attachment; }`),
+/// and its own examples hand the answer to the bytes calls without a check for
+/// one (`vendor/zenoh-pico/examples/unix/c11/z_sub_attachment.c` @ `ze_deserializer_from_bytes(attachment);`).
+/// A program tells an attachment by its length. NULL answers only a NULL sample.
 #[no_mangle]
 pub unsafe extern "C" fn z_sample_attachment(
     sample: *const z_loaned_sample_t,
@@ -6463,7 +6464,7 @@ mod tests {
 
     /// A clone of a kept sample, whose original owns what it holds, is a copy of its own: its key
     /// is its own bytes, every view it hands out reads it and not the original, one it carries no
-    /// attachment for reads none, and it reads the same once the original is let go. Turned red by
+    /// attachment for reads empty bytes, and it reads the same once the original is let go. Turned red by
     /// a copy that keeps the original's key, or a view the copy's bind leaves on the original.
     #[test]
     fn a_clone_of_a_kept_sample_is_its_own_and_reads_the_same() {
@@ -6490,11 +6491,14 @@ mod tests {
                 copy.pico_payload.handle as usize,
                 (*second).parts.sample.payload.as_ptr() as usize
             );
-            assert_eq!(copy.written(), View::Encoding as u8, "bound, once each");
-            assert!(
-                z_sample_attachment(copy.as_loaned()).is_null(),
-                "no attachment carried, no view of one"
+            assert_eq!(
+                copy.written(),
+                View::Attachment as u8 | View::Encoding as u8,
+                "bound, once each"
             );
+            let attachment = z_sample_attachment(copy.as_loaned());
+            assert!(inside(copy, attachment as usize), "its own view");
+            assert_eq!(bytes_at(attachment), Some(&b""[..]), "none carried, empty");
             let encoding = z_sample_encoding(copy.as_loaned());
             assert!(inside(copy, (*encoding).handle as usize));
             assert_eq!(
