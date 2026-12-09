@@ -1803,7 +1803,7 @@ bool wz_capi_c_internal_time_base_check(
     const wz_capi_c_owned_time_base_t *this_);
 
 /* ------------------------------------------------------------------ *
- * Revision @abi-revision: A TRANSPORT THE PROGRAM SUPPLIES, THE APPLICATION'S
+ * Revision 27: A TRANSPORT THE PROGRAM SUPPLIES, THE APPLICATION'S
  * DRIVE AND ITS STEP.
  *
  * In builds with the `app-transport`, `config-drive` and `session-step`
