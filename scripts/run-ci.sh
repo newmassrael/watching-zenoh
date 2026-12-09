@@ -8246,20 +8246,25 @@ layer_c1bb_cargo_test_qos() {
 # measured exact counts now pin them, including the qos-OFF/ON pair whose whole
 # point is that BOTH builds run the same single case.
 layer_c1bc_cargo_test_mcast_qos() {
-    _runci_guarded_test "C1bc qos_emit_tests" cargo test -p wz-session-core --features transport-qos,codec-push,session-multicast,pubsub-put --lib qos_emit_tests --quiet \
-        || return 1
-    _runci_guarded_test "C1bc multicast_publish_qos_stamps" cargo test -p wz-runtime-tokio --no-default-features --features transport-multicast,transport-link-udp,codec-push,pubsub-put,pubsub-allow-loop --lib multicast_publish_qos_stamps --quiet \
-        || return 1
-    _runci_guarded_test "C1bc multicast_publish_qos_stamps +transport-qos" cargo test -p wz-runtime-tokio --no-default-features --features transport-multicast,transport-link-udp,codec-push,transport-qos,pubsub-put,pubsub-allow-loop --lib multicast_publish_qos_stamps --quiet \
-        || return 1
-    _runci_guarded_test "C1bc publish_with_priority_routes_multicast_conduit_band" cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,transport-multicast,transport-link-udp,codec-push,transport-qos,pubsub-put,pubsub-allow-loop,pubsub-priority --lib publish_with_priority_routes_multicast_conduit_band --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features transport-multicast,transport-link-udp,codec-push,transport-qos --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features transport-multicast,transport-link-udp,codec-push --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features transport-unicast,transport-multicast,transport-link-udp,codec-push,transport-qos,pubsub-put,pubsub-allow-loop,pubsub-priority --quiet -- -D warnings \
-        && cargo clippy -p wz-ap-demo --all-targets --features router-multicast-faces,transport-qos --quiet -- -D warnings \
-        && cargo clippy -p wz-ap-demo --all-targets --features router-multicast-faces --quiet -- -D warnings)
+    _c1bc_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1bc || return 1
+    _runci_leg qos-emit-tests -- _runci_guarded_test "C1bc qos_emit_tests" cargo test -p wz-session-core --features transport-qos,codec-push,session-multicast,pubsub-put --lib qos_emit_tests --quiet
+    _runci_leg multicast-publish-qos-stamps -- _runci_guarded_test "C1bc multicast_publish_qos_stamps" cargo test -p wz-runtime-tokio --no-default-features --features transport-multicast,transport-link-udp,codec-push,pubsub-put,pubsub-allow-loop --lib multicast_publish_qos_stamps --quiet
+    _runci_leg multicast-publish-qos-stamps-transport-qos -- _runci_guarded_test "C1bc multicast_publish_qos_stamps +transport-qos" cargo test -p wz-runtime-tokio --no-default-features --features transport-multicast,transport-link-udp,codec-push,transport-qos,pubsub-put,pubsub-allow-loop --lib multicast_publish_qos_stamps --quiet
+    _runci_leg publish-with-priority-routes-multicast-conduit-band -- _runci_guarded_test "C1bc publish_with_priority_routes_multicast_conduit_band" cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,transport-multicast,transport-link-udp,codec-push,transport-qos,pubsub-put,pubsub-allow-loop,pubsub-priority --lib publish_with_priority_routes_multicast_conduit_band --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.transport-multicast.transport-link-udp.codec-push.transport-qos -- \
+        _c1bc_cargo clippy -p wz-runtime-tokio --all-targets --features transport-multicast,transport-link-udp,codec-push,transport-qos --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault-alltargets.transport-multicast.transport-link-udp.codec-push -- \
+        _c1bc_cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features transport-multicast,transport-link-udp,codec-push --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault-alltargets.transport-unicast.transport-multicast..pubsub-allow-loop.pubsub-priority -- \
+        _c1bc_cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features transport-unicast,transport-multicast,transport-link-udp,codec-push,transport-qos,pubsub-put,pubsub-allow-loop,pubsub-priority --quiet -- -D warnings
+    _runci_leg clippy-ap-demo-alltargets.router-multicast-faces.transport-qos -- \
+        _c1bc_cargo clippy -p wz-ap-demo --all-targets --features router-multicast-faces,transport-qos --quiet -- -D warnings
+    _runci_leg clippy-ap-demo-alltargets.router-multicast-faces -- \
+        _c1bc_cargo clippy -p wz-ap-demo --all-targets --features router-multicast-faces --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1bd — locator-iface: #iface= NIC bind honor (R311y236) ─
