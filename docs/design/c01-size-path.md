@@ -177,7 +177,7 @@ wz's x64 text, +78,716 over Linux [measured]:
 | code of the Windows host alone (the posted reads, the host layer, `wz-msvc-runtime`), against 8,518 of the POSIX host alone | 36,164 | the three rows below |
 | the performance counter's scaling, inlined at 29 readers of the clock | 9,010 | each clock one body out of line on every host [estimate -8.0K to -8.8K] |
 | core's float reader, where a POSIX host reads with the C library's `strtod` | 4,957 | the system C runtime's `strtod` on Windows [estimate -4.5K to -4.9K] |
-| the AVX2 tier of the memory functions and its detection | 4,868 | one SSE2 path [estimate -3.0K to -3.5K; speed unmeasured] |
+| the AVX2 tier of the memory functions and its detection | 4,868 | none: kept, as the SSE2 path alone is slower (below) |
 | the Win64 ABI's prologues (`xmm6`-`xmm15`, `rsi`, `rdi` saved) | at most 7,615 | none: the ABI's |
 | `int3` between functions (16-byte alignment) | 14,242 | none; Linux aligns too, unread there |
 
@@ -189,8 +189,16 @@ On x86 wz's code shrinks 1.4% from x64 where zenoh-pico's shrinks 14.4%: the spi
 registers (+35.4K of stack moves) and 64-bit values in pairs, with 201 calls of the 64-bit division
 helper, most of them time conversions, which the clock correction takes some of.
 
-The three corrections together are about 17K of the x64 text, 1.784 to about 1.744; the Windows
+The two corrections together are about 13K of the x64 text, 1.784 to about 1.753; the Windows
 rows otherwise close by section 6's structural work, as the Linux one does.
+
+The AVX2 tier stays because removing it was measured before it was applied: the two paths timed in
+turn in one binary, the median of 21 rounds, aligned and misaligned, the SSE2 path alone ran at a
+fraction of the AVX2 path's throughput from 256 B to 2 KiB (copies 0.61 to 0.91 but one misaligned
+256 B copy at 1.10, compares 0.51 to 0.99, fills 0.52 to 0.94) and for compares to 8 KiB (0.61 to
+0.91), and level with it at 4 MiB [measured, Linux host; the Windows reading is pending]. Where the
+SSE2 path is ahead (fills of 4 to 8 KiB, 1.06 to 1.24) is a threshold of the AVX2 path, not its
+existence.
 
 ## 8. The order the table picks
 
