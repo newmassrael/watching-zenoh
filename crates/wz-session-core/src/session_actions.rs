@@ -6017,10 +6017,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // transport. R2925 — its batches are the link's negotiated batch MTU; what a lane is
         // bounded by is counted in the session's CONFIGURED batch size
         // (`TxQueueShape::queue_unit_bytes` says why).
+        // Its receive pool too, as upstream's receive task makes it when the link joins the
+        // established transport.
         if let Some(link) = self.link.tx.hold() {
             link.shape_tx_queue(self.tx_queue_shape());
+            link.shape_rx_pool(self.rx_pool_shape());
             link.set_lease(self.adopted_lease_ms());
         }
+    }
+
+    /// The receive pool this session's link keeps once established: the configured
+    /// `transport/link/rx/buffer_size` over the batch the handshake negotiated.
+    pub fn rx_pool_shape(&self) -> crate::link::RxPoolShape {
+        self.params.link_rx.pool_shape(self.negotiated_batch_mtu())
     }
 
     /// The shape this session's link takes at Established: the configured queue at what the

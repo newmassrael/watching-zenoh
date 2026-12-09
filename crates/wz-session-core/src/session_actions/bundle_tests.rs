@@ -342,6 +342,8 @@ struct CountingLink {
     refuses: AtomicBool,
     /// The bytes of each write the link took, in order.
     frames: std::sync::Mutex<alloc::vec::Vec<alloc::vec::Vec<u8>>>,
+    /// Each receive pool the session told the link to keep, in order.
+    rx_pools: std::sync::Mutex<alloc::vec::Vec<crate::link::RxPoolShape>>,
 }
 
 impl BoxedLinkDriver for CountingLink {
@@ -370,6 +372,10 @@ impl BoxedLinkDriver for CountingLink {
 
     fn tx_writer_only(&self) {
         self.writer_only.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn shape_rx_pool(&self, shape: crate::link::RxPoolShape) {
+        self.rx_pools.lock().expect("no shape panicked").push(shape);
     }
 
     fn wait_for_room_for(
@@ -1457,6 +1463,38 @@ fn an_established_links_close_waits_the_keep_alive_interval() {
     assert_ne!(
         interval_us, actions.params.tx_queue.wait_before_close_us,
         "CONTROL: the two waits differ, so the shape read the interval"
+    );
+}
+
+/// An established link is told the receive pool upstream's receive task keeps: the configured
+/// `rx/buffer_size` over the batch the handshake negotiated, once, at Established, and none before.
+/// Turned red by an Established that tells the link no pool (`SessionLinkActions::enter_established`)
+/// or a pool over another batch than the negotiated one (`SessionLinkActions::rx_pool_shape`).
+#[test]
+fn an_established_link_is_told_the_receive_pool_to_keep() {
+    let link = Arc::new(CountingLink::default());
+    let mut params = params();
+    params.link_rx.buffer_size = 10 * 1024;
+    let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+        sink_of(&link),
+        params,
+        StillClock,
+    )
+    .expect("the heap has room");
+    let told = || link.rx_pools.lock().expect("no shape panicked").clone();
+    assert!(told().is_empty(), "no pool before Established");
+    actions.enter_established();
+    let batch = actions.negotiated_batch_mtu();
+    assert!(
+        batch > 0 && batch <= 1024,
+        "CONTROL: the batch is at most the one the session advertises, {batch}"
+    );
+    assert_eq!(
+        told(),
+        vec![crate::link::RxPoolShape {
+            buffers: 10 * 1024 / batch,
+            batch_bytes: batch,
+        }]
     );
 }
 

@@ -386,6 +386,22 @@ pub struct LinkRxConf {
 /// widest size (`commons/zenoh-config/src/defaults.rs` @ `buffer_size: BatchSize::MAX as usize,`).
 pub const RX_BUFFER_SIZE: usize = u16::MAX as usize;
 
+impl LinkRxConf {
+    /// The receive pool of a link whose negotiated batch is `batch_bytes`: `buffer_size` over the
+    /// batch, at least one buffer, a batch of no bytes counted as one buffer
+    /// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let mut n = rx_buffer_size / mtu;`).
+    pub const fn pool_shape(&self, batch_bytes: usize) -> crate::link::RxPoolShape {
+        let buffers = match self.buffer_size.checked_div(batch_bytes) {
+            Some(0) | None => 1,
+            Some(buffers) => buffers,
+        };
+        crate::link::RxPoolShape {
+            buffers,
+            batch_bytes,
+        }
+    }
+}
+
 impl Default for LinkRxConf {
     fn default() -> Self {
         Self {
@@ -1291,6 +1307,53 @@ mod cookie_bound_tests {
         assert_eq!(slot, None);
         #[cfg(not(feature = "session-fixed-storage"))]
         assert_eq!(slot.as_deref(), Some(&[7u8; 9][..]));
+    }
+}
+
+#[cfg(test)]
+mod rx_pool_tests {
+    use super::LinkRxConf;
+    use crate::link::RxPoolShape;
+
+    /// A link keeps `buffer_size` over its batch of receive buffers, the quotient rounded down:
+    /// six widest batches over a batch of 20 000 bytes are 19 buffers, two are 6. Turned red by a
+    /// count over another divisor than the batch it is handed (`LinkRxConf::pool_shape`), or one
+    /// rounded up.
+    #[test]
+    fn a_link_pools_its_buffer_size_over_its_batch() {
+        let six = LinkRxConf {
+            buffer_size: 6 * 65_535,
+            ..LinkRxConf::default()
+        };
+        assert_eq!(
+            six.pool_shape(20_000),
+            RxPoolShape {
+                buffers: 19,
+                batch_bytes: 20_000
+            }
+        );
+        let two = LinkRxConf {
+            buffer_size: 2 * 65_535,
+            ..LinkRxConf::default()
+        };
+        assert_eq!(two.pool_shape(20_000).buffers, 6);
+        assert_eq!(
+            LinkRxConf::default().pool_shape(65_535).buffers,
+            1,
+            "CONTROL: the default size is one widest batch"
+        );
+    }
+
+    /// A size below one batch, or a batch of no bytes, still keeps one buffer, as upstream raises
+    /// a count of 0 to 1. Turned red by a pool of no buffer, or a division by 0.
+    #[test]
+    fn a_size_below_one_batch_keeps_one_buffer() {
+        let small = LinkRxConf {
+            buffer_size: 1_000,
+            ..LinkRxConf::default()
+        };
+        assert_eq!(small.pool_shape(20_000).buffers, 1);
+        assert_eq!(small.pool_shape(0).buffers, 1);
     }
 }
 

@@ -821,6 +821,17 @@ pub struct TxQueueShape {
     pub pipeline: TxPipeline,
 }
 
+/// The receive pool a link keeps once its session is established: how many buffers it holds
+/// for its life, each of its negotiated batch, as upstream's receive task pools them when it
+/// starts (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let mut n = rx_buffer_size / mtu;`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RxPoolShape {
+    /// The buffers the link keeps: `transport/link/rx/buffer_size` over the batch, at least one.
+    pub buffers: usize,
+    /// The bytes of one batch on this link: its negotiated batch MTU, upstream's `batch.mtu`.
+    pub batch_bytes: usize,
+}
+
 impl TxQueueShape {
     /// Upstream's default queue size for every priority
     /// (`commons/zenoh-config/src/defaults.rs` @ `impl Default for QueueSizeConf {`).
@@ -1118,6 +1129,15 @@ pub trait BoxedLinkDriver {
     /// it; a driver with no queue (the MCU sockets) has nothing to shape. A
     /// driver that WRAPS another must forward this.
     fn shape_tx_queue(&self, shape: TxQueueShape) {
+        let _ = shape;
+    }
+
+    /// Give the link's receive memory the pool its established session keeps
+    /// ([`RxPoolShape`]), told beside [`Self::shape_tx_queue`]: upstream makes a link's pool when
+    /// its receive task starts on the established transport. A driver whose receive memory is
+    /// fixed (a pool the session's arena lends, the MCU sockets) keeps it. A driver that WRAPS
+    /// another must forward this.
+    fn shape_rx_pool(&self, shape: RxPoolShape) {
         let _ = shape;
     }
 
