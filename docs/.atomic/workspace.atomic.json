@@ -14386,6 +14386,30 @@
         "Prove Layer Fzl red on each fuzz defect, then green on the tip.",
         "m2b stays out until its size is back at or under main."
       ]
+    },
+    "Round 4985": {
+      "decision_summary": "The fuzz package forwards serialize-quota, so Layer Fzl is green again.\nLayer Fzl caught that missing forward on main at its first run.\nThe DLL manual moves to the package maker; the core keeps its facts.\nThe core exports the reference facts and judges a manual it is given.\nCorrection: the round of c6d050386 named itcoop12-families-r and\ntsets-1208 in its changes; both conflicted and did not land there.",
+      "changes_bullets": [
+        "fuzzq-1209: the fuzz package forwards the serialize-quota capability.",
+        "zcrash-manual: the manual leaves the core; export, schema and checks stay.",
+        "zcrash-manual: release proof L34 runs the Windows lane sequentially."
+      ],
+      "verification_bullets": [
+        "Layer Fzl on c6d050386 failed on the unforwarded serialize-quota.",
+        "With the Cargo.toml of a6db769dd5 it failed on four unforwarded names.",
+        "fuzzq-1209: pico-ext clippy with all 114 forward rows exit 0.",
+        "zcrash-manual: capi_manual 73/73, abi_register 163/163 selftests pass.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pico_windows_package --selftest is red: serialize-quota is unclassed.",
+        "Prove Layer Fzl red on the old pico_e2e import once main is green.",
+        "tsets-1208 and itcoop12-families-r land after their rebase."
+      ]
     }
   },
   "inventory_entries": {
