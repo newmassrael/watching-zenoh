@@ -459,7 +459,8 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
         #[cfg(all(
             feature = "peer-cert-names",
             feature = "secure-stream",
-            feature = "alloc"
+            feature = "alloc",
+            not(feature = "session-slot")
         ))]
         {
             let mut read = true;
@@ -1848,7 +1849,8 @@ mod tests {
     #[cfg(all(
         feature = "peer-cert-names",
         feature = "secure-stream",
-        feature = "alloc"
+        feature = "alloc",
+        not(feature = "session-slot")
     ))]
     #[test]
     fn a_stream_whose_peers_certificate_does_not_read_is_refused_at_its_handshakes_end() {
