@@ -413,8 +413,24 @@ P2's to take. What P2 took is the decision's per-put checks (-298 to -369) and t
 on the other two) and the answer before the take in `put_on_links` (+184 to +215). The client's +6
 is that sum with a few small moves (-34 B). Every symbol: `size-receipts/diff/59c7307fbb10-d8f8b200a3f2-{nostd,api,pdef}.txt`.
 
-P1's bytes are read the same way (`--base 1254e6cc66^ --head 1254e6cc66`) and written here when
-read.
+P1's bytes, read the same way (`--base 1254e6cc66^ --head 1254e6cc66`):
+
+| image | parent | P1 | delta | what moved |
+|---|---:|---:|---:|---|
+| client (`nostd`) | 209,762 | 210,460 | +698 | `CoopEngine::declare_row` 4,827 -> 5,471 (+644), `declare_filtered` +26, `declare_entity` +25 |
+| api twin (`api`) | 635,130 | 635,844 | +714 | `declare_row` 7,620 -> 8,231 (+611), `declare_entity` +39, the doors' orders +3 to +24 each; the order's drop glue is a new name for the old one (+178, -182) |
+| `pico-default` (`pdef`) | 520,236 | 520,223 | -13 | `declare_row` -315, `declare_entity` +244, the doors' orders +8 to +16 |
+
+So P1 landed at +698 B on the client and +714 B on the api twin, against 4a's -3,700 to -6,000
+and -5,500 to -8,800. The growth is in `declare_row`, which inlines the tables' declaration
+(`declare_entity_on`, before and after). In it the row's callback is made in two steps where it
+was made in one: the order's callback is made into the row's by kind (`ListenerAsk::try_make`,
+each kind's maker answering a `Result` that hands the order back), then made into the row's
+listener (`EntityCallback::into_listener`); and the refusal of a kind the build keeps no row of,
+which `declare_on` makes before the lock already, is carried again under it (the `unbuilt`
+order, the hold given back). Read on the lane's frames (client): `try_make` 122 B,
+`into_listener` 69 B, the refusal under the lock about 100 B; the rest of the +644 is to be read
+against the parent's frames before the repayment is written.
 
 ## 5. Order, and the first step
 
