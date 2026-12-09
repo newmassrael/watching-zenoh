@@ -20709,7 +20709,7 @@ print(found[0])')" || [[ -z "$bin" ]]; then
 
     if ! command -v valgrind >/dev/null 2>&1; then
         if (( s_required )); then
-            _runci_leg valgrind -- _s_valgrind_required
+            _runci_leg valgrind-absent -- _s_valgrind_required
         else
             echo "  Layer S: valgrind is not on PATH, so the leak checker's leg is NOT-MEASURED (WZ_S_REQUIRE=1 makes that a failure)"
         fi
