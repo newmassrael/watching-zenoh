@@ -140,7 +140,7 @@ impl wz_session_core::link_report::LinkReport for ReportOut {
         };
         // SAFETY: `of`'s caller's: `at` is under `capacity`, within the program's array.
         unsafe { self.entries.add(at).write_unaligned(entry) };
-        self.count.set(at + 1);
+        self.count.set(at.saturating_add(1));
         Some(at)
     }
 

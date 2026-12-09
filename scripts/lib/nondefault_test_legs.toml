@@ -5732,8 +5732,9 @@
 "wz-session-core:query_options:::9a04c9b0 query-timeout" = ""
 
 # Options that state a report for the call and keep none past it (`link-report`).
-"wz-session-core:query_options::tests::a_link_report_is_stated_for_the_call_and_never_kept_past_it:434cc4d3" = "wz-session-core|hook|query_options::tests::a_link_report_is_stated_for_the_call_and_never_kept_past_it|"
-"wz-session-core:query_options::tests::a_link_report_is_stated_for_the_call_and_never_kept_past_it:434cc4d3 link-report" = ""
+"wz-session-core:query_options::tests::a_link_report_is_stated_for_the_call_and_never_kept_past_it:d9262e44" = "wz-session-core|hook|query_options::tests::a_link_report_is_stated_for_the_call_and_never_kept_past_it|"
+"wz-session-core:query_options::tests::a_link_report_is_stated_for_the_call_and_never_kept_past_it:d9262e44 link-report" = ""
+"wz-session-core:query_options::tests::a_link_report_is_stated_for_the_call_and_never_kept_past_it:d9262e44 query-get" = ""
 
 # The constant that form is chosen by, in the same environment: no snapshot of it selects
 # `on`, and `ReplayPacing::REACHABLE` says so (`replay_pacing::`).
