@@ -12084,10 +12084,16 @@ layer_c1own_own_space_witnesses() {
     # compiled only there, so its witness pair would be in the source and never in
     # the executed list under the first leg alone, which `--executed` reads as a
     # witness that did not run.
-    if ! _runci_guarded_test "C1own own_space" \
-            cargo test -p wz-session-core --features "$union" own_space >"$log" 2>&1 ||
-        ! _runci_guarded_test "C1own own_space bounded-heapless" \
-            cargo test -p wz-session-core --features "$union,bounded-heapless" own_space >>"$log" 2>&1; then
+    # Both legs run whatever the other did, and each runs every test binary, so one red shows
+    # every red beside it.
+    local runs=0
+    _runci_guarded_test "C1own own_space" \
+        cargo test -p wz-session-core --features "$union" --no-fail-fast own_space >"$log" 2>&1 \
+        || runs=1
+    _runci_guarded_test "C1own own_space bounded-heapless" \
+        cargo test -p wz-session-core --features "$union,bounded-heapless" --no-fail-fast own_space \
+        >>"$log" 2>&1 || runs=1
+    if (( runs != 0 )); then
         cat "$log" >&2
         rm -f "$log"
         return 1
