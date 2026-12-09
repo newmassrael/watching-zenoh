@@ -190,6 +190,10 @@ pub struct QueryOptionsOf<'a> {
     /// link is not asked and the query is not widened ([`crate::peer_target`]). A zid by its type,
     /// as a publish's target is, so a query that names a node holds no heap for it.
     pub target_peer: Option<SessionZid>,
+    /// How a query addressed to [`Self::target_peer`] is asked when no link reaches that node:
+    /// [`crate::peer_target::NodeFallback::Nothing`] (the default) asks nobody. Read only with a
+    /// node named.
+    pub node_fallback: crate::peer_target::NodeFallback,
     /// Reply target hint propagated to the peer. `None` (default)
     /// elides the wire byte → zenoh-pico decodes
     /// `Z_QUERY_TARGET_DEFAULT` = `BEST_MATCHING`. `Some(target)`
@@ -333,6 +337,7 @@ impl<'a> QueryOptionsOf<'a> {
             allowed_destination,
             links,
             target_peer,
+            node_fallback,
             target,
             consolidation,
             payload,
@@ -357,6 +362,7 @@ impl<'a> QueryOptionsOf<'a> {
             allowed_destination,
             links,
             target_peer,
+            node_fallback,
             target,
             consolidation,
             payload: payload.map(|payload| Cow::Owned(payload.into_owned())),
@@ -476,6 +482,12 @@ impl<'a> QueryOptionsOf<'a> {
     /// Address the query to the one node whose identity is `zid`.
     pub fn with_target_peer(mut self, zid: impl Into<SessionZid>) -> Self {
         self.target_peer = Some(zid.into());
+        self
+    }
+
+    /// Ask the node [`Self::with_target_peer`] names as `fallback` says when no link reaches it.
+    pub fn with_node_fallback(mut self, fallback: crate::peer_target::NodeFallback) -> Self {
+        self.node_fallback = fallback;
         self
     }
 

@@ -138,6 +138,7 @@ use wz_capi_port::Refusal;
 use wz_capi_port::SessionApi as _;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
+use wz_session_core::peer_target::NodeFallback;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_options::QueryOptionsOf;
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
@@ -1525,6 +1526,8 @@ pub(crate) enum GetFrom {
         keyexpr: *const z_loaned_keyexpr_t,
         options: *mut z_get_options_t,
         addressed: Result<Option<SessionZid>, ZResult>,
+        /// How the node `addressed` names is asked where no link reaches it.
+        fallback: NodeFallback,
         links: DoorLinks,
     },
     Querier {
@@ -1579,6 +1582,7 @@ pub(crate) struct GetFor {
     /// the session.
     pub(crate) owner: Option<wz_capi_port::GetsOwner>,
     pub(crate) target_peer: Option<SessionZid>,
+    pub(crate) node_fallback: NodeFallback,
     pub(crate) filter: Option<wz_capi_port::FilterId>,
     pub(crate) links: LinkRestriction,
 }
@@ -1588,6 +1592,7 @@ impl GetFor {
     pub(crate) const SESSION: Self = Self {
         owner: None,
         target_peer: None,
+        node_fallback: NodeFallback::Nothing,
         filter: None,
         links: LinkRestriction::Any,
     };
@@ -1648,13 +1653,17 @@ pub(crate) unsafe fn get_family(
             keyexpr,
             options,
             addressed,
+            fallback,
             links,
         } => {
             let asks = Asks::Query {
                 shape: GetShape::of(options.cast(), &GET_SHAPE),
                 fallback: None,
             };
-            session_source(zs, keyexpr, asks, addressed, links, closure)
+            session_source(zs, keyexpr, asks, addressed, links, closure).map(|mut source| {
+                source.asked_for.node_fallback = fallback;
+                source
+            })
         }
         GetFrom::Querier { querier, .. } => crate::querier::source_of(querier, closure),
         #[cfg(feature = "liveliness-get")]
@@ -1681,6 +1690,7 @@ pub(crate) unsafe fn get_family(
     let GetFor {
         owner,
         target_peer,
+        node_fallback,
         filter,
         links,
     } = asked_for;
@@ -1710,6 +1720,7 @@ pub(crate) unsafe fn get_family(
             const TARGETED: bool = crate::get_to_peer::TARGETED_IN_DOMAIN;
             if TARGETED {
                 request.target_peer = target_peer;
+                request.node_fallback = node_fallback;
             }
             (
                 crate::object_slot::Kind::Get,
@@ -2015,6 +2026,7 @@ pub unsafe extern "C" fn z_get(
                 keyexpr,
                 options,
                 addressed: Ok(None),
+                fallback: NodeFallback::Nothing,
                 links: DoorLinks::NONE,
             },
             parameters,
@@ -2044,6 +2056,7 @@ pub unsafe extern "C" fn z_get_with_parameters_substr(
                 keyexpr,
                 options,
                 addressed: Ok(None),
+                fallback: NodeFallback::Nothing,
                 links: DoorLinks::NONE,
             },
             parameters,

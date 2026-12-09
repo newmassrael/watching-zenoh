@@ -5,8 +5,9 @@
 //! twin, in one sized options struct per door (rule N1 of `docs/design/zext-conventions.md`).
 //!
 //! `zext_get`'s options (`zext_get_options_t`) state the set of links the get is asked on
-//! (`switch-doors`, `crate::link_sets`), the one node it is asked of (`get-to-peer`,
-//! `crate::get_to_peer`) and where its end is told (`get-options`); the door is in a build with any
+//! (`switch-doors`, `crate::link_sets`), the one node it is asked of and, where no link reaches
+//! it, whether the groups holding it are asked (`get-to-peer`, `crate::get_to_peer`), and where
+//! its end is told (`get-options`); the door is in a build with any
 //! of the three, and a member whose capability the build lacks, set, is refused with
 //! `ZEXT_ERR_UNSUPPORTED` once the closure is consumed. `zext_liveliness_get`'s
 //! (`zext_liveliness_get_options_t`) state where its end is told (`get-options`) and the set of
@@ -76,6 +77,22 @@ pub const ZEXT_GET_CLOSED: zext_get_end_t = 3;
 /// The call refused it: it answered an error.
 #[cfg(feature = "get-options")]
 pub const ZEXT_GET_REFUSED: zext_get_end_t = 4;
+
+/// `fallback`: a destination no link reaches is asked of nobody.
+#[cfg(any(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors"
+))]
+pub const ZEXT_GET_FALLBACK_NONE: u8 = 0;
+/// `fallback`: a destination no link reaches is asked of each group whose members include it,
+/// and that member's replies and Final alone are taken (`get-to-peer`).
+#[cfg(any(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors"
+))]
+pub const ZEXT_GET_FALLBACK_GROUP: u8 = 1;
 
 /// What a wz door adds to its upstream twin's one body of a get (`crate::get::get_family`):
 /// where the get's end is told (`get-options`), and a refusal of the door's own read before the get
@@ -155,7 +172,8 @@ pub struct zext_get_options_t {
     /// The one node the get is asked of, by its zenoh id; NULL for every node, as the twin
     /// (`get-to-peer`).
     pub destination: *const crate::zid::z_id_t,
-    /// How a destination no link reaches is asked; only `0`, none, is taken.
+    /// How a destination no link reaches is asked: `ZEXT_GET_FALLBACK_NONE`, or
+    /// `ZEXT_GET_FALLBACK_GROUP` with a destination (`get-to-peer`).
     pub fallback: u8,
     /// Zero.
     pub reserved: [u8; 7],
@@ -244,6 +262,9 @@ unsafe impl crate::sized_in::SizedIn for zext_liveliness_get_options_t {
 struct ReadOptions {
     ended: Option<zext_get_end_fn>,
     destination: *const crate::zid::z_id_t,
+    /// How the destination is asked where no link reaches it.
+    #[cfg(feature = "get-to-peer")]
+    fallback: wz_session_core::peer_target::NodeFallback,
     #[cfg(feature = "switch-doors")]
     links: crate::link_slots::zext_link_set_t,
     /// `ZEXT_ERR_UNSUPPORTED` for options that ask what this build does not do, which the door
@@ -258,10 +279,21 @@ struct ReadOptions {
     feature = "switch-doors"
 ))]
 impl ReadOptions {
-    /// What `options` ask, refused when they set a fallback, a reserved byte or a member of a
-    /// capability the build lacks.
+    /// What `options` ask, refused when they set a fallback this build does not ask (any but
+    /// none, or the groups' with a destination under `get-to-peer`), a reserved byte or a member
+    /// of a capability the build lacks.
     fn of(options: &zext_get_options_t) -> Self {
-        let unread = options.fallback != 0
+        use wz_session_core::peer_target::NodeFallback;
+        let fallback = match options.fallback {
+            ZEXT_GET_FALLBACK_NONE => Some(NodeFallback::Nothing),
+            ZEXT_GET_FALLBACK_GROUP
+                if cfg!(feature = "get-to-peer") && !options.destination.is_null() =>
+            {
+                Some(NodeFallback::Groups)
+            }
+            _ => None,
+        };
+        let unread = fallback.is_none()
             || options.reserved != [0; 7]
             || options.reserved_size.iter().any(|byte| *byte != 0)
             || (cfg!(not(feature = "get-options")) && options.ended.is_some())
@@ -274,6 +306,8 @@ impl ReadOptions {
         Self {
             ended: options.ended,
             destination: options.destination,
+            #[cfg(feature = "get-to-peer")]
+            fallback: fallback.unwrap_or_default(),
             #[cfg(feature = "switch-doors")]
             links: options.links,
             refused,
@@ -282,8 +316,8 @@ impl ReadOptions {
 }
 
 /// `zext_get`'s options at `ext`, or the size rule's code the door refuses options it cannot
-/// read with; none for NULL. Options read that set a fallback, which no engine of this build asks,
-/// a reserved byte, or a member of a capability the build lacks (`ended` without `get-options`, a
+/// read with; none for NULL. Options read that set a fallback this build does not ask, a
+/// reserved byte, or a member of a capability the build lacks (`ended` without `get-options`, a
 /// set of links without `switch-doors`), are refused ([`ReadOptions::refused`]); a destination
 /// without `get-to-peer` is refused where it is addressed (`addressed_to`).
 ///
@@ -419,8 +453,8 @@ fn told_door(
 /// `z_get` with what `ext` states beside its options (the module doc): the set of links it is
 /// asked on, the one node it is asked of, admitted as `crate::get_to_peer::target_of` admits it,
 /// and where its end is told. With NULL `ext`, `z_get`. `ext`'s own refusals (the size rule's
-/// codes, `ZEXT_ERR_UNSUPPORTED` for a fallback, a reserved byte or a member of a capability the
-/// build lacks set), a refused destination and a refused set are answered once the closure and the
+/// codes, `ZEXT_ERR_UNSUPPORTED` for a fallback this build does not ask, a reserved byte or a member
+/// of a capability the build lacks set), a refused destination and a refused set are answered once the closure and the
 /// options are consumed, `ended` told `ZEXT_GET_REFUSED` where the build tells an end.
 ///
 /// # Safety
@@ -453,6 +487,12 @@ pub unsafe extern "C" fn zext_get(
             Some(destination) if !destination.is_null() => addressed_to(zs, &*destination),
             _ => Ok(None),
         };
+        #[cfg(feature = "get-to-peer")]
+        let fallback = read
+            .as_ref()
+            .map_or_else(Default::default, |read| read.fallback);
+        #[cfg(not(feature = "get-to-peer"))]
+        let fallback = wz_session_core::peer_target::NodeFallback::Nothing;
         let links = links_of(zs, read.as_ref());
         told_door(callback, ended, refused, |door| {
             crate::get::get_family(
@@ -461,6 +501,7 @@ pub unsafe extern "C" fn zext_get(
                     keyexpr,
                     options,
                     addressed,
+                    fallback,
                     links,
                 },
                 parameters,
@@ -742,6 +783,47 @@ mod members {
         };
         assert_eq!(asked(&ext), unsupported, "a fallback");
     }
+
+    /// The groups' fallback is read with a destination in a build that addresses gets, and
+    /// refused with the options without a destination, in a build that cannot address one, and as
+    /// any value past the two; none with a destination is the CONTROL. Turned red by
+    /// `ReadOptions::of` taking the groups' fallback without a destination, or refusing it with
+    /// one under `get-to-peer`.
+    #[test]
+    fn the_groups_fallback_is_read_only_with_a_destination() {
+        let node = crate::zid::z_id_t {
+            id: [7; crate::zid::Z_ID_SIZE],
+        };
+        let with = |fallback: u8, destination: *const crate::zid::z_id_t| zext_get_options_t {
+            destination,
+            fallback,
+            ..zext_get_options_t::default()
+        };
+        let none = ReadOptions::of(&with(ZEXT_GET_FALLBACK_NONE, &node));
+        assert_eq!(none.refused, Z_OK, "CONTROL: no fallback, a destination");
+        let groups = ReadOptions::of(&with(ZEXT_GET_FALLBACK_GROUP, &node));
+        if cfg!(feature = "get-to-peer") {
+            assert_eq!(groups.refused, Z_OK, "the groups' with a destination");
+        } else {
+            assert_eq!(groups.refused, crate::result::ZEXT_ERR_UNSUPPORTED);
+        }
+        #[cfg(feature = "get-to-peer")]
+        assert_eq!(
+            (none.fallback, groups.fallback),
+            (
+                wz_session_core::peer_target::NodeFallback::Nothing,
+                wz_session_core::peer_target::NodeFallback::Groups
+            )
+        );
+        let unaddressed = ReadOptions::of(&with(ZEXT_GET_FALLBACK_GROUP, core::ptr::null()));
+        assert_eq!(
+            unaddressed.refused,
+            crate::result::ZEXT_ERR_UNSUPPORTED,
+            "no destination to fall back from"
+        );
+        let past = ReadOptions::of(&with(ZEXT_GET_FALLBACK_GROUP + 1, &node));
+        assert_eq!(past.refused, crate::result::ZEXT_ERR_UNSUPPORTED);
+    }
 }
 
 #[cfg(all(test, feature = "get-options"))]
@@ -936,7 +1018,7 @@ mod tests {
             "told before the drop"
         );
 
-        // A fallback no engine of this build asks.
+        // A fallback with no destination to fall back from.
         let seen = Seen::leaked();
         let mut callback = moved(seen);
         let ext = zext_get_options_t {
