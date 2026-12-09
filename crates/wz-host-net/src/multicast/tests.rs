@@ -165,6 +165,94 @@ fn a_scouting_socket_binds_the_group_and_a_link_the_wildcard() {
     );
 }
 
+/// Where a joined socket binds, by family: a scouting socket binds its group where the host lets
+/// a socket be bound to one (unix), and its own family's wildcard where it does not (Windows), so
+/// an IPv6 group's socket is bound to the IPv6 wildcard there; a link binds its family's wildcard
+/// on every host. Turned red by a scouting bind that names the IPv4 wildcard for an IPv6 group.
+#[test]
+fn a_scouting_socket_binds_its_group_or_its_familys_wildcard() {
+    let v6_group = Ipv6Addr::new(0xff05, 0, 0, 0, 0, 0, 0x7a, 0x9132);
+    let six = Plan::V6 {
+        group: v6_group,
+        iface: None,
+        joins: Vec::new(),
+    };
+    let (v4_scout, v6_scout) = if cfg!(unix) {
+        (
+            SocketAddr::from((GROUP, 7446)),
+            SocketAddr::from((v6_group, 7446)),
+        )
+    } else {
+        (
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 7446)),
+            SocketAddr::from((Ipv6Addr::UNSPECIFIED, 7446)),
+        )
+    };
+    assert_eq!(plan(None).rx_bind_addr(7446, RxBind::Group), v4_scout);
+    assert_eq!(six.rx_bind_addr(7446, RxBind::Group), v6_scout);
+    assert_eq!(
+        plan(None).rx_bind_addr(7446, RxBind::Wildcard),
+        SocketAddr::from((Ipv4Addr::UNSPECIFIED, 7446))
+    );
+    assert_eq!(
+        six.rx_bind_addr(7446, RxBind::Wildcard),
+        SocketAddr::from((Ipv6Addr::UNSPECIFIED, 7446))
+    );
+}
+
+/// A joined socket bound to the wildcard reads each datagram with its destination and keeps its
+/// group's alone; one bound to its group reads none, the bind keeping it to the group: a link on
+/// every host, a scouting socket on Windows, and not a scouting socket on unix. Turned red by a
+/// scouting socket on Windows that keeps every datagram of its port (`told` `None`), a rule that
+/// keeps a datagram sent to an address of the host or to another group, or a scouting socket on
+/// unix that is asked for what its bind already says.
+#[test]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+))]
+fn a_wildcard_bound_socket_keeps_its_group_by_destination() {
+    use wz_dgram_dest::Arrival;
+    let to = |address: Ipv4Addr| Arrival {
+        len: 1,
+        from: SocketAddr::from((Ipv4Addr::LOCALHOST, 9)),
+        cut: false,
+        to: Some(IpAddr::V4(address)),
+        interface: None,
+    };
+    let other = Ipv4Addr::new(239, 255, 91, 33);
+    for rx_bind in [RxBind::Group, RxBind::Wildcard] {
+        let bound = bind_joined(IpAddr::V4(GROUP), 0, &SocketConfig::default(), rx_bind)
+            .expect("bind and join");
+        let local = bound
+            .socket
+            .local_addr()
+            .expect("addr")
+            .as_socket()
+            .expect("an IP socket");
+        match (local.ip().is_unspecified(), &bound.told) {
+            (true, Some((_, keeps))) => {
+                assert!(keeps.keeps(&to(GROUP)), "{rx_bind:?}: its group");
+                assert!(
+                    !keeps.keeps(&to(Ipv4Addr::LOCALHOST)),
+                    "{rx_bind:?}: an address of the host"
+                );
+                assert!(!keeps.keeps(&to(other)), "{rx_bind:?}: another group");
+            }
+            (false, None) => assert!(
+                cfg!(unix) && rx_bind == RxBind::Group,
+                "only a unix scouting socket is bound to its group: {local}"
+            ),
+            (bound_wildcard, told) => panic!(
+                "{rx_bind:?} at {local} (wildcard: {bound_wildcard}) reads destinations: {}",
+                told.is_some()
+            ),
+        }
+    }
+}
+
 /// On the wire: a link socket with no `#iface=` leaves by the interface the choice names, read
 /// back from the kernel -- the egress half. The expectation is derived the way the product
 /// derives it, from the live list, so a host whose first interface is anything at all passes only

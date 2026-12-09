@@ -99,6 +99,8 @@ const B_HOME_PORT: u16 = 17479;
 const B_MOVED_PORT: u16 = 17480;
 const C_JOINED_PORT: u16 = 17482;
 const C_UNJOINED_PORT: u16 = 17483;
+#[cfg(windows)]
+const W_SHARED_PORT: u16 = 17486;
 
 /// The `#join=` test's own group, and it must be one NOTHING ELSE HOLDS.
 ///
@@ -364,6 +366,75 @@ async fn hears_only_its_own_group(socket: UdpDriver, port: u16, which: &str) {
         stranger.answered(),
         1,
         "the responder's {which} must have answered the Scout on its own group and no other"
+    );
+}
+
+/// What a scouting socket hears on Windows, where it is bound to the wildcard: its own group, and
+/// nothing else its port is sent, as a socket bound to its group on unix hears.
+///
+/// Windows needs no network of its own for it, so the test lays the port out itself. A Scout sent
+/// to the host's own address on the port, while the scouting socket is the one socket bound there,
+/// is handed to that socket by the wildcard bind and must go unanswered; so must a Scout to another
+/// group that a co-joiner holds on the same port; and one sent to its own group is answered, the
+/// CONTROL that the silences are the socket's and not a responder that answers nothing. Turned red
+/// by a scouting socket that keeps every datagram its wildcard bind is handed.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "multicast loopback e2e: needs a multicast route on this host"]
+async fn a_windows_scouting_socket_hears_its_own_group_and_nothing_else_on_its_port() {
+    let scouting = UdpDriver::bind_scouting_group(HOME_GROUP, W_SHARED_PORT, loopback_on())
+        .await
+        .expect("bind + join the scouting socket");
+    let mut stranger = ScoutingResponder::new(scouting, wz_identity());
+    let asker = foreign_scouter().await;
+
+    asker
+        .send_to(
+            &scout_datagram(WHAT_ROUTER | WHAT_PEER),
+            (Ipv4Addr::LOCALHOST, W_SHARED_PORT),
+        )
+        .await
+        .expect("scout the host's own address on the port");
+    let heard = timeout(Duration::from_secs(2), stranger.answer_next()).await;
+    assert!(
+        heard.is_err(),
+        "a responder on {HOME_GROUP}:{W_SHARED_PORT} answered a Scout sent to the host's address \
+         on its port, which a socket bound to its group is never handed: got {heard:?}"
+    );
+
+    // Held in a binding, not `_`: dropping it drops the membership the arm needs the host to hold.
+    let _mover = co_joiner(MOVED_GROUP, W_SHARED_PORT).await;
+    asker
+        .send_to(
+            &scout_datagram(WHAT_ROUTER | WHAT_PEER),
+            (MOVED_GROUP, W_SHARED_PORT),
+        )
+        .await
+        .expect("scout the MOVED group");
+    let heard = timeout(Duration::from_secs(2), stranger.answer_next()).await;
+    assert!(
+        heard.is_err(),
+        "a responder on {HOME_GROUP}:{W_SHARED_PORT} answered a Scout sent to {MOVED_GROUP}, a \
+         group it never joined, which another socket of the host holds on the port: got {heard:?}"
+    );
+
+    asker
+        .send_to(
+            &scout_datagram(WHAT_ROUTER | WHAT_PEER),
+            (HOME_GROUP, W_SHARED_PORT),
+        )
+        .await
+        .expect("scout the HOME group");
+    let step = timeout(Duration::from_secs(5), stranger.answer_next()).await;
+    assert!(
+        matches!(step, Ok(ResponderStep::Answered { .. })),
+        "CONTROL: a responder on {HOME_GROUP}:{W_SHARED_PORT} did not answer a Scout sent to its \
+         own group, so the silences before say nothing, got {step:?}"
+    );
+    assert_eq!(
+        stranger.answered(),
+        1,
+        "the responder must have answered the Scout on its own group and no other"
     );
 }
 
