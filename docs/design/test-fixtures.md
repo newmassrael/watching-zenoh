@@ -174,11 +174,11 @@ tests).
 Measured on the first tests in it (N2, by name, on the host where Layer M failed): the
 groups were first routed to `lo`. A wz scouting responder then saw no Scout, because a scouting
 socket joins on the interfaces it lists, and those leave the loopback out, while the sender left by
-`lo`. Routed to the default-route device, the join and the send meet. Two tests remain red in the
-network, and the network is not why: `scouting_socket_move_loopback`'s `IP_MULTICAST_ALL` arm and its
-`#join=` arm. A scouting socket binds the group address on unix (`RxBind::Group`), so it never
-receives a datagram for another group, whatever the memberships. The hosted run is red on the
-first arm too.
+`lo`. Routed to the default-route device, the join and the send meet. One test remains red in the
+network, and the network is not why: the `IP_MULTICAST_ALL` arm of
+`scouting_socket_move_loopback`. Its premise is a wildcard-bound responder, and a scouting
+socket binds the group address on unix (`RxBind::Group`), so it is not handed another group's
+datagram whatever the memberships. The hosted run is red on that arm too.
 
 ### Which test needs which network (Layer M, 2026-12-09)
 
