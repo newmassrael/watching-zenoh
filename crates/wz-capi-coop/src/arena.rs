@@ -399,9 +399,9 @@ impl ArenaPart {
 /// the tables take their memory on use, whose texts take their own rows as they are written.
 const ENDPOINT_ROWS: usize = !cfg!(wz_on_use) as usize;
 /// The links' receive buffers and the heads that count each buffer's holders, and the record of
-/// their transmit rings and the rings: none where the tables take their memory on use, whose
-/// links take their own as they open.
-const LINK_ROWS: usize = 4 * !cfg!(wz_on_use) as usize;
+/// their transmit rings and the rings: none where the links take their buffers of the heap (the
+/// tables' memory on use, or the links' pipeline), each link taking its own as it opens.
+const LINK_ROWS: usize = 4 * cfg!(wz_links_lent) as usize;
 /// The reassembly buffers' record and the buffers: none where the tables take their memory on use
 /// or chains grow (`grow-with-peers`), whose chains each take a buffer of their own at their first
 /// fragment.
