@@ -230,7 +230,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
  * channel of options takes (its state and capacity places of
  * sizeof(z_owned_K_t)), and zext_channel_K_new_in writes callback, a closure
  * of the kind, and channel, the handle, laying the channel out over the
- * program's storage of len bytes, aligned to 16 (rules L5, L6). Ask the size
+ * program's storage of len bytes, aligned to 16. Ask the size
  * at run time: the state is the library's, and a later library may lay it
  * out otherwise. The storage is the library's until both the handle and the
  * callback have been dropped; zext_channel_storage_held answers whether it

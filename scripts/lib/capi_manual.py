@@ -20,6 +20,9 @@ keyed by, so a manual kept elsewhere reads them at the commit it pins.
   comment: one above its block (the declarations with no blank line between them), one after it
   on its line, or, for the owned, loaned and moved types of a handle and its loan, move and drop
   functions, the comment of its owned type;
+- no comment of a shipped header and no help of a limit or a policy says a word of the core's own
+  design (INTERNAL_WORDS): a rule's id, after 'rule' or bare as a heading of the conventions names
+  it (CONVENTIONS), 'door' for a function, a path of its design documents;
 - the register reads;
 - the export holds to its committed schema, and the schema to its version: its digest is the one
   'deploy/capi-reference-versions.json' recorded for that version, and every version recorded at
@@ -562,6 +565,64 @@ def documentation_findings(headers: list[Header], rel: str) -> list[str]:
             continue
         out.append(f"{rel}/{shown}:{line}: {name} has no comment (one above its block, one after "
                    "it on its line, or its handle family's above its owned type)")
+    return out
+
+
+# The words of the core's own design that a text a package ships does not say. A shipped header's
+# comments and the help of a limit or a policy are read by a program's author, who has the headers
+# and not the core's design documents: a rule's id names a row of those documents, and "door" is
+# their word for what the headers declare, a function. A name that spells the word inside it (the
+# capability switch-doors) is a name and not the word.
+INTERNAL_WORDS = (
+    (re.compile(r"\b[Rr]ules? [A-Z][0-9]+[a-z]?(?:(?:,| and|, and) [A-Z][0-9]+[a-z]?)*\b"),
+     "the id of a rule of the core's design; say what the rule asks"),
+    (re.compile(r"(?<![\w-])doors?(?![\w-])", re.I), "the core's word for a function; say function"),
+    (re.compile(r"\bdocs/design/"), "a design document of the core, which no package ships"),
+)
+# The document the rules' ids are the headings of ('### E2. ...'): an id a text names bare, with no
+# 'rule' before it ('the L2 forms'), is read against them, so a word that merely looks like one
+# (C11, E2E) is not taken for one.
+CONVENTIONS = Path("docs/design/zext-conventions.md")
+RULE_HEADING = re.compile(r"^### ([A-Z][0-9]+[a-z]?)\. ", re.M)
+BARE_RULE = "the id of a rule of the core's design, named bare; say what the rule asks"
+C_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+CONFIG_ROWS = (("limits", "limit"), ("policies", "policy"))
+
+
+def rule_ids(root: Path) -> tuple[str, ...]:
+    """The ids of the rules `CONVENTIONS` states, none where it is not in the tree."""
+    path = root / CONVENTIONS
+    return tuple(RULE_HEADING.findall(path.read_text(encoding="utf-8"))) if path.is_file() else ()
+
+
+def internal_words(text: str, ids: tuple[str, ...] = ()) -> list[tuple[int, str, str]]:
+    """(line, word, why) of each word of `INTERNAL_WORDS` in `text`, and of each of the rule ids
+    `ids` it names bare, outside those words; its lines counted from 1."""
+    found = []
+    for pattern, why in INTERNAL_WORDS:
+        found += [(match.start(), match.end(), match.group(0), why) for match in pattern.finditer(text)]
+    if ids:
+        bare = re.compile(r"(?<![\w.-])(?:" + "|".join(map(re.escape, ids)) + r")(?![\w-])")
+        found += [(match.start(), match.end(), match.group(0), BARE_RULE) for match in bare.finditer(text)
+                  if not any(start <= match.start() < end for start, end, _, _ in found)]
+    return sorted((text.count("\n", 0, start) + 1, word, why) for start, _, word, why in found)
+
+
+def vocabulary_findings(headers: list[Header], config: dict, rel: str, ids: tuple[str, ...] = ()) -> list[str]:
+    """Each word of `INTERNAL_WORDS`, and each rule id of `ids` named bare, in a comment of a shipped
+    header or in the help of a limit or a policy of the declaration: the texts a package's headers
+    and a manual carry to a program's author."""
+    out = []
+    for header in headers:
+        text = header.path.read_text(encoding="utf-8")
+        for comment in C_COMMENT.finditer(text):
+            first = text.count("\n", 0, comment.start())
+            for line, word, why in internal_words(comment.group(0), ids):
+                out.append(f"{rel}/{header.shown}:{first + line}: says {word!r}, {why}")
+    for key, noun in CONFIG_ROWS:
+        for row in config.get(key, []):
+            for _, word, why in internal_words(str(row.get("help", "")), ids):
+                out.append(f"deploy/wz-config.toml: the help of {noun} {row.get('id')} says {word!r}, {why}")
     return out
 
 
@@ -1828,6 +1889,8 @@ def export_document(root: Path) -> tuple[dict, list[str]]:
     as the catalogs are (`catalog_findings`)."""
     headers, register, findings = reference_facts(root)
     findings += documentation_findings(headers, INCLUDE.as_posix())
+    config = config_facts(root)
+    findings += vocabulary_findings(headers, config, INCLUDE.as_posix(), rule_ids(root))
     revisions = [] if register is None else [
         dict(row, summary=abi_register.shown_summary(register, row["revision"])) for row in register["revisions"]]
     last = revisions[-1] if revisions else {}
@@ -1845,7 +1908,7 @@ def export_document(root: Path) -> tuple[dict, list[str]]:
         "revisions": [{"revision": row["revision"], "major": row["major"],
                        "summary": str(row["summary"]).strip("\n"),
                        "hash": short_hash(str(row["summary"]).strip("\n"))} for row in revisions],
-        "config": config_facts(root),
+        "config": config,
         "catalog": {"path": CATALOG_SCHEMA.as_posix(), "hash": short_hash(catalog_text),
                     "schema": json.loads(catalog_text)},
     }
@@ -2119,9 +2182,9 @@ FIXTURE_A = """/*
 extern "C" {
 #endif
 
-/* ================================================ the doors
+/* ================================================ the functions
  *
- * What the doors of this section do. */
+ * What the functions of this section do. */
 
 /* How a thing is driven. */
 typedef uint8_t zext_drive_t;
@@ -2148,7 +2211,7 @@ typedef struct zext_loaned_thing_t { void *_handle; } zext_loaned_thing_t;
 
 ZEXT_API void ZEXT_CALL zext_thing_drop(zext_owned_thing_t *this_);
 
-/* ================================================ pointer types of the doors */
+/* ================================================ pointer types of the functions */
 
 typedef void (ZEXT_CALL *zext_pfn_thing_drop_t)(zext_owned_thing_t *this_);
 typedef void (ZEXT_CALL *zext_pfn_internal_thing_null_t)(zext_owned_thing_t *this_);
@@ -2176,7 +2239,7 @@ inline void zext_loan(int x) { (void)x; }
 FIXTURE_ZEXT = """/*
  * SPDX-License-Identifier: X
  *
- * zext.h -- the fixture's doors.
+ * zext.h -- the fixture's functions.
  */
 
 #ifndef INCLUDE_ZEXT_H
@@ -2327,7 +2390,7 @@ def selftest() -> int:
         kinds = [(u.kind, u.uid) for u in header.units]
         expect("a header reads as its intro, sections, notes and blocks, the C++ arm and internal "
                "declarations left out",
-               ("intro", "intro") in kinds and ("section", "section:the-doors") in kinds
+               ("intro", "intro") in kinds and ("section", "section:the-functions") in kinds
                and ("decls", "zext_drive_t") in kinds and ("decls", "zext_thing_open") in kinds
                and any(k == "note" for k, _ in kinds) and "zext_loan" not in manual.public
                and "zext_internal_thing_check" not in manual.public, kinds)
@@ -2560,6 +2623,59 @@ def selftest() -> int:
             expect("no zenoh-pico header is exit 2 for a manual, not a pass",
                    run(["--check"] + with_book, root, sink, sink, base_versions=no_base) == 2)
             expect("the reference is judged without zenoh-pico's headers", run(["--check"], root, sink, sink, base_versions=no_base) == 0)
+
+            def reference_with(path: Path, text: str) -> list[str]:
+                before = path.read_text(encoding="utf-8")
+                put(path, text)
+                try:
+                    return reference_check(root, None)[1]
+                finally:
+                    put(path, before)
+
+            expect("the clean fixture's reference says no word of the core's design",
+                   not any("says" in f for f in reference_check(root, None)[1]), reference_check(root, None)[1])
+            expect("a rule's id, 'door' in any case and a design document are the words; a name that "
+                   "spells one inside it, and a longer word, are not",
+                   [(n, w) for n, w, _ in internal_words("pointer types of the doors (rule D1)\nA Door, "
+                                                         "rules E2a, L6 and V5; docs/design/x.md")]
+                   == [(1, "doors"), (1, "rule D1"), (2, "Door"), (2, "docs/design/"), (2, "rules E2a, L6 and V5")]
+                   and internal_words("switch-doors, testing-doors, a doorway, rule of thumb, rule 1") == [])
+            ids = ("L2", "V3a")
+            expect("a rule's id named bare is a word, once where 'rule' names it too; C11, E2E and a "
+                   "longer id are not",
+                   [(n, w) for n, w, _ in internal_words("the L2 forms\n(rule V3a), V3a.\nC11, E2E, L2b, L2-x",
+                                                         ids)]
+                   == [(1, "L2"), (2, "V3a"), (2, "rule V3a")]
+                   and internal_words("the L2 forms") == [])
+            put(root / CONVENTIONS, "# Conventions\n\n### L2. Every handle has the full set of forms\n")
+            found = reference_with(a_path, FIXTURE_A.replace("/* A handle, opaque.", "/* A handle (the L2 forms), opaque."))
+            expect("the ids are the headings of the conventions in the tree, read bare in a shipped comment",
+                   rule_ids(root) == ("L2",) and has(found, "zext/a.h:", "says 'L2'", "named bare"), found)
+            (root / CONVENTIONS).unlink()
+            found = reference_with(a_path, FIXTURE_A.replace("/* A handle, opaque.", "/* A handle (rule L2), opaque."))
+            line = FIXTURE_A.split("\n").index("/* A handle, opaque.") + 1
+            expect("a rule's id in a shipped comment is a finding at its line, and --check exits 1",
+                   has(found, f"zext/a.h:{line}: says 'rule L2'") and len(found) == 1, found)
+            put(a_path, FIXTURE_A.replace("/* A handle, opaque.", "/* A handle (rule L2), opaque."))
+            expect("--check exits 1 on such a comment", run(["--check"], root, sink, sink, base_versions=no_base) == 1)
+            put(a_path, FIXTURE_A)
+            found = reference_with(a_path, FIXTURE_A.replace("void *_handle; /* opaque */",
+                                                             "void *_handle; /* the door's own */"))
+            expect("'door' in a member's comment is a finding", has(found, "zext/a.h:", "says 'door'"), found)
+            found = reference_with(root / INCLUDE / SPI_HEADER,
+                                   FIXTURE_SPI.replace("/* The version of the interface. */",
+                                                       "/* The version of the interface (docs/design/x.md). */"))
+            expect("every shipped header is read, zext_spi.h too", has(found, "zext_spi.h:", "docs/design/"), found)
+            found = reference_with(a_path, FIXTURE_A.replace("/* How a thing is driven. */",
+                                                             "/* How a thing is driven, with switch-doors. */"))
+            expect("a capability whose name spells the word is no finding", found == [], found)
+            decl = root / "deploy" / "wz-config.toml"
+            found = reference_with(decl, FIXTURE_DECL.replace("The most of a.", "The most of a door."))
+            expect("'door' in the help of a limit is a finding naming the limit",
+                   has(found, "the help of limit MAX_A says 'door'"), found)
+            found = reference_with(decl, FIXTURE_DECL.replace("Whether b.", "Whether b, as rule N1 asks."))
+            expect("a rule's id in the help of a policy is a finding naming the policy",
+                   has(found, "the help of policy b says 'rule N1'"), found)
         finally:
             sink.close()
 

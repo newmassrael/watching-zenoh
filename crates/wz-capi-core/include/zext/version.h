@@ -29,7 +29,7 @@ extern "C" {
 
 /* ================================================ constants
  *
- * THE VERSION (rules V1, V2 and V5). A program sees two numbers of this
+ * THE VERSION. A program sees two numbers of this
  * library and no other.
  *
  * ZEXT_ABI_MAJOR names the library's file where its package gives no
