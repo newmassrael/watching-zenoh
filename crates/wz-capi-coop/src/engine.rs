@@ -3381,8 +3381,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at.as_ptr()).due).write(due);
             addr_of_mut!((*at.as_ptr()).verdicts).write(FilterVerdicts::new());
+            // A slot is made as a put is first kept in it: the open makes none of the table.
             #[cfg(wz_prepared_puts)]
-            addr_of_mut!((*at.as_ptr()).prepared).write(PreparedPuts::new());
+            PreparedPuts::init_at(NonNull::new_unchecked(addr_of_mut!(
+                (*at.as_ptr()).prepared
+            )));
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at.as_ptr()).ways).write(FilterWays::new());
             #[cfg(test)]
