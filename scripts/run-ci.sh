@@ -17409,30 +17409,35 @@ layer_c1bnl_all_nondefault_test_legs() {
 #      storage-backend-filesystem` — the module composes standalone over the
 #      minimal seam forward.
 layer_c1bg_cargo_test_storage_backend_filesystem() {
+    _c1bg_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1bg || return 1
     # The crate's own tests, by module: the store at its root, and the two modules
     # below it, which the root's run skips.
-    _runci_guarded_test "C1bg filesystem_storage" \
+    _runci_leg filesystem-storage -- _runci_guarded_test "C1bg filesystem_storage" \
         cargo test -p wz-storage-filesystem \
-        --lib --quiet -- --skip datainfo:: --skip keypath:: || return 1
+        --lib --quiet -- --skip datainfo:: --skip keypath::
     # R2801 — the two modules the store now stands on, which no named lane ran: the
     # `.zenoh_datainfo` sidecar (upstream's row, byte for byte, and the lock that refuses a
     # second store) and the key <-> path rules (R2573's six plus the walk's admission:
     # upstream's `keyexpr::new`, ported unbounded).
-    _runci_guarded_test "C1bg filesystem_datainfo" \
+    _runci_leg filesystem-datainfo -- _runci_guarded_test "C1bg filesystem_datainfo" \
         cargo test -p wz-storage-filesystem \
-        --lib datainfo:: --quiet || return 1
-    _runci_guarded_test "C1bg filesystem_keypath" \
+        --lib datainfo:: --quiet
+    _runci_leg filesystem-keypath -- _runci_guarded_test "C1bg filesystem_keypath" \
         cargo test -p wz-storage-filesystem \
-        --lib keypath:: --quiet || return 1
+        --lib keypath:: --quiet
     # R311y280 — the live-driver composition + durability proof (+ its discriminator).
-    _runci_guarded_test "C1bg manager_restart" \
+    _runci_leg manager-restart -- _runci_guarded_test "C1bg manager_restart" \
         cargo test -p wz-runtime-tokio \
         --features storage-mgr-multi-storage-host,storage-backend-filesystem,pubsub-allow-loop,declare-subscriber \
-        --lib manager_restart --quiet || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets \
-            --features storage-backend-filesystem --quiet -- -D warnings \
-        && cargo clippy -p wz-storage-filesystem --all-targets --quiet -- -D warnings)
+        --lib manager_restart --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.storage-backend-filesystem -- \
+        _c1bg_cargo clippy -p wz-runtime-tokio --all-targets --features storage-backend-filesystem --quiet -- -D warnings
+    _runci_leg clippy-storage-filesystem-alltargets -- \
+        _c1bg_cargo clippy -p wz-storage-filesystem --all-targets --quiet -- -D warnings
+    _runci_legs_close
 }
 # ─── Layer C1bh — wz-ap-demo storage-host durable backing (--storage-host-dir) ─
 #
