@@ -1793,12 +1793,24 @@ jobs:
   # `cargo metadata`, brings no provisioning of its own, and is the lane that grows
   # with the test corpus; C1cf is what needs `cmake` and the pico submodule. Apart,
   # each lands near half the budget.
+  #
+  # THREE SHARDS, by night 48197397628: cancelled at 1800s, its checkout 341s (235s
+  # the full history only C0 read) and 80 of 123 members built in 1360s. One commit
+  # is fetched, and each shard builds every third member (near 700s); each member
+  # prints a `C1cf cost:` line. `shard` lists [0 .. WZ_C1CF_SHARDS-1].
   defaults-off:
-    name: default-off builds (Layer C1cf)
+    name: default-off builds (Layer C1cf, shard ${{ matrix.shard }}/3)
     needs: plan
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'defaults-off') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    env:
+      WZ_C1CF_SHARDS: "3"
+      WZ_C1CF_SHARD: ${{ matrix.shard }}
     steps:
       - name: Budget stamp — start this job's own clock
         # Same reason the `ci` job stamps: `timeout-minutes` measures from when
@@ -1810,30 +1822,13 @@ jobs:
         # jobs' copies do not carry: C1cf iterates EVERY workspace member, and
         # `zenoh-pico-sys` builds the vendored zenoh-pico tree.
         #
-        # R2530 — `fetch-depth: 0` IS LOAD-BEARING TOO, and R2525 got it wrong by
-        # copying `nondefault`'s checkout, whose comment says "this lane reads no
-        # history". That is true of C1cn; it is FALSE of Layer C0, which moved
-        # here in the same round. `scripts/lib/reason_citation_gate.py` builds
-        # its "ever" index from
-        # `git log HEAD --pretty=format: --name-only --diff-filter=ADR`
-        # to tell a path wz DELETED from one wz NEVER HAD, and on a depth-1
-        # clone that index holds only files that still exist.
-        #
-        # ⚠ THE SELFTEST IS WHAT CAUGHT IT, and what it caught is worse than a
-        # red: with no history the LIVE gate mis-classifies too, reading a
-        # citation into a deleted wz path as "upstream's, cited correctly"
-        # instead of a finding. A shallow clone did not break this gate, it made
-        # it LENIENT. The arm exists precisely because no live citation names a
-        # deleted path, so the rule would otherwise never execute.
-        # MEASURED both ways, in a depth-1 clone of this repo vs this one:
-        # `wz-ap-demo/src/link_driver.rs` (a real deletion) is visible 2x in the
-        # full history and 0x in the shallow, and the selftest reports
-        # `6/7 arm(s) pass` there against `7/7` here — the same arm hosted named.
+        # No `fetch-depth: 0`: the history was C0's, which left for
+        # `gate-provenance` (R3363), and C1cf reads none. Fetching it took 235s
+        # of night run 48197397628.
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.sha }}
           submodules: recursive
-          fetch-depth: 0
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
         # See the `verdict-legs` copy for the measurement and for why RESTORE
@@ -1883,7 +1878,7 @@ jobs:
           exit 1
 
       - name: Layer C1cf — every crate builds with default features off
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'defaults-off/C1cf') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), format('defaults-off/C1cf/{0}', matrix.shard)) }}
         # R311y821 — nothing local built a SHRUNKEN feature combination of a
         # changed crate, so a cfg-gated import behind an ungated signature was
         # invisible to `--all-features` clippy BY CONSTRUCTION. The class fired
@@ -1891,7 +1886,8 @@ jobs:
         # cost: 49 of 53 members are already clean bare; the 4 that are not fail
         # only in their TEST targets, and three of those are checked lib-only.
         #
-        # R2525 — moved here from `ci` for item 590's budget.
+        # R2525 — moved here from `ci` for item 590's budget. This shard builds
+        # its third of the members (the header above).
         run: bash scripts/run-ci.sh --layer C1cf
 
       - name: Budget margin — this job's own clock
@@ -1923,10 +1919,28 @@ jobs:
         run: date +%s > "$RUNNER_TEMP/wz_job_start"
 
       - name: Checkout (with submodules)
-        # `fetch-depth: 0` and `submodules: recursive` for the reasons the
-        # `defaults-off` copy gives: `reason_citation_gate.py` reads the full
-        # history to tell a deleted path from one wz never had, and the pico
-        # submodule is read by the gates that cite it.
+        # `submodules: recursive`: the pico submodule is read by the gates that
+        # cite it.
+        #
+        # R2530 — `fetch-depth: 0` IS LOAD-BEARING TOO, and R2525 got it wrong by
+        # copying `nondefault`'s checkout, whose comment says "this lane reads no
+        # history". That is true of C1cn; it is FALSE of Layer C0, which moved
+        # to `defaults-off` in the same round (and on to this job). `scripts/lib/reason_citation_gate.py` builds
+        # its "ever" index from
+        # `git log HEAD --pretty=format: --name-only --diff-filter=ADR`
+        # to tell a path wz DELETED from one wz NEVER HAD, and on a depth-1
+        # clone that index holds only files that still exist.
+        #
+        # ⚠ THE SELFTEST IS WHAT CAUGHT IT, and what it caught is worse than a
+        # red: with no history the LIVE gate mis-classifies too, reading a
+        # citation into a deleted wz path as "upstream's, cited correctly"
+        # instead of a finding. A shallow clone did not break this gate, it made
+        # it LENIENT. The arm exists precisely because no live citation names a
+        # deleted path, so the rule would otherwise never execute.
+        # MEASURED both ways, in a depth-1 clone of this repo vs this one:
+        # `wz-ap-demo/src/link_driver.rs` (a real deletion) is visible 2x in the
+        # full history and 0x in the shallow, and the selftest reports
+        # `6/7 arm(s) pass` there against `7/7` here — the same arm hosted named.
         #
         # `filter: blob:none`, as the `ci` job's: what reads the history here
         # reads its shape (the commits and the names each added or deleted,
@@ -2308,6 +2322,7 @@ jobs:
           package: ${{ steps.package-mt.outputs.directory }}
           control: "false"
           minutes: "34"
+          save: ${{ !inputs.sha }}
 
       - name: zenoh-pico's single-threaded programs on the single-threaded DLL, without the control
         if: ${{ !cancelled() }}
@@ -2318,6 +2333,7 @@ jobs:
           package: ${{ steps.package-st.outputs.directory }}
           control: "false"
           minutes: "11"
+          save: ${{ !inputs.sha }}
 
   # Layer C1co, in a job of its own: the pico build without `peer`, on each engine, dials the
   # full build's listener (`hold_a_listener`) and publishes, answers and asks through it. It is
@@ -4858,8 +4874,8 @@ jobs:
       # hosted reports success by silence. Both were proven by FALSIFICATION
       # locally (neuter the gate -> the lane goes red), so hosting them converts
       # a real proof into a continuously enforced one.
-      # (R2778 — C1bi, the first of the two, runs in `feature-gates-peel` now,
-      # one of the four lanes peeled for this job's budget; see that job.)
+      # (R2778 — C1bi, the first of the two, runs in `feature-gates-peel-3` now,
+      # peeled for this job's budget; see that job.)
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
@@ -4983,7 +4999,7 @@ jobs:
       - name: Layer C1ab — vsock backend compile + clippy (R311y413)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1ab') }}
         run: bash scripts/run-ci.sh --layer C1ab
-      # (Layer C1t, the serial link e2e, runs in `feature-gates-peel` now: see that job.)
+      # (Layer C1t, the serial link e2e, runs in `feature-gates-peel-3` now: see that job.)
       # (R2778 — C1bl, the demo-router half of this pair, runs in
       # `feature-gates-peel` now; C1bm, the pico half, stays.)
       - name: Layer C1bm — pico unixpipe/quic --listen admit (R311y413)
@@ -5011,7 +5027,7 @@ jobs:
       # group sockets.
       # The name is QUOTED: an unquoted YAML scalar treats ` #` as a comment start, so
       # `locator-iface #iface= honor` would silently truncate to `locator-iface`.
-      # (Layer C1bd, locator-iface `#iface=` honor, runs in `feature-gates-peel` now.)
+      # (Layer C1bd, locator-iface `#iface=` honor, runs in `feature-gates-peel-3` now.)
 
       # R311y424 — routing-peer / access-* / extauth, and it lands here because
       # this job's genre line describes it exactly: an off-default feature subset
@@ -5075,16 +5091,10 @@ jobs:
       - name: Layer C1av — ext-pubsub advanced history (R311y425)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1av') }}
         run: bash scripts/run-ci.sh --layer C1av
-      - name: Layer C1aw — ext-pubsub group membership (R311y425)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1aw') }}
-        run: bash scripts/run-ci.sh --layer C1aw
-      # (Layer C1ah, the time-hlc timestamp source, runs in `feature-gates-peel` now.)
+      # (Layer C1ah, the time-hlc timestamp source, runs in `feature-gates-peel-3` now.)
       - name: Layer C1ai — liveliness effective-history gating (R311y425)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1ai') }}
         run: bash scripts/run-ci.sh --layer C1ai
-      - name: Layer C1k — scouting-static (R311y425)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1k') }}
-        run: bash scripts/run-ci.sh --layer C1k
       - name: Layer C1o — keyexpr wildcard gating (R311y425)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1o') }}
         run: bash scripts/run-ci.sh --layer C1o
@@ -5151,33 +5161,7 @@ jobs:
       # (Layers C1bo and C1cj, the dissection and replay C ABIs driven from real
       # C, run in `feature-gates-peel-2` now, with their reasons: see that job.)
 
-      # R311y589 — runtime-zero-copy stopped being an empty flag and became the
-      # first consumer of an `sce:kind="buffer-pool"` emit. Both arena arms run
-      # here for the reason the lane's own comment gives: the seam's claim is
-      # that swapping the arena changes only where the bytes land, and one arm
-      # cannot state that.
-      - name: Layer C1bq — runtime-zero-copy arena, both arms (R311y589)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1bq') }}
-        run: bash scripts/run-ci.sh --layer C1bq
-
-      # R311y589 — the ARMING FLAG the runtime-tokio-uring inventory entry
-      # demanded before this could be a lane. io_uring is a kernel capability,
-      # so a SKIP is honest locally and a FAIL here: a green SKIP on hosted is
-      # the R311y265 masked-skip burn.
-      - name: Layer C1br — runtime-tokio-uring fixed buffers (R311y589)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1br') }}
-        env:
-          WZ_URING_REQUIRE: "1"
-        run: bash scripts/run-ci.sh --layer C1br
-
-      # R311y594 (B1) — the live AF_PACKET tap. The feed loop is unprivileged
-      # and hard-fails anywhere; the socket half needs CAP_NET_RAW and is armed
-      # here so a green SKIP cannot stand in for it on hosted.
-      - name: Layer C1bs — live-capture AF_PACKET tap (R311y594)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1bs') }}
-        env:
-          WZ_LIVECAP_REQUIRE: "1"
-        run: bash scripts/run-ci.sh --layer C1bs
+      # (C1aw, C1k, C1bq, C1br and C1bs run in `feature-gates-peel-3` now.)
 
       - name: Layer C1as — reply source-info (R311y581 wiring)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1as') }}
@@ -5371,23 +5355,7 @@ jobs:
       - name: Layer C1bl — demo-router unixpipe/quic --listen admit (R311y413)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel/C1bl') }}
         run: bash scripts/run-ci.sh --layer C1bl
-      - name: Layer C1bi — pubsub-qos merged gate (R311y307)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel/C1bi') }}
-        run: bash scripts/run-ci.sh --layer C1bi
-
-      # Three more, peeled from `feature-gates` for its budget: run 41008974420 put that job at
-      # 97% of its 2700s (2464s of lanes over 38, no one hot step; the largest three plain-cargo
-      # lanes without provisioning of their own are these, 114s + 113s + 111s). Taking them
-      # leaves it near 2270s (84%), under the alarm, and this job near 1100s of its 1800s.
-      - name: Layer C1ah — time-hlc timestamp source (R311y425)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel/C1ah') }}
-        run: bash scripts/run-ci.sh --layer C1ah
-      - name: "Layer C1bd — locator-iface #iface= honor (R311y454)"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel/C1bd') }}
-        run: bash scripts/run-ci.sh --layer C1bd
-      - name: Layer C1t — serial (PTY) link e2e (R311y413)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel/C1t') }}
-        run: bash scripts/run-ci.sh --layer C1t
+      # (Layers C1bi, C1ah, C1bd and C1t run in `feature-gates-peel-3` now: see that job.)
 
       - name: Disk headroom after the lanes (measurement, not a gate)
         if: always()
@@ -5408,6 +5376,136 @@ jobs:
         uses: ./.github/actions/keep-run-ci-logs
         with:
           name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
+  # ─────────────────────────────────────────────────────────────────
+  # The THIRD peel, by night 48197397628: `feature-gates` was cancelled at 2716s
+  # of 2700 and `feature-gates-peel` at 1817s of 1800. These nine need no cmake,
+  # so they take the first peel's setup. C1aw 143, C1k 137, C1bi 193, C1ah 201s
+  # measured; C1bq 290, C1br 75, C1bs 100, C1bd 250, C1t 165s from run 41667795029
+  # x1.8: near 1890s of 2700 (70%), the parents near 74% and 69%. One job of 45
+  # minutes, not two of 30: ci.yml is near its size ceiling.
+  feature-gates-peel-3:
+    name: feature-gate NEG lanes, arena, uring, capture, group, scouting, QoS, clock, interface and serial (peeled for budget)
+    needs: plan
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-3') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      # Its setup is the first peel's, with the comments that explain it.
+      - name: Budget stamp — start this job's own clock
+        run: date +%s > "$RUNNER_TEMP/wz_job_start"
+
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: Restore apt archives (R311y882 — keep the mirror off the path)
+        id: apt-archives
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
+          restore-keys: |
+            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
+
+      - name: Install system dependencies
+        run: |
+          bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
+
+      - name: Save apt archives
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Cache Cargo registry + build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+          add-job-id-key: "false"
+          save-if: "false"
+          workspaces: |
+            crates -> target
+            vendor/sce -> target
+
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
+      - name: Layer C1aw — ext-pubsub group membership (R311y425)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1aw') }}
+        run: bash scripts/run-ci.sh --layer C1aw
+
+      - name: Layer C1k — scouting-static (R311y425)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1k') }}
+        run: bash scripts/run-ci.sh --layer C1k
+
+      # R311y589 — runtime-zero-copy stopped being an empty flag and became the
+      # first consumer of an `sce:kind="buffer-pool"` emit. Both arena arms run
+      # here for the reason the lane's own comment gives: the seam's claim is
+      # that swapping the arena changes only where the bytes land, and one arm
+      # cannot state that.
+      - name: Layer C1bq — runtime-zero-copy arena, both arms (R311y589)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1bq') }}
+        run: bash scripts/run-ci.sh --layer C1bq
+
+      # R311y589 — the ARMING FLAG the runtime-tokio-uring inventory entry
+      # demanded before this could be a lane. io_uring is a kernel capability,
+      # so a SKIP is honest locally and a FAIL here: a green SKIP on hosted is
+      # the R311y265 masked-skip burn.
+      - name: Layer C1br — runtime-tokio-uring fixed buffers (R311y589)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1br') }}
+        env:
+          WZ_URING_REQUIRE: "1"
+        run: bash scripts/run-ci.sh --layer C1br
+
+      # R311y594 (B1) — the live AF_PACKET tap. The feed loop is unprivileged
+      # and hard-fails anywhere; the socket half needs CAP_NET_RAW and is armed
+      # here so a green SKIP cannot stand in for it on hosted.
+      - name: Layer C1bs — live-capture AF_PACKET tap (R311y594)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1bs') }}
+        env:
+          WZ_LIVECAP_REQUIRE: "1"
+        run: bash scripts/run-ci.sh --layer C1bs
+
+      - name: Layer C1bi — pubsub-qos merged gate (R311y307)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1bi') }}
+        run: bash scripts/run-ci.sh --layer C1bi
+
+      - name: Layer C1ah — time-hlc timestamp source (R311y425)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1ah') }}
+        run: bash scripts/run-ci.sh --layer C1ah
+
+      - name: "Layer C1bd — locator-iface #iface= honor (R311y454)"
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1bd') }}
+        run: bash scripts/run-ci.sh --layer C1bd
+
+      - name: Layer C1t — serial (PTY) link e2e (R311y413)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1t') }}
+        run: bash scripts/run-ci.sh --layer C1t
+
+      - name: Disk headroom after the lanes (measurement, not a gate)
+        if: always()
+        run: df -h /
+
+      - name: Budget margin — this job may not approach its timeout in silence
+        # 2700 is `timeout-minutes: 45` in seconds; `scripts/lib/job_budget_binding.py`
+        # holds the two together. 90 / 20 are the parent job's alarm and floor.
+        if: always()
+        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 2700 90 20 '${{ job.status }}'
+
 
   # ─────────────────────────────────────────────────────────────────
   # The SECOND feature-gates peel. Run 41667795029 put `feature-gates` at 2471s
@@ -6797,12 +6895,23 @@ jobs:
   # reads what the other four cost. The setup is `analyzer-crates`' copy, for the reason
   # its steps state; C1bz documents every workspace member, so it keeps that job's rows in
   # the apt census and the cache classes.
+  #
+  # THREE SHARDS, by night 48197397628: cut at 1800s with ~45 of 123 members left (161s
+  # selftest, 956s to the third member, then ~75 in 421s). Each shard documents every
+  # third member and prints `C1bz cost:` lines. `shard` lists [0 .. WZ_C1BZ_SHARDS-1].
   analyzer-docs:
-    name: analyzer-crate docs (Layer C1bz)
+    name: analyzer-crate docs (Layer C1bz, shard ${{ matrix.shard }}/3)
     needs: plan
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'analyzer-docs') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    env:
+      WZ_C1BZ_SHARDS: "3"
+      WZ_C1BZ_SHARD: ${{ matrix.shard }}
     steps:
       - name: Free runner disk space (headroom for the documented feature sets)
         run: |
@@ -6874,7 +6983,7 @@ jobs:
           exit 1
 
       - name: Layer C1bz — the analyzer crates' docs resolve (R311y710)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'analyzer-docs/C1bz') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), format('analyzer-docs/C1bz/{0}', matrix.shard)) }}
         run: bash scripts/run-ci.sh --layer C1bz
 
       - name: Keep the run-ci logs of a failed lane
