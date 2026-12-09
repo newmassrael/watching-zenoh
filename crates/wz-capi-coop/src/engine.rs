@@ -17857,7 +17857,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return (Some(Answer::Through(keyexpr)), Ok(0));
             };
             #[cfg(feature = "transport-shm")]
-            self.plan_shm_uses(&core.0, put, keyexpr, kind, None);
+            self.plan_shm_uses(&core.0, put, keyexpr, kind, None, Some(groups_to));
             drop(core);
             return (
                 Some(Answer::Through(keyexpr)),
@@ -17898,8 +17898,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         let reached = self.faces_reached(&core.0, reach);
+        // The groups' rows are sent a leg here only where groups lie beside the links, and then
+        // only a put named on its key (`group_put`, below).
+        #[cfg(all(feature = "transport-shm", feature = "group"))]
+        let group_legs = if cfg!(feature = "multicast-beside-unicast")
+            && self.joins_groups
+            && group_put.is_some()
+        {
+            Some(groups_to)
+        } else {
+            None
+        };
         #[cfg(feature = "transport-shm")]
-        self.plan_shm_uses(&core.0, put, keyexpr, kind, Some(&reached));
+        self.plan_shm_uses(
+            &core.0,
+            put,
+            keyexpr,
+            kind,
+            Some(&reached),
+            #[cfg(feature = "group")]
+            group_legs,
+        );
         if plans {
             Self::keep_plan(&core.0, put, leg.named, deciding);
         }
@@ -17978,6 +17997,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         kind: SampleKind,
         faces: Option<&DroppedOn>,
+        #[cfg(feature = "group")] groups: Option<Option<filter_scope::GroupPlaces>>,
     ) {
         let Some(buffer) = put.shm else {
             return;
@@ -18002,12 +18022,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 })
                 .count()
         });
+        // Each group the put's group legs reach whose row says its leg sends the descriptor: a
+        // group of shared memory, stamped as one (`registry::ShmStamp::UNHANDED`) from the same
+        // record its send reads (`EngineState::group_shm`), by the same rule as a face.
         #[cfg(feature = "group")]
-        let to_groups = if self.joins_groups {
-            core.engine.groups.joins().count()
-        } else {
-            0
-        };
+        let to_groups = groups.map_or(0, |reached| {
+            core.engine
+                .groups
+                .joins()
+                .filter(|group| {
+                    reached.is_none_or(|reached| reached.contains(group.at()))
+                        && core
+                            .faces
+                            .get(group.at())
+                            .is_some_and(|place| place.row.peer.subscribers().shm_admits(protocol))
+                })
+                .count()
+        });
         #[cfg(not(feature = "group"))]
         let to_groups = 0;
         // The session's own subscribers are handed one view, taken once for them all
