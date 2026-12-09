@@ -1202,6 +1202,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/group_membership.rs` | S1 | |
 | `crates/wz-session-core/src/handshake_axes.rs` | S1 | |
 | `crates/wz-session-core/src/handshake_bound.rs` | S1 | |
+| `crates/wz-session-core/src/handshake_sieve.rs` | S1 | |
 | `crates/wz-session-core/src/send_place.rs` | S1 | |
 | `crates/wz-session-core/src/group_step.rs` | S1 | |
 | `crates/wz-session-core/src/group_view.rs` | S1 | |
