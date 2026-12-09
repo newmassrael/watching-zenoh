@@ -249,7 +249,7 @@ import lane_decl  # noqa: E402
 import lane_graph  # noqa: E402
 import runci_plan  # noqa: E402
 import plan_store  # noqa: E402
-from git_tree import Fixture, GitError, GitTree, clean_env, git, glob_regex  # noqa: E402
+from git_tree import Fixture, GitError, GitTree, git, glob_regex, in_scratch, repo_env, scratch_objects  # noqa: E402
 
 SCHEMA = "wz-lane-digest/3"
 RUNCI = "scripts/run-ci.sh"
@@ -4328,7 +4328,7 @@ def _unpack(root: Path, commit: str, into: Path) -> None:
     is some 200 MB, which held in memory and written by `tarfile` took twice as long."""
     with tempfile.TemporaryFile() as said:
         archive = subprocess.Popen(["git", "-C", str(root), "archive", "--format=tar", commit],
-                                   stdout=subprocess.PIPE, stderr=said, env=clean_env())
+                                   stdout=subprocess.PIPE, stderr=said, env=repo_env(root))
         try:
             untar = subprocess.run(["tar", "-x", "-f", "-", "-C", str(into)], stdin=archive.stdout,
                                    capture_output=True, check=False)
@@ -5074,10 +5074,13 @@ def plan_for_paths(root: Path, rev: str, paths: list[str], source: str | None = 
     """Sel between the tree of `rev` and that tree with `paths` changed and nothing else: each
     path holding its content at `source`, or no file where `source` has none; without `source`,
     its content with a line added (a path `rev` does not have is added holding one). The changed
-    tree is written as git objects no ref names, so neither the checkout nor a branch moves.
+    tree is written as git objects in a directory of this run (`scratch_objects`), removed with the
+    plan, so neither the checkout, a branch nor the repository's objects move.
     (the unit ids it selects, the number of units of the changed tree)."""
     base = git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}").decode().strip()
-    return _plan_changed(root, base, _paths_changed(root, base, paths, source), env_reader=env_reader, tables=tables)
+    with scratch_objects(root):
+        return _plan_changed(root, base, _paths_changed(root, base, paths, source), env_reader=env_reader,
+                             tables=tables)
 
 
 def _plan_changed(root: Path, base: str, changed: str, *, env_reader: EnvReader | None = None,
@@ -5121,14 +5124,26 @@ def plan_for_diff(root: Path, rev: str, start: str, end: str, *, env_reader: Env
     to it, as `git apply` applies it: what that change would move landed on `rev`. DigestError
     when the change is empty or does not apply there. (the unit ids it selects, the number of
     units of the changed tree)."""
-    base, changed = diff_commit(root, rev, start, end)
-    units = lanes(root, changed, tables=tables)
-    return _moved(root, base, changed, units, env_reader), len(units)
+    with scratch_objects(root):
+        base, changed = diff_commit(root, rev, start, end)
+        units = lanes(root, changed, tables=tables)
+        return _moved(root, base, changed, units, env_reader), len(units)
+
+
+def _scratch_scoped(fn: Callable[..., int]) -> Callable[..., int]:
+    """`fn(root, ...)` run inside a `scratch_objects` scope of `root`: the commits a guard makes to
+    plan its change, and reads while it explains, live as long as the guard."""
+    @functools.wraps(fn)
+    def scoped(root: Path, *args: object, **kwargs: object) -> int:
+        with scratch_objects(root):
+            return fn(root, *args, **kwargs)
+    return scoped
 
 
 def diff_commit(root: Path, rev: str, start: str, end: str) -> tuple[str, str]:
     """(the commit `rev` names, a commit no ref names of its tree with the change from `start` to
-    `end` applied); DigestError when the change is empty or does not apply there."""
+    `end` applied); DigestError when the change is empty or does not apply there. Inside a
+    `scratch_objects` scope of `root`, which the commit lives as long as."""
     base = _commit_of(root, rev)
     patch = git(root, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
                 start, end)
@@ -5147,11 +5162,14 @@ def diff_commit(root: Path, rev: str, start: str, end: str) -> tuple[str, str]:
 def _changed_commit(root: Path, base: str, change: Callable[[Callable[..., str]], None]) -> str:
     """A commit, which no ref names, of the tree of `base` as `change` edits it: `change` is
     handed a git runner over an index of its own, so neither the checkout's index nor a branch
-    moves."""
+    moves. Only inside a `scratch_objects` scope of `root`: its objects are the scope's, and a commit
+    made only to be read never reaches the repository's object store."""
+    if not in_scratch(root):
+        raise RuntimeError(f"a commit made to be read is written in a scratch_objects scope of {root} alone")
     with tempfile.TemporaryDirectory(prefix="wz-plan-for-paths-") as tmp:
         # A fixed name and time: the same change on the same commit is the same commit, so an
         # analysis stored by one run is found by the next (`_carried`).
-        env = dict(clean_env(), GIT_INDEX_FILE=str(Path(tmp) / "index"),
+        env = dict(repo_env(root), GIT_INDEX_FILE=str(Path(tmp) / "index"),
                    GIT_AUTHOR_NAME="lane_digest", GIT_AUTHOR_EMAIL="lane_digest@invalid",
                    GIT_COMMITTER_NAME="lane_digest", GIT_COMMITTER_EMAIL="lane_digest@invalid",
                    GIT_AUTHOR_DATE="@0 +0000", GIT_COMMITTER_DATE="@0 +0000")
@@ -6125,6 +6143,7 @@ def selftest() -> int:
                not whole3.get("crates/core/src/lib.rs", lane_graph.TEST_FREE).startswith(lane_graph.TEST_FREE)
                and "crates/core/src/unit.rs" in whole3, sorted(whole3))
         where = (git(fx3.root, "for-each-ref").decode(), git(fx3.root, "rev-parse", "HEAD").decode())
+        loose = git(fx3.root, "count-objects").decode().split()[0]
         synthetic, total = plan_for_paths(fx3.root, revs3[0], ["crates/core/tests/it.rs"], env_reader=reader,
                                           tables=tables)
         given, _ = plan_for_paths(fx3.root, revs3[0], ["crates/core/src/lib.rs"], revs3[1], env_reader=reader,
@@ -6137,6 +6156,10 @@ def selftest() -> int:
                "W" in given and "C" not in given, given)
         expect("a plan for paths moves no ref and no checkout",
                (git(fx3.root, "for-each-ref").decode(), git(fx3.root, "rev-parse", "HEAD").decode()) == where)
+        # Red if a plan writes its changed tree into the repository's object store, where no ref
+        # names it and nothing removes it.
+        expect("a plan for paths leaves the repository's objects as they were",
+               git(fx3.root, "count-objects").decode().split()[0] == loose)
         # Red if `plan_for_diff` applies the change to another tree than `rev`'s, or not at all:
         # the change of revs3[1] (test code of a dependency) on revs3[0] moves what it moved there.
         applied, total2 = plan_for_diff(fx3.root, revs3[0], revs3[0], revs3[1], env_reader=reader, tables=tables)
@@ -6313,8 +6336,18 @@ def selftest() -> int:
                     _MACHINE[channel3] = held_machine
             CONTEXT_STORE = DIGEST_STORE = None
         # Red if the commit a plan writes holds its time, so the next plan finds no stored analysis.
-        expect("the same change on the same commit is the same commit",
-               diff_commit(fx3.root, revs3[0], revs3[0], revs3[1]) == diff_commit(fx3.root, revs3[0], revs3[0], revs3[1]))
+        made = []
+        for _ in range(2):
+            with scratch_objects(fx3.root):
+                made.append(diff_commit(fx3.root, revs3[0], revs3[0], revs3[1]))
+        expect("the same change on the same commit is the same commit", made[0] == made[1], made)
+        try:
+            diff_commit(fx3.root, revs3[0], revs3[0], revs3[1])
+            unscoped = False
+        except RuntimeError:
+            unscoped = True
+        # Red if a commit made to be read can be written outside a scratch scope, into the repository.
+        expect("a commit made to be read is refused outside a scratch scope", unscoped)
         with tempfile.TemporaryDirectory(prefix="wz-lane-digest-refused-") as store:
             refused = [subprocess.run([sys.executable, str(_SELF), "--root", str(fx3.root), "--rev", revs3[0],
                                        "--plan-for-diff", change], capture_output=True, text=True, check=False,
@@ -6770,6 +6803,7 @@ _GUARD_RECORD_READERS = ("C0:test_sets.selftest", "C0:completeness_gate.selftest
 _GUARD_ANY = ".lane-digest-guard-any-change"
 
 
+@_scratch_scoped
 def _guard_records(root: Path, ctx: Ctx, *, paths: tuple[str, ...] = _GUARD_RECORDS,
                    readers: tuple[str, ...] = _GUARD_RECORD_READERS, any_path: str = _GUARD_ANY,
                    opaque: tuple[str, ...] = (), tables: dict | None = None) -> int:
@@ -6805,6 +6839,7 @@ def _guard_argv(command: str) -> tuple[str, list[str]]:
     return path, ["bash" if path.endswith(".sh") else "python3", path, *words]
 
 
+@_scratch_scoped
 def _guard_programs(root: Path, ctx: Ctx, *, programs: tuple[str, ...] = _GUARD_PROGRAMS,
                     source: str = _GUARD_SOURCE, keyed: tuple[str, ...] = _GUARD_KEYED,
                     unkeyed: tuple[str, ...] = _GUARD_UNKEYED, env_reader: EnvReader | None = None) -> int:
@@ -6862,6 +6897,7 @@ def _guard_programs(root: Path, ctx: Ctx, *, programs: tuple[str, ...] = _GUARD_
     return findings
 
 
+@_scratch_scoped
 def _guard_selection(root: Path, ctx: Ctx, *, tests_dir: str = _GUARD_TESTS,
                      unmoved: tuple[str, ...] = _GUARD_UNMOVED, tables: dict | None = None) -> int:
     """Plans a line added to each Rust source under `tests_dir` at ctx's commit and prints what it
@@ -6949,8 +6985,9 @@ def main() -> int:
             start, sep, end = args.plan_for_diff.partition("..")
             if not sep or not start or not end:
                 ap.error("--plan-for-diff takes a range A..B")
-            base, changed = diff_commit(args.root, args.rev, start, end)
-            print(explain(args.root, base, changed, args.explain))
+            with scratch_objects(args.root):
+                base, changed = diff_commit(args.root, args.rev, start, end)
+                print(explain(args.root, base, changed, args.explain))
         elif args.explain:
             print(explain(args.root, args.base, args.head, args.explain))
         elif args.plan_for_paths:
