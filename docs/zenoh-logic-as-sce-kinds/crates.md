@@ -59,6 +59,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-eth-mac-cyt4bf` | S9 | |
 | `wz-eth-mac-lan9118` | S9 | |
 | `wz-ext-pubsub` | S6, S10 | |
+| `wz-footprint-probe` | excluded: measurement | The binary Layer F measures the codec catalog on: calls of the facade's public API under the facade's own features, no logic of its own. |
 | `wz-fuzz` | excluded: test | Fuzz targets over the C ABI and over the network ingress, with the packages of its own workspace (`coop-engine`, `ingress-common`, `pico-ext`, `session-heap`, `session-slot`): harnesses that drive the doors and the decoders, no logic of their own. |
 | `wz-heap` | S9 | |
 | `wz-host-interop-tests` | excluded: test | Router interop tests for macOS and Windows hosts. |

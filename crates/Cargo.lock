@@ -4364,6 +4364,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-footprint-probe"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "wz",
+]
+
+[[package]]
 name = "wz-heap"
 version = "0.1.0"
 dependencies = [
