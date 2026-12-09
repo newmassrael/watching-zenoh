@@ -17,6 +17,8 @@
 use core::cell::{Cell, RefCell};
 
 use wz_session_core::entropy::EntropyUnavailable;
+#[cfg(feature = "handshake-sieve")]
+use wz_session_core::handshake_sieve::HandshakeSieve;
 use wz_session_core::link::{LinkEnds, LinkKind};
 use wz_session_core::ws_link::{
     apply_mask, read_head, read_response, write_head, HeadRead, MaskKeys, UpgradeRead,
@@ -53,6 +55,56 @@ struct Control {
     len: usize,
     /// How many of them the stream took.
     from: usize,
+}
+
+/// A message longer than the link's receive buffer, read through
+/// (`crate::stream_link::Through`): where the frame being read stands. A few bytes, kept by
+/// the link between its receives.
+#[cfg(feature = "handshake-sieve")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WsThrough {
+    /// The bytes of the message's first head, in front of its bytes.
+    head: u8,
+    /// The payload bytes of the frame being read still to come.
+    left: u16,
+    /// The key the frame's next payload byte is masked with, at its first byte; `None` for an
+    /// unmasked frame.
+    key: Option<[u8; 4]>,
+    /// Whether the frame being read ends the message.
+    fin: bool,
+}
+
+#[cfg(feature = "handshake-sieve")]
+impl WsThrough {
+    /// Where the message's bytes start: behind its first head.
+    pub(crate) const fn at(&self) -> usize {
+        self.head as usize
+    }
+
+    /// Whether the message was read to the end of its last frame.
+    pub(crate) const fn ended(&self) -> bool {
+        self.left == 0 && self.fin
+    }
+
+    /// The fewest bytes of the message still to come, `tail` being those read and not yet
+    /// taken (part of a head, or of a control frame): the rest of the frame being read, or of
+    /// the head or control frame `tail` starts; none once the message ended.
+    pub(crate) fn owed(&self, tail: &[u8]) -> usize {
+        if self.left > 0 {
+            return usize::from(self.left);
+        }
+        if self.fin {
+            return 0;
+        }
+        let whole = match read_head(tail) {
+            HeadRead::Partial => head_len_of(tail),
+            HeadRead::Frame(head) => head
+                .head_len
+                .saturating_add(usize::try_from(head.payload_len).unwrap_or(usize::MAX)),
+            HeadRead::Refused => 0,
+        };
+        whole.saturating_sub(tail.len())
+    }
 }
 
 /// RFC 6455's framing of a stream, for one end of one link. A client masks every frame it writes
@@ -224,7 +276,7 @@ impl WsFraming {
 /// The length of the frame head whose first bytes are `held`, as far as they tell (RFC 6455
 /// section 5.2, the lengths `read_head` reads): two bytes until the second is in, which says
 /// how long the length is and whether a mask key follows it.
-#[cfg(feature = "session-unicast-accept")]
+#[cfg(any(feature = "session-unicast-accept", feature = "handshake-sieve"))]
 fn head_len_of(held: &[u8]) -> usize {
     let Some(&second) = held.get(1) else {
         return 2;
@@ -349,6 +401,127 @@ impl WsFraming {
 
     pub(crate) fn passed(&self) {
         self.kept.set(None);
+    }
+
+    /// Start reading through the message at the front of `unit`, longer than a receive buffer
+    /// of `rx_len` bytes (`crate::stream_link::Through`): its first frame's head read, and the
+    /// sieve its bytes are handed to, told that frame's length. The bytes that stay of the
+    /// message leave room behind them for the widest head of a frame still to come. `None` for
+    /// a message no batch is: one that starts with no Binary frame, a frame masked the wrong way,
+    /// and a frame longer than a batch.
+    #[cfg(feature = "handshake-sieve")]
+    pub(crate) fn through(
+        &self,
+        unit: &[u8],
+        rx_len: usize,
+    ) -> Option<(WsThrough, HandshakeSieve)> {
+        let HeadRead::Frame(head) = read_head(unit) else {
+            return None;
+        };
+        if head.opcode != OP_BINARY || head.mask.is_some() == self.keys.is_some() {
+            return None;
+        }
+        let len = usize::try_from(head.payload_len).ok()?;
+        let mut sieve = HandshakeSieve::new(
+            0,
+            rx_len
+                .saturating_sub(head.head_len)
+                .saturating_sub(MAX_HEAD_LEN),
+        );
+        sieve.extend(len).ok()?;
+        let through = WsThrough {
+            head: u8::try_from(head.head_len).ok()?,
+            left: u16::try_from(len).ok()?,
+            key: head.mask,
+            fin: head.fin,
+        };
+        Some((through, sieve))
+    }
+
+    /// Read the frames of a message read through from `region[from..held]`: each payload's bytes
+    /// unmasked and written from `region[from]` on, the length of each frame that continues the
+    /// message told to `sieve` before its bytes, and a control frame between them answered as
+    /// [`Self::front`] answers one. Where the message's bytes then end, and where the bytes not
+    /// read yet (part of a head, or of a control frame) start. A frame RFC 6455 refuses, one
+    /// masked the wrong way or longer than a batch, and a control frame that does not fit
+    /// `region`, end the link ([`Front::Closed`]), as a Close does.
+    #[cfg(feature = "handshake-sieve")]
+    pub(crate) fn unwrap(
+        &self,
+        through: &mut WsThrough,
+        sieve: &mut HandshakeSieve,
+        region: &mut [u8],
+        held: usize,
+        from: usize,
+    ) -> Result<(usize, usize), Front> {
+        let (mut out, mut raw) = (from, from);
+        loop {
+            if through.left > 0 {
+                let n = usize::from(through.left).min(held.saturating_sub(raw));
+                if n == 0 {
+                    break;
+                }
+                let end = raw.saturating_add(n);
+                if end > region.len() {
+                    return Err(Front::Closed);
+                }
+                region.copy_within(raw..end, out);
+                if let (Some(key), Some(payload)) = (
+                    through.key.as_mut(),
+                    region.get_mut(out..out.saturating_add(n)),
+                ) {
+                    apply_mask(payload, *key);
+                    key.rotate_left(n % 4);
+                }
+                out = out.saturating_add(n);
+                raw = end;
+                through.left = through
+                    .left
+                    .saturating_sub(u16::try_from(n).unwrap_or(u16::MAX));
+                continue;
+            }
+            if through.fin {
+                break;
+            }
+            let head = match read_head(region.get(raw..held).unwrap_or_default()) {
+                HeadRead::Partial => break,
+                HeadRead::Refused => return Err(Front::Closed),
+                HeadRead::Frame(head) => head,
+            };
+            if head.mask.is_some() == self.keys.is_some() {
+                return Err(Front::Closed);
+            }
+            let len = usize::try_from(head.payload_len).map_err(|_| Front::Closed)?;
+            let body = raw.saturating_add(head.head_len);
+            match head.opcode {
+                OP_CONTINUATION => {
+                    through.left = u16::try_from(len).map_err(|_| Front::Closed)?;
+                    sieve.extend(len).map_err(|_| Front::Closed)?;
+                    through.key = head.mask;
+                    through.fin = head.fin;
+                    raw = body;
+                }
+                OP_PING | OP_PONG | OP_CLOSE => {
+                    let stop = body.saturating_add(len);
+                    if stop > held {
+                        if stop > region.len() {
+                            return Err(Front::Closed);
+                        }
+                        break;
+                    }
+                    let payload = region.get_mut(body..stop).unwrap_or_default();
+                    if let Some(key) = head.mask {
+                        apply_mask(payload, key);
+                    }
+                    if self.on_control(head.opcode, payload) {
+                        return Err(Front::Closed);
+                    }
+                    raw = stop;
+                }
+                _ => return Err(Front::Closed),
+            }
+        }
+        Ok((out, raw))
     }
 
     /// How many bytes `part`, the front of a message the receive holds part of, lacks: the rest

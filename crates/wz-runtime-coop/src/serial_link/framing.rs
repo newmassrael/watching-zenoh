@@ -68,12 +68,14 @@ impl SerialFraming {
             return kept;
         }
         let Some(eop) = held.iter().position(|&byte| byte == SERIAL_EOP) else {
-            // A buffer full with no end marker holds no frame: its bytes are passed over and the
-            // reading finds the next frame past the next end marker, as the session core's reader
-            // does (`wz_session_core::serial_link::next_frame_in`).
+            // A buffer full with no end marker holds the front of a frame longer than the buffer:
+            // the link reads it through if it carries a handshake message
+            // (`crate::stream_link::StreamFraming::through`), and passes its bytes over
+            // otherwise, the reading finding the next frame past the next end marker, as the
+            // session core's reader does (`wz_session_core::serial_link::next_frame_in`).
             // The frame ends at a marker not yet read, which the next byte may be.
             return if held.len() >= capacity {
-                Front::Skip(held.len())
+                Front::TooLong
             } else {
                 Front::Partial {
                     need: held.len().saturating_add(1),

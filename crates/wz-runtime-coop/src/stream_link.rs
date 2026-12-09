@@ -80,6 +80,8 @@ use crate::session_drive::{CloseTurn, LinkProto, PostedRead};
 use crate::udp_link::{ends_fit, SERVICE_WAIT_MS};
 #[cfg(feature = "handshake-sieve")]
 use wz_session_core::handshake_sieve::HandshakeSieve;
+#[cfg(all(feature = "serial", feature = "handshake-sieve"))]
+use wz_session_core::serial_link::FrameThrough;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::tx_ring::Clear;
 // The traits the docs name: a flow answers them through the link body it is a variant of.
@@ -1106,6 +1108,76 @@ pub enum Front {
     Closed,
 }
 
+/// A unit longer than the link's receive buffer, read through as a handshake message whose
+/// extensions the session does not run are passed over as their bytes arrive
+/// ([`HandshakeSieve`]): the framing's own bytes (a length, a WebSocket frame's heads, a serial
+/// frame's stuffing and CRC) are taken out of the unit's as the framing reads them, and what
+/// stays lies at the front of the buffer behind the framing's first head, so the buffer stays as
+/// long as it is. Kept by the link between the receives that read the unit.
+#[cfg(feature = "handshake-sieve")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Through {
+    sieve: HandshakeSieve,
+    /// The bytes of the unit that stay, behind [`Self::at`].
+    kept: u16,
+    /// Where the framing stands in the unit.
+    unwrap: Unwrap,
+}
+
+/// Where a framing stands in a unit it reads through.
+#[cfg(feature = "handshake-sieve")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unwrap {
+    /// zenoh's framing: the unit's bytes follow its length as they are, and the sieve counts
+    /// them.
+    Length,
+    #[cfg(feature = "ws")]
+    Ws(crate::ws_link::WsThrough),
+    #[cfg(feature = "serial")]
+    Serial(FrameThrough),
+}
+
+#[cfg(feature = "handshake-sieve")]
+impl Through {
+    /// Where the unit's bytes start, from the unit's start: behind its length, or its first
+    /// frame's head.
+    fn at(&self) -> usize {
+        match &self.unwrap {
+            Unwrap::Length => STREAM_BATCH_LENGTH_BYTES,
+            #[cfg(feature = "ws")]
+            Unwrap::Ws(ws) => ws.at(),
+            #[cfg(feature = "serial")]
+            Unwrap::Serial(_) => 0,
+        }
+    }
+
+    /// Whether the framing read the unit to its end.
+    fn ended(&self) -> bool {
+        match &self.unwrap {
+            Unwrap::Length => self.sieve.done(),
+            #[cfg(feature = "ws")]
+            Unwrap::Ws(ws) => ws.ended(),
+            #[cfg(feature = "serial")]
+            Unwrap::Serial(frame) => frame.ended(),
+        }
+    }
+
+    /// The fewest bytes of the unit still to come, `tail` being those the framing read and has
+    /// not yet taken: a read of these never passes the unit's end.
+    fn owed(&self, tail: &[u8]) -> usize {
+        match &self.unwrap {
+            Unwrap::Length => {
+                let _ = tail;
+                self.sieve.unread()
+            }
+            #[cfg(feature = "ws")]
+            Unwrap::Ws(ws) => ws.owed(tail),
+            #[cfg(feature = "serial")]
+            Unwrap::Serial(frame) => frame.rest(),
+        }
+    }
+}
+
 /// How batches lie on a stream: what a receive finds at the front of the bytes it read, and what
 /// a send writes in front of a batch. zenoh's own framing is [`Self::LengthPrefix`]; a protocol
 /// that frames its messages itself (a WebSocket, zenoh's serial line) has a variant of its own,
@@ -1238,6 +1310,98 @@ impl StreamFraming {
             #[cfg(feature = "serial")]
             Self::Serial(_) => crate::serial_link::SerialFraming::rest(part),
         }
+    }
+
+    /// Start reading through `unit`, the front of what the buffer holds, a unit longer than a
+    /// receive buffer of `rx_len` bytes, as a handshake message ([`Through`]): the sieve the
+    /// message's bytes are handed to, and where the framing stands in the unit. Every unit of a
+    /// framing is read through but one that says it is no batch (a WebSocket message that
+    /// starts with no Binary frame).
+    #[cfg(feature = "handshake-sieve")]
+    fn through(&self, unit: &[u8], rx_len: usize) -> Option<Through> {
+        let (unwrap, sieve) = match self {
+            Self::LengthPrefix => {
+                let prefix = unit.first_chunk::<STREAM_BATCH_LENGTH_BYTES>()?;
+                let sieve = HandshakeSieve::new(
+                    usize::from(u16::from_le_bytes(*prefix)),
+                    rx_len.saturating_sub(STREAM_BATCH_LENGTH_BYTES),
+                );
+                (Unwrap::Length, sieve)
+            }
+            #[cfg(feature = "ws")]
+            Self::Ws(ws) => {
+                let (through, sieve) = ws.through(unit, rx_len)?;
+                (Unwrap::Ws(through), sieve)
+            }
+            // The frame's bytes leave one byte of the buffer free, for the stream to be read on.
+            #[cfg(feature = "serial")]
+            Self::Serial(_) => (
+                Unwrap::Serial(FrameThrough::new()),
+                HandshakeSieve::new(0, rx_len.saturating_sub(1)),
+            ),
+        };
+        Some(Through {
+            sieve,
+            kept: 0,
+            unwrap,
+        })
+    }
+
+    /// Read the bytes of the unit `through` reads, `region[from..held]`, into the unit's own
+    /// bytes, written from `region[from]` on (the framing's own bytes taken out of them),
+    /// telling its sieve each part's length as the framing reads it: where the unit's bytes then
+    /// end, and where the bytes the framing has not read yet start. `Err` with what the receive
+    /// answers a unit the framing cannot read.
+    #[cfg(feature = "handshake-sieve")]
+    fn unwrap(
+        &self,
+        through: &mut Through,
+        region: &mut [u8],
+        held: usize,
+        from: usize,
+    ) -> Result<(usize, usize), Front> {
+        match (&mut through.unwrap, self) {
+            (Unwrap::Length, _) => {
+                let _ = (region, from);
+                Ok((held, held))
+            }
+            #[cfg(feature = "ws")]
+            (Unwrap::Ws(ws_through), Self::Ws(ws)) => {
+                ws.unwrap(ws_through, &mut through.sieve, region, held, from)
+            }
+            #[cfg(feature = "serial")]
+            (Unwrap::Serial(frame), _) => {
+                let region = region.get_mut(..held).unwrap_or_default();
+                let (mut out, mut raw) = (from, from);
+                loop {
+                    match frame.read(region, &mut out, &mut raw) {
+                        Ok(Some(len)) => {
+                            through
+                                .sieve
+                                .extend(len)
+                                .map_err(|_| self.unreadable(raw))?;
+                        }
+                        Ok(None) => break Ok((out, raw)),
+                        Err(_) => break Err(self.unreadable(raw)),
+                    }
+                }
+            }
+            #[cfg(feature = "ws")]
+            (Unwrap::Ws(_), _) => Err(self.unreadable(held)),
+        }
+    }
+
+    /// What a receive answers a unit it cannot read through, of which the framing read `read`
+    /// bytes: the end of the link, and on a serial line, where the line and not the peer decides
+    /// what a frame holds, those bytes passed over, the reading finding the next frame past the
+    /// next end marker as it finds one past a frame the line damaged.
+    fn unreadable(&self, read: usize) -> Front {
+        #[cfg(feature = "serial")]
+        if let Self::Serial(_) = self {
+            return Front::Skip(read.max(1));
+        }
+        let _ = read;
+        Front::Closed
     }
 
     /// The batch the last consuming [`Self::front`] answered has been passed over: the bytes
@@ -1621,9 +1785,10 @@ struct RxHalf<C: CellFlag> {
     /// ([`SessionDatagramLink::keep`]): it then stays at the front, lent again by the next receive.
     keeping: Cell<bool>,
     /// The handshake message the link reads through while its unit is longer than the buffer
-    /// ([`HandshakeSieve`]), between the receives that read it; `None` for any other unit.
+    /// ([`Through`]), between the receives that read it, until it is passed over; `None` for
+    /// any other unit.
     #[cfg(feature = "handshake-sieve")]
-    sieve: Cell<Option<HandshakeSieve>>,
+    through: Cell<Option<Through>>,
     /// Whether a handshake message longer than the buffer is read through or ends the link
     /// ([`StreamFlow::read_handshakes_through`]).
     #[cfg(feature = "handshake-sieve")]
@@ -2071,7 +2236,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 switches: Cell::new(0),
                 keeping: Cell::new(false),
                 #[cfg(feature = "handshake-sieve")]
-                sieve: Cell::new(None),
+                through: Cell::new(None),
                 #[cfg(feature = "handshake-sieve")]
                 reads_through: true,
             });
@@ -2208,9 +2373,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     fn room_end(&self, bytes: &[u8], held: usize, pooled: bool) -> usize {
         // A unit read through is read to its end and no further: the bytes behind it are the next
         // unit's, which the sieve would take for its own.
+        // The receive moved the unit to the front of the buffer before it reads for the rest.
         #[cfg(feature = "handshake-sieve")]
-        if let Some(sieve) = self.rx.sieve.get() {
-            return held.saturating_add(sieve.unread()).min(bytes.len());
+        if let Some(through) = self.rx.through.get() {
+            let taken = through.at().saturating_add(usize::from(through.kept));
+            let tail = bytes.get(taken..held).unwrap_or_default();
+            return held
+                .saturating_add(through.owed(tail).max(1))
+                .min(bytes.len());
         }
         #[cfg(feature = "session-unicast-accept")]
         if pooled && held > 0 {
@@ -2288,29 +2458,32 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     if !self.rx.keeping.replace(false) {
                         start = start.wrapping_add(used);
                         self.framing.passed();
+                        #[cfg(feature = "handshake-sieve")]
+                        self.rx.through.set(None);
                     }
                     lent = true;
                 }
                 // A handshake message longer than the buffer is read through, what the session
-                // does not run passed over; any other unit ends the link.
+                // does not run passed over; any other unit is answered as the framing answers a
+                // unit it cannot read.
                 #[cfg(feature = "handshake-sieve")]
                 Front::TooLong if self.rx.reads_through => {
-                    match self.sieve_from(bytes, start, held) {
-                        Some(stays) => held = stays,
-                        None => {
-                            self.end(LostCause::PeerClosed);
-                            break None;
+                    match self.through_from(bytes, start, held) {
+                        Ok(now) => held = now,
+                        Err(answer) => {
+                            unit = answer;
+                            continue;
                         }
                     }
                 }
                 // Without the sieve, or on a link its session keeps from reading through, a
-                // handshake message longer than the buffer ends the link as any such unit does,
-                // as zenoh-pico refuses a length its buffer cannot take
+                // handshake message longer than the buffer is answered as any such unit is: the
+                // link ends, as zenoh-pico refuses a length its buffer cannot take
                 // (`vendor/zenoh-pico/src/transport/common/rx.c` @
-                // `return _Z_ERR_TRANSPORT_NO_SPACE;`).
+                // `return _Z_ERR_TRANSPORT_NO_SPACE;`), or the line's bytes are passed over.
                 Front::TooLong => {
-                    self.end(LostCause::PeerClosed);
-                    break None;
+                    unit = self.framing.unreadable(held.wrapping_sub(start));
+                    continue;
                 }
                 // The peer's end inside the framing is answered as the framing answers it, with
                 // what the link owes written first, and the link ends.
@@ -2374,21 +2547,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         }
                         // A read fills at most the room after `held`.
                         Ok(Some(n)) => {
-                            #[cfg(feature = "handshake-sieve")]
-                            let read_from = held;
                             held = held.wrapping_add(n);
-                            // What stays of a unit read through is told by the length the sieve
-                            // wrote, which the front reads again.
+                            // A unit read through takes what was read into what stays of it, and
+                            // the front answers from that.
                             #[cfg(feature = "handshake-sieve")]
-                            if let Some(sieve) = self.rx.sieve.get() {
-                                match self.sift(sieve, bytes, start, read_from, held) {
-                                    Some(stays) => held = stays,
-                                    None => {
-                                        self.end(LostCause::PeerClosed);
-                                        break None;
+                            if let Some(through) = self.rx.through.get() {
+                                unit = match self.through_step(through, bytes, start, held) {
+                                    Ok(now) => {
+                                        held = now;
+                                        self.front_of(bytes, start, held, !lent)
                                     }
-                                }
-                                unit = self.front_of(bytes, start, held, !lent);
+                                    Err(answer) => answer,
+                                };
                                 continue;
                             }
                         }
@@ -2444,7 +2614,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let posted =
             self.socket.completes_into_buffer() && self.socket.posted_read() != PostedRead::None;
         #[cfg(feature = "handshake-sieve")]
-        let sifting = self.rx.sieve.get().is_some();
+        let sifting = self.rx.through.get().is_some();
         #[cfg(not(feature = "handshake-sieve"))]
         let sifting = false;
         if !buf.is_kept() || sifting || posted || unread > len {
@@ -2521,63 +2691,72 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// Start reading through the unit at `bytes[start..held]`, whose length passes the buffer, as
     /// a handshake message whose extensions the session does not run are passed over
-    /// ([`HandshakeSieve`]): where what the buffer holds of it ends then. `None` on a framing
-    /// whose unit is not zenoh's length and batch, and for a unit the sieve refuses. The buffer
-    /// stays as long as it is: a peer's handshake is read in the memory the link holds.
+    /// ([`Through`]): where what the buffer holds of it ends then. `Err` with what the receive
+    /// answers a unit it cannot read through: one the framing says is no batch, one the sieve
+    /// refuses, and any unit of a link that frames as the lean transport does. The buffer stays
+    /// as long as it is: a peer's handshake is read in the memory the link holds.
     #[cfg(feature = "handshake-sieve")]
-    fn sieve_from(&self, bytes: &mut [u8], start: usize, held: usize) -> Option<usize> {
-        if !self.framing.length_prefixed() {
-            return None;
-        }
+    fn through_from(&self, bytes: &mut [u8], start: usize, held: usize) -> Result<usize, Front> {
+        let refused = self.framing.unreadable(held.saturating_sub(start));
         #[cfg(feature = "transport-lowlatency")]
         if self.is_lean() {
-            return None;
+            return Err(refused);
         }
-        let prefix = bytes
-            .get(start..held)?
-            .first_chunk::<STREAM_BATCH_LENGTH_BYTES>()?;
-        let sieve = HandshakeSieve::new(
-            usize::from(u16::from_le_bytes(*prefix)),
-            self.rx.len.get().saturating_sub(STREAM_BATCH_LENGTH_BYTES),
-        );
-        let body = start.saturating_add(STREAM_BATCH_LENGTH_BYTES);
-        self.sift(sieve, bytes, start, body, held)
+        let unit = bytes.get(start..held).ok_or(refused)?;
+        let through = self
+            .framing
+            .through(unit, self.rx.len.get())
+            .ok_or(refused)?;
+        self.through_step(through, bytes, start, held)
     }
 
-    /// Hand `sieve` the bytes of its unit read from `from` to `held`, the unit's length at
-    /// `start`: where what stays of the unit ends. The length is written over with what stays once
-    /// the unit is whole, so the front reads a batch; before, with what stays and the bytes still to
-    /// come, held to the buffer, so the front reads the part of one and the stream is read for the
-    /// rest. `None` when the sieve refuses the unit.
+    /// Read on through the unit `through` reads, at `start`, the buffer holding it to `held`:
+    /// the framing takes what it reads into the unit's bytes, the sieve what stays of them, and
+    /// the bytes the framing has not read yet move up behind what stays. Where what the buffer
+    /// holds of the unit ends then. `Err` with what the receive answers a unit the framing or
+    /// the sieve refuses, and one whose rest the buffer has no room for.
     #[cfg(feature = "handshake-sieve")]
-    fn sift(
+    fn through_step(
         &self,
-        mut sieve: HandshakeSieve,
+        mut through: Through,
         bytes: &mut [u8],
         start: usize,
-        from: usize,
         held: usize,
-    ) -> Option<usize> {
-        self.rx.sieve.set(None);
-        let body = start.saturating_add(STREAM_BATCH_LENGTH_BYTES);
-        let stays = sieve
-            .take(bytes.get_mut(body..held)?, from.saturating_sub(body))
-            .ok()?;
-        let told = if sieve.done() {
-            stays
-        } else {
-            self.rx.sieve.set(Some(sieve));
-            stays
-                .saturating_add(sieve.unread())
-                .min(self.rx.len.get().saturating_sub(STREAM_BATCH_LENGTH_BYTES))
-        };
-        // The length's place is taken as an array of its two bytes: a copy into `start..body`
-        // keeps a panic for two lengths that differ, which `body`, saturating, leaves possible.
-        *bytes
-            .get_mut(start..)?
-            .first_chunk_mut::<STREAM_BATCH_LENGTH_BYTES>()? =
-            u16::try_from(told).ok()?.to_le_bytes();
-        Some(body.saturating_add(stays))
+    ) -> Result<usize, Front> {
+        self.rx.through.set(None);
+        let len = held.saturating_sub(start);
+        let room = bytes.len();
+        let region = bytes
+            .get_mut(start..)
+            .ok_or_else(|| self.framing.unreadable(len))?;
+        let at = through.at();
+        let kept = usize::from(through.kept);
+        let (out, tail) =
+            self.framing
+                .unwrap(&mut through, region, len, at.saturating_add(kept))?;
+        // The bytes behind those the framing read are the next unit's, which a refusal leaves.
+        let refused = self.framing.unreadable(tail);
+        let stays = through
+            .sieve
+            .take(region.get_mut(at..out).ok_or(refused)?, kept)
+            .map_err(|_| refused)?;
+        let to = at.saturating_add(stays);
+        // The three places `copy_within` checks, decided here: a refusal and no panic.
+        let part = region.get_mut(..len).ok_or(refused)?;
+        if tail > part.len() || to > tail {
+            return Err(refused);
+        }
+        part.copy_within(tail.., to);
+        through.kept = u16::try_from(stays).map_err(|_| refused)?;
+        let now = start
+            .saturating_add(to)
+            .saturating_add(len.saturating_sub(tail));
+        let whole = through.ended();
+        if (whole && !through.sieve.done()) || (!whole && now >= room) {
+            return Err(refused);
+        }
+        self.rx.through.set(Some(through));
+        Ok(now)
     }
 
     /// The unit at the front of what the buffer holds from `start` to `held`, as the framing reads
@@ -2588,6 +2767,25 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         #[cfg(test)]
         self.rx.fronts.set(self.rx.fronts.get() + 1);
         let held = bytes.get_mut(start..held).unwrap_or_default();
+        // A unit read through is the batch of what stays of it once the framing read it whole,
+        // and until then the part of one.
+        #[cfg(feature = "handshake-sieve")]
+        if let Some(through) = self.rx.through.get() {
+            let at = through.at();
+            let kept = usize::from(through.kept);
+            return if through.ended() {
+                Front::Batch {
+                    at,
+                    len: kept,
+                    used: at.saturating_add(kept),
+                }
+            } else {
+                let tail = held.get(at.saturating_add(kept)..).unwrap_or_default();
+                Front::Partial {
+                    need: held.len().saturating_add(through.owed(tail).max(1)),
+                }
+            };
+        }
         #[cfg(feature = "transport-lowlatency")]
         if self.is_lean() {
             return front_lean(held, self.rx.len.get());
@@ -4823,47 +5021,39 @@ mod tests {
         );
     }
 
-    /// The length of a unit read through is written over the two bytes at the unit's start, the
-    /// buffer's last two among them, and a start with fewer than two bytes behind it, however far
-    /// past the buffer, is refused with the buffer as it was. Turned red by the length written
-    /// anywhere but at the start, or by a refusal that is a panic.
+    /// A unit read through leaves the buffer as it was where nothing of its batch is held yet, and a
+    /// start with fewer than its head behind it, however far past the buffer, is refused with the
+    /// buffer as it was. Turned red by a step that writes outside the unit, or by a refusal that
+    /// is a panic.
     #[cfg(feature = "handshake-sieve")]
     #[test]
-    fn a_unit_read_through_has_its_length_written_at_its_start_or_is_refused() {
-        const UNIT: usize = 40;
+    fn a_unit_read_through_from_past_the_buffer_is_refused_with_no_panic() {
+        const UNIT: u16 = 40;
         let link = link();
-        let mut bytes = [0xee_u8; 8];
-        let end = bytes.len();
-        // Nothing of the unit is held yet: what stays is none, and the length told is the unit's,
-        // at most the buffer's room.
-        let told = UNIT.min(link.rx.len.get() - STREAM_BATCH_LENGTH_BYTES);
-        let told = u16::try_from(told).expect("a length a batch counts");
+        let held = 8;
+        let through = link
+            .framing
+            .through(&UNIT.to_le_bytes(), link.rx.len.get())
+            .expect("a length starts a unit of this framing");
+        let mut bytes = [0xee_u8; 16];
         assert_eq!(
-            link.sift(
-                HandshakeSieve::new(UNIT, told.into()),
-                &mut bytes,
-                end - 2,
-                end,
-                end
-            ),
-            Some(end)
+            link.through_step(through, &mut bytes, held - 2, held),
+            Ok(held)
         );
-        assert_eq!(bytes[end - 2..], told.to_le_bytes());
-        assert_eq!(bytes[..end - 2], [0xee; 6]);
-        for start in [end - 1, end, usize::MAX - 1, usize::MAX] {
-            let mut bytes = [0xee_u8; 8];
+        assert_eq!(bytes, [0xee; 16]);
+        for (start, held) in [
+            (held - 1, held),
+            (held, held),
+            (held - 2, bytes.len() + 1),
+            (usize::MAX - 1, held),
+            (usize::MAX, held),
+        ] {
             assert_eq!(
-                link.sift(
-                    HandshakeSieve::new(UNIT, told.into()),
-                    &mut bytes,
-                    start,
-                    end,
-                    end
-                ),
-                None,
-                "start {start}"
+                link.through_step(through, &mut bytes, start, held),
+                Err(Front::Closed),
+                "start {start}, held {held}"
             );
-            assert_eq!(bytes, [0xee; 8], "start {start}");
+            assert_eq!(bytes, [0xee; 16], "start {start}, held {held}");
         }
     }
 
@@ -5228,11 +5418,50 @@ mod tests {
     #[cfg(all(feature = "session-unicast-accept", feature = "handshake-sieve"))]
     #[test]
     fn a_link_over_a_pool_reads_a_long_handshake_through_and_no_further() {
+        reads_a_long_handshake_through(
+            || StreamFraming::LengthPrefix,
+            &StreamFraming::LengthPrefix,
+        );
+    }
+
+    /// A link of `framing`'s reads the handshake message [`init_syn_with_auth`] writes, longer than
+    /// its buffer, as `peer` frames it, with a unit behind it: the session is handed the message
+    /// without the extension it does not run, then the unit's batch, whether the stream hands both
+    /// over at once or a byte at a time, and the link stands. Over a pool of one buffer, the link
+    /// reads no byte past the message: the unit behind it waits in the stream, whole, and the
+    /// buffer goes back to the pool once the message is handed over.
+    #[cfg(all(feature = "session-unicast-accept", feature = "handshake-sieve"))]
+    fn reads_a_long_handshake_through(framing: impl Fn() -> StreamFraming, peer: &StreamFraming) {
         let (wire, without) = init_syn_with_auth();
+        let (message, next) = (sealed(peer, &wire), sealed(peer, b"next"));
+        assert!(
+            message.len() > 34,
+            "CONTROL: the message passes the link's buffer"
+        );
+        let stream = [message.as_slice(), next.as_slice()].concat();
+        for piece in [stream.len(), 1] {
+            let link: Link =
+                StreamFlow::framed(Pipe::<false>::default(), buffer(), 0, slots(), framing());
+            for part in stream.chunks(piece) {
+                queue(&link, part);
+            }
+            assert_eq!(received(&link), Some(without.clone()), "pieces of {piece}");
+            assert_eq!(
+                received(&link).as_deref(),
+                Some(&b"next"[..]),
+                "pieces of {piece}"
+            );
+            assert_eq!(link.lost(), None, "pieces of {piece}");
+        }
         let pool = pool(1);
-        let link = pooled(pool);
-        let next = batch(b"next");
-        queue(&link, &[batch(&wire), next.clone()].concat());
+        let link: Pooled = StreamFlow::framed(
+            Pipe::<false>::default(),
+            RxRegion::pooled(pool),
+            0,
+            slots(),
+            framing(),
+        );
+        queue(&link, &stream);
         assert_eq!(received(&link), Some(without));
         assert_eq!(
             *link.pipe().pieces.borrow(),
@@ -5242,6 +5471,89 @@ mod tests {
         assert_eq!(pool.in_use(), 0, "the link holds nothing of its own");
         assert_eq!(received(&link).as_deref(), Some(&b"next"[..]));
         assert_eq!(link.lost(), None);
+    }
+
+    /// A WebSocket server reads a client's handshake message longer than its buffer through, its
+    /// frame's head and mask taken out as they arrive (`reads_a_long_handshake_through`). Turned
+    /// red by `WsFraming::through` answering `None` (the link then ends), or a mask taken off
+    /// from the wrong byte of its key after a read cut the frame.
+    #[cfg(all(
+        feature = "session-unicast-accept",
+        feature = "ws",
+        feature = "handshake-sieve"
+    ))]
+    #[test]
+    fn a_ws_link_reads_a_long_handshake_through() {
+        reads_a_long_handshake_through(
+            || StreamFraming::Ws(crate::ws_link::WsFraming::server()),
+            &ws_client(),
+        );
+    }
+
+    /// A serial link reads a handshake message whose frame is longer than its buffer through, the
+    /// frame destuffed and its CRC counted as its bytes arrive (`reads_a_long_handshake_through`).
+    /// Turned red by a serial front that passes a buffer full of no end marker over
+    /// (`Front::Skip` in place of `Front::TooLong`), which drops the message.
+    #[cfg(all(
+        feature = "session-unicast-accept",
+        feature = "serial",
+        feature = "handshake-sieve"
+    ))]
+    #[test]
+    fn a_serial_link_reads_a_long_handshake_through() {
+        reads_a_long_handshake_through(serial, &serial());
+    }
+
+    /// A serial link kept from reading a long handshake through passes its frame over, as it does
+    /// one the line damaged, and reads the frame behind it: the link stands. Turned red by such a
+    /// link that hands the message on, or ends on it.
+    #[cfg(all(feature = "session-unicast-accept", feature = "serial"))]
+    #[test]
+    fn a_serial_link_kept_from_reading_through_passes_a_long_handshake_over() {
+        let (wire, _) = init_syn_with_auth();
+        #[cfg_attr(not(feature = "handshake-sieve"), allow(unused_mut))]
+        let mut link: Link =
+            StreamFlow::framed(Pipe::<false>::default(), buffer(), 0, slots(), serial());
+        #[cfg(feature = "handshake-sieve")]
+        link.read_handshakes_through(false);
+        queue(
+            &link,
+            &[sealed(&serial(), &wire), sealed(&serial(), b"next")].concat(),
+        );
+        assert_eq!(received(&link).as_deref(), Some(&b"next"[..]));
+        assert_eq!(link.lost(), None);
+    }
+
+    /// A serial frame longer than the buffer that the line damaged, and one that carries no
+    /// handshake message, are passed over as a frame that fits is, and the frame behind each is
+    /// read: the line, not the peer, decides what a frame holds, so the link stands. The CONTROL
+    /// is the decoder's verdict on the damaged frame. Turned red by a refusal that ends the link
+    /// (`StreamFraming::unreadable` answering `Front::Closed` for a serial line), or a reading
+    /// that hands on a frame whose CRC is not its payload's.
+    #[cfg(all(feature = "session-unicast-accept", feature = "serial"))]
+    #[test]
+    fn a_serial_frame_past_the_buffer_that_reads_as_no_handshake_is_passed_over() {
+        use wz_session_core::serial_link::{decode_frame, SerialFrameError};
+        let (wire, _) = init_syn_with_auth();
+        let mut damaged = sealed(&serial(), &wire);
+        let body = damaged
+            .iter()
+            .rposition(|&byte| byte == 0x5a)
+            .expect("a byte of the extension's body");
+        damaged[body] ^= 0x01;
+        assert_eq!(
+            decode_frame(&damaged),
+            Err(SerialFrameError::CrcMismatch),
+            "CONTROL"
+        );
+        let other = sealed(&serial(), &[0x05; 60]);
+        for unit in [damaged, other] {
+            let link: Link =
+                StreamFlow::framed(Pipe::<false>::default(), buffer(), 0, slots(), serial());
+            queue(&link, &[unit, sealed(&serial(), b"next")].concat());
+            assert_eq!(received(&link).as_deref(), Some(&b"next"[..]));
+            assert_eq!(link.lost(), None);
+        }
     }
 
     /// The bytes a part of a unit lacks, as a link over a pool reads for them: the rest of the

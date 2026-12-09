@@ -81,10 +81,15 @@ impl StreamSocket for Pipe {
 type Link = StreamFlow<crate::erased_socket::OneStream<Pipe>>;
 
 fn open(framing: WsFraming) -> (Link, Rc<Wire>) {
+    open_with(framing, 512)
+}
+
+/// [`open`] with a receive buffer of `rx_len` bytes.
+fn open_with(framing: WsFraming, rx_len: usize) -> (Link, Rc<Wire>) {
     let wire = Rc::new(Wire::default());
     let link = StreamFlow::framed(
         Pipe(wire.clone()),
-        RxRegion::own(std::vec![0u8; 512]),
+        RxRegion::own(std::vec![0u8; rx_len]),
         0,
         TxRegion::for_link(0, 300, 0),
         StreamFraming::Ws(framing),
@@ -359,4 +364,80 @@ fn a_closing_link_writes_a_close_frame() {
     let (link, wire) = open(WsFraming::server());
     link.close_blocking();
     assert_eq!(wire.written(), [0x88, 0x02, 0x03, 0xE8]);
+}
+
+/// An InitSyn whose authentication extension of 100 bytes a session that runs none passes over,
+/// and the message as the session is handed it, without it.
+#[cfg(feature = "handshake-sieve")]
+fn init_syn_with_auth() -> (Vec<u8>, Vec<u8>) {
+    let head = [0xc1, 0x09, 0x32, 1, 2, 3, 4, 0x2a, 0x40, 0x00];
+    let patch = [0x27, 1];
+    let mut auth = std::vec![0xc3, 100];
+    auth.resize(102, 0x5a);
+    (
+        [&head[..], &auth, &patch].concat(),
+        [&head[..], &patch].concat(),
+    )
+}
+
+/// A handshake message longer than the server's buffer, in three frames with a Ping between the
+/// first two, each masked with a key of its own, is read through: the session is handed it
+/// without the extension it does not run, the Ping is answered, and the message behind it is
+/// read, whether the stream hands it over at once or a byte at a time. Turned red by a frame's
+/// head left among the message's bytes, a key not changed at a frame's head, or a control frame
+/// inside the message read as part of it.
+#[cfg(feature = "handshake-sieve")]
+#[test]
+fn a_long_handshake_in_frames_with_a_ping_between_is_read_through() {
+    let (message, without) = init_syn_with_auth();
+    let mut stream = frame(false, OP_BINARY, &message[..40], Some(KEY));
+    stream.extend(frame(true, OP_PING, b"hi", Some([9, 8, 7, 6])));
+    stream.extend(frame(
+        false,
+        OP_CONTINUATION,
+        &message[40..90],
+        Some([1, 2, 3, 4]),
+    ));
+    stream.extend(frame(true, OP_CONTINUATION, &message[90..], Some(KEY)));
+    stream.extend(frame(true, OP_BINARY, b"next", Some(KEY)));
+    for piece in [stream.len(), 1] {
+        let (link, wire) = open_with(WsFraming::server(), 40);
+        for part in stream.chunks(piece) {
+            wire.pieces.borrow_mut().push_back(part.to_vec());
+        }
+        assert_eq!(received(&link), Some(without.clone()), "pieces of {piece}");
+        assert!(link.owes_write(), "the Pong is owed");
+        assert_eq!(received(&link).as_deref(), Some(&b"next"[..]));
+        link.service();
+        assert_eq!(wire.written(), [0x8A, 0x02, b'h', b'i']);
+        assert_eq!(link.lost(), None, "pieces of {piece}");
+    }
+}
+
+/// A message longer than the buffer that is no handshake message ends the link, as one is
+/// refused that is a Text message, or carries a Close among its frames. The CONTROL is the
+/// handshake message, read through. Turned red by a reading that hands on what is no handshake
+/// message, or reads past a Close.
+#[cfg(feature = "handshake-sieve")]
+#[test]
+fn a_long_message_that_is_no_handshake_ends_the_link() {
+    let (message, _) = init_syn_with_auth();
+    let (link, wire) = open_with(WsFraming::server(), 40);
+    wire.pieces
+        .borrow_mut()
+        .push_back(frame(true, OP_BINARY, &message, Some(KEY)));
+    assert!(received(&link).is_some(), "CONTROL");
+    let mut closed = frame(false, OP_BINARY, &message[..60], Some(KEY));
+    closed.extend(frame(true, OP_CLOSE, &[0x03, 0xE8], Some(KEY)));
+    closed.extend(frame(true, OP_CONTINUATION, &message[60..], Some(KEY)));
+    for refused in [
+        frame(true, OP_BINARY, &[0x05; 100], Some(KEY)),
+        frame(true, wz_session_core::ws_link::OP_TEXT, &message, Some(KEY)),
+        closed,
+    ] {
+        let (link, wire) = open_with(WsFraming::server(), 40);
+        wire.pieces.borrow_mut().push_back(refused);
+        assert_eq!(received(&link), None);
+        assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+    }
 }

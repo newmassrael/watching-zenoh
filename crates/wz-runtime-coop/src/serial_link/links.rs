@@ -264,6 +264,10 @@ struct SerialShape<N: CountKind> {
     /// ([`SessionLinks::hold_interfaces_to`]).
     #[cfg(feature = "link-interfaces")]
     interfaces: wz_session_core::link::InterfaceBounds,
+    /// Whether every link reads a handshake message longer than its buffer through
+    /// ([`SessionLinks::read_handshakes_through`]).
+    #[cfg(feature = "handshake-sieve")]
+    reads_through: bool,
 }
 
 // Not derived: a derive would ask `N: Clone` and `N: Default` of a kind of count.
@@ -285,6 +289,8 @@ impl<N: CountKind> Default for SerialShape<N> {
             tx_capacity: 0,
             #[cfg(feature = "link-interfaces")]
             interfaces: wz_session_core::link::InterfaceBounds::BUILD,
+            #[cfg(feature = "handshake-sieve")]
+            reads_through: true,
         }
     }
 }
@@ -317,6 +323,8 @@ impl<N: CountKind> SerialShape<N> {
         let owner_waits = self.owner_waits;
         #[cfg(feature = "link-interfaces")]
         let interfaces = self.interfaces;
+        #[cfg(feature = "handshake-sieve")]
+        let reads_through = self.reads_through;
         // A line's ends are its device's name, which every row of the build holds.
         let placed = T::place(&self.cells, true, |place| {
             let link = StreamFlow::erased_in(
@@ -332,6 +340,8 @@ impl<N: CountKind> SerialShape<N> {
             }
             #[cfg(feature = "link-interfaces")]
             link.hold_interfaces_to(interfaces);
+            #[cfg(feature = "handshake-sieve")]
+            link.read_handshakes_through(reads_through);
             link
         })?;
         Ok(T::opened(placed))
@@ -746,6 +756,8 @@ impl<S, O: SerialOpen, N: CountKind> SerialLinks<S, O, N> {
                 tx_capacity: self.shape.tx_capacity,
                 #[cfg(feature = "link-interfaces")]
                 interfaces: self.shape.interfaces,
+                #[cfg(feature = "handshake-sieve")]
+                reads_through: self.shape.reads_through,
             },
         }
     }
@@ -885,10 +897,10 @@ where
         self.links.dial_in_flight(in_flight);
     }
 
-    // The stack's own framing carries no zenoh length a handshake could run past; the links it
-    // wraps are told.
+    // The stack's own links and those of the stack it wraps are told alike.
     #[cfg(feature = "handshake-sieve")]
     fn read_handshakes_through(&mut self, through: bool) {
+        self.shape.reads_through = through;
         self.links.read_handshakes_through(through);
     }
 
