@@ -25445,63 +25445,68 @@ layer_e9_apfull_preset_pico() {
     # or removed atom in the preset) would reach main invisibly. wz artifacts are
     # never a reason to skip (the R311y265 rule Layer E states); only the FOREIGN
     # binary is.
-    (cd crates && cargo build -p wz-ap-demo --no-default-features \
-        --features preset-ap-full --quiet) || return 1
+    _e9_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E9 || return 1
+    _runci_leg demo -- _e9_cargo build -p wz-ap-demo --no-default-features \
+        --features preset-ap-full --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub \
         || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_pub || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get \
         || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_queryable \
         || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_queryable_attachment ]]; then
-        _pico_cli_unavailable "Layer E9" || return 1
-        return 0
+        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E9"
+    else
+        wz_test_args wz-integration-tests apfull_preset_pico_interop
+        _runci_leg preset-acceptor-round-trip --after demo -- _runci_guarded_test "E9 preset acceptor round trip" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}apfull_preset_acceptor_round_trips_with_a_real_pico_z_put"
+        wz_test_args wz-integration-tests apfull_preset_pico_interop
+        _runci_leg preset-peer-forwards --after demo -- _runci_guarded_test "E9 preset peer forwards" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}apfull_preset_peer_forwards_between_two_real_pico_clients"
+        # Open-debt item 179 -- a real pico's OpenSyn, replayed by the test on a second
+        # handshake of the same `--peer` node, must get no OpenAck; the same bytes are
+        # admitted on the handshake they were minted for, which is the control.
+        wz_test_args wz-integration-tests apfull_preset_pico_interop
+        _runci_leg preset-acceptor-refuses-a-replayed-cookie --after demo -- _runci_guarded_test "E9 preset acceptor refuses a replayed cookie" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}apfull_preset_acceptor_refuses_a_real_pico_open_syn_replayed_on_another_handshake"
+        # R311y481 — the QUERY PLANE legs, on the SAME preset build above. Each is the
+        # first live-foreign witness for an atom whose only prior claim was
+        # `codec-parity` (query-selector-parameters / query-attachment /
+        # query-reply-err), so before this they had never faced a real process at all.
+        #
+        # Named `--exact` one per invocation, like the two legs above and for the same
+        # reason: a rename or a silently-dropped test then fails the lane instead of
+        # shrinking it quietly. They must run on the preset-ap-full binary this
+        # function built at the top — all three atoms are absent from
+        # `preset-ap-client`, so an ap-client binary rejects the two querier flags at
+        # spawn and answers NOTHING on the reply-err leg. That is not hypothetical: the
+        # reply-err leg was first authored against a default-features binary that a
+        # later `cargo build -p wz-ap-demo` had written over the same target path, and
+        # the missing Err frame read exactly like a wz defect (see the test file's
+        # module doc). The legs each assert a build-discriminating marker for it.
+        wz_test_args wz-integration-tests apfull_query_plane_pico_interop
+        _runci_leg query-selector-parameters --after demo -- _runci_guarded_test "E9 query selector parameters" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}apfull_query_selector_parameters_decoded_by_a_real_pico_queryable"
+        wz_test_args wz-integration-tests apfull_query_plane_pico_interop
+        _runci_leg query-attachment --after demo -- _runci_guarded_test "E9 query attachment" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}apfull_query_attachment_decoded_by_a_real_pico_queryable"
+        wz_test_args wz-integration-tests apfull_query_plane_pico_interop
+        _runci_leg query-reply-err --after demo -- _runci_guarded_test "E9 query reply err" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}apfull_query_reply_err_decoded_by_a_real_pico_z_get"
     fi
-    wz_test_args wz-integration-tests apfull_preset_pico_interop
-    _runci_guarded_test "E9 preset acceptor round trip" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}apfull_preset_acceptor_round_trips_with_a_real_pico_z_put" || return 1
-    wz_test_args wz-integration-tests apfull_preset_pico_interop
-    _runci_guarded_test "E9 preset peer forwards" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}apfull_preset_peer_forwards_between_two_real_pico_clients" || return 1
-    # Open-debt item 179 -- a real pico's OpenSyn, replayed by the test on a second
-    # handshake of the same `--peer` node, must get no OpenAck; the same bytes are
-    # admitted on the handshake they were minted for, which is the control.
-    wz_test_args wz-integration-tests apfull_preset_pico_interop
-    _runci_guarded_test "E9 preset acceptor refuses a replayed cookie" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}apfull_preset_acceptor_refuses_a_real_pico_open_syn_replayed_on_another_handshake" || return 1
-    # R311y481 — the QUERY PLANE legs, on the SAME preset build above. Each is the
-    # first live-foreign witness for an atom whose only prior claim was
-    # `codec-parity` (query-selector-parameters / query-attachment /
-    # query-reply-err), so before this they had never faced a real process at all.
-    #
-    # Named `--exact` one per invocation, like the two legs above and for the same
-    # reason: a rename or a silently-dropped test then fails the lane instead of
-    # shrinking it quietly. They must run on the preset-ap-full binary this
-    # function built at the top — all three atoms are absent from
-    # `preset-ap-client`, so an ap-client binary rejects the two querier flags at
-    # spawn and answers NOTHING on the reply-err leg. That is not hypothetical: the
-    # reply-err leg was first authored against a default-features binary that a
-    # later `cargo build -p wz-ap-demo` had written over the same target path, and
-    # the missing Err frame read exactly like a wz defect (see the test file's
-    # module doc). The legs each assert a build-discriminating marker for it.
-    wz_test_args wz-integration-tests apfull_query_plane_pico_interop
-    _runci_guarded_test "E9 query selector parameters" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}apfull_query_selector_parameters_decoded_by_a_real_pico_queryable" || return 1
-    wz_test_args wz-integration-tests apfull_query_plane_pico_interop
-    _runci_guarded_test "E9 query attachment" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}apfull_query_attachment_decoded_by_a_real_pico_queryable" || return 1
-    wz_test_args wz-integration-tests apfull_query_plane_pico_interop
-    _runci_guarded_test "E9 query reply err" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}apfull_query_reply_err_decoded_by_a_real_pico_z_get" || return 1
+    _runci_legs_close
 }
 
 # ─── Layer E11 — AP-full ADVANCED-PUBSUB against a real zenoh-pico ─────
