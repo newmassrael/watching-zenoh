@@ -7326,15 +7326,18 @@ layer_c1_cargo_test() {
     #
     # Open-debt item 940 — and SHARDS, which are a different kind of exclusion:
     # a member that builds in this graph and whose tests run in a lane of their
-    # own, at the features this selection gives it (Layer C1cap). They sit
-    # outside the invocation's own parentheses on purpose: the excludes inside
-    # them are members that CANNOT join the workspace build, which a shard can.
+    # own, at the features this selection gives it (Layer C1cap). They are an
+    # array of their own on purpose: `excludes` holds members that CANNOT join
+    # the workspace build, which a shard can.
+    #
+    # `--no-fail-fast`: cargo otherwise stops at the first test binary that
+    # fails, and every binary after it ends with no verdict.
     local nostd excludes=()
     local -a sharded_out=(--exclude wz-capture)
     nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
     for member in $nostd; do excludes+=(--exclude "$member"); done
-    (cd crates && cargo test --workspace "${excludes[@]}" "${sharded_out[@]}" \
-        --exclude wz-runtime-tokio-multicast-tests --quiet)
+    _runci_guarded_test "C1 workspace" cargo test --workspace "${excludes[@]}" "${sharded_out[@]}" \
+        --exclude wz-runtime-tokio-multicast-tests --no-fail-fast --quiet
 }
 
 # ─── Layer C1cap — the wz-capture shard of Layer C1 ─────────────────
