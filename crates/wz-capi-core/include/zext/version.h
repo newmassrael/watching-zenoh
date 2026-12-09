@@ -32,8 +32,11 @@ extern "C" {
  * THE VERSION (rules V1, V2 and V5). A program sees two numbers of this
  * library and no other.
  *
- * ZEXT_ABI_MAJOR names the library's file: <name>-1.dll on Windows, the
- * SONAME lib<name>.so.1 elsewhere. It moves only when a door or a struct
+ * ZEXT_ABI_MAJOR names the library's file where its package gives no
+ * product version: <name>-1.dll on Windows, the SONAME lib<name>.so.1
+ * elsewhere; a Windows package that gives one names the DLL by it instead
+ * (<name>-<major>.dll, before 1.0 <name>-0_<minor>.dll), and this major
+ * stays the check of compatibility. It moves only when a door or a struct
  * changes in a way a program built against the previous major cannot
  * survive, and a library of a new major is a new file, which can be
  * installed beside the old one. Within one major the doors a build of a
