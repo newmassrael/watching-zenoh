@@ -110,13 +110,13 @@ fn main() -> ExitCode {
                                 let body_text = match reply.kind {
                                     ReplyKind::Put => format!(
                                         "Put payload={:?}",
-                                        String::from_utf8_lossy(reply.payload)
+                                        String::from_utf8_lossy(&reply.payload.as_cow())
                                     ),
                                     ReplyKind::Del => "Del".to_string(),
                                     ReplyKind::Err => format!(
                                         "Err encoding={:?} payload={:?}",
                                         reply.encoding,
-                                        String::from_utf8_lossy(reply.payload)
+                                        String::from_utf8_lossy(&reply.payload.as_cow())
                                     ),
                                 };
                                 log::info!(
