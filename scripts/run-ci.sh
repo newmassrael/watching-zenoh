@@ -24961,25 +24961,29 @@ layer_e7b_router_connect_reconcile() {
     # build cannot tell "compiled in" from "compiled out".
     # (The default Layer E sweep needs no change: its `--skip wz_router` already
     # covers the `wz_router_hat_` name prefix.)
-    (cd crates && cargo build -p wz-ap-demo --features router-hat-router,router-connect-reconcile --quiet) || return 1
+    _e7b_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E7b || return 1
+    _runci_leg demo -- _e7b_cargo build -p wz-ap-demo --features router-hat-router,router-connect-reconcile --quiet
     local e7b_test
     for e7b_test in \
         wz_router_hat_reconcile_dials_new_endpoint \
         wz_router_hat_reconcile_dedups_already_dialed \
         wz_router_hat_reconnect_redials_dropped_peer; do
-        wz_test_args wz-integration-tests wz_router_hat_connect_reconcile || return 1
-        _runci_guarded_test "E7b reconcile $e7b_test" cargo test -p wz-integration-tests \
+        wz_test_args wz-integration-tests wz_router_hat_connect_reconcile
+        _runci_leg "reconcile.$e7b_test" --after demo -- _runci_guarded_test "E7b reconcile $e7b_test" cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-            --exact "${WZ_TEST_PREFIX}$e7b_test" || return 1
+            --exact "${WZ_TEST_PREFIX}$e7b_test"
     done
     # NEGATIVE (feature OFF): --connect-after inert on the router-hat-router-only
     # binary (rebuilt here so it never shares the reconcile build).
-    (cd crates && cargo build -p wz-ap-demo --features router-hat-router --quiet) || return 1
-    wz_test_args wz-integration-tests wz_router_hat_connect_reconcile wz_router_hat_reconcile_requires_feature \
-        || return 1
-    _runci_guarded_test "E7b requires feature" cargo test -p wz-integration-tests \
+    _runci_leg demo.router-only -- _e7b_cargo build -p wz-ap-demo --features router-hat-router --quiet
+    wz_test_args wz-integration-tests wz_router_hat_connect_reconcile wz_router_hat_reconcile_requires_feature
+    _runci_leg requires-feature --after demo.router-only -- _runci_guarded_test "E7b requires feature" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" \
-        -- --ignored --exact --quiet || return 1
+        -- --ignored --exact --quiet
+    _runci_legs_close
 }
 
 # ─── Layer E7b2 — router-connect-reconcile: the connect list told over the WIRE ──
