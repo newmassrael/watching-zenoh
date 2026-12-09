@@ -2701,8 +2701,8 @@ jobs:
         # `ZENOHD_SHM=1 scripts/build-zenohd.sh` builds. No job built them, each
         # leg returned early on their absence and reported `ok` in 0.00 s, and
         # `--quiet` hid the note: a green hosted run said nothing about whether
-        # those legs passed. This job now provisions them and arms
-        # `WZ_ZENOHD_SHM_REQUIRE` on the C1cc step, so an absent oracle is a red.
+        # those legs passed. They are the `zenohd-shm` fixture now, which each
+        # leg asks for, so an absent oracle is a red; this keeps it built.
         # Restore/save split and the key's script binding are `zenohd-cache`'s.
         id: zenohd-shm-cache
         uses: actions/cache/restore@v4
@@ -2873,13 +2873,10 @@ jobs:
         # COVERAGE report prints how many upstream examples link, so a slice stays
         # a measured fraction rather than a declared milestone.
         #
-        # WZ_ZENOHD_SHM_REQUIRE=1 (open-debt item 901) for the same reason, about
-        # the ten shared-memory legs: this job builds the oracle they drive (the
-        # steps above) and `wz-integration-tests`' `shm_oracle_or_refusal` turns
-        # its absence into a panic at the one door every leg goes through.
+        # The ten shared-memory legs (open-debt item 901) ask for the oracle they
+        # drive, the `zenohd-shm` fixture, so its absence fails them.
         env:
           WZ_C1CC_REQUIRE: "1"
-          WZ_ZENOHD_SHM_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer C1cc
 
       - name: Layer C1ce — api-compat-c against the UNSTABLE oracle

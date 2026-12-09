@@ -18919,7 +18919,7 @@ _runci_zenoh_c_fixture() {
 _zenohd_fixture_lacks() {
     if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" == 1 ]]; then
         _z_unavailable "$1 (ZENOHD_FORCE_CRATES_IO=1: a crates.io zenohd carries no plugin and no example)"
-        return
+        return $?
     fi
     echo "  FAIL — $1 is absent although its zenohd fixture was asked for" \
          "(scripts/lib/fixtures.toml and scripts/build-zenohd.sh disagree, or a variable names it)" >&2
@@ -19369,10 +19369,8 @@ layer_ewirez_zenohd_wire_dissection() {
             # has no `Shm` ext compiled in at all; the variant that does installs
             # `zenohd` ALONE, so the dialer is a SECOND zenohd rather than an example.
             #
-            # The `interop` job closes that by provisioning the shared-memory zenohd
-            # and setting WZ_ZENOHD_SHM_REQUIRE on this step, which turns the absence
-            # into a panic inside `zenohd_shm_binary`; a machine that has not built
-            # the variant still skips, and says so.
+            # The shared-memory zenohd is the `zenohd-shm` fixture: `zenohd_shm_binary`
+            # asks for it, and one that cannot be made fails the leg.
             wz_test_args wz-integration-tests zenoh_shm_body_foreign_witness
             _runci_leg stock-zenoh-shm-bodies --after demo -- _ewirez_then_say \
                 "  Ewirez: the SHM establishment walker read bytes two stock zenohd wrote" \
