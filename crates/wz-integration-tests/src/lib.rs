@@ -1275,8 +1275,8 @@ pub mod common {
                     let generated = zenoh_pico_generated_include_dir(self.cmake_suffix());
                     assert!(
                         generated.is_dir(),
-                        "the {self:?} zenoh-pico config.h dir is missing at {}; run \
-                         scripts/build-zenoh-pico-cli.sh first",
+                        "the {self:?} zenoh-pico config.h dir is missing at {}, and the \
+                         zenoh-pico fixture (scripts/lib/fixtures.toml) makes it",
                         generated.display()
                     );
                     let vendored = project_root().join("vendor/zenoh-pico/include");
@@ -1786,6 +1786,7 @@ pub mod common {
     /// followed by `suffix` (`""` for the reference arm, `"-st"`, `"-mcdecl"`, ...).
     /// A product, so it is read where [`artifact`] puts it.
     fn zenoh_pico_generated_include_dir(suffix: &str) -> PathBuf {
+        wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOH_PICO_FIXTURE);
         artifact(format!("target/zenoh-pico-build{suffix}/zenohpico/include"))
     }
 
@@ -1821,10 +1822,9 @@ pub mod common {
         );
         assert!(
             generated.is_dir(),
-            "GENERATED zenoh-pico config.h dir missing at {}; run \
-             scripts/build-zenoh-pico-cli.sh first (it is the CMake configure \
-             product, and it pins the Z_FEATURE_* set the pico oracles were \
-             built with)",
+            "GENERATED zenoh-pico config.h dir missing at {}, and the zenoh-pico \
+             fixture (scripts/lib/fixtures.toml) makes it: it is the CMake configure \
+             product, and it pins the Z_FEATURE_* set the pico oracles were built with",
             generated.display()
         );
         [generated, vendored, mbedtls_include_dir()]
@@ -1857,9 +1857,9 @@ pub mod common {
         let dir = mbedtls_prefix().join("include");
         assert!(
             dir.join("mbedtls/entropy.h").is_file(),
-            "Mbed TLS headers missing at {}; run scripts/install-mbedtls.sh \
-             (build-zenoh-pico-cli.sh calls it, so this usually means the pico \
-             build has not been run on this checkout). They are required by \
+            "Mbed TLS headers missing at {}, a prefix the zenoh-pico fixture \
+             (scripts/lib/fixtures.toml) makes unless WZ_MBEDTLS_PREFIX names \
+             another. They are required by \
              EVERY pico drop-in compile, not just the TLS ones: with \
              Z_FEATURE_LINK_TLS on, zenoh-pico.h reaches mbedtls/*.h through \
              link.h",
@@ -1895,9 +1895,9 @@ pub mod common {
         );
         assert!(
             generated.is_dir(),
-            "SINGLE-THREADED zenoh-pico config.h dir missing at {}; run \
-             scripts/build-zenoh-pico-cli.sh first (it configures a second CMake \
-             arm whose only delta is -DZ_FEATURE_MULTI_THREAD=0)",
+            "SINGLE-THREADED zenoh-pico config.h dir missing at {}, and the \
+             zenoh-pico fixture (scripts/lib/fixtures.toml) makes it: a second CMake \
+             arm whose only delta is -DZ_FEATURE_MULTI_THREAD=0",
             generated.display()
         );
         [generated, vendored, mbedtls_include_dir()]
@@ -2025,7 +2025,8 @@ pub mod common {
         let path = zenoh_pico_library_dir().join("libzenohpico.so");
         assert!(
             path.is_file(),
-            "libzenohpico.so missing at {}; run scripts/build-zenoh-pico-cli.sh first",
+            "libzenohpico.so missing at {}, and the zenoh-pico fixture \
+             (scripts/lib/fixtures.toml) makes it",
             path.display()
         );
         path
@@ -2115,8 +2116,8 @@ pub mod common {
         let dir = root.join("lib");
         assert!(
             dir.is_dir(),
-            "zenoh-pico build lib dir missing at {}; run \
-             scripts/build-zenoh-pico-cli.sh first",
+            "zenoh-pico build lib dir missing at {}, and the zenoh-pico fixture \
+             (scripts/lib/fixtures.toml) makes it",
             dir.display()
         );
         dir
@@ -2127,11 +2128,13 @@ pub mod common {
     /// leg of wz's build with `multicast-declarations` is held to. Checked fresh as
     /// [`zenoh_pico_cli_binary`] is.
     pub fn zenoh_pico_mcdecl_cli_binary(name: &str) -> PathBuf {
+        wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOH_PICO_FIXTURE);
         let root = artifact("target/zenoh-pico-cli-mcdecl");
         let path = root.join(name);
         assert!(
             path.is_file(),
-            "{name} binary missing at {}; run scripts/build-zenoh-pico-cli.sh first",
+            "{name} binary missing at {}, and the zenoh-pico fixture \
+             (scripts/lib/fixtures.toml) makes it",
             path.display()
         );
         assert_zenoh_pico_oracle_fresh(&root);
@@ -2143,11 +2146,13 @@ pub mod common {
     /// wz's build with `raweth-transport` is held to. Checked fresh as
     /// [`zenoh_pico_cli_binary`] is.
     pub fn zenoh_pico_reth_cli_binary(name: &str) -> PathBuf {
+        wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOH_PICO_FIXTURE);
         let root = artifact("target/zenoh-pico-cli-reth");
         let path = root.join(name);
         assert!(
             path.is_file(),
-            "{name} binary missing at {}; run scripts/build-zenoh-pico-cli.sh first",
+            "{name} binary missing at {}, and the zenoh-pico fixture \
+             (scripts/lib/fixtures.toml) makes it",
             path.display()
         );
         assert_zenoh_pico_oracle_fresh(&root);
@@ -2159,11 +2164,13 @@ pub mod common {
     /// protocol patch level, which is the input a wz acceptor's patch answer is measured
     /// against. Checked fresh as [`zenoh_pico_cli_binary`] is.
     pub fn zenoh_pico_nofrag_cli_binary(name: &str) -> PathBuf {
+        wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOH_PICO_FIXTURE);
         let root = artifact("target/zenoh-pico-cli-nofrag");
         let path = root.join(name);
         assert!(
             path.is_file(),
-            "{name} binary missing at {}; run scripts/build-zenoh-pico-cli.sh first",
+            "{name} binary missing at {}, and the zenoh-pico fixture \
+             (scripts/lib/fixtures.toml) makes it",
             path.display()
         );
         assert_zenoh_pico_oracle_fresh(&root);
@@ -2173,11 +2180,13 @@ pub mod common {
     /// Open-debt item 913 — the MULTICAST-DECLARATIONS arm's `libzenohpico` directory
     /// (`target/zenoh-pico-build-mcdecl/lib`), checked fresh.
     pub fn zenoh_pico_mcdecl_library_dir() -> PathBuf {
+        wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOH_PICO_FIXTURE);
         let root = artifact("target/zenoh-pico-build-mcdecl");
         let dir = root.join("lib");
         assert!(
             dir.is_dir(),
-            "zenoh-pico mcdecl lib dir missing at {}; run scripts/build-zenoh-pico-cli.sh first",
+            "zenoh-pico mcdecl lib dir missing at {}, and the zenoh-pico fixture \
+             (scripts/lib/fixtures.toml) makes it",
             dir.display()
         );
         assert_zenoh_pico_oracle_fresh(&root);
@@ -2188,11 +2197,13 @@ pub mod common {
     /// checked fresh: the library upstream's `tests/z_api_*_test.c` are built against in its own
     /// integration workflow, the control for a red of wz's build of the same arm.
     pub fn zenoh_pico_integration_library_dir() -> PathBuf {
+        wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOH_PICO_FIXTURE);
         let root = artifact("target/zenoh-pico-build-integration");
         let dir = root.join("lib");
         assert!(
             dir.is_dir(),
-            "zenoh-pico integration lib dir missing at {}; run scripts/build-zenoh-pico-cli.sh first",
+            "zenoh-pico integration lib dir missing at {}, and the zenoh-pico fixture \
+             (scripts/lib/fixtures.toml) makes it",
             dir.display()
         );
         assert_zenoh_pico_oracle_fresh(&root);
@@ -2216,11 +2227,13 @@ pub mod common {
     /// function is private, and a public item linking a private one resolves
     /// only under `--document-private-items` and reds `-D warnings` otherwise.
     pub fn zenoh_pico_cli_binary(name: &str) -> PathBuf {
+        wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOH_PICO_FIXTURE);
         let root = artifact("target/zenoh-pico-cli");
         let path = root.join(name);
         assert!(
             path.is_file(),
-            "{name} binary missing at {}; run scripts/build-zenoh-pico-cli.sh first",
+            "{name} binary missing at {}, and the zenoh-pico fixture \
+             (scripts/lib/fixtures.toml) makes it",
             path.display()
         );
         assert_zenoh_pico_oracle_fresh(&root);

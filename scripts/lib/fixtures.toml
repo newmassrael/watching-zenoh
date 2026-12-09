@@ -1,0 +1,50 @@
+# The test fixtures of this tree (docs/design/test-fixtures.md): what a test or a lane needs that the
+# tree can build but cargo does not, each with the recipe that makes it, every input that decides
+# what the recipe makes, and the products a tree reads. The reader is scripts/lib/fixtures.py, which
+# keeps each fixture built once per machine in the store under the digest of its inputs, and makes
+# its products present in a tree when a test or a lane asks (`fixtures.py ensure <name>`).
+#
+# name: what a caller asks for.
+# recipe: the command, run from the checkout with WZ_ARTIFACT_ROOT set to the store entry and
+#   WZ_FIXTURE_RECIPE to the name, so everything it writes lands in the entry and nothing in the
+#   checkout (scripts/lib/artifact-root.sh). Its environment is otherwise PATH, HOME, the locale and
+#   the variables `env` names.
+# inputs: tracked files whose bytes decide what the recipe makes: the recipe itself and every file
+#   it sources or runs. A file missing here is a change that does not move the key.
+# sources: submodules the recipe builds from, keyed by their source state
+#   (vendored_oracle_git_token in scripts/lib/vendored-oracle.sh).
+# tools: commands whose first line of output names a program the recipe runs, so a new compiler on
+#   the machine is a new key.
+# env: variables the recipe reads; each one's value is part of the key and is passed to it.
+# products: tree paths (relative to the artifact root) a consumer reads; each is linked to the
+#   entry's copy. A recipe that does not make one of them has failed.
+
+schema = "wz-fixtures/1"
+
+[[fixture]]
+name = "zenoh-pico"
+recipe = ["bash", "scripts/build-zenoh-pico-cli.sh"]
+inputs = [
+    "scripts/build-zenoh-pico-cli.sh",
+    "scripts/install-mbedtls.sh",
+    "scripts/lib/vendored-oracle.sh",
+    "scripts/lib/artifact-root.sh",
+]
+sources = ["vendor/zenoh-pico"]
+tools = ["cc --version", "cmake --version", "tar --version"]
+env = ["CC", "CFLAGS", "LDFLAGS"]
+products = [
+    "target/zenoh-pico-cli",
+    "target/zenoh-pico-cli-mcdecl",
+    "target/zenoh-pico-cli-reth",
+    "target/zenoh-pico-cli-nofrag",
+    "target/zenoh-pico-build",
+    "target/zenoh-pico-build-st",
+    "target/zenoh-pico-build-default",
+    "target/zenoh-pico-build-local",
+    "target/zenoh-pico-build-mcdecl",
+    "target/zenoh-pico-build-reth",
+    "target/zenoh-pico-build-nofrag",
+    "target/zenoh-pico-build-integration",
+    "target/mbedtls",
+]

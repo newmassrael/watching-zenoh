@@ -1,0 +1,593 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+"""R5007 (no register item) -- the test fixtures: built once per machine, keyed by their inputs,
+and made present by the test that needs one.
+
+A test of this tree that talks to a foreign oracle (the zenoh-pico CLI, a zenoh-pico library
+built with CMake) used to find it at a path of the tree and, when it was not there, panic with
+"run scripts/build-zenoh-pico-cli.sh first"; the lane that owned the test built it in a step of
+its own, and declined when the step had not run. So one test could not be run by name without
+the lane, and a worktree built again what another worktree of the same machine had already built
+from the same source. docs/design/test-fixtures.md says what replaced that; this file is it:
+
+* The DECLARATION (scripts/lib/fixtures.toml): each fixture's recipe, the inputs that decide what
+  the recipe makes (tracked files, submodule source states, the tools it runs, the variables it
+  reads), and the products a tree reads.
+* The KEY: the digest of a manifest of those inputs, nothing else. Two trees whose inputs are
+  equal have the same key and share one build; an input that moves is a new key, so a stale
+  product is never found under the key a tree asks for.
+* The STORE: <oracle store>/fixtures/<name>/<key>/ on the machine (the store root is
+  oracle_store.store_root, WZ_ORACLE_STORE else the user's cache directory). An entry is built
+  in place, under a lock of its key, by the recipe run with WZ_ARTIFACT_ROOT at the entry, and
+  is complete when its marker holds its key; the marker is written last, so an entry a build
+  left unfinished is never read and is started over by the next build of that key. Built in
+  place and never moved, because a CMake build records its own absolute paths.
+* ENSURE: compute the key, build the entry when the store does not hold it, and link each
+  product into the tree (the artifact root, scripts/lib/artifact-root.sh) at the path the
+  consumers already read. A fixture that cannot be made is an error with its reason, which the
+  test or lane asking for it reports as its failure: never a skip.
+
+The Rust door the tests go through (wz_codegen_build::ensure_fixture) and the lanes run this
+same program, so a lane and a single test see one product under one key.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+import platform
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import artifact_root  # noqa: E402
+import oracle_store  # noqa: E402
+from wz_config import read_decl_toml  # noqa: E402
+
+#: The checkout this file belongs to.
+CHECKOUT = Path(__file__).resolve().parents[2]
+#: The declaration.
+DECL = Path(__file__).resolve().parent / "fixtures.toml"
+#: The shell library whose source-state token keys a submodule (one implementation of it).
+VENDORED_ORACLE = Path(__file__).resolve().parent / "vendored-oracle.sh"
+SCHEMA = "wz-fixtures/1"
+#: Moves every key when the way a recipe is run changes what it makes.
+KEY_FORMAT = 1
+KEY_LEN = 16
+#: Holds the key of a complete entry; written last.
+COMPLETE = ".fixture-complete"
+#: The manifest the key is the digest of, kept in the entry to explain it.
+MANIFEST = "fixture.json"
+#: The variables a recipe sees besides those its fixture names.
+BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME")
+FIELDS = ("name", "recipe", "inputs", "sources", "tools", "env", "products")
+REQUIRED = ("name", "recipe", "inputs", "products")
+
+
+class FixtureError(Exception):
+    """A fixture that could not be made or read, with the reason."""
+
+
+@dataclass(frozen=True)
+class Fixture:
+    name: str
+    recipe: tuple[str, ...]
+    inputs: tuple[str, ...]
+    sources: tuple[str, ...]
+    tools: tuple[str, ...]
+    env: tuple[str, ...]
+    products: tuple[str, ...]
+
+
+def _relative(path: str, what: str) -> str:
+    p = Path(path)
+    if not path or p.is_absolute() or ".." in p.parts:
+        raise FixtureError(f"{what} {path!r} is not a path relative to the checkout")
+    return path
+
+
+def parse(text: str) -> dict[str, Fixture]:
+    """The declaration's fixtures by name; a shape it does not define is refused by name."""
+    try:
+        doc = read_decl_toml(text)
+    except ValueError as e:
+        raise FixtureError(f"the declaration does not parse: {e}") from e
+    if doc.get("schema") != SCHEMA:
+        raise FixtureError(f"the declaration's schema is {doc.get('schema')!r}, not {SCHEMA!r}")
+    unknown = set(doc) - {"schema", "fixture"}
+    if unknown:
+        raise FixtureError(f"the declaration has keys it does not define: {sorted(unknown)}")
+    out: dict[str, Fixture] = {}
+    owner: dict[str, str] = {}
+    for table in doc.get("fixture", []):
+        name = table.get("name")
+        extra = set(table) - set(FIELDS)
+        if extra:
+            raise FixtureError(f"fixture {name!r} has keys the declaration does not define: {sorted(extra)}")
+        missing = [f for f in REQUIRED if f not in table]
+        if missing:
+            raise FixtureError(f"fixture {name!r} lacks {missing}")
+        if not isinstance(name, str) or not name:
+            raise FixtureError(f"a fixture's name must be a non-empty string, got {name!r}")
+        if name in out:
+            raise FixtureError(f"fixture {name!r} is declared twice")
+        lists = {}
+        for field in FIELDS[1:]:
+            value = table.get(field, [])
+            if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+                raise FixtureError(f"fixture {name!r}: {field} must be a list of non-empty strings")
+            lists[field] = tuple(value)
+        if not lists["recipe"]:
+            raise FixtureError(f"fixture {name!r} has an empty recipe")
+        if not lists["products"]:
+            raise FixtureError(f"fixture {name!r} has no product")
+        for field in ("inputs", "sources", "products"):
+            for path in lists[field]:
+                _relative(path, f"fixture {name!r}: {field[:-1]}")
+        for product in lists["products"]:
+            if product in owner:
+                raise FixtureError(f"{product} is a product of both {owner[product]!r} and {name!r}")
+            owner[product] = name
+        out[name] = Fixture(name=name, **lists)
+    return out
+
+
+def load(decl: Path = DECL) -> dict[str, Fixture]:
+    return parse(decl.read_text(encoding="utf-8"))
+
+
+def store_root(environ: dict[str, str]) -> Path:
+    return oracle_store.store_root(environ) / "fixtures"
+
+
+def source_token(checkout: Path, rel: str) -> str:
+    """The source state of a submodule, by the shell library's one construction of it."""
+    run = subprocess.run(
+        ["bash", "-c", 'source "$1" && vendored_oracle_git_token "$2"', "fixtures",
+         str(VENDORED_ORACLE), str(checkout / rel)],
+        capture_output=True, text=True,
+    )
+    token = run.stdout.strip()
+    if run.returncode != 0 or not token:
+        raise FixtureError(
+            f"the source state of {rel} cannot be read: it is not a git checkout here, or git "
+            "is missing (git submodule update --init " + rel + ")"
+        )
+    return token
+
+
+def tool_line(command: str, environ: dict[str, str]) -> str:
+    """The first line a tool prints about itself; it names the program a recipe runs."""
+    try:
+        run = subprocess.run(shlex.split(command), capture_output=True, text=True, timeout=60,
+                             env={k: environ[k] for k in BASE_ENV if k in environ},
+                             stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise FixtureError(f"`{command}` did not run: {e}") from e
+    lines = [line.strip() for line in (run.stdout + "\n" + run.stderr).splitlines() if line.strip()]
+    if run.returncode != 0 or not lines:
+        raise FixtureError(f"`{command}` exited {run.returncode} and named no program")
+    return lines[0]
+
+
+def file_digest(path: Path) -> str:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as e:
+        raise FixtureError(f"input {path} cannot be read: {e}") from e
+
+
+def manifest_of(fx: Fixture, checkout: Path, environ: dict[str, str]) -> dict:
+    return {
+        "format": KEY_FORMAT,
+        "fixture": fx.name,
+        "recipe": list(fx.recipe),
+        "inputs": {p: file_digest(checkout / p) for p in fx.inputs},
+        "sources": {s: source_token(checkout, s) for s in fx.sources},
+        "tools": {t: tool_line(t, environ) for t in fx.tools},
+        "env": {v: environ.get(v) for v in fx.env},
+        "machine": platform.machine(),
+        "system": platform.system(),
+    }
+
+
+def key_of(manifest: dict) -> str:
+    text = json.dumps(manifest, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:KEY_LEN]
+
+
+def recipe_env(fx: Fixture, environ: dict[str, str], entry: Path) -> dict[str, str]:
+    env = {k: environ[k] for k in BASE_ENV if k in environ}
+    env.update({k: environ[k] for k in fx.env if k in environ})
+    env["WZ_ARTIFACT_ROOT"] = str(entry)
+    env["WZ_FIXTURE_RECIPE"] = fx.name
+    return env
+
+
+def _read(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+
+
+def _write(path: Path, text: str) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _rmtree(path: Path) -> None:
+    def writable(func, p, _exc):
+        os.chmod(os.path.dirname(p), stat.S_IRWXU)
+        if os.path.lexists(p) and not os.path.islink(p):
+            os.chmod(p, stat.S_IRWXU)
+        func(p)
+
+    shutil.rmtree(path, onerror=writable)
+
+
+@contextlib.contextmanager
+def locked(path: Path, log):
+    import fcntl  # POSIX only, and nothing outside POSIX builds a fixture.
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+", encoding="utf-8") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log(f"fixtures: another process holds {path.name}; waiting for its build")
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def build(fx: Fixture, checkout: Path, environ: dict[str, str], entry: Path, manifest: dict,
+          key: str, log, out) -> None:
+    if entry.exists():
+        log(f"fixtures: {entry} was left unfinished by an earlier build; starting it over")
+        _rmtree(entry)
+    entry.mkdir(parents=True)
+    _write(entry / MANIFEST, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    log(f"fixtures: building {fx.name} (key {key}) into {entry}")
+    started = time.monotonic()
+    try:
+        rc = subprocess.run(list(fx.recipe), cwd=checkout, env=recipe_env(fx, environ, entry),
+                            stdin=subprocess.DEVNULL, stdout=out, stderr=out).returncode
+    except OSError as e:
+        raise FixtureError(f"the recipe of {fx.name} ({' '.join(fx.recipe)}) did not start: {e}") from e
+    if rc != 0:
+        raise FixtureError(
+            f"the recipe of {fx.name} ({' '.join(fx.recipe)}) exited {rc}; its output is above. "
+            f"Nothing was published: the next ensure of key {key} starts it over"
+        )
+    missing = [p for p in fx.products if not (entry / p).exists()]
+    if missing:
+        raise FixtureError(
+            f"the recipe of {fx.name} exited 0 and did not make {missing}: the declaration "
+            "(scripts/lib/fixtures.toml) and the recipe disagree"
+        )
+    _write(entry / COMPLETE, key + "\n")
+    log(f"fixtures: built {fx.name} (key {key}) in {time.monotonic() - started:.0f}s")
+
+
+def materialize(fx: Fixture, entry: Path, checkout: Path, environ: dict[str, str]) -> list[str]:
+    """Link each product into the tree at the path its consumers read; returns those relinked."""
+    moved = []
+    for rel in fx.products:
+        dest = artifact_root.artifact(rel, environ, checkout)
+        src = entry / rel
+        if dest.is_symlink() and os.readlink(dest) == str(src):
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.is_symlink() or dest.is_file():
+            dest.unlink()
+        elif dest.is_dir():
+            # A directory a direct run of the recipe left in the tree, from before the store.
+            retired = dest.with_name(f".{dest.name}.retired.{os.getpid()}")
+            os.replace(dest, retired)
+            _rmtree(retired)
+        tmp = dest.with_name(f".{dest.name}.link.{os.getpid()}")
+        if tmp.is_symlink() or tmp.exists():
+            tmp.unlink()
+        os.symlink(src, tmp)
+        os.replace(tmp, dest)
+        moved.append(rel)
+    return moved
+
+
+def _stderr_log(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
+
+
+def ensure(name: str, checkout: Path = CHECKOUT, environ: dict[str, str] | None = None,
+           decl: Path = DECL, log=_stderr_log, out=None) -> Path:
+    """The store entry of fixture `name` for this tree's inputs, built if the store lacks it, with
+    its products linked into the tree. Raises FixtureError with the reason it could not be."""
+    environ = dict(os.environ) if environ is None else environ
+    fixtures = load(decl)
+    if name not in fixtures:
+        raise FixtureError(f"no fixture is named {name!r}; {decl} declares {sorted(fixtures)}")
+    fx = fixtures[name]
+    manifest = manifest_of(fx, checkout, environ)
+    key = key_of(manifest)
+    base = store_root(environ) / fx.name
+    entry = base / key
+    with locked(base / f"{key}.lock", log):
+        if _read(entry / COMPLETE) == key:
+            log(f"fixtures: {fx.name} (key {key}) is in the store at {entry}")
+        else:
+            build(fx, checkout, environ, entry, manifest, key, log, sys.stderr if out is None else out)
+        linked = materialize(fx, entry, checkout, environ)
+        if linked:
+            log(f"fixtures: linked {len(linked)} product(s) of {fx.name} into the tree")
+        # The marker's time is the entry's last use, for a prune to read.
+        os.utime(entry / COMPLETE)
+    return entry
+
+
+def check(decl: Path = DECL, checkout: Path = CHECKOUT) -> list[str]:
+    """What is wrong with the declaration against the tree; reads no store and builds nothing."""
+    try:
+        fixtures = load(decl)
+    except (OSError, FixtureError) as e:
+        return [str(e)]
+    problems = []
+    tracked = set(subprocess.run(["git", "-C", str(checkout), "ls-files", "-z"], capture_output=True,
+                                 text=True).stdout.split("\0"))
+    gitmodules = (checkout / ".gitmodules").read_text(encoding="utf-8") if (checkout / ".gitmodules").is_file() else ""
+    for fx in fixtures.values():
+        for path in fx.inputs:
+            if path not in tracked:
+                problems.append(f"{fx.name}: input {path} is not a tracked file")
+        script = next((w for w in fx.recipe if w.endswith((".sh", ".py"))), None)
+        if script and script not in fx.inputs:
+            problems.append(f"{fx.name}: its recipe runs {script}, which is not one of its inputs")
+        for source in fx.sources:
+            if f"path = {source}\n" not in gitmodules + "\n":
+                problems.append(f"{fx.name}: source {source} is not a submodule of .gitmodules")
+        for product in fx.products:
+            if not product.startswith("target/"):
+                problems.append(f"{fx.name}: product {product} is not under target/, the tree's products")
+    return problems
+
+
+# ---- selftest ----------------------------------------------------------------------------------
+
+_RECIPE = """#!/usr/bin/env bash
+set -euo pipefail
+echo run >>"$FX_RUNS"
+[[ -z "${FX_FAIL:-}" ]] || exit 7
+sleep "${FX_SLEEP:-0}"
+mkdir -p "$WZ_ARTIFACT_ROOT/target/fx-out"
+cat recipe-input.txt >"$WZ_ARTIFACT_ROOT/target/fx-out/made"
+[[ -n "${FX_SKIP_PRODUCT:-}" ]] || cp "$WZ_ARTIFACT_ROOT/target/fx-out/made" "$WZ_ARTIFACT_ROOT/target/fx-made"
+"""
+
+_DECL = """schema = "wz-fixtures/1"
+
+[[fixture]]
+name = "fx"
+recipe = ["bash", "recipe.sh"]
+inputs = ["recipe.sh", "recipe-input.txt"]
+sources = ["vendor/sub"]
+tools = ["bash --version"]
+env = ["FX_FAIL", "FX_SLEEP", "FX_RUNS", "FX_SKIP_PRODUCT"]
+products = ["target/fx-out", "target/fx-made"]
+"""
+
+
+def selftest() -> int:
+    failures: list[str] = []
+    checks = 0
+
+    def expect(ok: bool, what: str) -> None:
+        nonlocal checks
+        checks += 1
+        if not ok:
+            failures.append(what)
+
+    def git(cwd: Path, *args: str) -> None:
+        subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True,
+                       env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
+
+    quiet = open(os.devnull, "w", encoding="utf-8")
+    messages: list[str] = []
+    with tempfile.TemporaryDirectory() as td, quiet:
+        base = Path(td)
+        tree = base / "tree"
+        sub = tree / "vendor" / "sub"
+        sub.mkdir(parents=True)
+        (tree / "recipe.sh").write_text(_RECIPE)
+        (tree / "recipe-input.txt").write_text("one\n")
+        decl = tree / "fixtures.toml"
+        decl.write_text(_DECL)
+        git(sub, "init", "-q")
+        (sub / "f.c").write_text("int f;\n")
+        git(sub, "add", "f.c")
+        git(sub, "commit", "-q", "-m", "s")
+        runs = base / "runs"
+        env = {**{k: os.environ[k] for k in BASE_ENV if k in os.environ},
+               "WZ_ORACLE_STORE": str(base / "store"), "FX_RUNS": str(runs)}
+
+        def n_runs() -> int:
+            return len(runs.read_text().splitlines()) if runs.exists() else 0
+
+        def go(environ: dict[str, str]) -> Path:
+            return ensure("fx", tree, environ, decl, log=messages.append, out=quiet)
+
+        # The declaration's refusals, each by name.
+        for bad, what in (
+            (_DECL.replace('"wz-fixtures/1"', '"wz-fixtures/0"'), "another schema"),
+            (_DECL.replace('name = "fx"', 'name = "fx"\nextra = "x"'), "an undefined key"),
+            (_DECL.replace('products = ["target/fx-out", "target/fx-made"]', 'products = []'), "no product"),
+            (_DECL.replace('"target/fx-made"', '"/abs"'), "an absolute product"),
+            (_DECL + _DECL.split("\n", 2)[2], "a fixture declared twice"),
+        ):
+            try:
+                parse(bad)
+                expect(False, f"a declaration with {what} was accepted")
+            except FixtureError:
+                expect(True, "")
+
+        # A miss: the recipe runs once, the entry is complete, its products are linked.
+        entry = go(env)
+        expect(n_runs() == 1, f"a miss ran the recipe {n_runs()} time(s), not once")
+        expect(_read(entry / COMPLETE) == entry.name, "a built entry is not marked complete")
+        made = tree / "target" / "fx-made"
+        expect(made.is_symlink() and made.read_text() == "one\n",
+               "a product was not linked into the tree with the recipe's content")
+        expect(json.loads((entry / MANIFEST).read_text())["fixture"] == "fx",
+               "the entry does not keep the manifest its key was made from")
+
+        # A hit: nothing runs, and a link the tree lost is made again.
+        made.unlink()
+        expect(go(env) == entry and n_runs() == 1, "a hit ran the recipe again")
+        expect(made.is_symlink(), "a hit did not link a product the tree lacked")
+
+        # Another tree with the same inputs reuses the entry.
+        other = base / "other"
+        shutil.copytree(tree, other, symlinks=True, ignore=shutil.ignore_patterns("target"))
+        expect(ensure("fx", other, env, other / "fixtures.toml", log=messages.append, out=quiet) == entry
+               and n_runs() == 1, "a second tree with equal inputs built again")
+
+        # An artifact root is honoured: the link is under it, nothing in the tree.
+        root = base / "artifacts"
+        tree2 = base / "tree2"
+        shutil.copytree(tree, tree2, symlinks=True, ignore=shutil.ignore_patterns("target"))
+        ensure("fx", tree2, {**env, "WZ_ARTIFACT_ROOT": str(root)}, tree2 / "fixtures.toml",
+               log=messages.append, out=quiet)
+        expect((root / "target" / "fx-made").is_symlink() and not (tree2 / "target").exists(),
+               "under WZ_ARTIFACT_ROOT a product was not linked under the root alone")
+
+        # A directory a direct run left in the tree is replaced by the link.
+        made.unlink()
+        made.mkdir()
+        (made / "old").write_text("old")
+        go(env)
+        expect(made.is_symlink(), "a directory left in the tree was not replaced by the link")
+
+        # Each input moves the key: a tracked input, the submodule's state, a declared variable.
+        (tree / "recipe-input.txt").write_text("two\n")
+        second = go(env)
+        expect(second != entry and n_runs() == 2 and made.read_text() == "two\n",
+               "an edited input was served from the old entry")
+        (sub / "f.c").write_text("int g;\n")
+        third = go(env)
+        expect(third not in (entry, second) and n_runs() == 3,
+               "an uncommitted change in the submodule did not move the key")
+        fourth = go({**env, "FX_SLEEP": "0.0"})
+        expect(fourth != third and n_runs() == 4, "a declared variable did not move the key")
+
+        # A recipe that fails publishes nothing, says why, and the next ensure starts over.
+        failing = {**env, "FX_FAIL": "1"}
+        try:
+            go(failing)
+            expect(False, "a failing recipe raised nothing")
+        except FixtureError as e:
+            expect("exited 7" in str(e), f"a failing recipe's error does not say how it ended: {e}")
+        broken = store_root(env) / "fx" / key_of(manifest_of(load(decl)["fx"], tree, failing))
+        expect(broken.is_dir() and _read(broken / COMPLETE) is None,
+               "a failed build left an entry marked complete")
+        before = n_runs()
+        try:
+            go(failing)
+        except FixtureError:
+            pass
+        expect(n_runs() == before + 1, "an unfinished entry was taken for a built one")
+
+        # A recipe that exits 0 without a declared product has failed, by name.
+        try:
+            go({**env, "FX_SKIP_PRODUCT": "1"})
+            expect(False, "a recipe that did not make a product passed")
+        except FixtureError as e:
+            expect("target/fx-made" in str(e), f"the missing product is not named: {e}")
+
+        # Two processes asking for one key at once: one builds, the other waits and reuses it.
+        concurrent = {**env, "FX_SLEEP": "1"}
+        before = n_runs()
+        argv = [sys.executable, str(Path(__file__).resolve()), "--decl", str(decl), "--checkout",
+                str(tree), "ensure", "fx"]
+        procs = [subprocess.Popen(argv, env=concurrent, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, text=True) for _ in range(2)]
+        paths = [p.communicate(timeout=120)[0].strip() for p in procs]
+        expect(all(p.returncode == 0 for p in procs), "a concurrent ensure failed")
+        expect(n_runs() == before + 1, f"two concurrent ensures ran the recipe {n_runs() - before} times")
+        expect(len(set(paths)) == 1 and paths[0], f"two concurrent ensures named different entries: {paths}")
+
+        # An unknown fixture is refused by name.
+        try:
+            ensure("absent", tree, env, decl, log=messages.append, out=quiet)
+            expect(False, "an undeclared fixture was ensured")
+        except FixtureError as e:
+            expect("absent" in str(e), "the refusal does not name the fixture asked for")
+
+    for f in failures:
+        print(f"fixtures: selftest FAIL: {f}")
+    if failures:
+        return 1
+    print(f"fixtures: selftest OK ({checks} properties driven)")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="fixtures.py", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--selftest", action="store_true", help="drive the store against a temporary one")
+    ap.add_argument("--check", action="store_true", help="hold the declaration to the tree")
+    ap.add_argument("--decl", type=Path, default=DECL, help=argparse.SUPPRESS)
+    ap.add_argument("--checkout", type=Path, default=CHECKOUT, help=argparse.SUPPRESS)
+    sub = ap.add_subparsers(dest="command")
+    p_ensure = sub.add_parser("ensure", help="make a fixture present in this tree; prints its entry")
+    p_ensure.add_argument("name")
+    p_key = sub.add_parser("key", help="print a fixture's key and the manifest it is the digest of")
+    p_key.add_argument("name")
+    args = ap.parse_args()
+
+    if args.selftest:
+        return selftest()
+    if args.check:
+        problems = check(args.decl, args.checkout)
+        for p in problems:
+            print(f"fixtures: FAIL {p}")
+        if problems:
+            return 1
+        print(f"fixtures: OK ({len(load(args.decl))} fixture(s) declared, each held to the tree)")
+        return 0
+    try:
+        if args.command == "ensure":
+            print(ensure(args.name, args.checkout, decl=args.decl))
+            return 0
+        if args.command == "key":
+            fx = load(args.decl).get(args.name)
+            if fx is None:
+                raise FixtureError(f"no fixture is named {args.name!r}")
+            manifest = manifest_of(fx, args.checkout, dict(os.environ))
+            print(key_of(manifest))
+            print(json.dumps(manifest, indent=2, sort_keys=True))
+            return 0
+    except FixtureError as e:
+        # On both streams: standard output is the answer a caller reads (the Rust door reads the
+        # reason there), standard error the log a person reads.
+        print(f"fixtures: FAIL {e}", flush=True)
+        print(f"fixtures: FAIL {e}", file=sys.stderr)
+        return 1
+    ap.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

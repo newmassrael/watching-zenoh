@@ -31,6 +31,15 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# This script is the RECIPE of the `zenoh-pico` test fixture (scripts/lib/fixtures.toml), and the
+# fixture store is what runs it: once per machine for each state of its inputs, into a store entry
+# (WZ_ARTIFACT_ROOT), with WZ_FIXTURE_RECIPE set. Any other caller is asking for the fixture, which
+# the store provides: built when it lacks the entry, and linked into this tree either way. A direct
+# build here would write through those links into an entry other trees read.
+if [[ -z "${WZ_FIXTURE_RECIPE:-}" ]]; then
+    exec python3 "$ROOT/scripts/lib/fixtures.py" ensure zenoh-pico
+fi
+
 # R2326 (unregistered open-debt item 10) — the provenance stamp these artefacts
 # carry. A pico binary states nothing about itself (no version string, an
 # unversioned soname), so the record this writes is the only answer there is to
