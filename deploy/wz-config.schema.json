@@ -875,6 +875,30 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "reply-err-key": {
+              "description": "Which key the Response that carries an Err names.",
+              "enum": [
+                "query-key",
+                "empty"
+              ],
+              "default": "query-key",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "liveliness-interest-keyexprs": {
+              "description": "What the Interest of a liveliness subscriber and of a liveliness get asks the peer for besides its tokens.",
+              "enum": [
+                "ask",
+                "omit"
+              ],
+              "default": "ask",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "declared-key-announce": {
               "description": "When a key the program declares goes on the wire.",
               "enum": [

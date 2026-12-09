@@ -66,7 +66,7 @@ use crate::keyexpr_canon::{validate_keyexpr, KeyexprRefusal};
 use crate::keyexpr_match::is_wild;
 use crate::limit_binding::Quota;
 use crate::limits::SessionLimits;
-use crate::policy::KeyWireForm;
+use crate::policy::{KeyWireForm, SessionPolicy};
 use crate::policy_document::{KeyIdsReason, Origin, Reason, Refusal, Refusals};
 use crate::wire_id::ExprId;
 
@@ -118,6 +118,9 @@ pub enum KeyIdsRefused {
         /// The locator named twice.
         locator: String,
     },
+    /// `liveliness-interest-keyexprs` is `omit` and the session, or a link of it, does not name
+    /// keys by the dictionary (`shared`).
+    KeyexprsOmittedUnshared,
 }
 
 impl fmt::Display for KeyIdsRefused {
@@ -150,6 +153,10 @@ impl fmt::Display for KeyIdsRefused {
             Self::DuplicateLink { locator } => write!(
                 f,
                 "the key-wire form of the link {locator:?} is stated twice"
+            ),
+            Self::KeyexprsOmittedUnshared => f.write_str(
+                "liveliness-interest-keyexprs is `omit` and a link of the session does not name \
+                 keys by the key-id dictionary (key-wire-form `shared`)",
             ),
         }
     }
@@ -643,6 +650,16 @@ impl LinkKeyForms {
         self.session
     }
 
+    /// Whether every link of the session names keys by the dictionary: the session's form and each
+    /// form stated apart are `shared`.
+    pub fn every_link_shared(&self) -> bool {
+        self.session == KeyWireForm::Shared
+            && self
+                .links
+                .iter()
+                .all(|(_, form)| *form == KeyWireForm::Shared)
+    }
+
     /// Whether any link of the session may name a key otherwise than upstream does: a form other
     /// than `declared`, for the session or for a link.
     pub fn departs_from_declared(&self) -> bool {
@@ -670,6 +687,22 @@ impl KeyIdsAtOpen {
     /// [`LinkKeyForms::new`] refuses.
     pub fn forms(&self, session: KeyWireForm) -> Result<LinkKeyForms, KeyIdsRefused> {
         LinkKeyForms::new(session, self.links.clone(), self.ids.as_deref())
+    }
+
+    /// The forms of the session's links under `policy`: refused as [`Self::forms`] refuses its
+    /// `key-wire-form`, and as [`KeyIdsRefused::KeyexprsOmittedUnshared`] when its
+    /// `liveliness-interest-keyexprs` is not admitted on those links
+    /// ([`crate::policy::LivelinessInterestKeyexprs::admitted`]). What every open of a session
+    /// with the dictionary asks.
+    pub fn forms_under(&self, policy: &SessionPolicy) -> Result<LinkKeyForms, KeyIdsRefused> {
+        let forms = self.forms(policy.key_wire_form())?;
+        if !policy
+            .liveliness_interest_keyexprs()
+            .admitted(forms.every_link_shared())
+        {
+            return Err(KeyIdsRefused::KeyexprsOmittedUnshared);
+        }
+        Ok(forms)
     }
 
     /// Whether a session opened under `limits` may be handed the dictionary: refused as
@@ -1784,6 +1817,64 @@ mod tests {
             Err(KeyIdsRefused::DuplicateLink {
                 locator: "tcp/192.0.2.7:7447".to_string()
             })
+        );
+    }
+
+    /// `omit` opens only where every link names keys by the dictionary: refused for a session
+    /// at `declared`, and for one at `shared` with an endpoint stated another form; `ask` opens
+    /// wherever the forms do. Turned red by a `forms_under` that reads the session's form alone.
+    #[test]
+    fn omitting_the_key_expressions_opens_only_where_every_link_is_shared() {
+        use crate::policy::LivelinessInterestKeyexprs;
+        let ids = alloc::sync::Arc::new(dictionary());
+        let policy_of = |form: KeyWireForm, keyexprs: LivelinessInterestKeyexprs| {
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_key_wire_form(form)
+                .expect("a host build allows every key-wire form");
+            policy
+                .select_liveliness_interest_keyexprs(keyexprs)
+                .expect("a host build allows every value");
+            policy
+        };
+        let at_open = |links: Vec<(String, KeyWireForm)>| KeyIdsAtOpen {
+            ids: Some(ids.clone()),
+            links,
+        };
+        let endpoint = || "tcp/192.0.2.7:7447".to_string();
+        let omit = LivelinessInterestKeyexprs::Omit;
+        assert_eq!(
+            at_open(vec![])
+                .forms_under(&policy_of(KeyWireForm::Declared, omit))
+                .err(),
+            Some(KeyIdsRefused::KeyexprsOmittedUnshared)
+        );
+        assert_eq!(
+            at_open(vec![(endpoint(), KeyWireForm::Declared)])
+                .forms_under(&policy_of(KeyWireForm::Shared, omit))
+                .err(),
+            Some(KeyIdsRefused::KeyexprsOmittedUnshared),
+            "one endpoint stated apart that is not shared refuses it"
+        );
+        let shared = at_open(vec![(endpoint(), KeyWireForm::Shared)])
+            .forms_under(&policy_of(KeyWireForm::Shared, omit))
+            .expect("every link shared admits omit");
+        assert!(shared.every_link_shared());
+        for form in [KeyWireForm::Declared, KeyWireForm::Literal] {
+            let forms = at_open(vec![(endpoint(), KeyWireForm::Shared)])
+                .forms_under(&policy_of(form, LivelinessInterestKeyexprs::Ask))
+                .expect("CONTROL: ask opens wherever the forms do");
+            assert!(!forms.every_link_shared());
+        }
+        assert_eq!(
+            KeyIdsAtOpen::default()
+                .forms_under(&policy_of(
+                    KeyWireForm::Shared,
+                    LivelinessInterestKeyexprs::Ask
+                ))
+                .err(),
+            Some(KeyIdsRefused::SharedWithoutDictionary),
+            "the forms are judged first"
         );
     }
 

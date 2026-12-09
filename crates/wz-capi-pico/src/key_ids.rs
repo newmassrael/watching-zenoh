@@ -173,7 +173,8 @@ pub unsafe extern "C" fn zext_config_set_key_wire_form(
 /// door states no dictionary, so the document's stands.
 ///
 /// `Z_EINVAL` when the session's form, `policy`'s, or an endpoint's is `shared` and neither
-/// states a dictionary; `Z_ERR_OVERFLOW` when the dictionary has more entries than the session's
+/// states a dictionary, or when `policy`'s `liveliness-interest-keyexprs` is `omit` and a form is
+/// not `shared`; `Z_ERR_OVERFLOW` when the dictionary has more entries than the session's
 /// `MAX_SHARED_KEY_IDS` in `limits` admits.
 #[cfg(feature = "shared-key-ids")]
 pub(crate) fn admit_at_open(
@@ -182,9 +183,7 @@ pub(crate) fn admit_at_open(
     limits: &SessionLimits,
 ) -> Result<KeyIdsAtOpen, ZResult> {
     let at_open = cfg.key_ids.over(cfg.policies.document_key_ids()?);
-    at_open
-        .forms(policy.key_wire_form())
-        .map_err(|_| Z_EINVAL)?;
+    at_open.forms_under(policy).map_err(|_| Z_EINVAL)?;
     if let Err(KeyIdsRefused::TooMany { .. }) = at_open.check_limits(limits) {
         return Err(Z_ERR_OVERFLOW);
     }
@@ -192,13 +191,16 @@ pub(crate) fn admit_at_open(
 }
 
 /// See the twin with the capability. A build without it names keys as upstream does and no other
-/// way: any form but `declared` is [`ZEXT_ERR_UNSUPPORTED`]. A comparison the open makes in
+/// way: any form but `declared` is [`ZEXT_ERR_UNSUPPORTED`], and so is `omit` as the key
+/// expressions a liveliness interest asks for, which needs the shared form. A comparison the open makes in
 /// line, and nothing at all where the build's domain of the policy is that one value.
 #[cfg(not(feature = "shared-key-ids"))]
 #[inline(always)]
 pub(crate) fn admit_at_open(cfg: &ConfigState, policy: &SessionPolicy) -> Result<(), ZResult> {
     let _ = cfg;
-    if policy.key_wire_form() != KeyWireForm::Declared {
+    if policy.key_wire_form() != KeyWireForm::Declared
+        || !policy.liveliness_interest_keyexprs().admitted(false)
+    {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
     Ok(())

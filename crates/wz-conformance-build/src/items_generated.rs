@@ -1007,6 +1007,18 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "once",
     ),
     (
+        "reply-err-key",
+        "WZ_POLICY_REPLY_ERR_KEY",
+        &["query-key", "empty"],
+        "query-key",
+    ),
+    (
+        "liveliness-interest-keyexprs",
+        "WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS",
+        &["ask", "omit"],
+        "ask",
+    ),
+    (
         "declared-key-announce",
         "WZ_POLICY_DECLARED_KEY_ANNOUNCE",
         &["at-declare", "at-first-entity"],
@@ -1115,6 +1127,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
         "discard",
     ),
     ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh-pico", "again"),
+    ("WZ_POLICY_REPLY_ERR_KEY", "zenoh-pico", "empty"),
     ("WZ_POLICY_LINK_REFUSAL", "zenoh-pico", "fin"),
 ];
 

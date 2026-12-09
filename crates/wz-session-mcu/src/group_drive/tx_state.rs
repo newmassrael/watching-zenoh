@@ -592,6 +592,11 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         self.params.policy.declare_qos_ext()
     }
 
+    /// The key the group's session names on an Err: its params' `reply-err-key`.
+    pub fn reply_err_key(&self) -> wz_session_core::policy::ReplyErrKey {
+        self.params.policy.reply_err_key()
+    }
+
     /// Send `message`, a reply lent for the call, at once: admitted by the quota, or dropped and
     /// counted. A reply its codec refuses is neither sent nor counted.
     #[cfg(any(
