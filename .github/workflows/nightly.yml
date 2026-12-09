@@ -851,8 +851,10 @@ jobs:
   # setup, the clone and the compile are every shard's, the rows a sixth), the examples 20 to 30
   # of theirs; the margin step prints each, and the numbers move with `job_budget_binding`.
   #
-  # DROP-PROOF INVARIANT: `shard` MUST list exactly [0 .. WZ_Z8_SHARDS-1]
-  # (`scripts/lib/shard_matrix_binding.py`): a shard left out is rows no job runs.
+  # DROP-PROOF INVARIANT: `shard` MUST list exactly [0 .. WZ_Z8_SHARDS-1], and the part the
+  # shards leave (`WZ_Z8_SHARDS_LEAVE`) MUST be the `WZ_Z8_PART` of exactly one job of this
+  # workflow (`shard_matrix_binding`): a shard left out, or the examples job, is rows no job runs.
+  # The lane's script refuses a shard whose leave list does not name `examples`.
   z8-upstream:
     name: upstream's tests against the patched graph (Layer Z8, shard ${{ matrix.shard }})
     runs-on: ubuntu-22.04
@@ -864,6 +866,7 @@ jobs:
     env:
       WZ_Z8_SHARDS: "6"
       WZ_Z8_SHARD: ${{ matrix.shard }}
+      WZ_Z8_SHARDS_LEAVE: examples
     steps:
       - name: Budget stamp — start this job's own clock
         run: date +%s > "$RUNNER_TEMP/wz_job_start"

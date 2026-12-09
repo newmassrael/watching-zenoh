@@ -14457,6 +14457,200 @@
         "Read Platform for the serialize-quota door rows on both widths.",
         "Zephyr group transports do not yet report a source address."
       ]
+    },
+    "Round 4988": {
+      "decision_summary": "Three lane branches land as one batch on main.\nA Zephyr group transport tells its address and its datagrams' source.\nThe config reader reads a string array over lines as TOML does.\nGuarded legs carry no hand-kept counts, and labels are unique.\nThe Z8 examples job is bound to the shards that leave it.",
+      "changes_bullets": [
+        "itcoop12-zephyr: group_addr and source_addr on Zephyr; v6 scope kept.",
+        "tsets-1208: wz_config reads multi-line string arrays; tomllib parity.",
+        "tsets-1208: labels name their legs; test_sets refuses a duplicate.",
+        "tsets-1208: each script names its bash floor through bash-floor.sh.",
+        "z8-residue: shard_matrix_binding binds a part its shards leave."
+      ],
+      "verification_bullets": [
+        "Each branch was checked by its lane on its own commit.",
+        "tsets-1208: wz_config selftest 832/832 on the new reader.",
+        "capi_manual 57 and round_descriptor 26 selftests pass on that reader.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Read the hosted CI run of the landed commit job by job.",
+        "Zephyr IPv6 node form and board targets are not built yet."
+      ]
+    },
+    "Round 4989": {
+      "decision_summary": "Two lane branches land as one batch on main.\nLayer C1 runs every test binary and judges it by name.\nA red binary no longer hides the binaries after it.\nThree coop test modules run on the sim clock instead of threads.",
+      "changes_bullets": [
+        "c1-nff-1209: C1 runs cargo test --workspace through a guarded leg.",
+        "c1-nff-1209: --no-fail-fast; a listed name that did not run is red.",
+        "itcoop12-simclock: group_rules, two_groups, south_bound on the world.",
+        "itcoop12-simclock: three system-layer rows removed."
+      ],
+      "verification_bullets": [
+        "c1-nff-1209: shellcheck of run-ci.sh and test_sets --check pass.",
+        "itcoop12-simclock: the three modules ran 15 tests in two forms.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Read the first C1 hosted run's time against the job's 1800 s.",
+        "Fourteen pending tests wait for clock and link injection."
+      ]
+    },
+    "Round 4990": {
+      "decision_summary": "Two lane branches land as one batch on main.\nThree push-tier lanes keep going after a red leg and report every leg.\nThe S1 and S4 rows of the size budget are read again on the landed code.",
+      "changes_bullets": [
+        "legs-push-a-1209: C1i, C1ca and C1bv run their checks as ledger legs.",
+        "legs-push-a-1209: only the C1bv host leg waits for the cdylib leg.",
+        "sdecl-1209: win-budget S1 and S4 rows rewritten from cae3e0e06 readings."
+      ],
+      "verification_bullets": [
+        "legs-push-a-1209: shellcheck of run-ci.sh and fifteen static gates pass.",
+        "sdecl-1209: thirteen static gates pass on the docs commit.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "P2b and P2c move the remaining push-tier lanes onto ledger legs.",
+        "The size closure table for C01 is in progress."
+      ]
+    },
+    "Round 4991": {
+      "decision_summary": "The pico size rows are locked again from the hosted compiler.\nThey had been locked from a build host's compiler that the lane never grades.",
+      "changes_bullets": [
+        "c1cs-relock-1209: fourteen pico_host_ceiling rows take the night run's readings.",
+        "c1cs-relock-1209: eleven size_ledger area rows take the same run's readings."
+      ],
+      "verification_bullets": [
+        "Every row is the value night run 48068881535 printed for its moved compiler.",
+        "Each of those rows was a WIN in that run.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The other C1cs reds of that night run are attributed before m2b."
+      ]
+    },
+    "Round 4992": {
+      "decision_summary": "C4 and C4b build each preset and each subset as its own ledger leg.\nA preset that fails to build no longer stops the presets after it.",
+      "changes_bullets": [
+        "legs-push-b-1209: C4 runs one leg per preset, C4b one per consumer subset.",
+        "legs-push-b-1209: runci_leg_ledger_gate leaves a loop leg's name to run time.",
+        "legs-push-b-1209: two selftest arms added for loop legs, 30 to 32."
+      ],
+      "verification_bullets": [
+        "legs-push-b-1209: wz-verify runci_leg_ledger tests 6 passed.",
+        "legs-push-b-1209: the gate run over this repository passed, 1 test.",
+        "legs-push-b-1209: clippy of wz-verify, shellcheck and fifteen static gates pass.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "P2c and P3 follow: fixture legs, then the no-fail-fast census with its 88 calls."
+      ]
+    },
+    "Round 4993": {
+      "decision_summary": "Three lane branches land as one batch on main.\nTargets without atomic read-modify-write build the counters on critical sections.\nThe Zephyr TLS loopback names its listener, so the board build compiles.\nA dial claims its receive and transmit buffers in one body.\nC0b runs each of its six arms as a ledger leg.",
+      "changes_bullets": [
+        "nightbuild-1209: Counter and Gauge use portable atomics without atomic ptr.",
+        "nightbuild-1209: the coop TLS stream flag uses the crate atomic alias.",
+        "nightbuild-1209: SteppingDial declares Listener as NoListen of its socket.",
+        "r2claim-1209: LinkShape::claim is the one body every dial and link claims through.",
+        "legs-c0b-1209: the six C0b arms are legs; each passes its stamp as a pipe."
+      ],
+      "verification_bullets": [
+        "nightbuild-1209: thumbv6m check of session-core and runtime-zephyr pass.",
+        "nightbuild-1209: clippy of session-core, runtime-coop and the thumbv7m loopback pass.",
+        "r2claim-1209: four wz-runtime-coop claim tests passed; clippy and check pass.",
+        "legs-c0b-1209: the leg ledger gate over this repository passed.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The Zephyr QEMU boot of Layer Qz runs in the night tier.",
+        "The size reading of the claim change is taken after landing."
+      ]
+    },
+    "Round 4994": {
+      "decision_summary": "Four lane branches land as one batch on main.\nA watch id is held to its width, so the 32-bit build compiles.\npico's default arm reads a switchless pico behaviour from pico's header.\nLayer Epico runs its legs as a ledger, so the symbol census runs past a red.\nThe C01 size path is read by form share and by area.\nFive pico tests move to the program world; five are reclassified as system.",
+      "changes_bullets": [
+        "dllreds-epico: DeclWatchId asserts its size only.",
+        "dllreds-epico: wz_config reads switchless pico capabilities as on in a pico header.",
+        "dllreds-epico: Layer E skips the default-form census, which Layer Epico runs.",
+        "dllreds-epico: Layer Epico runs five ledger legs.",
+        "sread-1209: size_form_share.py and docs/design/c01-size-path.md.",
+        "itcoop12-picoworld: program_world and program_streams supports drive pico tests.",
+        "itcoop12-picoworld: session_groups, client_publisher and local_delivery move.",
+        "itcoop12-picoworld: five system-layer rows name the host as the subject."
+      ],
+      "verification_bullets": [
+        "dllreds-epico: i686 check of session-core and wz-capi-pico pass.",
+        "dllreds-epico: wz_config selftest 831 of 831 and the oracle scope selftest pass.",
+        "sread-1209: the coordinator ran section 9's command; the sums match the table.",
+        "itcoop12-picoworld: the moved tests ran 3, 2, 9 and 6; clippy in three forms.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The split_wire red of Layer Epico and eight Layer E reds have an owner.",
+        "C01 closes by structural lanes: one send path and one read turn first."
+      ]
+    },
+    "Round 4995": {
+      "decision_summary": "Three lane branches land as one batch on main.\nrun_layer owns a lane's temporary files and removes them after the lane.\nA RETURN trap in run-ci.sh is a finding of the leg ledger gate.\nThe split scenario states no policy in the two forms that have no policy door.\nThe perf matrix measures chosen cells or the last run's debts.",
+      "changes_bullets": [
+        "lane-tmp-1209: run_layer makes _RUNCI_LANE_TMP; _runci_lane_mktemp makes files in it.",
+        "lane-tmp-1209: C0g's 23 mktemp calls and 8 traps move to the lane directory.",
+        "dllreds-epico: additional_split_scenario.c no longer calls zext_config_set_policy.",
+        "perfm-cells: perf_matrix run takes --cells and --only-debts.",
+        "perfm-cells: PICO_CMP_NO_BUILD refuses a library built from another tree.",
+        "perfm-cells: the selftest's expect takes its detail; C0pm runs the selftest."
+      ],
+      "verification_bullets": [
+        "lane-tmp-1209: a harness of run-ci.sh ran C0b and C0g with no temp file leaked.",
+        "lane-tmp-1209: the leg ledger gate over this repository passed.",
+        "perfm-cells: perf_matrix selftest 274 of 274, run by the coordinator.",
+        "dllreds-epico: the policy door's absence is read from pico's config header.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "125 lanes still chain checks with return 1; they become ledgers in four lanes.",
+        "The C0g free_port red is fixed in the next batch."
+      ]
     }
   },
   "inventory_entries": {

@@ -2444,6 +2444,15 @@
 "wz-capi-pico:--test=batch_size_per_session:6775da02 config-document" = ""
 "wz-capi-pico:--test=batch_size_per_session:6775da02 object-pool" = ""
 
+# A client's and a dialling peer's declared publisher heard at the peer they dial, both sessions
+# driven by the program on its own time over streams of the program's transport
+# (`client_publisher_reaches_a_peer`): the transport, the time base and the drive doors.
+"wz-capi-pico:--test=client_publisher_reaches_a_peer:3cde16fa" = "wz-capi-pico|hook|--test=client_publisher_reaches_a_peer|"
+"wz-capi-pico:--test=client_publisher_reaches_a_peer:3cde16fa app-transport" = ""
+"wz-capi-pico:--test=client_publisher_reaches_a_peer:3cde16fa config-drive" = ""
+"wz-capi-pico:--test=client_publisher_reaches_a_peer:3cde16fa session-step" = ""
+"wz-capi-pico:--test=client_publisher_reaches_a_peer:3cde16fa time-base" = ""
+
 # The tests beside a door the two whole-crate legs above do not name: each is named here over
 # the default list with the multi-threaded arm and the advanced plane, with the door its file
 # or module requires. Each is a build of its own, so they are the lane's and not the hook's.
@@ -3035,6 +3044,19 @@
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 os-host" = ""
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 peer" = ""
 
+# A publisher for its own session alone counted against a peer's subscriber, the listener and
+# its dialler driven by the program on its own time over streams of its transport: the option
+# fields of the localities beside the transport, the time base and the drive doors.
+"wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41" = "wz-capi-pico|hook|files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber|"
+"wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 app-transport" = ""
+"wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 config-drive" = ""
+"wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 config-policy" = ""
+"wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 locality-options-query" = ""
+"wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 locality-options-sub" = ""
+"wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 object-pool" = ""
+"wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 session-step" = ""
+"wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 time-base" = ""
+
 # A matching listener past the table a document lowered, refused with pico's out of memory and
 # its slot left null (`files::matching_listener_refused::`, its test behind `config-document`).
 "wz-capi-pico:files::matching_listener_refused:::6775da02" = "wz-capi-pico|hook|files::matching_listener_refused::|"
@@ -3124,6 +3146,17 @@
 "wz-capi-pico:files::session_check:::015a9756 os-host" = ""
 "wz-capi-pico:files::session_check:::015a9756 peer" = ""
 "wz-capi-pico:files::session_check:::015a9756 query" = ""
+
+# A session in several groups over the program's transport, driven by the program on its own time
+# in the simulated world of `it` (`files::session_groups::`): the groups' doors, the program's
+# transport, the time base and the drive doors together, which no leg above builds in one form.
+"wz-capi-pico:files::session_groups:::bdcc1bd0" = "wz-capi-pico|hook|files::session_groups::|"
+"wz-capi-pico:files::session_groups:::bdcc1bd0 app-transport" = ""
+"wz-capi-pico:files::session_groups:::bdcc1bd0 config-drive" = ""
+"wz-capi-pico:files::session_groups:::bdcc1bd0 object-pool" = ""
+"wz-capi-pico:files::session_groups:::bdcc1bd0 session-groups" = ""
+"wz-capi-pico:files::session_groups:::bdcc1bd0 session-step" = ""
+"wz-capi-pico:files::session_groups:::bdcc1bd0 time-base" = ""
 
 # The `unixpipe/` link on the cooperative engine, the default one: the host's named FIFOs
 # beside its sockets, a listen that holds its request FIFO, and a sample across the pair a

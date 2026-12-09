@@ -316,7 +316,7 @@ _SWEEP_RUNCI = (
     "        --skip zenohd --skip wz_peer) 2>&1 )\"\n"
     "    _e_narrowed() {\n"
     "        wz_test_args wz-integration-tests pico_c_examples_on_wz_capi_dropin\n"
-    "        _runci_guarded_test \"E narrowed\" 3 \\\n"
+    "        _runci_guarded_test \"E narrowed\" \\\n"
     "            cargo test -p wz-integration-tests \"${WZ_TEST_ARGS[@]}\" -- --ignored \\\n"
     "            --skip zenohd\n"
     "    }\n"

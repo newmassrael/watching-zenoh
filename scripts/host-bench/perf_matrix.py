@@ -77,10 +77,17 @@ committed rows.
                        [--batching off,on] [--workloads rtt,thr] [--client-cpus 4-7] [--server-cpus 8-11]
                        [--pings 20000] [--warmup-ms 3000] [--window-s 5] [--timeout-ms 100]
                        [--reference-record FILE] [--external-record FILE] [--trace-text DIR]
+                       [--cells CELL,... | --only-debts RESULT]
         the matrix; DIR (--bin-dir) holds perf_probe_P, perf_probe_W, perf_probe_Wapp and perf_probe_Wudp, and perf_probe_X
         when the external record says arm X was built. With --trace-text every probe runs under callgrind
         (TEXT_TRACE_TOOL), its profile written to DIR by cell, role and pid, for `run-text`: the figures of
-        such a run are the tracer's, its record says so (`text_trace`) and the gate refuses it
+        such a run are the tracer's, its record says so (`text_trace`) and the gate refuses it. The cells are the
+        product of the four axes unless a selection narrows them: --cells the cells named, each
+        <transport>/<off|on>/<workload>/<size> (tcp/on/thr/64), one outside the axes refused (exit 64); --only-debts
+        the cells of the earlier run RESULT (a perf.json) that are not WIN (`debt_cells`: a row of W over P, or of
+        W over X, read as TIE or LOSS or with no ratio), narrowed by the axes, those left out printed, and nothing
+        run (exit 0) when none is owed. The record states the selection (`selection`), and the gate counts the
+        rows of the cells it left out as not measured
     perf_matrix.py --gate RESULT [--table TABLE] [--external-table FILE] [--without-external] [--measured-lane]
         the gate over a run's perf.json: every cell of W over P held to its row of TABLE (by default the
         committed table of the run's platform, PLATFORMS: deploy/pico_perf_ceiling.json for a run on
@@ -2200,19 +2207,137 @@ def host_record(args: argparse.Namespace) -> dict:
     return record
 
 
+#: The two words of a cell key's batching, in the order the matrix runs them.
+BATCHING_WORDS = ("off", "on")
+
+
+def cell_key(cell: tuple[str, str, str, int]) -> str:
+    """A cell's key, `<transport>/<off|on>/<workload>/<size>`: a row's key (`row_key`) without its figure."""
+    return "/".join(str(part) for part in cell)
+
+
+def cell_order(cell: tuple[str, str, str, int]) -> tuple:
+    """The order the matrix runs its cells in: by transport, batching, size, then workload."""
+    transport, batching, workload, size = cell
+    return TRANSPORTS.index(transport), BATCHING_WORDS.index(batching), size, WORKLOADS.index(workload)
+
+
+def parse_cells(words: str) -> list[tuple[str, str, str, int]]:
+    """The cells a comma list of cell keys names (`run --cells`), each as (transport, batching, workload, size),
+    in the order the matrix runs them and a key named twice once. A key of another shape, a transport, batching
+    or workload the matrix has not, a size under 8 bytes and a list that names no cell are refused (Refused)."""
+    named = set()
+    for word in (w.strip() for w in words.split(",")):
+        if not word:
+            continue
+        parts = word.split("/")
+        if len(parts) != 4:
+            raise Refused(f"`{word}` is no cell: a cell is <transport>/<off|on>/<workload>/<size>, as tcp/on/thr/64")
+        transport, batching, workload, size = parts
+        if transport not in TRANSPORTS:
+            raise Refused(f"`{word}`: `{transport}` is no transport of the matrix ({', '.join(TRANSPORTS)})")
+        if batching not in BATCHING_WORDS:
+            raise Refused(f"`{word}`: batching is `off` or `on`, not `{batching}`")
+        if workload not in WORKLOADS:
+            raise Refused(f"`{word}`: `{workload}` is no workload of the matrix ({', '.join(WORKLOADS)})")
+        if not size.isdigit() or int(size) < 8:
+            raise Refused(f"`{word}`: a size is a payload of at least 8 bytes (the round trip's sequence number)")
+        named.add((transport, batching, workload, int(size)))
+    if not named:
+        raise Refused("the list names no cell")
+    return sorted(named, key=cell_order)
+
+
+def debt_cells(doc: object) -> list[tuple[str, str, str, int]]:
+    """The cells of a run's result (its perf.json) that are not WIN, in the order the matrix runs them: each cell
+    one of whose held rows the gate's reading (`readings`) of W over P, and of W over X when the run measured
+    arm X, does not read as a WIN, a row without a ratio among them (a repetition wz lost, too few repetitions, a
+    reference that lost every one), since none of those is a WIN either. A cell the run did not measure, or that
+    no pair judges (a transport the reference has not), is none of its debts. A result of another schema, one
+    whose probes ran under a tracer and one that holds no cells are refused (Refused)."""
+    if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
+        raise Refused(f"the result is not a run of schema {SCHEMA}")
+    if (doc.get("record") or {}).get("text_trace"):
+        raise Refused("the result is a run whose probes ran under a tracer (--trace-text): its figures are the "
+                      "tracer's, so its verdicts name no debt")
+    cells = doc.get("cells")
+    if not isinstance(cells, list) or not cells:
+        raise Refused("the result holds no cells")
+    owed = set()
+    for ref in ("P", "X"):
+        if not any(cell.get("arm") == ref for cell in cells):
+            continue
+        for key, reading in readings(cells, ref).items():
+            if reading.state == "ratio" and reading.verdict == "WIN":
+                continue
+            transport, batching, workload, size, _ = key.split("/")
+            owed.add((transport, batching, workload, int(size)))
+    return sorted(owed, key=cell_order)
+
+
+def chosen_cells(transports: list[str], batchings: list[str], workloads: list[str], sizes: list[int],
+                 selected: list[tuple[str, str, str, int]] | None,
+                 by: str) -> tuple[list[tuple[str, str, str, int]], list[tuple[str, str, str, int]]]:
+    """The cells a run measures, in the order the matrix runs them, and the selected cells the axes left out.
+    Without a selection it is the product of the axes. A selection (`selected`) narrows that product: the cells
+    named by `--cells` (`by` "cells") must each lie inside the axes, a cell outside them being refused, since a
+    caller who names a cell asks for it; the debts of an earlier run (`by` "only-debts") are narrowed by the
+    axes, which is how a caller re-measures the debts of one transport, and those left out are returned."""
+    product = [(t, b, w, s) for t in transports for b in batchings for s in sizes for w in workloads]
+    if selected is None:
+        return product, []
+    inside = set(product)
+    outside = [cell for cell in selected if cell not in inside]
+    if outside and by == "cells":
+        raise Refused(f"{', '.join(map(cell_key, outside))} lie(s) outside the axes the run was given "
+                      f"(--transports, --batching, --workloads, --sizes)")
+    wanted = set(selected)
+    return [cell for cell in product if cell in wanted], outside
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     transports = [t for t in args.transports.split(",") if t]
     workloads = [w for w in args.workloads.split(",") if w]
     batchings = [b for b in args.batching.split(",") if b]
     sizes = [int(s) for s in args.sizes.split(",") if s]
     unknown = ([t for t in transports if t not in TRANSPORTS] + [w for w in workloads if w not in WORKLOADS]
-               + [b for b in batchings if b not in ("off", "on")])
+               + [b for b in batchings if b not in BATCHING_WORDS])
     if unknown or not (transports and workloads and batchings and sizes):
         print(f"perf-matrix: unknown or empty selection {unknown}", flush=True)
         return 64
     if min(sizes) < 8:
         print("perf-matrix: a payload is at least 8 bytes (the round trip's sequence number)", flush=True)
         return 64
+    selected, by = None, ""
+    if args.cells:
+        by = "cells"
+        try:
+            selected = parse_cells(args.cells)
+        except Refused as why:
+            print(f"perf-matrix: --cells refused: {why}", flush=True)
+            return 64
+    elif args.only_debts:
+        by = "only-debts"
+        try:
+            selected = debt_cells(json.loads(pathlib.Path(args.only_debts).read_text(encoding="utf-8")))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, Refused) as why:
+            print(f"perf-matrix: NOT-MEASURED, --only-debts {args.only_debts} refused: {why}", flush=True)
+            return 2
+        if not selected:
+            print(f"perf-matrix: {args.only_debts} has no cell that is not WIN; nothing to measure again", flush=True)
+            return 0
+    try:
+        chosen, left_out = chosen_cells(transports, batchings, workloads, sizes, selected, by)
+    except Refused as why:
+        print(f"perf-matrix: --cells refused: {why}", flush=True)
+        return 64
+    if left_out:
+        print(f"perf-matrix: {len(left_out)} debt(s) of {args.only_debts} lie outside the axes and are not measured: "
+              f"{', '.join(map(cell_key, left_out))}", flush=True)
+    if not chosen:
+        print(f"perf-matrix: every debt of {args.only_debts} lies outside the axes; nothing to measure", flush=True)
+        return 0
+    transports = [t for t in transports if any(cell[0] == t for cell in chosen)]
     record = host_record(args)
     if record["engine"] is None or record["stdlib"] is None:
         print("perf-matrix: NOT-MEASURED, the run names no record of the build it measures that states its "
@@ -2244,16 +2369,23 @@ def cmd_run(args: argparse.Namespace) -> int:
     run = pathlib.Path(args.run)
     run.mkdir(parents=True, exist_ok=False)
     record["started"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if selected is not None:
+        # The gate reads it: the rows of the cells left out are not measured, and are counted, not listed.
+        record["selection"] = {"by": by, "cells": [cell_key(cell) for cell in chosen]}
+        if by == "only-debts":
+            record["selection"]["debts_of"] = str(args.only_debts)
     matrix = Matrix(args, run, absent)
     plan = [(rep, transport, batching, size, workload, arm)
             for rep in range(1, args.reps + 1)
-            for transport in transports
-            for batching in batchings
-            for size in sizes
-            for workload in workloads
+            for transport, batching, workload, size in chosen
             for arm in (arms if rep % 2 else arms[::-1])]
-    print(f"perf-matrix: {args.reps} repetition(s) of {', '.join(transports)} x batching {', '.join(batchings)} "
-          f"x {', '.join(workloads)} x {', '.join(map(str, sizes))} B, arms {', '.join(arms)}; client side on "
+    if selected is None:
+        asked = (f"{', '.join(transports)} x batching {', '.join(batchings)} x {', '.join(workloads)} x "
+                 f"{', '.join(map(str, sizes))} B")
+    else:
+        asked = (f"{len(chosen)} cell(s) ({'the debts of ' + str(args.only_debts) if by == 'only-debts' else '--cells'}"
+                 f"): {', '.join(map(cell_key, chosen))}")
+    print(f"perf-matrix: {args.reps} repetition(s) of {asked}, arms {', '.join(arms)}; client side on "
           f"{args.client_cpus}, server side on {args.server_cpus}; arm W on the {record['engine']} engine, "
           f"{record['stdlib']}", flush=True)
     with (run / "cells.jsonl").open("w", encoding="utf-8") as log:
@@ -3099,15 +3231,24 @@ def table_document(pair: str, rows: dict, tolerance: float, engine: str, platfor
                        "stdlib": stdlib, "preset": preset, "tolerance": tolerance, "rows": rows}, indent=1)
 
 
-def print_pair(pair: str, table: str, tolerance: float | None, judged: list[Judged]) -> str:
-    """The pair's rows that did not simply pass, the rows to write, the debts, and the pair's outcome."""
+def print_pair(pair: str, table: str, tolerance: float | None, judged: list[Judged],
+               selected: set[str] | None = None) -> str:
+    """The pair's rows that did not simply pass, the rows to write, the debts, and the pair's outcome. A run
+    that measured a selection of cells (`selected`, their cell keys) has the rows of the cells it left out
+    counted in one line rather than listed; they stay not measured."""
     outcome = outcome_of(judged)
     counts = {o: sum(j.outcome == o for j in judged) for o in ("PASS", "FAIL", "NOT-MEASURED")}
     print(f"perf-gate {pair}: {len(judged)} row(s), {counts['PASS']} pass, {counts['FAIL']} fail, "
           f"{counts['NOT-MEASURED']} not measured (table {table}, tolerance {tolerance})", flush=True)
+    left = set() if selected is None else {
+        j.key for j in judged
+        if j.outcome == "NOT-MEASURED" and j.reading is None and "/".join(j.key.split("/")[:4]) not in selected}
     for j in judged:
-        if j.outcome != "PASS" or j.edit is not None:
+        if (j.outcome != "PASS" or j.edit is not None) and j.key not in left:
             print(f"  {j.outcome} {j.key}: {j.sentence}", flush=True)
+    if left:
+        cells = {"/".join(key.split("/")[:4]) for key in left}
+        print(f"  NOT-MEASURED {len(left)} row(s) of {len(cells)} cell(s) outside the run's selection", flush=True)
     edits = {j.key: j.edit for j in judged if j.edit is not None}
     if edits:
         print(f"perf-gate {pair}: rows to write into the table's `rows` (each replaces the row of its key):",
@@ -3124,7 +3265,7 @@ def print_pair(pair: str, table: str, tolerance: float | None, judged: list[Judg
 
 
 def gate_pair(ref: str, cells: list[dict], table: pathlib.Path | None, roots: list[pathlib.Path],
-              engine: str, platform: str, stdlib: str, preset: str | None) -> str:
+              engine: str, platform: str, stdlib: str, preset: str | None, selected: set[str] | None = None) -> str:
     """Judge the pair of W and `ref`, arm W measured on `engine` with `stdlib` and built as `preset` in a run on
     `platform`. A table of W over X inside the repository is refused; one that is not named, or does not exist
     yet, fails with the whole table to write printed. A table whose rows were filled from another engine, another
@@ -3171,7 +3312,7 @@ def gate_pair(ref: str, cells: list[dict], table: pathlib.Path | None, roots: li
                       f"measured it built as {build_said(preset)}: judge it against a table of its own build, or "
                       f"build arm W as the table's (perf_matrix.py wz-arm)")
     print(f"perf-gate {pair}: arm W on the {engine} engine, {stdlib}, {build_said(preset)}", flush=True)
-    return print_pair(pair, str(table), tolerance, judge(found, rows, tolerance))
+    return print_pair(pair, str(table), tolerance, judge(found, rows, tolerance), selected)
 
 
 def base_report(cells: list[dict], record: object) -> list[str]:
@@ -3195,6 +3336,19 @@ def base_report(cells: list[dict], record: object) -> list[str]:
         reading = found[key]
         out.append(f"  {BASE_PAIR} {key}: {reading.shown() if reading.state == 'ratio' else reading.why}")
     return out
+
+
+def selection_said(record: object) -> set[str] | None:
+    """The cell keys a run measured when it was asked for a selection (`run --cells`, `run --only-debts`: its
+    record's `selection`), or None for a run of the product of its axes. A selection that is not a list of cell
+    keys is refused (Refused)."""
+    selection = record.get("selection") if isinstance(record, dict) else None
+    if selection is None:
+        return None
+    keys = selection.get("cells") if isinstance(selection, dict) else None
+    if not isinstance(keys, list) or not all(isinstance(key, str) and key.count("/") == 3 for key in keys):
+        raise Refused("the record's selection lists no cell keys")
+    return set(keys)
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
@@ -3232,12 +3386,17 @@ def cmd_gate(args: argparse.Namespace) -> int:
         # its rows are then not measured, and the reason is printed beside them.
         for transport, why in sorted((doc.get("record", {}).get("not_measured") or {}).items()):
             print(f"perf-gate: the run did not measure {transport}: {why}", flush=True)
+        selected = selection_said(doc.get("record"))
+        if selected is not None:
+            print(f"perf-gate: the run measured {len(selected)} cell(s) it was asked for "
+                  f"({doc['record']['selection'].get('by', 'unsaid')}); the rows of the others are not measured",
+                  flush=True)
         table = pathlib.Path(args.table) if args.table else PLATFORMS[platform]
-        outcomes = [gate_pair("P", cells, table, [], engine, platform, stdlib, preset)]
+        outcomes = [gate_pair("P", cells, table, [], engine, platform, stdlib, preset, selected)]
         if external.get("status") == "built":
             named = args.external_table or os.environ.get(EXTERNAL_TABLE, "")
             outcomes.append(gate_pair("X", cells, pathlib.Path(named) if named else None, repository_roots(),
-                                      engine, platform, stdlib, preset))
+                                      engine, platform, stdlib, preset, selected))
         elif args.without_external:
             print(f"perf-gate W/X: not asked (--without-external); arm X NOT-MEASURED, {external.get('why')}",
                   flush=True)
@@ -3861,13 +4020,13 @@ def cmd_selftest() -> int:
     ok = 0
     bad = 0
 
-    def expect(name: str, cond: bool) -> None:
+    def expect(name: str, cond: bool, detail: object = "") -> None:
         nonlocal ok, bad
         if cond:
             ok += 1
         else:
             bad += 1
-            print(f"  perf-matrix selftest FAIL: {name}", file=sys.stderr)
+            print(f"  perf-matrix selftest FAIL: {name}{' ' if detail != '' else ''}{detail}", file=sys.stderr)
 
     def lost(call) -> bool:
         try:
@@ -4808,6 +4967,68 @@ def cmd_selftest() -> int:
     expect("a run whose probes ran under the tracer is refused, one that says it did not is judged",
            gate(run_cells, dict(no_x, text_trace=True), locked, without=True) == 2
            and gate(run_cells, dict(no_x, text_trace=False), locked, without=True) == 0)
+    # A run of a selection of cells: --cells names them, --only-debts reads them off an earlier run.
+    expect("a cell's key is a row's key without its figure",
+           cell_key(("tcp", "on", "thr", 64)) == "tcp/on/thr/64"
+           and row_key("tcp", True, "thr", 64, "rss_kib").startswith(cell_key(("tcp", "on", "thr", 64)) + "/"))
+    expect("a cell list is read as its cells, in the matrix's order, a key named twice once",
+           parse_cells("tcp/on/thr/64, multicast/off/rtt/8,tcp/off/rtt/8,tcp/on/thr/64")
+           == [("tcp", "off", "rtt", 8), ("tcp", "on", "thr", 64), ("multicast", "off", "rtt", 8)])
+    expect("a cell key of another shape, an unknown word, a short payload or a list of no cell is refused",
+           all(refused_call(lambda words=words: parse_cells(words))
+               for words in ("tcp/on/thr", "tcp/on/thr/64/msgs_per_s", "ip/on/thr/64", "tcp/yes/thr/64",
+                             "tcp/on/get/64", "tcp/on/thr/4", "tcp/on/thr/x", " , ")))
+    axes = (["tcp", "multicast"], ["off", "on"], ["rtt", "thr"], [8, 64])
+    whole, none_left = chosen_cells(*axes, None, "")
+    expect("without a selection a run measures the product of its axes, in the matrix's order",
+           len(whole) == 16 and none_left == []
+           and whole[:3] == [("tcp", "off", "rtt", 8), ("tcp", "off", "thr", 8), ("tcp", "off", "rtt", 64)])
+    picked, _ = chosen_cells(*axes, [("multicast", "on", "thr", 64), ("tcp", "on", "thr", 8)], "cells")
+    expect("a selection narrows the product to its cells, in the matrix's order",
+           picked == [("tcp", "on", "thr", 8), ("multicast", "on", "thr", 64)])
+    expect("a cell named by --cells outside the axes is refused",
+           refused_call(lambda: chosen_cells(*axes, [("tcp", "on", "thr", 1024)], "cells")))
+    kept, dropped = chosen_cells(["tcp"], ["off", "on"], ["rtt", "thr"], [8, 64],
+                                 [("tcp", "on", "thr", 64), ("multicast", "off", "rtt", 8)], "only-debts")
+    expect("the debts of an earlier run are narrowed by the axes, and those left out are returned",
+           kept == [("tcp", "on", "thr", 64)] and dropped == [("multicast", "off", "rtt", 8)])
+    swapped = [dict(c, arm="P" if c["arm"] == "W" else "W", batching=True) for c in run_cells]
+    wz_short = ([dict(c, size=64) for c in run_cells if not (c["arm"] == "W" and c["rep"] == 3)]
+                + [dict(gcell("W", 3, {}, "lost", "pub gave no result", workload="thr"), size=64)])
+    no_reference = ([dict(c, transport="udp") for c in run_cells if c["arm"] == "W"]
+                    + [dict(c, transport="udp", status="not-applicable", figures={}) for c in run_cells
+                       if c["arm"] == "P"])
+    better = {"msgs_per_s": 400.0, "cpu_ns_per_msg": 500.0, "rss_kib": 2000}
+    only_x = ([dict(c, transport="multicast") for c in run_cells]
+              + [dict(gcell("X", r, dict(better, msgs_per_s=better["msgs_per_s"] + r), workload="thr"),
+                      transport="multicast") for r in (1, 2, 3)])
+    earlier = {"schema": SCHEMA, "record": {}, "cells": run_cells + swapped + wz_short + no_reference + only_x}
+    expect("the debts of a run are its cells a row of any pair does not read as a WIN, a cell wz lost among "
+           "them, and neither a cell every row of which wins nor one no pair judges",
+           debt_cells(earlier)
+           == [("tcp", "off", "thr", 64), ("tcp", "on", "thr", 8), ("multicast", "off", "thr", 8)])
+    expect("a result of another schema, one traced, or one of no cells names no debts: it is refused",
+           refused_call(lambda: debt_cells(dict(earlier, schema="wz-other/1")))
+           and refused_call(lambda: debt_cells(dict(earlier, record={"text_trace": True})))
+           and refused_call(lambda: debt_cells(dict(earlier, cells=[]))) and refused_call(lambda: debt_cells([])))
+    elsewhere = "multicast/on/rtt/8/rtt_p50_us"
+    judged_sel = judge(readings(run_cells, "P"), dict(locked, **{elsewhere: {"locked": True}}), 0.05)
+    with contextlib.redirect_stdout(io.StringIO()) as said_sel:
+        sel_outcome = print_pair("W/P", "t", 0.05, judged_sel, {"tcp/off/thr/8"})
+    expect("a run of a selection has the rows of the cells it left out counted in one line, not measured",
+           sel_outcome == "NOT-MEASURED" and elsewhere not in said_sel.getvalue()
+           and "NOT-MEASURED 1 row(s) of 1 cell(s) outside the run's selection" in said_sel.getvalue())
+    with contextlib.redirect_stdout(io.StringIO()) as said_all:
+        print_pair("W/P", "t", 0.05, judged_sel)
+    expect("a run of its axes lists every row it did not measure", elsewhere in said_all.getvalue())
+    chosen_record = dict(no_x, selection={"by": "cells", "cells": ["tcp/off/thr/8"]})
+    expect("the gate over a selection leaves the rows of the cells it did not measure not measured (exit 3)",
+           gate(run_cells, chosen_record, dict(locked, **{elsewhere: {"locked": True}}), without=True) == 3
+           and gate(run_cells, chosen_record, locked, without=True) == 0)
+    expect("a record whose selection lists no cell keys is refused",
+           gate(run_cells, dict(no_x, selection={"by": "cells", "cells": "tcp"}), locked, without=True) == 2
+           and gate(run_cells, dict(no_x, selection={"by": "cells", "cells": ["tcp/off"]}), locked,
+                    without=True) == 2)
     # The package before: arm B's rows are read as a judged pair's are and reported, and move no outcome.
     behind = [dict(c, arm=BASE_ARM, figures=dict(c["figures"], msgs_per_s=c["figures"]["msgs_per_s"] * 4))
               for c in run_cells if c["arm"] == "W"]
@@ -5399,6 +5620,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--reference-record", default="")
     parser.add_argument("--external-record", default="")
     parser.add_argument("--trace-text", default="")
+    narrowed = parser.add_mutually_exclusive_group()
+    narrowed.add_argument("--cells", default="")
+    narrowed.add_argument("--only-debts", default="")
     return cmd_run(parser.parse_args(argv[2:]))
 
 

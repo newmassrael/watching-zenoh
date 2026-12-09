@@ -28,6 +28,10 @@
 # Install via `git config core.hooksPath .githooks` (one-time per clone).
 # Bypass with `git push --no-verify` only for genuine hotfixes.
 set -euo pipefail
+# The hooks are installed together (`core.hooksPath`), so their floor is one:
+# bash 4.0, which `commit-msg` reads the message with (`mapfile`).
+# shellcheck source=scripts/lib/bash-floor.sh
+source "$(dirname "$0")/../scripts/lib/bash-floor.sh" 4 0 || exit 1
 
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
@@ -444,7 +448,7 @@ done
 # that disagrees with the pin is the condition that produces the next one,
 # and it is the last moment before the push where saying so still helps.
 # Index arithmetic rather than `${push_shas[-1]}`: negative subscripts are
-# bash 4.3+, and this hook is being made bash 3.2-clean in the same commit.
+# bash 4.3, newer than this hook's floor.
 if ! wz_local_cli_pin_gate 'pre-push' "${push_shas[$((${#push_shas[@]} - 1))]}:"; then
     echo "" >&2
     echo "pre-push: [gate 1] the mnemosyne-cli on PATH disagrees with the pin." >&2
