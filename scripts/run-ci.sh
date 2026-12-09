@@ -19773,12 +19773,10 @@ layer_e_ap_demo_round_trip() {
     # pico's arms differ in the size of structs a C program allocates (`_z_fifo_mt_t` and
     # `z_open_options_t` with `Z_FEATURE_MULTI_THREAD`, every option struct with an unstable
     # field with `Z_FEATURE_UNSTABLE_API`, seven with a locality field with the local switches),
-    # so a program compiled against an arm's headers links the build of that arm. Each header
-    # arm's features are read off the arm's own config.h (`wz_config.py --features pico`), into
-    # a target directory of its own, as `PicoHeaderArm` in wz-integration-tests names them. The
-    # single-threaded arm steps the session with `zp_read`.
-    # Each is the C library's crate without `std` (`pico_nostd_args`), the one form the library
-    # has.
+    # so a program compiled against an arm's headers links the build of that arm: the test fixture
+    # `wz-capi-pico-arm-<arm>` (`pico_build_arm`), the one a test run by itself makes
+    # (`PicoHeaderArm` in wz-integration-tests). The single-threaded arm steps the session with
+    # `zp_read`.
     _e_defconfig_is_the_default_arm() {
         # Each upstream defconfig passes its original's interop lane: the default arm is
         # zenoh-pico configured with no switch passed, so wz's build of it must be the build
@@ -19800,21 +19798,9 @@ layer_e_ap_demo_round_trip() {
         fi
     }
     _e_build_coop_arms() {
-        local arm arm_header coop_features arm_env nostd_args
-        local -a coop_lib_args
-        nostd_args="$(pico_nostd_args)" || return 1
+        local arm
         for arm in st default local; do
-            # The header's features, and the policies zenoh-pico built from it runs (`--env pico`):
-            # zenoh-pico's own, and on for each whose capability the header turns on.
-            arm_header="$WZ_ARTIFACTS/target/zenoh-pico-build-$arm/zenohpico/include/zenoh-pico/config.h"
-            coop_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
-                "$arm_header")" || return 1
-            arm_env="$(python3 scripts/lib/wz_config.py --env pico "$arm_header")" || return 1
-            read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features")"
-            # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
-            (cd crates && env $arm_env cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
-                $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-$arm-coop" --quiet) \
-                || return 1
+            _runci_fixture "wz-capi-pico-arm-$arm" || return 1
         done
     }
     _e_coop_sweep() {
@@ -21982,28 +21968,13 @@ PY
     # the group against the real library built the same way, the puts z_pub makes there alone and
     # beside a subscriber, z_pub going on putting to a member when another that declared under the
     # same id leaves, a real filtered z_pub opening on wz's subscriber, and upstream's peer test
-    # itself on both switched-on libraries. The drop-in is built a second time in that arm, its
-    # features read off the switched-on pico's own config.h, into the target the test links. The
-    # reference arm these legs link is the one Layer E's legs link (`pico_build_coop_reference`).
-    # The switched-on arm's features are read off its config.h, and its environment (`--env pico`)
-    # turns on the `multicast-declarations` policy its switch carries, as every header arm's build
-    # does; it is the C library's crate without `std` (`pico_nostd_args`), the one form the
-    # library has.
+    # itself on both switched-on libraries. The drop-in of the switched-on arm is the test fixture
+    # `wz-capi-pico-arm-mcdecl` (`pico_build_arm`): its features read off that arm's config.h,
+    # and its environment (`--env pico`) turns on the `multicast-declarations` policy its switch
+    # carries. The reference arm these legs link is the one Layer E's legs link
+    # (`pico_build_coop_reference`).
     _runci_leg pico.coop-reference -- pico_build_coop_reference
-    _m_mcdecl_build() {
-        local mcdecl_header mcdecl_features mcdecl_env nostd_args
-        local -a mcdecl_args
-        nostd_args="$(pico_nostd_args)" || return 1
-        mcdecl_header="$WZ_ARTIFACTS/target/zenoh-pico-build-mcdecl/zenohpico/include/zenoh-pico/config.h"
-        mcdecl_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
-            "$mcdecl_header")" || return 1
-        mcdecl_env="$(python3 scripts/lib/wz_config.py --env pico "$mcdecl_header")" || return 1
-        read -ra mcdecl_args <<< "$(pico_lib_args "$mcdecl_features")"
-        # shellcheck disable=SC2086 # the cargo arguments and the policies are words on purpose
-        (cd crates && env $mcdecl_env cargo build -p wz-capi-pico-lib "${mcdecl_args[@]}" \
-            $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-mcdecl-coop" --quiet)
-    }
-    _runci_leg pico.mcdecl -- _m_mcdecl_build
+    _runci_leg pico.mcdecl -- _runci_fixture wz-capi-pico-arm-mcdecl
     wz_test_args wz-integration-tests pico_peer_multicast_on_wz_capi
     _runci_leg pico-multicast-peer-test-on-wz --after pico.coop-reference,pico.mcdecl -- _runci_guarded_test "M pico multicast peer test on wz" \
         cargo test -p wz-integration-tests \
@@ -22039,22 +22010,8 @@ PY
         fi
     fi
     if (( reth_can )); then
-        # The arm is built with the policies its header runs (`--env pico`), as every header
-        # arm's build, as the C library's crate without `std` (`pico_nostd_args`).
-        _m_reth_build() {
-            local reth_header reth_features reth_env nostd_args
-            local -a reth_args
-            nostd_args="$(pico_nostd_args)" || return 1
-            reth_header="$WZ_ARTIFACTS/target/zenoh-pico-build-reth/zenohpico/include/zenoh-pico/config.h"
-            reth_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
-                "$reth_header")" || return 1
-            reth_env="$(python3 scripts/lib/wz_config.py --env pico "$reth_header")" || return 1
-            read -ra reth_args <<< "$(pico_lib_args "$reth_features")"
-            # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
-            (cd crates && env $reth_env cargo build -p wz-capi-pico-lib "${reth_args[@]}" \
-                $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-reth-coop" --quiet)
-        }
-        _runci_leg pico.reth -- _m_reth_build
+        # The arm's library is the test fixture `wz-capi-pico-arm-reth` (`pico_build_arm`).
+        _runci_leg pico.reth -- _runci_fixture wz-capi-pico-arm-reth
         wz_test_args wz-integration-tests pico_raweth_on_wz_capi
         _runci_leg pico-raweth-scenario-on-wz --after pico.reth -- _runci_guarded_test "M pico raweth scenario on wz" \
             "${reth_wrap[@]}" cargo test -p wz-integration-tests \
@@ -22952,47 +22909,19 @@ layer_z_zenohd_interop() {
     # lane report success having linked nothing. The build is `pico_build_coop_reference`,
     # below, the one line Layer E builds the same path from.
     # Open-debt item 914 -- and wz's build of the LOCAL header arm, which upstream's own
-    # local-delivery tests link in the leg below; built from that arm's config.h, as
-    # Layer E builds the other arms.
-    # It is the C library's crate without `std` (`pico_nostd_args`), in the directory Layer E
-    # builds the local arm into, from the same line.
-    # The header turns the local delivery on, so its environment (`--env pico`) states the
-    # policies that run it, as zenoh-pico built from that header delivers.
-    _z_pico_local() {
-        local local_header local_features local_env nostd_args
-        local -a local_lib_args
-        nostd_args="$(pico_nostd_args)" || return 1
-        local_header="$WZ_ARTIFACTS/target/zenoh-pico-build-local/zenohpico/include/zenoh-pico/config.h"
-        local_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
-            "$local_header")" || return 1
-        local_env="$(python3 scripts/lib/wz_config.py --env pico "$local_header")" || return 1
-        read -ra local_lib_args <<< "$(pico_lib_args "$local_features")"
-        # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
-        (cd crates && env $local_env cargo build -p wz-capi-pico-lib "${local_lib_args[@]}" $nostd_args \
-            --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-local-coop" --quiet)
-    }
-    _runci_leg pico.local -- _z_pico_local
+    # local-delivery tests link in the leg below: the test fixture `wz-capi-pico-arm-local`
+    # (`pico_build_arm`), the one Layer E reads. The header turns the local delivery on, so its
+    # environment (`--env pico`) states the policies that run it, as zenoh-pico built from that
+    # header delivers.
+    _runci_leg pico.local -- _runci_fixture wz-capi-pico-arm-local
     # And wz's build of the INTEGRATION arm, the configuration upstream's integration workflow
     # builds its `tests/z_api_*_test.c` under: the sixteen programs of
     # `pico_upstream_api_tests_on_wz` link it below. That arm states buffer sizes of its own
     # (build-zenoh-pico-cli.sh, the integration arm), so the build takes the header's numbers as
     # well as its switches: `--env pico` gives the `WZ_LIMIT_<NAME>=<n>` of each value switch
-    # whose number is not the limit's default. The cooperative engine's, as the local arm's is.
-    _z_pico_integration() {
-        local integration_header integration_features integration_env nostd_args
-        local -a integration_lib_args
-        nostd_args="$(pico_nostd_args)" || return 1
-        integration_header="$WZ_ARTIFACTS/target/zenoh-pico-build-integration/zenohpico/include/zenoh-pico/config.h"
-        integration_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
-            "$integration_header")" || return 1
-        integration_env="$(python3 scripts/lib/wz_config.py --env pico "$integration_header")" || return 1
-        read -ra integration_lib_args <<< "$(pico_lib_args "$integration_features")"
-        # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
-        (cd crates && env $integration_env cargo build -p wz-capi-pico-lib \
-            "${integration_lib_args[@]}" $nostd_args \
-            --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-integration-coop" --quiet)
-    }
-    _runci_leg pico.integration -- _z_pico_integration
+    # whose number is not the limit's default. It is the test fixture
+    # `wz-capi-pico-arm-integration` (`pico_build_arm`).
+    _runci_leg pico.integration -- _runci_fixture wz-capi-pico-arm-integration
     # And the reference arm's build, which Layer E builds too: the drop-in legs below that need a
     # router run against it (`docs/capi-pico-on-coop-engine.md`, step L4). It is the same line as
     # Layer E's (`pico_build_coop_reference`), for the reason stated above for

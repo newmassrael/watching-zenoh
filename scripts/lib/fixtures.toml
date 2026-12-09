@@ -307,6 +307,57 @@ recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-library", "default"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
 products = ["crates/target/wz-capi-pico-default-nostd"]
 
+# wz's pico C library of each of zenoh-pico's header arms (`PicoHeaderArm` in
+# wz-integration-tests), built from the arm's config.h the zenoh-pico fixture configures, each in
+# a directory of its own (`pico_build_arm` in scripts/lib/wz-builds.sh).
+[[fixture]]
+name = "wz-capi-pico-arm-st"
+store = "cargo"
+requires = ["zenoh-pico"]
+recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-arm", "st"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+products = ["crates/target/wz-capi-pico-st-coop"]
+
+[[fixture]]
+name = "wz-capi-pico-arm-default"
+store = "cargo"
+requires = ["zenoh-pico"]
+recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-arm", "default"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+products = ["crates/target/wz-capi-pico-default-coop"]
+
+[[fixture]]
+name = "wz-capi-pico-arm-local"
+store = "cargo"
+requires = ["zenoh-pico"]
+recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-arm", "local"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+products = ["crates/target/wz-capi-pico-local-coop"]
+
+[[fixture]]
+name = "wz-capi-pico-arm-mcdecl"
+store = "cargo"
+requires = ["zenoh-pico"]
+recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-arm", "mcdecl"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+products = ["crates/target/wz-capi-pico-mcdecl-coop"]
+
+[[fixture]]
+name = "wz-capi-pico-arm-reth"
+store = "cargo"
+requires = ["zenoh-pico"]
+recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-arm", "reth"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+products = ["crates/target/wz-capi-pico-reth-coop"]
+
+[[fixture]]
+name = "wz-capi-pico-arm-integration"
+store = "cargo"
+requires = ["zenoh-pico"]
+recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-arm", "integration"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+products = ["crates/target/wz-capi-pico-integration-coop"]
+
 # The two forms of wz's own pico library, the one library and the core with the doors' library
 # beside it, built from one feature list with the headers of its arm
 # (scripts/pico-additional-forms.sh, docs/capi-pico-additional-library.md); the recipe replaces

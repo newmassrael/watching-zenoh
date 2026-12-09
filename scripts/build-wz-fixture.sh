@@ -11,6 +11,8 @@
 #   bash scripts/build-wz-fixture.sh hold-a-listener       the listening pico node (Layer C1co)
 #   bash scripts/build-wz-fixture.sh dial-a-listener       the dialing pico session (Layer C1co)
 #   bash scripts/build-wz-fixture.sh pico-library <form>   the pico C library, reference|default
+#   bash scripts/build-wz-fixture.sh pico-arm <arm>        the pico C library of a header arm,
+#                                                          st|default|local|mcdecl|reth|integration
 #   bash scripts/build-wz-fixture.sh capi-c <form>         the zenoh-c ABI's library,
 #                                                          default|lifecycle|oracle
 #   bash scripts/build-wz-fixture.sh capi-c oracle --where where the oracle form is
@@ -35,7 +37,8 @@ source scripts/lib/wz-builds.sh
 refuse() {
     echo "build-wz-fixture: $*" >&2
     echo "  usage: build-wz-fixture.sh package <package> [--where] | hold-a-listener | dial-a-listener |" >&2
-    echo "         pico-library reference|default | capi-c default|lifecycle|oracle [--where] |" >&2
+    echo "         pico-library reference|default | pico-arm <arm> |" >&2
+    echo "         capi-c default|lifecycle|oracle [--where] |" >&2
     echo "         declared-node <node>" >&2
     exit 2
 }
@@ -66,6 +69,10 @@ case "${1:-}" in
             default) pico_build_default ;;
             *) refuse "pico-library names no form: '${2:-}'" ;;
         esac
+        ;;
+    pico-arm)
+        # The arm is refused by pico_arm_dir when it names none.
+        pico_build_arm "${2:-}"
         ;;
     capi-c)
         case "${2:-}" in

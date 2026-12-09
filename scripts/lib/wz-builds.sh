@@ -174,6 +174,43 @@ pico_build_default() {
     (cd crates && cargo build -p wz-capi-pico-lib $nostd_args --target-dir "$target" --quiet)
 }
 
+# The directory under the artifact root wz's pico C library of one of zenoh-pico's header arms is
+# built into (`pico_build_arm`), by the suffix build-zenoh-pico-cli.sh gives that arm's CMake
+# directory: `st`, `default`, `local`, `mcdecl`, `reth`, `integration`. Each its own, because
+# each build is `libwz_capi_pico.so` (`PicoHeaderArm` in wz-integration-tests reads the same).
+pico_arm_dir() {
+    case "$1" in
+        st | default | local | mcdecl | reth | integration)
+            echo "$WZ_ARTIFACTS/crates/target/wz-capi-pico-$1-coop"
+            ;;
+        *)
+            echo "pico_arm_dir: '$1' names no header arm of zenoh-pico" >&2
+            return 1
+            ;;
+    esac
+}
+
+# wz's pico C library of one header arm (`pico_arm_dir`), the build a program compiled against
+# that arm's headers links: pico's arms differ in the size of structs a C program allocates, so a
+# program links the build of its own arm. The features are the ones the arm's config.h states
+# (`wz_config.py --features pico`, on the cooperative engine), the environment the policies and
+# limits zenoh-pico built from that header runs (`--env pico`), and the C library's crate without
+# `std` (`pico_nostd_args`), the one form the library has. The header is the zenoh-pico
+# fixture's. Run from the checkout's root.
+pico_build_arm() {
+    local target header features arm_env nostd_args
+    local -a lib_args
+    target="$(pico_arm_dir "$1")" || return 1
+    nostd_args="$(pico_nostd_args)" || return 1
+    header="$WZ_ARTIFACTS/target/zenoh-pico-build-$1/zenohpico/include/zenoh-pico/config.h"
+    features="$(python3 scripts/lib/wz_config.py --features pico --engine coop "$header")" || return 1
+    arm_env="$(python3 scripts/lib/wz_config.py --env pico "$header")" || return 1
+    read -ra lib_args <<<"$(pico_lib_args "$features")"
+    # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
+    (cd crates && env $arm_env cargo build -p wz-capi-pico-lib "${lib_args[@]}" $nostd_args \
+        --target-dir "$target" --quiet)
+}
+
 # The cargo words that build the pico C library (`wz-capi-pico-lib`) from the words of a build of
 # the ABI crate (`--no-default-features --features a,b`, as `wz_config.py --features pico`
 # prints them): each feature named through the library's dependency on the ABI crate (`abi/`).
