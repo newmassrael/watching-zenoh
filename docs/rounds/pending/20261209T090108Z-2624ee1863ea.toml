@@ -1,0 +1,31 @@
+impact = ["watching-zenoh/local-ci-gates", "watching-zenoh/build-and-verify"]
+decision = '''
+- Land batch 27: the C0 leg repairs rebased on main, and lane work.
+- Key a lane's digest by the code its runs reach, not whole files.
+- Cache the codegen and verifier binaries of main in hosted runs.
+- Give a link its own pace settings and a get its group fallback.
+'''
+changes = '''
+- c0leg-1209 at 57c7f82467.
+- legsre-1209 at f6ee048012.
+- survb-1209 at 7854cf7bc7.
+- rrole-1209 at aeb1524596.
+- bzg2-1209 at de9f76d1d6.
+- qmeta-1209 at 911879e623.
+- peerlinks-f4 at 08468dc35d.
+- digestplan-1209 at 438e0fa946.
+'''
+verification = '''
+- Each item: its lane's named tests and per-crate clippy on its tip.
+- C0 repairs: each repaired gate passed over the repository.
+- Merged tree: the coordinator's pre-land static gate set, no red.
+- Not run locally: Layer C0 whole, 32-bit layout, Windows; hosted CI.
+- Plan time of the digest change is judged on the first hosted run.
+'''
+carry = '''
+- c0fix: rebase on the new c0leg, then land.
+- Plan step must run every job when it cannot start.
+- m2b chunked cache: pay the size back by deletion before landing.
+- SCE no-panic changes A and B: review and landing by the SCE session.
+- Handle provenance: generation tags, prototype on two types first.
+'''
