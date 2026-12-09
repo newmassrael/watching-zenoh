@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/local-ci-gates", "watching-zenoh/build-and-verify"]
+decision = '''
+serialize-quota is held apart over the release twin as a door.
+It adds no export; it acts only when a program writes its quota.
+config-limits sets the precedent the door rule already states.
+Layer Fzl was proven: red on each fuzz defect, green on main.
+'''
+changes = '''
+pwpq-1209: RELEASE_DOORS holds serialize-quota.
+pwpq-1209: two Windows ceiling rows wait, unfilled, for a reading.
+pwpq-1209: release proof table 9.1 names the door.
+'''
+verification = '''
+pico_windows_package --selftest and --check: OK.
+release_proof_ledger_gate --check on the branch: exit 0.
+Layer Fzl with the old Cargo.toml: red, features did not resolve.
+Layer Fzl with the old pico_e2e import: red, zext_e2e_verdict_t.
+Layer Fzl on c4d3349b1: exit 0.
+'''
+carry = '''
+Dispatch Platform on the landed commit for the two door rows.
+Read whether the release DLL row grew with serialize-quota.
+'''
