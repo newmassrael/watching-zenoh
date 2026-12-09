@@ -25,8 +25,9 @@ model covers, or TLC failing. The last line of the output is one JSON object:
 {"trace": PATH, "accepted": BOOL, "events": N, "reason": TEXT}.
 
 Tools: `formal_tools.py`, the one supply path of the TLA+ tools: --java, else JAVA, else
-JAVA_HOME/bin/java, else java on PATH; --tla2tools, else TLA2TOOLS_JAR, else the TLC release
-SCE's judge pins (`vendor/sce/sce-build/src/formal/toolchain.json`), kept as
+JAVA_HOME/bin/java, else the Java runtime a build machine's store keeps (`[tools.jre]` of bx.toml),
+else java on PATH; --tla2tools, else TLA2TOOLS_JAR, else the store's TLC (`[tools.tlc]`), else the
+TLC release SCE's judge pins (`vendor/sce/sce-build/src/formal/toolchain.json`), kept as
 ~/.cache/sce-formal/tla2tools-<version>.jar (`formal_tools.py --install`).
 
 `--selftest` checks the keyexpr intersection and the projection on literals, then every trace of
