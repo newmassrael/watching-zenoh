@@ -1514,13 +1514,29 @@ mod tests {
 
     mod auth;
     mod compression;
+    // These meet in the simulated world, over the program's transport and turned by its driver.
+    #[cfg(all(feature = "app-transport", feature = "program-driver"))]
     mod gossip;
-    #[cfg(feature = "internal")]
+    #[cfg(all(
+        feature = "internal",
+        feature = "app-transport",
+        feature = "program-driver"
+    ))]
     mod handshake;
     mod interceptors;
-    #[cfg(feature = "unstable")]
+    #[cfg(all(
+        feature = "unstable",
+        feature = "app-transport",
+        feature = "program-driver"
+    ))]
     mod links;
     #[cfg(feature = "unstable")]
+    mod links_host;
+    #[cfg(all(
+        feature = "unstable",
+        feature = "app-transport",
+        feature = "program-driver"
+    ))]
     mod multilink;
 
     /// The NICs the host names for its loopback address, as its stack answers a socket bound

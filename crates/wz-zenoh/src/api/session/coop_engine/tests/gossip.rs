@@ -22,72 +22,62 @@
 //! a node a peer holds a link to is told of the nodes the peer knows and dials the ones it can
 //! reach, so two peers that each dial a third come to hold a link to each other. A peer forwards
 //! nothing it hears from one peer to another, so the sample of one leaf reaches the other only
-//! over a link gossip made.
-
-use std::time::{Duration, Instant};
+//! over a link gossip made. The peers meet in the simulated world (`crate::api::sim_world`).
 
 use zenoh_core::Wait;
 
-use super::{free_port, heard};
-use crate::api::config::Config;
+use super::heard;
+use crate::api::sim_world::World;
 
-/// A peer that looks for nobody by multicast, listening on `listen`, dialling `connect`, and
-/// gossiping as `gossip` states (a json5 object, `{}` for upstream's defaults).
-fn node(listen: &str, connect: &str, gossip: &str) -> Config {
-    Config::from_json5(&format!(
+/// A peer listening on `listen` and dialling `connect` (each a list of the world's locators, or
+/// empty), gossiping as `gossip` states (a json5 object, `{}` for upstream's defaults).
+fn node(listen: &str, connect: &str, gossip: &str) -> String {
+    format!(
         r#"{{ mode: "peer",
               listen: {{ endpoints: [{listen}] }},
               connect: {{ endpoints: [{connect}] }},
-              scouting: {{ multicast: {{ enabled: false }}, gossip: {gossip} }} }}"#
-    ))
-    .expect("a configuration zenoh reads")
+              scouting: {{ gossip: {gossip} }} }}"#
+    )
 }
 
 /// A hub that listens and gossips as `hub_gossip` states, and two leaves that each dial it and
-/// nothing else: the leaf that subscribes to `key` listens on a port of its own, the one that
-/// puts on it listens nowhere. Whether a put of the silent leaf reached the other within
-/// `within`, which it can only over a link the silent leaf dialled to where the hub told it the
+/// nothing else: the leaf that subscribes to `key` listens on a locator of its own, the one that
+/// puts on it listens nowhere. Whether a put of the silent leaf, made once the world rests, reached
+/// the other, which it can only over a link the silent leaf dialled to where the hub told it the
 /// other listens.
-fn leaves_meet(key: &str, hub_gossip: &str, within: Duration) -> bool {
-    let hub_at = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-    let leaf_at = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-    let _hub = crate::open(node(&hub_at, "", hub_gossip))
-        .wait()
-        .expect("the hub opens");
-    let listening = crate::open(node(&leaf_at, &hub_at, "{}"))
-        .wait()
-        .expect("the leaf that listens opens");
-    let silent = crate::open(node("", &hub_at, "{}"))
-        .wait()
-        .expect("the leaf that listens nowhere opens");
+fn leaves_meet(key: &str, hub_gossip: &str) -> bool {
+    let world = World::new();
+    let hub_at = format!(r#""{}""#, World::locator(0));
+    let leaf_at = format!(r#""{}""#, World::locator(1));
+    let _hub = world.opened(&node(&hub_at, "", hub_gossip), "the hub opens");
+    let listening = world.opened(
+        &node(&leaf_at, &hub_at, "{}"),
+        "the leaf that listens opens",
+    );
+    let silent = world.opened(
+        &node("", &hub_at, "{}"),
+        "the leaf that listens nowhere opens",
+    );
     let (callback, received) = heard();
     let _subscriber = listening
         .declare_subscriber(key)
         .callback(callback)
         .wait()
         .expect("declares");
-    let deadline = Instant::now() + within;
-    while Instant::now() < deadline {
-        silent.put(key, "met").wait().expect("puts");
-        if received.recv_timeout(Duration::from_millis(100)).is_ok() {
-            return true;
-        }
-    }
-    false
+    world.turns_to_rest();
+    silent.put(key, "met").wait().expect("puts");
+    world.turns_to_rest();
+    received.try_recv().is_ok()
 }
 
 /// THE CONTROL of the introduction below: the same three sessions with the hub's gossip off, so
-/// nothing tells the silent leaf where the other listens, and none of its puts arrives. Turned red
+/// nothing tells the silent leaf where the other listens, and its put arrives nowhere. Turned red
 /// by a path between the leaves that is not gossip (a hub that forwards between its peers), or a
 /// hub that gossips whatever its configuration says.
 #[test]
 fn a_hub_whose_gossip_is_off_introduces_no_one() {
     assert!(
-        !leaves_meet(
-            "lab/coop/gossip/hub-off",
-            "{ enabled: false }",
-            Duration::from_secs(3)
-        ),
+        !leaves_meet("lab/coop/gossip/hub-off", "{ enabled: false }"),
         "the hub's gossip is off and the leaves met anyway"
     );
 }
@@ -99,7 +89,7 @@ fn a_hub_whose_gossip_is_off_introduces_no_one() {
 #[test]
 fn a_leaf_is_introduced_to_another_by_the_hub_both_dialled() {
     assert!(
-        leaves_meet("lab/coop/gossip/introduced", "{}", Duration::from_secs(10)),
+        leaves_meet("lab/coop/gossip/introduced", "{}"),
         "the leaf that listens nowhere never reached the one that listens: the hub did not tell \
          it where the other is, or it did not dial it"
     );
@@ -111,8 +101,11 @@ fn a_leaf_is_introduced_to_another_by_the_hub_both_dialled() {
 /// gossip does.
 #[test]
 fn a_peer_whose_gossip_target_names_clients_is_refused_in_upstreams_words() {
-    let refused = crate::open(node("", "", r#"{ target: ["peer", "client"] }"#))
-        .wait()
+    let config =
+        crate::api::config::Config::from_json5(&node("", "", r#"{ target: ["peer", "client"] }"#))
+            .expect("a configuration zenoh reads");
+    let refused = World::new()
+        .open(config)
         .map(|_| ())
         .expect_err("a target that names clients does not open");
     assert!(

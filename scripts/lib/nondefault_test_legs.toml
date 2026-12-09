@@ -7074,6 +7074,56 @@
 "zenoh:api::session::coop_engine::tests::an_undeclaration_inside_a_read_teams_callback_returns_at_once:d7d4e010 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::an_undeclaration_inside_a_read_teams_callback_returns_at_once:d7d4e010 transport_udp" = ""
 
+# A peer's gossip on the cooperative engine (`coop_engine::tests::gossip`): the leaves a hub
+# introduces, its gossip off, and a target refused. The peers meet in the simulated world over the
+# program's transport (`app-transport`), turned by their drivers (`program-driver`). The filter is
+# the module, so a test added to it is run.
+"zenoh:api::session::coop_engine::tests::gossip:::e08fdad0" = "zenoh|hook|api::session::coop_engine::tests::gossip::|"
+"zenoh:api::session::coop_engine::tests::gossip:::e08fdad0 -default" = ""
+"zenoh:api::session::coop_engine::tests::gossip:::e08fdad0 app-transport" = ""
+"zenoh:api::session::coop_engine::tests::gossip:::e08fdad0 engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::gossip:::e08fdad0 program-driver" = ""
+"zenoh:api::session::coop_engine::tests::gossip:::e08fdad0 transport_tcp" = ""
+
+# The levels a dialler's handshake offers and the axes both ends settle (`internal`), on the
+# cooperative engine in the simulated world (`app-transport`, `program-driver`). The filter is the
+# module.
+"zenoh:api::session::coop_engine::tests::handshake:::a04f70ab" = "zenoh|hook|api::session::coop_engine::tests::handshake::|"
+"zenoh:api::session::coop_engine::tests::handshake:::a04f70ab -default" = ""
+"zenoh:api::session::coop_engine::tests::handshake:::a04f70ab app-transport" = ""
+"zenoh:api::session::coop_engine::tests::handshake:::a04f70ab engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::handshake:::a04f70ab internal" = ""
+"zenoh:api::session::coop_engine::tests::handshake:::a04f70ab program-driver" = ""
+"zenoh:api::session::coop_engine::tests::handshake:::a04f70ab transport_tcp" = ""
+
+# One transport to a node on the cooperative engine, its links listed (`unstable`), in the
+# simulated world (`app-transport`, `program-driver`). The filter is the module.
+"zenoh:api::session::coop_engine::tests::links:::e2794bbb" = "zenoh|hook|api::session::coop_engine::tests::links::|"
+"zenoh:api::session::coop_engine::tests::links:::e2794bbb -default" = ""
+"zenoh:api::session::coop_engine::tests::links:::e2794bbb app-transport" = ""
+"zenoh:api::session::coop_engine::tests::links:::e2794bbb engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::links:::e2794bbb program-driver" = ""
+"zenoh:api::session::coop_engine::tests::links:::e2794bbb transport_tcp" = ""
+"zenoh:api::session::coop_engine::tests::links:::e2794bbb unstable" = ""
+
+# The NICs the host's stack names for a link of the cooperative engine over the host's loopback
+# (`unstable`). The filter is the module.
+"zenoh:api::session::coop_engine::tests::links_host:::be04c196" = "zenoh|hook|api::session::coop_engine::tests::links_host::|"
+"zenoh:api::session::coop_engine::tests::links_host:::be04c196 -default" = ""
+"zenoh:api::session::coop_engine::tests::links_host:::be04c196 engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::links_host:::be04c196 transport_tcp" = ""
+"zenoh:api::session::coop_engine::tests::links_host:::be04c196 unstable" = ""
+
+# More than one link to a peer on the cooperative engine (`unstable`), in the simulated world
+# (`app-transport`, `program-driver`). The filter is the module.
+"zenoh:api::session::coop_engine::tests::multilink:::e2794bbb" = "zenoh|hook|api::session::coop_engine::tests::multilink::|"
+"zenoh:api::session::coop_engine::tests::multilink:::e2794bbb -default" = ""
+"zenoh:api::session::coop_engine::tests::multilink:::e2794bbb app-transport" = ""
+"zenoh:api::session::coop_engine::tests::multilink:::e2794bbb engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::multilink:::e2794bbb program-driver" = ""
+"zenoh:api::session::coop_engine::tests::multilink:::e2794bbb transport_tcp" = ""
+"zenoh:api::session::coop_engine::tests::multilink:::e2794bbb unstable" = ""
+
 # Shared memory on the cooperative engine's session (`engine-coop`), which a build that also
 # names `engine-tokio` does not compile, so the leg builds without the default features: a
 # put, a declared publisher's put, a value and a reply in shared memory each way, a large one
@@ -7142,6 +7192,16 @@
 "zenoh:api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine:e012083e" = "zenoh|hook|api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine|"
 "zenoh:api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine:e012083e program-driver" = ""
 
+# The admin space a router of the cooperative engine answers, judged against the fixed bytes in
+# the simulated world (`app-transport`, `program-driver`); the tokio engine's half runs in the
+# default build. The filter is the module.
+"zenoh:api::session::tests::admin_bytes:::e08fdad0" = "zenoh|hook|api::session::tests::admin_bytes::|"
+"zenoh:api::session::tests::admin_bytes:::e08fdad0 -default" = ""
+"zenoh:api::session::tests::admin_bytes:::e08fdad0 app-transport" = ""
+"zenoh:api::session::tests::admin_bytes:::e08fdad0 engine-coop" = ""
+"zenoh:api::session::tests::admin_bytes:::e08fdad0 program-driver" = ""
+"zenoh:api::session::tests::admin_bytes:::e08fdad0 transport_tcp" = ""
+
 # The faces of a session opened in a span run in it on the tokio engine with `tracing-instrument`
 # on, beside the span witness's leg.
 "zenoh:api::session::tests::the_faces_of_a_session_opened_in_a_span_run_in_it_exactly_when_the_feature_is_on:95a1ff24" = "zenoh|hook|api::session::tests::the_faces_of_a_session_opened_in_a_span_run_in_it_exactly_when_the_feature_is_on|"
@@ -7155,3 +7215,13 @@
 # `the_members_`.
 "zenoh:api::session::tests::the_members_:821ad718" = "zenoh|hook|api::session::tests::the_members_|"
 "zenoh:api::session::tests::the_members_:821ad718 shared-key-ids" = ""
+
+# The simulated world the cooperative engine's tests meet in (`api::sim_world`): a stream accepted
+# and not read is no rest, a dial reaches its locator's listener alone, and an open over the
+# program's transport refuses what it cannot carry. The filter is the module.
+"zenoh:api::sim_world:::e08fdad0" = "zenoh|hook|api::sim_world::|"
+"zenoh:api::sim_world:::e08fdad0 -default" = ""
+"zenoh:api::sim_world:::e08fdad0 app-transport" = ""
+"zenoh:api::sim_world:::e08fdad0 engine-coop" = ""
+"zenoh:api::sim_world:::e08fdad0 program-driver" = ""
+"zenoh:api::sim_world:::e08fdad0 transport_tcp" = ""

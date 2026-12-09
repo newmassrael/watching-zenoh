@@ -6407,7 +6407,15 @@ mod tests {
 
     use super::*;
 
+    // The reference bytes and their judge, which the cooperative engine's half reads in the
+    // simulated world and the tokio engine's over the host.
+    #[cfg(any(
+        feature = "engine-tokio",
+        all(feature = "app-transport", feature = "program-driver")
+    ))]
     mod admin_bytes;
+    #[cfg(feature = "engine-tokio")]
+    mod admin_bytes_host;
     #[cfg(feature = "declaration-watch")]
     mod declaration_watch;
 
