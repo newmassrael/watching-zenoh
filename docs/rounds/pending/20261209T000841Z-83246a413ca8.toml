@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/local-ci-gates", "watching-zenoh/build-and-verify"]
+decision = '''
+The fuzz package forwards serialize-quota, so Layer Fzl is green again.
+Layer Fzl caught that missing forward on main at its first run.
+The DLL manual moves to the package maker; the core keeps its facts.
+The core exports the reference facts and judges a manual it is given.
+Correction: the round of c6d050386 named itcoop12-families-r and
+tsets-1208 in its changes; both conflicted and did not land there.
+'''
+changes = '''
+fuzzq-1209: the fuzz package forwards the serialize-quota capability.
+zcrash-manual: the manual leaves the core; export, schema and checks stay.
+zcrash-manual: release proof L34 runs the Windows lane sequentially.
+'''
+verification = '''
+Layer Fzl on c6d050386 failed on the unforwarded serialize-quota.
+With the Cargo.toml of a6db769dd5 it failed on four unforwarded names.
+fuzzq-1209: pico-ext clippy with all 114 forward rows exit 0.
+zcrash-manual: capi_manual 73/73, abi_register 163/163 selftests pass.
+Static gates and merge_keeps_parents_gate run on the merged tree.
+'''
+carry = '''
+pico_windows_package --selftest is red: serialize-quota is unclassed.
+Prove Layer Fzl red on the old pico_e2e import once main is green.
+tsets-1208 and itcoop12-families-r land after their rebase.
+'''
