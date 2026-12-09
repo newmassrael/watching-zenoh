@@ -3061,9 +3061,10 @@ help = "A peer whose link refuses a change of the session's declarations leaves 
 #
 # A zenoh-c row whose switch moves the C ABI's type layouts names the `macro` by which an installed
 # zenoh-c's `zenoh_configure.h` states it (zenoh-c's own table, `buildrs/cbindgen_generator.rs`),
-# and `sense = "inverse"` where the drop-in's feature is on when the switch is off. From those
-# rows `wz_config.py --drop-in-features c <zenoh_configure.h>` derives the wz-capi-c build a
-# program compiled against that header links. The other zenoh-c switches (the links, the
+# and `sense = "inverse"` where the drop-in's feature is on when the switch is off; `carries` names
+# the capabilities of the zenoh-c ABI that zenoh-c builds wherever the switch is on, beside the
+# layout. From those rows `wz_config.py --drop-in-features c <zenoh_configure.h>` derives the
+# wz-capi-c build a program compiled against that header links. The other zenoh-c switches (the links, the
 # handshakes) move no type, and the drop-in keeps its own defaults for them.
 #
 # A zenoh-pico `maps` row to a capability is that capability's pico switch: a pico `config.h`
@@ -3442,7 +3443,8 @@ class = "maps"
 anchor = "wz-capi-c/zenoh-c-no-unstable-api"
 macro = "Z_FEATURE_UNSTABLE_API"
 sense = "inverse"
-note = "in the inverse sense: the unstable surface is built unless this feature removes it, where upstream's default is without it"
+carries = ["advanced"]
+note = "in the inverse sense: the unstable surface is built unless this feature removes it, where upstream's default is without it; a zenoh-c built with it exports the advanced publisher and subscriber too (src/lib.rs, mod advanced_publisher under the unstable cfg), so it carries advanced"
 
 [[upstream_switch]]
 original = "zenoh-c"
