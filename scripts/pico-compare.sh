@@ -2609,11 +2609,11 @@ $built"
 # original's headers.
 #
 # parity_c_cargo_words <preset words> <zenoh_configure.h>: the cargo words of wz-capi-c for programs compiled against
-# that header: the preset's (parity_preset_args zenoh-c) and the arm the header's layout switches select
-# (wz_config.py --drop-in-features c, the rule Layer C1cc builds its oracle's library by). The defconfig states
-# capabilities, and an arm is none: without it the library is the unstable arm, whose option structs are larger
-# than the ones a program of the default header allocates, so z_publisher_options_default writes past the
-# program's struct. Refuses, saying why, a header absent or one the rule cannot read.
+# that header: the preset's (parity_preset_args zenoh-c), the arm the header's layout switches select and the
+# capabilities its switches carry (the unstable arm's advanced doors), by wz_config.py --drop-in-features c, the
+# rule Layer C1cc builds its oracle's library by. The defconfig states capabilities, and an arm is none: without
+# it the library is the unstable arm, whose option structs are larger than the ones a program of the default
+# header allocates, so z_publisher_options_default writes past the program's struct. Refuses, saying why, a header absent or one the rule cannot read.
 parity_c_cargo_words() {
     local arm
     [ -f "$2" ] || { echo "no $2 to read the programs' layout arm from"; return 1; }
@@ -3505,9 +3505,9 @@ time.sleep(30)' "$port" &
         "$(parity_c_cargo_words "--no-default-features --features peer" "$dir/zenoh_configure.h")" \
         "--no-default-features --features peer --features wz-capi-c/zenoh-c-no-unstable-api"
     printf '%s\n' '#define Z_FEATURE_UNSTABLE_API' >"$dir/zenoh_configure.h"
-    selftest_check "parity_c_cargo_words: a header of the unstable arm leaves the preset's words as they are" \
+    selftest_check "parity_c_cargo_words: a header of the unstable arm adds no arm, only the advanced doors it carries" \
         "$(parity_c_cargo_words "--no-default-features --features peer" "$dir/zenoh_configure.h")" \
-        "--no-default-features --features peer"
+        "--no-default-features --features peer --features wz-capi-c/advanced"
     printf '%s\n' '#define Z_FEATURE_TRANSPORT_TCP' >"$dir/zenoh_configure.h"
     selftest_check "parity_engine_words: an arm of the engine pair is its engine and the peer role, with the header's arm" \
         "$(parity_engine_words os-host "$dir/zenoh_configure.h")" \
