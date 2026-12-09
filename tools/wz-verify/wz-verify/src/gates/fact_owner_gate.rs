@@ -306,6 +306,26 @@ fn module_file(corpus: &Corpus, module: &str) -> Option<String> {
     candidates.into_iter().find(|c| corpus.file(c).is_some())
 }
 
+/// Whether `place` names a module of the tree, or a type with fields or a static that a module of
+/// the tree defines (`wz-runtime-coop::faces::IdleWait`).
+fn names_a_place(corpus: &Corpus, place: &str) -> bool {
+    if module_file(corpus, place).is_some() {
+        return true;
+    }
+    let Some((module, item)) = place.rsplit_once("::") else {
+        return false;
+    };
+    module_file(corpus, module)
+        .and_then(|path| corpus.file(&path))
+        .and_then(|file| file.shapes().ok())
+        .is_some_and(|shapes| {
+            shapes
+                .sites
+                .iter()
+                .any(|site| site.item.split("::").next() == Some(item) && site.inline.is_empty())
+        })
+}
+
 /// The register read from the tree; every finding about its own shape and its sentences.
 fn read_register(corpus: &Corpus, findings: &mut Vec<String>) -> Result<Register, String> {
     let root = corpus
@@ -380,13 +400,16 @@ fn read_register(corpus: &Corpus, findings: &mut Vec<String>) -> Result<Register
         if !text_of(entry, "what", &id).is_ok_and(|what| !what.trim().is_empty()) {
             findings.push(format!("facts: {id} says nothing of what it is"));
         }
-        if modules.is_empty() {
-            findings.push(format!("facts: {id} is kept in no module"));
+        if modules.is_empty() && matches!(owner.as_str(), "L0" | "L4") {
+            findings.push(format!(
+                "facts: {id} is owned by {owner} and kept in no module"
+            ));
         }
         for module in &modules {
-            if module_file(corpus, module).is_none() {
+            if !names_a_place(corpus, module) {
                 findings.push(format!(
-                    "facts: {id} is kept in {module}, which is no module of the tree"
+                    "facts: {id} is kept in {module}, which is no module of the tree and no \
+                     type of one"
                 ));
             }
         }
@@ -549,12 +572,22 @@ fn rows_in(
     }
 }
 
-/// Whether `module` is `owner` or below it.
-fn within(module: &str, owner: &str) -> bool {
-    module == owner
-        || module
+/// Whether a fact its own layer owns is kept where `holder` is.
+fn owned(register: &Register, holder: &Holder) -> bool {
+    let key = holder.key();
+    register
+        .facts
+        .iter()
+        .any(|fact| fact.owner == holder.layer && fact.modules.iter().any(|m| within(&key, m)))
+}
+
+/// Whether `key` (a holder's `<module>::<site>`, or a module) is at or below `owner`, a
+/// module or a type of one.
+fn within(key: &str, owner: &str) -> bool {
+    key == owner
+        || key
             .strip_prefix(owner)
-            .is_some_and(|rest| rest.starts_with("::"))
+            .is_some_and(|rest| rest.starts_with("::") || rest.starts_with('.'))
 }
 
 /// Every holder of the crates `layers` places, in the corpus's order.
@@ -690,11 +723,6 @@ pub fn grade(corpus: &Corpus, ceiling: usize) -> Result<Graded, String> {
     }
 
     let holders = holders(corpus, &register, &mut findings)?;
-    let owned_by = |holder: &Holder| {
-        register.facts.iter().any(|fact| {
-            fact.owner == holder.layer && fact.modules.iter().any(|m| within(&holder.module, m))
-        })
-    };
     let mut waiting_keys: BTreeMap<String, &Repay> = BTreeMap::new();
     let mut waiting = 0;
     for group in &register.repay {
@@ -735,7 +763,7 @@ pub fn grade(corpus: &Corpus, ceiling: usize) -> Result<Graded, String> {
     let mut found_waiting = BTreeSet::new();
     for holder in &holders {
         let key = holder.key();
-        if owned_by(holder) {
+        if owned(&register, holder) {
             owned += 1;
             if waiting_keys.contains_key(&key) {
                 findings.push(format!(
@@ -851,11 +879,7 @@ fn standings(corpus: &Corpus, graded: &Graded) -> (BTreeSet<String>, BTreeSet<St
     let owned = graded
         .holders
         .iter()
-        .filter(|holder| {
-            register.facts.iter().any(|fact| {
-                fact.owner == holder.layer && fact.modules.iter().any(|m| within(&holder.module, m))
-            })
-        })
+        .filter(|holder| owned(&register, holder))
         .map(Holder::key)
         .collect();
     let waiting = register
@@ -1092,6 +1116,21 @@ fn cases() -> Vec<Case> {
             Some("wz-capi-demo::engine::Extra.queue keeps rows (VecDeque) in wz-capi-demo (L4)"),
         ),
         case(
+            "a holder in a type its layer owns a fact in, in a module it owns none in",
+            |f| {
+                append(f, ENGINE, "pub struct Kept {\n    queue: Vec<Sub>,\n}\n");
+                edit(f, REGISTER, "[\"wz-capi-demo::places\"]", "[\"wz-capi-demo::places\", \"wz-capi-demo::engine::Kept\"]");
+            },
+            1,
+            None,
+        ),
+        case(
+            "a fact kept in a type its module does not define",
+            |f| edit(f, REGISTER, "[\"wz-capi-demo::places\"]", "[\"wz-capi-demo::places\", \"wz-capi-demo::engine::Kep\"]"),
+            1,
+            Some("wz-capi-demo::engine::Kep, which is no module of the tree and no type of one"),
+        ),
+        case(
             "the same holder in a module its layer owns a fact in",
             |f| append(f, "crates/wz-capi-demo/src/places.rs", "pub struct More {\n    held: BTreeMap<u32, Place>,\n}\n"),
             1,
@@ -1274,7 +1313,7 @@ mod tests {
         for (name, change, ceiling, want) in cases() {
             assert_eq!(case_failure(name, change, ceiling, want), None, "{name}");
         }
-        assert_eq!(cases().len(), 16);
+        assert_eq!(cases().len(), 18);
     }
 
     #[test]
