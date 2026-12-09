@@ -7729,7 +7729,7 @@ layer_c1cap_capture_shard() {
 # goes red. That is the failure this lane actually guards, and why the
 # alloc-mode behaviour stays gated in CI regardless of C1's pin graph.
 layer_c1b_cargo_test_alloc() {
-    (cd crates && cargo test -p wz-runtime-core --features alloc --quiet)
+    (cd crates && cargo test -p wz-runtime-core --features alloc --no-fail-fast --quiet)
 }
 
 # ─── Layer C1c — cargo test -p wz-session-core --features codec-declare ─
