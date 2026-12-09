@@ -25753,21 +25753,35 @@ _runci_build_capi_c_for_oracle() {
 layer_c1cc_api_compat_c() {
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=default
+    # Set by the oracle leg (`_runci_build_capi_c_for_oracle`) and read by the capability doors leg;
+    # empty when that leg failed, and then the doors leg is skipped.
+    local _runci_capi_c_over_default=""
     uring_raise_memlock $((64 * 1024 * 1024))
     echo "  C1cc: RLIMIT_MEMLOCK soft=$(uring_soft_memlock_bytes) hard=$(uring_hard_memlock_bytes) bytes (-1 = unlimited)"
-    _runci_build_capi_c_for_oracle C1cc || return 1
-    (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
+    _c1cc_in_crates() {
+        (cd crates && "$@")
+    }
+    # What a required run was promised and did not get fails a leg of its own with the lane's
+    # message, so the legs that do not need it still run.
+    _c1cc_absent() {
+        printf '%s\n' "$@" >&2
+        return 1
+    }
+    _runci_legs_open C1cc || return 1
+    _runci_leg capi-c.oracle -- _runci_build_capi_c_for_oracle C1cc
+    _runci_leg demo -- _c1cc_in_crates cargo build -p wz-ap-demo --quiet
     # The doors of each capability of the zenoh-c ABI, held to the library built with it and to
     # the default one built without it (`zenoh_c_abi_capability_doors.rs`). Here, before the unit
     # tests below rebuild the library at its path on the default features: the on form reads the
     # library the build above made, and is told what that build added to the default.
-    (cd crates && cargo build -p wz-capi-c \
-        --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-c-default" --quiet) || return 1
+    _runci_leg capi-c.default -- _c1cc_in_crates cargo build -p wz-capi-c \
+        --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-c-default" --quiet
     wz_test_args wz-integration-tests zenoh_c_abi_capability_doors a_wz_capi_c_library_
-    WZ_CAPI_C_CAPABILITIES_ON="$_runci_capi_c_over_default" _runci_guarded_test \
-        "C1cc capability doors" 15 \
-        cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --quiet || return 1
-    (cd crates && cargo clippy -p wz-capi-core --all-targets --quiet -- -D warnings) || return 1
+    _runci_leg capability-doors --after capi-c.oracle,capi-c.default -- _runci_guarded_test \
+        "C1cc capability doors" \
+        env WZ_CAPI_C_CAPABILITIES_ON="$_runci_capi_c_over_default" \
+        cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
+    _runci_leg capi-core.clippy -- _c1cc_in_crates cargo clippy -p wz-capi-core --all-targets --quiet -- -D warnings
     # BOTH ABI arms are clippy-gated, not just the one this oracle selects: the
     # other arm is still shipped code and a `#[cfg]` that stops compiling is
     # invisible until someone with the other oracle tries it.
@@ -25783,10 +25797,10 @@ layer_c1cc_api_compat_c() {
         "zenoh-c-shared-memory" \
         "zenoh-c-no-unstable-api,zenoh-c-shared-memory"; do
         if [[ -z "$capi_c_arm" ]]; then
-            (cd crates && cargo clippy -p wz-capi-c --all-targets --quiet -- -D warnings) || return 1
+            _runci_leg capi-c.clippy -- _c1cc_in_crates cargo clippy -p wz-capi-c --all-targets --quiet -- -D warnings
         else
-            (cd crates && cargo clippy -p wz-capi-c --features "$capi_c_arm" \
-                --all-targets --quiet -- -D warnings) || return 1
+            _runci_leg "capi-c.clippy.${capi_c_arm//,/.}" -- _c1cc_in_crates cargo clippy -p wz-capi-c \
+                --features "$capi_c_arm" --all-targets --quiet -- -D warnings
         fi
     done
     # Via the guarded helper, NOT a bare `| grep -q`: this script sets
@@ -25794,21 +25808,23 @@ layer_c1cc_api_compat_c() {
     # reds the lane. The first draft here did exactly that and the lane failed
     # with every one of its assertions passing — the hazard this helper exists to
     # close, documented at its own definition.
-    _runci_guarded_test "C1cc wz-capi-c unit" \
-        cargo test -p wz-capi-c --quiet || return 1
+    _runci_leg wz-capi-c-unit -- _runci_guarded_test "C1cc wz-capi-c unit" \
+        cargo test -p wz-capi-c --quiet --no-fail-fast
     # R311y543 — the SHM arm carries unit tests the other three do not (the
     # provider plane's, over the runtime's pool since R3058), so running only the default arm would leave them
     # ungated. Same argument as the clippy loop above.
-    _runci_guarded_test "C1cc wz-capi-c unit (shared-memory arm)" \
-        cargo test -p wz-capi-c --features zenoh-c-shared-memory --quiet || return 1
+    _runci_leg wz-capi-c-unit-shared-memory-arm -- _runci_guarded_test "C1cc wz-capi-c unit (shared-memory arm)" \
+        cargo test -p wz-capi-c --features zenoh-c-shared-memory --quiet --no-fail-fast
     if [[ ! -f "${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include/zenoh.h" \
        || ! -f "${WZ_ZENOH_C_EXAMPLES:-$HOME/zenoh-c-ref/examples}/z_put.c" ]]; then
         if [[ -n "${WZ_C1CC_REQUIRE:-}" ]]; then
-            echo "  Layer C1cc FAIL — required (WZ_C1CC_REQUIRE set) but the zenoh-c oracle is absent" >&2
-            return 1
+            _runci_leg zenoh-c-oracle.provisioned -- _c1cc_absent \
+                "  Layer C1cc FAIL — required (WZ_C1CC_REQUIRE set) but the zenoh-c oracle is absent"
+        else
+            echo "  Layer C1cc SKIP (zenoh-c oracle absent: headers + examples clone)"
         fi
-        echo "  Layer C1cc SKIP (zenoh-c oracle absent: headers + examples clone)"
-        return 0
+        _runci_legs_close
+        return
     fi
     # R3337 (a consumer asked for a C-side test) -- the SENDER of an end-to-end protected
     # message, driven from a REAL C translation unit. The Rust test of the same
@@ -25827,142 +25843,58 @@ layer_c1cc_api_compat_c() {
     # the unstable API).
     # On the cooperative engine (docs/design/tokio-engine-exit.md, T6): every leg from here reads
     # the library a Kconfig-derived zenoh-c build is, a router's and gossip's roles among them.
-    _runci_build_capi_c_for_oracle C1cc coop || return 1
-    local c_e2e_bin c_e2e_out
-    c_e2e_bin="$(mktemp -d)/c_e2e_sender_consumer"
-    c_e2e_out="$("${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
-        -I crates/wz-capi-c/include \
-        -I "${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include" \
-        crates/wz-capi-c/tests/c_e2e_sender_consumer.c \
-        -L "$WZ_ARTIFACTS/crates/target/debug" -lwz_capi_c -o "$c_e2e_bin" 2>&1)" || {
-        echo "  C1cc FAIL: the e2e sender C consumer did not compile or link"
-        echo "$c_e2e_out"; return 1; }
-    c_e2e_out="$(LD_LIBRARY_PATH="$WZ_ARTIFACTS/crates/target/debug" "$c_e2e_bin" 2>&1)" || {
-        echo "  C1cc FAIL: the e2e sender C consumer failed"
-        echo "$c_e2e_out"; rm -rf "$(dirname "$c_e2e_bin")"; return 1; }
-    rm -rf "$(dirname "$c_e2e_bin")"
-    grep -q '^c_e2e_sender_consumer: ok$' <<<"$c_e2e_out" || {
-        echo "  C1cc FAIL: the e2e sender C consumer printed no verdict"
-        echo "$c_e2e_out"; return 1; }
+    _runci_leg capi-c.oracle-coop -- _runci_build_capi_c_for_oracle C1cc coop
+    # A C program of the drop-in's own tests (crates/wz-capi-c/tests/<name>.c), compiled against
+    # the oracle's headers and the library this lane built, run, and held to the line it prints
+    # when every check of it passed.
+    _c1cc_c_consumer() {
+        local what="$1" src="$2" verdict="$3" bin out
+        shift 3
+        bin="$(_runci_lane_mktemp -d)/$src" || return 1
+        out="$("${CC:-cc}" -std=c11 -Wall -Wextra -Werror "$@" \
+            -I crates/wz-capi-c/include \
+            -I "${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include" \
+            "crates/wz-capi-c/tests/$src.c" \
+            -L "$WZ_ARTIFACTS/crates/target/debug" -lwz_capi_c -o "$bin" 2>&1)" || {
+            echo "  C1cc FAIL: the $what C consumer did not compile or link"
+            echo "$out"; return 1; }
+        out="$(LD_LIBRARY_PATH="$WZ_ARTIFACTS/crates/target/debug" "$bin" 2>&1)" || {
+            echo "  C1cc FAIL: the $what C consumer failed"
+            echo "$out"; return 1; }
+        grep -qxF "$verdict" <<<"$out" || {
+            echo "  C1cc FAIL: the $what C consumer printed no verdict"
+            echo "$out"; return 1; }
+    }
+    _runci_leg c.e2e-sender --after capi-c.oracle-coop -- _c1cc_c_consumer "e2e sender" c_e2e_sender_consumer "c_e2e_sender_consumer: ok"
     # The observation plane's doors, driven from C the same way: the clock a program registers,
     # the event log, the supervisor and the snapshot, with the layout of the two structs a
     # program reads and writes written out in the consumer and not taken from the library. The
     # build above carries the four features (`_runci_build_capi_c_for_oracle`).
-    local c_obs_bin c_obs_out
-    c_obs_bin="$(mktemp -d)/c_observation_plane_consumer"
-    c_obs_out="$("${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
-        -I crates/wz-capi-c/include \
-        -I "${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include" \
-        crates/wz-capi-c/tests/c_observation_plane_consumer.c \
-        -L "$WZ_ARTIFACTS/crates/target/debug" -lwz_capi_c -o "$c_obs_bin" 2>&1)" || {
-        echo "  C1cc FAIL: the observation plane C consumer did not compile or link"
-        echo "$c_obs_out"; return 1; }
-    c_obs_out="$(LD_LIBRARY_PATH="$WZ_ARTIFACTS/crates/target/debug" "$c_obs_bin" 2>&1)" || {
-        echo "  C1cc FAIL: the observation plane C consumer failed"
-        echo "$c_obs_out"; rm -rf "$(dirname "$c_obs_bin")"; return 1; }
-    rm -rf "$(dirname "$c_obs_bin")"
-    grep -q '^c_observation_plane_consumer: ok$' <<<"$c_obs_out" || {
-        echo "  C1cc FAIL: the observation plane C consumer printed no verdict"
-        echo "$c_obs_out"; return 1; }
+    _runci_leg c.observation-plane --after capi-c.oracle-coop -- _c1cc_c_consumer "observation plane" c_observation_plane_consumer "c_observation_plane_consumer: ok"
     # A node's lifecycle verbs from a client, driven from C the same way: the key a verb is asked
     # by and the answer read back, with the two structs' layout and the expected keys written out
     # in the consumer and not taken from the library.
-    local c_life_bin c_life_out
-    c_life_bin="$(mktemp -d)/c_lifecycle_consumer"
-    c_life_out="$("${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
-        -I crates/wz-capi-c/include \
-        -I "${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include" \
-        crates/wz-capi-c/tests/c_lifecycle_consumer.c \
-        -L "$WZ_ARTIFACTS/crates/target/debug" -lwz_capi_c -o "$c_life_bin" 2>&1)" || {
-        echo "  C1cc FAIL: the lifecycle C consumer did not compile or link"
-        echo "$c_life_out"; return 1; }
-    c_life_out="$(LD_LIBRARY_PATH="$WZ_ARTIFACTS/crates/target/debug" "$c_life_bin" 2>&1)" || {
-        echo "  C1cc FAIL: the lifecycle C consumer failed"
-        echo "$c_life_out"; rm -rf "$(dirname "$c_life_bin")"; return 1; }
-    rm -rf "$(dirname "$c_life_bin")"
-    grep -q '^c_lifecycle_consumer: ok$' <<<"$c_life_out" || {
-        echo "  C1cc FAIL: the lifecycle C consumer printed no verdict"
-        echo "$c_life_out"; return 1; }
+    _runci_leg c.lifecycle --after capi-c.oracle-coop -- _c1cc_c_consumer "lifecycle" c_lifecycle_consumer "c_lifecycle_consumer: ok"
     # The sender of a declared segment profile, driven from C the same way: the handle, the
     # result struct and the callback type across the boundary, with every byte of every piece
     # written out in the consumer and not taken from the library. The build above carries
     # `segment-sender` (`_runci_build_capi_c_for_oracle`).
-    local c_seg_bin c_seg_out
-    c_seg_bin="$(mktemp -d)/c_segment_sender_consumer"
-    c_seg_out="$("${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
-        -I crates/wz-capi-c/include \
-        -I "${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include" \
-        crates/wz-capi-c/tests/c_segment_sender_consumer.c \
-        -L "$WZ_ARTIFACTS/crates/target/debug" -lwz_capi_c -o "$c_seg_bin" 2>&1)" || {
-        echo "  C1cc FAIL: the segment sender C consumer did not compile or link"
-        echo "$c_seg_out"; return 1; }
-    c_seg_out="$(LD_LIBRARY_PATH="$WZ_ARTIFACTS/crates/target/debug" "$c_seg_bin" 2>&1)" || {
-        echo "  C1cc FAIL: the segment sender C consumer failed"
-        echo "$c_seg_out"; rm -rf "$(dirname "$c_seg_bin")"; return 1; }
-    rm -rf "$(dirname "$c_seg_bin")"
-    grep -q '^c_segment_sender_consumer: ok$' <<<"$c_seg_out" || {
-        echo "  C1cc FAIL: the segment sender C consumer printed no verdict"
-        echo "$c_seg_out"; return 1; }
+    _runci_leg c.segment-sender --after capi-c.oracle-coop -- _c1cc_c_consumer "segment sender" c_segment_sender_consumer "c_segment_sender_consumer: ok"
     # The identity a client presents, made from C the same way: the struct's layout, the key's
     # mode as C reads it, made once and kept, and half an identity refused.
-    local c_id_bin c_id_out
-    c_id_bin="$(mktemp -d)/c_identity_consumer"
-    c_id_out="$("${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
-        -I crates/wz-capi-c/include \
-        -I "${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include" \
-        crates/wz-capi-c/tests/c_identity_consumer.c \
-        -L "$WZ_ARTIFACTS"/crates/target/debug -lwz_capi_c -o "$c_id_bin" 2>&1)" || {
-        echo "  C1cc FAIL: the identity C consumer did not compile or link"
-        echo "$c_id_out"; return 1; }
-    c_id_out="$(LD_LIBRARY_PATH="$WZ_ARTIFACTS"/crates/target/debug "$c_id_bin" 2>&1)" || {
-        echo "  C1cc FAIL: the identity C consumer failed"
-        echo "$c_id_out"; rm -rf "$(dirname "$c_id_bin")"; return 1; }
-    rm -rf "$(dirname "$c_id_bin")"
-    grep -q '^c_identity_consumer: ok$' <<<"$c_id_out" || {
-        echo "  C1cc FAIL: the identity C consumer printed no verdict"
-        echo "$c_id_out"; return 1; }
+    _runci_leg c.identity --after capi-c.oracle-coop -- _c1cc_c_consumer "identity" c_identity_consumer "c_identity_consumer: ok"
     # The statements of a call beyond the zenoh-c options, made from C the same way: the three
     # structs' layout written out in the consumer, each `_default` function, and each of the nine
     # doors called with nothing stated (answering what its z_* twin answers for the same handles)
     # and with a statement (refused by the build's policy, or past it when the build states the
     # policy on).
-    local c_sw_bin c_sw_out
-    c_sw_bin="$(mktemp -d)/c_switch_doors_consumer"
-    c_sw_out="$("${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
-        -I crates/wz-capi-c/include \
-        -I "${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include" \
-        crates/wz-capi-c/tests/c_switch_doors_consumer.c \
-        -L "$WZ_ARTIFACTS"/crates/target/debug -lwz_capi_c -o "$c_sw_bin" 2>&1)" || {
-        echo "  C1cc FAIL: the switch doors C consumer did not compile or link"
-        echo "$c_sw_out"; return 1; }
-    c_sw_out="$(LD_LIBRARY_PATH="$WZ_ARTIFACTS"/crates/target/debug "$c_sw_bin" 2>&1)" || {
-        echo "  C1cc FAIL: the switch doors C consumer failed"
-        echo "$c_sw_out"; rm -rf "$(dirname "$c_sw_bin")"; return 1; }
-    rm -rf "$(dirname "$c_sw_bin")"
-    grep -q '^switch_doors: ok$' <<<"$c_sw_out" || {
-        echo "  C1cc FAIL: the switch doors C consumer printed no verdict"
-        echo "$c_sw_out"; return 1; }
+    _runci_leg c.switch-doors --after capi-c.oracle-coop -- _c1cc_c_consumer "switch doors" c_switch_doors_consumer "switch_doors: ok"
     # The offloaded subscriber, declared from C the same way: the two structs' layout written out
     # in the consumer, the default statement, a callback that runs on a thread other than the one
     # that put, the lane's stats, and the refusals (NULL, block, a value naming no answer, a plain
     # subscriber's stats). The build above carries `rx-callback-offload`
     # (`_runci_build_capi_c_for_oracle`).
-    local c_off_bin c_off_out
-    c_off_bin="$(mktemp -d)/c_offload_consumer"
-    c_off_out="$("${CC:-cc}" -std=c11 -Wall -Wextra -Werror -pthread \
-        -I crates/wz-capi-c/include \
-        -I "${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include" \
-        crates/wz-capi-c/tests/c_offload_consumer.c \
-        -L "$WZ_ARTIFACTS"/crates/target/debug -lwz_capi_c -o "$c_off_bin" 2>&1)" || {
-        echo "  C1cc FAIL: the offload C consumer did not compile or link"
-        echo "$c_off_out"; return 1; }
-    c_off_out="$(LD_LIBRARY_PATH="$WZ_ARTIFACTS"/crates/target/debug "$c_off_bin" 2>&1)" || {
-        echo "  C1cc FAIL: the offload C consumer failed"
-        echo "$c_off_out"; rm -rf "$(dirname "$c_off_bin")"; return 1; }
-    rm -rf "$(dirname "$c_off_bin")"
-    grep -q '^c_offload_consumer: ok$' <<<"$c_off_out" || {
-        echo "  C1cc FAIL: the offload C consumer printed no verdict"
-        echo "$c_off_out"; return 1; }
+    _runci_leg c.offload --after capi-c.oracle-coop -- _c1cc_c_consumer "offload" c_offload_consumer "c_offload_consumer: ok" -pthread
     # R2278 (open-debt item 612) — RE-DERIVE which build upstream publishes,
     # now that this lane has established an oracle is present. `--require`
     # rather than the bare form on purpose: past this point the checkout and
@@ -25973,10 +25905,10 @@ layer_c1cc_api_compat_c() {
     # Layer C0 already adjudicated the tree's SENTENCES against the constant.
     # This is the other half — the constant against UPSTREAM — and it can only
     # run where upstream is, which is here.
-    bash scripts/wz-verify.sh zenoh_c_archive_arm --derive --require || return 1
+    _runci_leg zenoh-c-archive-arm -- bash scripts/wz-verify.sh zenoh_c_archive_arm --derive --require
     # R3406 -- the zenoh-c half of the upstream switch map, against the checkout this lane
     # has just established: a cargo feature zenoh-c grew or dropped is seen here or nowhere.
-    python3 scripts/lib/upstream_switch_map.py --zenoh-c || return 1
+    _runci_leg upstream-switch-map -- python3 scripts/lib/upstream_switch_map.py --zenoh-c
     # Named --exact one per invocation, like the E lanes: a rename or a silently
     # dropped test then fails the lane instead of shrinking it.
     for leg in \
@@ -25985,10 +25917,10 @@ layer_c1cc_api_compat_c() {
         upstream_z_put_links_against_wz_capi_c_and_a_real_wz_subscriber_receives_it \
         upstream_z_put_linked_statically_against_wz_capi_c_reaches_a_real_wz_subscriber; do
         wz_test_args wz-integration-tests zenoh_c_examples_on_wz_capi_c_dropin
-        _runci_guarded_test "C1cc $leg" \
+        _runci_leg "${leg//_/-}" --after capi-c.oracle-coop,demo -- _runci_guarded_test "C1cc $leg" \
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+            --exact "${WZ_TEST_PREFIX}$leg"
     done
     # zenoh-c's OWN tests (`tests/z_api_*.c`, `z_int_*.c`, `z_leak_*.c`), built the way its CMake
     # builds them and linked to wz's library. Twenty-four programs: the two leak ones run under
@@ -25997,19 +25929,19 @@ layer_c1cc_api_compat_c() {
     # `z_api_alignment_test` is left out for the reason upstream's own CI states
     # (`WZ_ZENOHC_API_ORACLE=1` links the real library as the control).
     wz_test_args wz-integration-tests zenoh_c_upstream_api_tests_on_wz
-    _runci_guarded_test "C1cc upstream zenoh-c tests on wz" \
+    _runci_leg upstream-zenoh-c-tests-on-wz --after capi-c.oracle-coop -- _runci_guarded_test "C1cc upstream zenoh-c tests on wz" \
         cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     # R311y564 — the PURE-FUNCTION twice-and-diff, a separate binary. It reaches
     # the part of the ABI no session ever touches (the encoding constant table,
     # keyexpr canonization and the set relations), which is where a wrong answer
     # is invisible to every interop leg: `z_keyexpr_canonize` runs before a
     # session exists. It found two wire-affecting defects on its first run.
     wz_test_args wz-integration-tests zenoh_c_pure_function_oracle
-    _runci_guarded_test "C1cc upstream_pure_functions_on_wz_capi_c_match_real_libzenohc" \
+    _runci_leg upstream-pure-functions-on-wz-capi-c-match-real-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test "C1cc upstream_pure_functions_on_wz_capi_c_match_real_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}upstream_pure_functions_on_wz_capi_c_match_real_libzenohc" || return 1
+        --exact "${WZ_TEST_PREFIX}upstream_pure_functions_on_wz_capi_c_match_real_libzenohc"
     # R2303 (open-debt item 636) — the CONFIG DOCUMENT, in all four directions.
     # A separate binary again, and for the same kind of reason: the pure-function
     # oracle diffs two stdouts produced INDEPENDENTLY, so it can never see a
@@ -26023,22 +25955,20 @@ layer_c1cc_api_compat_c() {
     # drifted from `zc_config_from_str`, which a single-door probe would have
     # left broken behind a closed item.
     wz_test_args wz-integration-tests zenoh_c_config_document_oracle
-    _runci_guarded_test \
-        "C1cc a_config_document_written_by_either_implementation_is_read_by_the_other" 1 \
+    _runci_leg a-config-document-written-by-either-implementation-is-read-by-the-other --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_config_document_written_by_either_implementation_is_read_by_the_other" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_config_document_written_by_either_implementation_is_read_by_the_other" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_config_document_written_by_either_implementation_is_read_by_the_other"
     # Open-debt item 854 — the same binary's locator witness: a refused document
     # must name the member it refused, so a red above reads as a key and not as
     # a bare return code.
     wz_test_args wz-integration-tests zenoh_c_config_document_oracle
-    _runci_guarded_test \
-        "C1cc a_refused_config_document_names_the_member_that_was_refused" 1 \
+    _runci_leg a-refused-config-document-names-the-member-that-was-refused --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_refused_config_document_names_the_member_that_was_refused" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_refused_config_document_names_the_member_that_was_refused" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_refused_config_document_names_the_member_that_was_refused"
     # R311y564 — the DROP-IN CENSUS, the question the corpus report cannot ask.
     # `capi_c_coverage.py` above counts upstream EXAMPLES that link (29 of 29);
     # this counts SYMBOLS the real library defines and wz does not (180 of 568 at
@@ -26056,10 +25986,10 @@ layer_c1cc_api_compat_c() {
         wz_exports_nothing_the_reference_does_not \
         the_census_reads_both_libraries_rather_than_nothing; do
         wz_test_args wz-integration-tests zenoh_c_abi_symbol_census
-        _runci_guarded_test "C1cc $leg" \
+        _runci_leg "${leg//_/-}" --after capi-c.oracle-coop -- _runci_guarded_test "C1cc $leg" \
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+            --exact "${WZ_TEST_PREFIX}$leg"
     done
     # R311y566 — the `source_info` FOREIGN ADJUDICATOR, the gap the debt ledger
     # named as the largest on this axis. Everything y561-y563 built on this plane
@@ -26067,12 +25997,11 @@ layer_c1cc_api_compat_c() {
     # sets the field. This is the y548 remedy applied: an upstream program
     # PATCHED to set it, compiled once and linked twice.
     wz_test_args wz-integration-tests zenoh_c_source_info_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_patched_upstream_put_carries_source_info_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-patched-upstream-put-carries-source-info-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_patched_upstream_put_carries_source_info_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_patched_upstream_put_carries_source_info_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_patched_upstream_put_carries_source_info_identically_on_wz_and_libzenohc"
     # The session's own zid is the config's `id` — compiled once and linked twice,
     # like the leg above, because no shipped example sets `id` and reads
     # `z_info_zid` back. `z_open` minted a fresh random zid and never read the key,
@@ -26082,12 +26011,11 @@ layer_c1cc_api_compat_c() {
     # diffs the answers; the expected bytes are ALSO derived in the test, so two
     # arms that agreed on the wrong zid could not pass.
     wz_test_args wz-integration-tests zenoh_c_open_zid_twice_and_diff
-    _runci_guarded_test \
-        "C1cc an_open_stands_on_its_configured_id_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg an-open-stands-on-its-configured-id-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc an_open_stands_on_its_configured_id_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}an_open_stands_on_its_configured_id_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}an_open_stands_on_its_configured_id_identically_on_wz_and_libzenohc"
     # R2579 — §5.4 `session-matching`'s SESSION-LOCAL half, by the same
     # compile-once-link-twice route and for the same reason: no shipped example
     # on either side holds a queryable and a querier on ONE session, so the
@@ -26102,62 +26030,57 @@ layer_c1cc_api_compat_c() {
     # `false -> true`. An interop fixture connects something by definition,
     # which is exactly why every existing one walked past this.
     wz_test_args wz-integration-tests zenoh_c_local_queryable_matching_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_session_local_queryable_satisfies_its_own_querier_on_wz_and_libzenohc" 1 \
+    _runci_leg a-session-local-queryable-satisfies-its-own-querier-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_session_local_queryable_satisfies_its_own_querier_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_session_local_queryable_satisfies_its_own_querier_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_session_local_queryable_satisfies_its_own_querier_on_wz_and_libzenohc"
     # R2949 — the cancellation token plane: one program on wz and on libzenohc,
     # an already-cancelled token on each of the three readers (get / querier get
     # / liveliness get) and a live token cancelled while a get is outstanding.
     # Needs the unstable arm the oracle selects above, which this layer built.
     wz_test_args wz-integration-tests zenoh_c_cancellation_token_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_cancellation_token_stops_a_get_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-cancellation-token-stops-a-get-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_cancellation_token_stops_a_get_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_cancellation_token_stops_a_get_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_cancellation_token_stops_a_get_identically_on_wz_and_libzenohc"
     # R2953 (open-debt item 836) — a query ONE session asks of itself, kept by
     # the queryable that received it (`z_query_clone`), holds the get open until
     # it is dropped, and the reply made through it reaches the get. Measured
     # before the repair: wz ended the get while the query was held
     # (`dropped_while_held=1`) and lost the reply (`replies=0`).
     wz_test_args wz-integration-tests zenoh_c_local_held_query_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_held_local_query_keeps_its_get_open_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-held-local-query-keeps-its-get-open-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_held_local_query_keeps_its_get_open_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_held_local_query_keeps_its_get_open_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_held_local_query_keeps_its_get_open_identically_on_wz_and_libzenohc"
     # R2954 — `zc_cleanup_orphaned_shm_segments` on both libraries over the
     # same planted `/dev/shm` files: an orphaned `{id}.zenoh` goes, a held one
     # and a non-zenoh file stay. SKIPs on an oracle without the SHM+unstable
     # arm, where the function does not exist on either side.
     wz_test_args wz-integration-tests zenoh_c_shm_orphan_cleanup_twice_and_diff
-    _runci_guarded_test \
-        "C1cc orphaned_shm_segments_are_cleaned_up_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg orphaned-shm-segments-are-cleaned-up-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc orphaned_shm_segments_are_cleaned_up_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}orphaned_shm_segments_are_cleaned_up_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}orphaned_shm_segments_are_cleaned_up_identically_on_wz_and_libzenohc"
     # R2957 — the session's OWN provider: obtained non-blocking (INITIALIZING)
     # then blocking (READY), allocated through `loan_as`, cloned onto ONE
     # backend, and DISABLED with `transport_optimization` off, on both
     # libraries. SKIPs on an oracle without the SHM+unstable arm.
     wz_test_args wz-integration-tests zenoh_c_session_shm_provider_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_sessions_own_shm_provider_is_obtained_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-sessions-own-shm-provider-is-obtained-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_sessions_own_shm_provider_is_obtained_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_sessions_own_shm_provider_is_obtained_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_sessions_own_shm_provider_is_obtained_identically_on_wz_and_libzenohc"
     # R3058 — a provider's ALLOCATION, one C program on both libraries: which pools
     # are made and refused (0 and 1000 bytes are refused, 4096 and 5000 made), how
     # many chunks of each size a pool holds, that a dropped chunk is back only after
@@ -26166,13 +26089,12 @@ layer_c1cc_api_compat_c() {
     # the C ABI had an allocator of its own and differed on every one of those.
     # SKIPs on an oracle without the SHM+unstable arm.
     wz_test_args wz-integration-tests zenoh_c_shm_provider_allocation_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_providers_allocation_semantics_are_identical_on_wz_and_libzenohc" 1 \
+    _runci_leg a-providers-allocation-semantics-are-identical-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_providers_allocation_semantics_are_identical_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_providers_allocation_semantics_are_identical_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_providers_allocation_semantics_are_identical_on_wz_and_libzenohc"
     # Two link keys whose effect is on the host and not the wire, one C program on both
     # libraries with its own allocator entry points: `allocation/mode` read off when the
     # dialling session's batch-sized heap blocks are made (at the open under `init`, on traffic
@@ -26183,24 +26105,22 @@ layer_c1cc_api_compat_c() {
         an_init_queue_allocates_its_batches_at_the_open_and_a_lazy_one_on_traffic_on_wz_and_libzenohc \
         a_larger_rx_buffer_size_keeps_more_receive_buffers_on_wz_and_libzenohc; do
         wz_test_args wz-integration-tests zenoh_c_link_resources_twice_and_diff
-        _runci_guarded_test "C1cc $leg" \
+        _runci_leg "${leg//_/-}" --after capi-c.oracle-coop -- _runci_guarded_test "C1cc $leg" \
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
             --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" \
-            || return 1
+            --exact "${WZ_TEST_PREFIX}$leg"
     done
     # `batching/time_limit` as a distribution: a contended burst's batches at 0 and at 100 ms,
     # read through a tap, step by step until Wald's test at alpha = beta = 0.01 decides; the
     # real library must decide that the longer bound takes fewer batches before wz is asked.
     wz_test_args wz-integration-tests zenoh_c_tx_batching_time_limit_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_longer_batching_time_limit_writes_a_contended_burst_in_fewer_batches_on_wz_and_libzenohc" 1 \
+    _runci_leg a-longer-batching-time-limit-writes-a-contended-burst-in-fewer-batches-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_longer_batching_time_limit_writes_a_contended_burst_in_fewer_batches_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_longer_batching_time_limit_writes_a_contended_burst_in_fewer_batches_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_longer_batching_time_limit_writes_a_contended_burst_in_fewer_batches_on_wz_and_libzenohc"
     # R3059 -- a SUBSCRIBER OF THE PUBLISHING SESSION, one C program on both libraries: a
     # chunk put on a literal key and on a declared key is handed to a local subscriber as a
     # shared-memory buffer, a plain-bytes put as a raw one. The legs that put a chunk on the
@@ -26208,38 +26128,35 @@ layer_c1cc_api_compat_c() {
     # and before this round wz handed its own subscriber the bytes where the real library
     # hands it the buffer. SKIPs on an oracle without the SHM+unstable arm.
     wz_test_args wz-integration-tests zenoh_c_shm_local_delivery_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_local_subscriber_is_handed_the_same_kind_of_buffer_on_wz_and_libzenohc" 1 \
+    _runci_leg a-local-subscriber-is-handed-the-same-kind-of-buffer-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_local_subscriber_is_handed_the_same_kind_of_buffer_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_local_subscriber_is_handed_the_same_kind_of_buffer_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_local_subscriber_is_handed_the_same_kind_of_buffer_on_wz_and_libzenohc"
     # R3061 -- the same, for a QUERYABLE of the asking session: a `z_get` with a chunk, a
     # `z_get` with plain bytes (the control, `-1` on both) and a declared querier's get with
     # a chunk. The remote half of a get is leg 11 of the shared-memory legs above; this is the
     # local half, which is a different code path. SKIPs on an oracle without the SHM+unstable
     # arm.
     wz_test_args wz-integration-tests zenoh_c_shm_query_local_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_local_queryable_is_handed_the_same_kind_of_buffer_on_wz_and_libzenohc" 1 \
+    _runci_leg a-local-queryable-is-handed-the-same-kind-of-buffer-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_local_queryable_is_handed_the_same_kind_of_buffer_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_local_queryable_is_handed_the_same_kind_of_buffer_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_local_queryable_is_handed_the_same_kind_of_buffer_on_wz_and_libzenohc"
     # R3062 -- the same, for a REPLY: a queryable answers with a chunk and with bytes, and a
     # getter of its own session asks of each reply's payload whether it is shared memory. The
     # remote half of a reply is legs 12 and 13 of the shared-memory legs above. SKIPs on an
     # oracle without the SHM+unstable arm.
     wz_test_args wz-integration-tests zenoh_c_shm_reply_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_local_getter_is_handed_the_same_kind_of_reply_buffer_on_wz_and_libzenohc" 1 \
+    _runci_leg a-local-getter-is-handed-the-same-kind-of-reply-buffer-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_local_getter_is_handed_the_same_kind_of_reply_buffer_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_local_getter_is_handed_the_same_kind_of_reply_buffer_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_local_getter_is_handed_the_same_kind_of_reply_buffer_on_wz_and_libzenohc"
     # R3064 -- what `ze_declare_advanced_publisher` answers for fourteen configurations (seven
     # option shapes, with and without the timestamp key), and whether a subscriber of the
     # publisher's OWN session hears it, for three publisher shapes and four subscriber shapes.
@@ -26249,38 +26166,35 @@ layer_c1cc_api_compat_c() {
     # library first. The remote half is leg 15 of the shared-memory legs below. SKIPs on an
     # oracle without the SHM+unstable arm.
     wz_test_args wz-integration-tests zenoh_c_advanced_publisher_declare_twice_and_diff
-    _runci_guarded_test \
-        "C1cc an_advanced_publisher_declaration_is_answered_with_the_same_code_on_wz_and_libzenohc" 1 \
+    _runci_leg an-advanced-publisher-declaration-is-answered-with-the-same-code-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc an_advanced_publisher_declaration_is_answered_with_the_same_code_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}an_advanced_publisher_declaration_is_answered_with_the_same_code_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}an_advanced_publisher_declaration_is_answered_with_the_same_code_on_wz_and_libzenohc"
     # R3065 -- what a SENDER does with a chunk of a shared-memory protocol its receiver may not
     # be able to read: a custom provider's chunks, put, sent as a get's value and replied, to a
     # receiver whose storage holds a client for the protocol (shared memory) and to those whose
     # does not (bytes, as the real sender sends them; wz delivered nothing). Needs the SHM arm.
     wz_test_args wz-integration-tests zenoh_c_shm_custom_protocol_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_chunk_of_a_custom_protocol_is_sent_as_bytes_to_a_receiver_that_cannot_read_it_on_wz_and_libzenohc" 1 \
+    _runci_leg a-chunk-of-a-custom-protocol-is-sent-as-bytes-to-a-receiver-that-cannot-read-it-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_chunk_of_a_custom_protocol_is_sent_as_bytes_to_a_receiver_that_cannot_read_it_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_chunk_of_a_custom_protocol_is_sent_as_bytes_to_a_receiver_that_cannot_read_it_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_chunk_of_a_custom_protocol_is_sent_as_bytes_to_a_receiver_that_cannot_read_it_on_wz_and_libzenohc"
     # R3066 -- the other half, with wz as the RECEIVER: a session opened over a client storage
     # (`z_open_with_custom_shm_clients`, `z_ref_shm_client_storage_global`, the two symbols that did
     # not exist) reads what the real library's sender puts it, through the storage's clients, and
     # publishes the storage's protocols so the sender chooses descriptor or bytes as it does for the
     # real receiver. Five storages by three payloads, the real library's rows as the oracle.
     wz_test_args wz-integration-tests zenoh_c_shm_custom_protocol_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_receiver_over_a_client_storage_reads_what_the_real_sender_puts_on_wz_and_libzenohc" 1 \
+    _runci_leg a-receiver-over-a-client-storage-reads-what-the-real-sender-puts-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_receiver_over_a_client_storage_reads_what_the_real_sender_puts_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_receiver_over_a_client_storage_reads_what_the_real_sender_puts_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_receiver_over_a_client_storage_reads_what_the_real_sender_puts_on_wz_and_libzenohc"
     # The shared-memory keys a SESSION applies, one config document to the real library's
     # program and to the same program on wz: a put's copy into the session's provider by
     # `message_size_threshold`, and a put's, a get value's and a reply's by the `messages` list,
@@ -26289,29 +26203,26 @@ layer_c1cc_api_compat_c() {
     # not, read off the program's own `/proc/self/maps`. SKIPs on an oracle without the
     # SHM+unstable arm.
     wz_test_args wz-integration-tests zenoh_c_shm_session_keys_twice_and_diff
-    _runci_guarded_test \
-        "C1cc the_message_size_threshold_decides_which_puts_travel_as_shared_memory_on_wz_and_libzenohc" 1 \
+    _runci_leg the-message-size-threshold-decides-which-puts-travel-as-shared-memory-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc the_message_size_threshold_decides_which_puts_travel_as_shared_memory_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}the_message_size_threshold_decides_which_puts_travel_as_shared_memory_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}the_message_size_threshold_decides_which_puts_travel_as_shared_memory_on_wz_and_libzenohc"
     wz_test_args wz-integration-tests zenoh_c_shm_session_keys_twice_and_diff
-    _runci_guarded_test \
-        "C1cc the_promoted_messages_list_decides_which_messages_travel_as_shared_memory_on_wz_and_libzenohc" 1 \
+    _runci_leg the-promoted-messages-list-decides-which-messages-travel-as-shared-memory-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc the_promoted_messages_list_decides_which_messages_travel_as_shared_memory_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}the_promoted_messages_list_decides_which_messages_travel_as_shared_memory_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}the_promoted_messages_list_decides_which_messages_travel_as_shared_memory_on_wz_and_libzenohc"
     wz_test_args wz-integration-tests zenoh_c_shm_session_keys_twice_and_diff
-    _runci_guarded_test \
-        "C1cc the_shared_memory_mode_decides_whether_the_open_maps_the_subsystem_on_wz_and_libzenohc" 1 \
+    _runci_leg the-shared-memory-mode-decides-whether-the-open-maps-the-subsystem-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc the_shared_memory_mode_decides_whether_the_open_maps_the_subsystem_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}the_shared_memory_mode_decides_whether_the_open_maps_the_subsystem_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}the_shared_memory_mode_decides_whether_the_open_maps_the_subsystem_on_wz_and_libzenohc"
     # R3069 -- WHERE a delivery a session makes to itself runs: inside the call that causes it, on
     # the calling thread, in the real library's order. A put's subscriber, a publisher's put, a
     # delete, a put from inside a callback (the inner callback runs between the outer's first
@@ -26319,32 +26230,29 @@ layer_c1cc_api_compat_c() {
     # subscriber declared from inside one. wz staged them for its drive thread and every row came
     # out after the call returned. Needs only the oracle, not the SHM arm.
     wz_test_args wz-integration-tests zenoh_c_local_delivery_inline_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_delivery_a_session_makes_to_itself_runs_inside_the_call_on_wz_and_libzenohc" 1 \
+    _runci_leg a-delivery-a-session-makes-to-itself-runs-inside-the-call-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_delivery_a_session_makes_to_itself_runs_inside_the_call_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_delivery_a_session_makes_to_itself_runs_inside_the_call_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_delivery_a_session_makes_to_itself_runs_inside_the_call_on_wz_and_libzenohc"
     wz_test_args wz-integration-tests zenoh_c_advanced_publisher_declare_twice_and_diff
-    _runci_guarded_test \
-        "C1cc an_advanced_subscriber_of_the_publishers_own_session_hears_it_on_wz_and_libzenohc" 1 \
+    _runci_leg an-advanced-subscriber-of-the-publishers-own-session-hears-it-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc an_advanced_subscriber_of_the_publishers_own_session_hears_it_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}an_advanced_subscriber_of_the_publishers_own_session_hears_it_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}an_advanced_subscriber_of_the_publishers_own_session_hears_it_on_wz_and_libzenohc"
     # R3061 -- what `z_bytes_to_string` does with bytes that are not text, one C program on
     # both libraries: refused with `-1` by the real library, which wz copied until this round.
     # Needs only the oracle, not the SHM arm.
     wz_test_args wz-integration-tests zenoh_c_bytes_to_string_twice_and_diff
-    _runci_guarded_test \
-        "C1cc bytes_that_are_not_utf8_are_refused_by_to_string_on_wz_and_libzenohc" 1 \
+    _runci_leg bytes-that-are-not-utf8-are-refused-by-to-string-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc bytes_that_are_not_utf8_are_refused_by_to_string_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}bytes_that_are_not_utf8_are_refused_by_to_string_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}bytes_that_are_not_utf8_are_refused_by_to_string_on_wz_and_libzenohc"
     # R2970 — what a session's links OFFER, read from its config: QoS by
     # default, lowlatency and compression when asked, qos+lowlatency refused at
     # the open, on the dialling and the accepting side alike. Before this round
@@ -26353,24 +26261,22 @@ layer_c1cc_api_compat_c() {
     # R3059, which found it already equal to the real library's and compares it as
     # it stands. Needs the unstable arm; SKIPs without it.
     wz_test_args wz-integration-tests zenoh_c_session_offer_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_sessions_transport_capabilities_follow_its_config_on_wz_and_libzenohc" 1 \
+    _runci_leg a-sessions-transport-capabilities-follow-its-config-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_sessions_transport_capabilities_follow_its_config_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_sessions_transport_capabilities_follow_its_config_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_sessions_transport_capabilities_follow_its_config_on_wz_and_libzenohc"
     # `transport/link/tx/queue/batching/enabled`, read off the link a C session writes through
     # a tap: with the key off no batch carries two puts, with it on a burst shares batches. The
     # real library must show both first. Needs only the oracle, not the unstable arm.
     wz_test_args wz-integration-tests zenoh_c_tx_batching_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_session_without_batching_writes_each_put_in_a_batch_of_its_own_on_wz_and_libzenohc" 1 \
+    _runci_leg a-session-without-batching-writes-each-put-in-a-batch-of-its-own-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_session_without_batching_writes_each_put_in_a_batch_of_its_own_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_session_without_batching_writes_each_put_in_a_batch_of_its_own_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_session_without_batching_writes_each_put_in_a_batch_of_its_own_on_wz_and_libzenohc"
     # R311y500 — the CROSS-IMPL half, and it is a different question from the
     # three legs above. Those establish that upstream's program LINKS wz and that
     # wz's answers match the real `libzenohc.so`; every byte on their wire was
@@ -26387,9 +26293,10 @@ layer_c1cc_api_compat_c() {
     # to build them, and judged a missing program as a failed leg. Build them
     # when absent, as the other pico-CLI layers do, so the lane judges the same
     # tree wherever it runs.
-    if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
-        bash scripts/build-zenoh-pico-cli.sh || return 1
-    fi
+    _c1cc_pico_cli() {
+        [[ -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]] || bash scripts/build-zenoh-pico-cli.sh
+    }
+    _runci_leg pico-cli -- _c1cc_pico_cli
     for leg in \
         upstream_z_sub_on_wz_capi_c_receives_from_a_real_pico_zput \
         upstream_z_put_on_wz_capi_c_reaches_a_real_pico_zsub \
@@ -26408,10 +26315,10 @@ layer_c1cc_api_compat_c() {
         a_wz_capi_c_queryable_reply_encoding_reaches_a_real_pico_as_it_does_on_libzenohc \
         a_wz_capi_c_get_encoding_reaches_a_real_pico_queryable_as_it_does_on_libzenohc; do
         wz_test_args wz-integration-tests zenoh_c_capi_c_pico_interop
-        _runci_guarded_test "C1cc $leg" \
+        _runci_leg "${leg//_/-}" --after capi-c.oracle-coop,pico-cli -- _runci_guarded_test "C1cc $leg" \
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+            --exact "${WZ_TEST_PREFIX}$leg"
     done
     # R3100 — a zenoh peer that dials a pico LISTENER, the listener compiled once
     # against the real zenoh-pico and once against `wz-capi-pico`. It stood in
@@ -26423,13 +26330,12 @@ layer_c1cc_api_compat_c() {
     # failure. The pico cdylib is built here under the rule the demo is: never
     # SKIP (or crash) on a wz artifact we can just build. It is the default build, in the
     # directory the test reads.
-    pico_build_default || return 1
+    _runci_leg pico.default -- pico_build_default
     wz_test_args wz-integration-tests pico_initial_interest_twice_and_diff
-    _runci_guarded_test "C1cc a pico listener ends what it replays" \
+    _runci_leg a-pico-listener-ends-what-it-replays --after pico.default -- _runci_guarded_test "C1cc a pico listener ends what it replays" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_zenoh_peer_that_dials_a_pico_listener_is_not_left_waiting_on_wz_and_zenoh_pico" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_zenoh_peer_that_dials_a_pico_listener_is_not_left_waiting_on_wz_and_zenoh_pico"
     # R2281 (open-debt item 617) — the SHARED-MEMORY legs, which lived on Layer
     # C1ce while that lane was believed to hold the only SHM header. It does not
     # and never did: `install-zenoh-c.sh` unpacks upstream's published archive
@@ -26455,10 +26361,10 @@ layer_c1cc_api_compat_c() {
         a_cache_only_advanced_publisher_reaches_a_real_z_sub_shm_on_wz_capi_c \
         upstream_two_shared_memory_slices_reach_wz_capi_c_as_two_slices_as_on_libzenohc; do
         wz_test_args wz-integration-tests zenoh_c_shm_and_advanced_on_wz_capi_c
-        _runci_guarded_test "C1cc $leg" \
+        _runci_leg "${leg//_/-}" --after capi-c.oracle-coop,demo -- _runci_guarded_test "C1cc $leg" \
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+            --exact "${WZ_TEST_PREFIX}$leg"
     done
     # The zenoh-ext families (`ze_publication_cache`, `ze_querying_subscriber`) on the
     # cooperative engine. Layer C1ce runs the same three legs on the tokio build of the
@@ -26470,14 +26376,14 @@ layer_c1cc_api_compat_c() {
         the_publication_cache_filters_by_the_querys_time_range_identically_on_wz_and_libzenohc \
         a_querying_subscriber_merges_replies_and_live_samples_identically_on_wz_and_libzenohc; do
         wz_test_args wz-integration-tests zenoh_c_ext_families_twice_and_diff
-        _runci_guarded_test "C1cc $leg" \
+        _runci_leg "${leg//_/-}" --after capi-c.oracle-coop -- _runci_guarded_test "C1cc $leg" \
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+            --exact "${WZ_TEST_PREFIX}$leg"
     done
     # REPORTED, never enforced — see the script's own header for why a ratchet
     # needs a committed baseline and is a separate decision.
-    python3 scripts/lib/capi_c_coverage.py || return 1
+    _runci_leg capi-c-coverage --after capi-c.oracle-coop -- python3 scripts/lib/capi_c_coverage.py
     # R311y540 — the OTHER ABI arm. Everything above measures wz against the
     # INSTALLED header, which exists for exactly one `Z_FEATURE_*` set, so the
     # arm this machine did NOT provision is measured by nothing at all. That is
@@ -26490,12 +26396,12 @@ layer_c1cc_api_compat_c() {
     # WZ_CAPI_C_ARMS_REQUIRE=1 turns that skip into a failure on a job that
     # provisions it.
     if [[ -n "${WZ_C1CC_OPAQUE_ARMS:-}" ]]; then
-        bash scripts/check-capi-c-opaque-arms.sh || return 1
+        _runci_leg opaque-arms -- bash scripts/check-capi-c-opaque-arms.sh
         # R2239 (open-debt item 586) — WHY each of those numbers is that number.
         # Run HERE and not on its own because the script above is what leaves
         # the four generator tables on disk, and this gate refuses a partial
         # read of them: the moving-type population is derived from all four.
-        bash scripts/wz-verify.sh capi_c_abi_provenance || return 1
+        _runci_leg abi-provenance --after opaque-arms -- bash scripts/wz-verify.sh capi_c_abi_provenance
     fi
     # R3067 -- the ROLES of a session: what `z_open` makes of the endpoints a config states. A
     # peer or router with none opens alone (wz answered -1), a client with none, or with only a
@@ -26505,29 +26411,26 @@ layer_c1cc_api_compat_c() {
     # scouting is off in every row; with it on and no endpoint the real library opens and this
     # ABI refuses, which is the gap left. Needs only the oracle, not the SHM arm.
     wz_test_args wz-integration-tests zenoh_c_open_roles_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_session_opens_on_the_endpoints_its_config_states_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-session-opens-on-the-endpoints-its-config-states-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_session_opens_on_the_endpoints_its_config_states_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_session_opens_on_the_endpoints_its_config_states_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_session_opens_on_the_endpoints_its_config_states_identically_on_wz_and_libzenohc"
     wz_test_args wz-integration-tests zenoh_c_open_roles_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_node_that_listens_and_dials_is_reached_from_both_sides_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-node-that-listens-and-dials-is-reached-from-both-sides-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_node_that_listens_and_dials_is_reached_from_both_sides_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_node_that_listens_and_dials_is_reached_from_both_sides_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_node_that_listens_and_dials_is_reached_from_both_sides_identically_on_wz_and_libzenohc"
     wz_test_args wz-integration-tests zenoh_c_open_roles_twice_and_diff
-    _runci_guarded_test \
-        "C1cc two_peers_that_dial_each_other_keep_one_link_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg two-peers-that-dial-each-other-keep-one-link-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc two_peers_that_dial_each_other_keep_one_link_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}two_peers_that_dial_each_other_keep_one_link_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}two_peers_that_dial_each_other_keep_one_link_identically_on_wz_and_libzenohc"
     # R3070 -- a session that SCOUTS: `z_open` of a config that states no endpoint and leaves
     # multicast scouting on, which every shipped example does without `-e` and which wz refused.
     # Four legs on a multicast group of their own each: a peer and a client with no endpoint
@@ -26538,37 +26441,33 @@ layer_c1cc_api_compat_c() {
     # real library takes 10). The responder half is not built: wz finds, it is not yet found.
     # Needs only the oracle, not the SHM arm.
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_node_with_no_endpoint_finds_a_router_by_scouting_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-node-with-no-endpoint-finds-a-router-by-scouting-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_node_with_no_endpoint_finds_a_router_by_scouting_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_node_with_no_endpoint_finds_a_router_by_scouting_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_node_with_no_endpoint_finds_a_router_by_scouting_identically_on_wz_and_libzenohc"
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_node_that_scouts_and_finds_nobody_opens_or_fails_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-node-that-scouts-and-finds-nobody-opens-or-fails-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_node_that_scouts_and_finds_nobody_opens_or_fails_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_node_that_scouts_and_finds_nobody_opens_or_fails_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_node_that_scouts_and_finds_nobody_opens_or_fails_identically_on_wz_and_libzenohc"
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc two_peers_that_scout_find_each_other_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg two-peers-that-scout-find-each-other-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc two_peers_that_scout_find_each_other_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}two_peers_that_scout_find_each_other_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}two_peers_that_scout_find_each_other_identically_on_wz_and_libzenohc"
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_peer_with_a_live_endpoint_opens_at_once_though_it_scouts_on_wz_and_libzenohc" 1 \
+    _runci_leg a-peer-with-a-live-endpoint-opens-at-once-though-it-scouts-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_peer_with_a_live_endpoint_opens_at_once_though_it_scouts_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_peer_with_a_live_endpoint_opens_at_once_though_it_scouts_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_peer_with_a_live_endpoint_opens_at_once_though_it_scouts_on_wz_and_libzenohc"
     # R3071 -- the other direction: a node that is FOUND. What a wz node says when a Scout asks for
     # its role is read by the real library's own `z_scout` and compared with what a real node says
     # in six shapes (a peer on loopback, a peer on the wildcard, a peer told not to answer, a
@@ -26577,21 +26476,19 @@ layer_c1cc_api_compat_c() {
     # real peer's open against a wz peer is not timed: it waits out `scouting/delay` for a start
     # condition a wz peer does not yet satisfy, whether found or dialled at an endpoint.
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_node_answers_a_scout_with_the_hello_the_real_library_sends_on_wz_and_libzenohc" 1 \
+    _runci_leg a-node-answers-a-scout-with-the-hello-the-real-library-sends-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_node_answers_a_scout_with_the_hello_the_real_library_sends_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_node_answers_a_scout_with_the_hello_the_real_library_sends_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_node_answers_a_scout_with_the_hello_the_real_library_sends_on_wz_and_libzenohc"
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_real_node_that_scouts_finds_a_listening_node_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-real-node-that-scouts-finds-a-listening-node-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_real_node_that_scouts_finds_a_listening_node_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_real_node_that_scouts_finds_a_listening_node_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_real_node_that_scouts_finds_a_listening_node_identically_on_wz_and_libzenohc"
     # Debt 873 side finding -- the scouting legs (a node that scouts, a node that is found)
     # re-run in a namespace with NO default route, where wz's group join was refused and the
     # node neither scouted nor answered. Behind the namespace probe (2 = this host cannot
@@ -26608,30 +26505,27 @@ layer_c1cc_api_compat_c() {
     if (( c1cc_netns_rc == 2 )) && [[ -z "${WZ_C1CC_REQUIRE:-}" ]]; then
         echo "  Layer C1cc SKIP scouting without a default route (no network namespace here)"
     elif (( c1cc_netns_rc != 0 )); then
-        echo "  Layer C1cc FAIL: netns-topology probe rc=$c1cc_netns_rc (4 = the build broke;" \
-             "2 under WZ_C1CC_REQUIRE = this job was meant to provision it)" >&2
-        return 1
+        _runci_leg netns.probe -- _c1cc_absent \
+            "  Layer C1cc FAIL: netns-topology probe rc=$c1cc_netns_rc (4 = the build broke; 2 under WZ_C1CC_REQUIRE = this job was meant to provision it)"
     else
         wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-        _runci_guarded_test \
-            "C1cc the_scouting_legs_hold_in_a_namespace_with_no_default_route" 1 \
+        _runci_leg the-scouting-legs-hold-in-a-namespace-with-no-default-route --after capi-c.oracle-coop -- _runci_guarded_test \
+            "C1cc the_scouting_legs_hold_in_a_namespace_with_no_default_route" \
             "${c1cc_netns_wrap[@]}" cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
             --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}the_scouting_legs_hold_in_a_namespace_with_no_default_route" \
-            || return 1
+            --exact "${WZ_TEST_PREFIX}the_scouting_legs_hold_in_a_namespace_with_no_default_route"
     fi
     # R3073 -- a real peer that DIALS a node at an endpoint opens at once, whichever library the
     # node is. The row that isolates the initial interest's Final: nothing was scouted, so what
     # ends the open is what the other end sends on connecting.
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_real_peer_that_dials_a_node_opens_at_once_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-real-peer-that-dials-a-node-opens-at-once-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_real_peer_that_dials_a_node_opens_at_once_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_real_peer_that_dials_a_node_opens_at_once_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_real_peer_that_dials_a_node_opens_at_once_identically_on_wz_and_libzenohc"
     # R3074 -- gossip: two peers that each connected to a third come to dial each other. A hub and
     # two leaves with multicast scouting OFF, so the only thing that can introduce the leaves is
     # what the hub tells them. One leaf has a listener and the other has none, so exactly one dial
@@ -26639,56 +26533,50 @@ layer_c1cc_api_compat_c() {
     # in twelve runs); the control has no listener on either leaf and nobody meets. Five
     # placements each: the real library everywhere, a wz hub, a wz leaf of each kind, wz everywhere.
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc two_leaves_of_a_hub_are_introduced_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg two-leaves-of-a-hub-are-introduced-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc two_leaves_of_a_hub_are_introduced_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}two_leaves_of_a_hub_are_introduced_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}two_leaves_of_a_hub_are_introduced_identically_on_wz_and_libzenohc"
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc leaves_that_cannot_be_dialled_are_not_introduced_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg leaves-that-cannot-be-dialled-are-not-introduced-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc leaves_that_cannot_be_dialled_are_not_introduced_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}leaves_that_cannot_be_dialled_are_not_introduced_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}leaves_that_cannot_be_dialled_are_not_introduced_identically_on_wz_and_libzenohc"
     # Twelve settings in three rows (gossip off on each of the three nodes; an empty autoconnect
     # and an empty target on each; the strategy under both orderings of the two ids), and the open
     # that a target naming `client` must fail with -4.
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_node_told_not_to_gossip_introduces_no_one_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-node-told-not-to-gossip-introduces-no-one-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_node_told_not_to_gossip_introduces_no_one_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_node_told_not_to_gossip_introduces_no_one_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_node_told_not_to_gossip_introduces_no_one_identically_on_wz_and_libzenohc"
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_nodes_autoconnect_and_target_decide_whom_it_dials_and_tells_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-nodes-autoconnect-and-target-decide-whom-it-dials-and-tells-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_nodes_autoconnect_and_target_decide_whom_it_dials_and_tells_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_nodes_autoconnect_and_target_decide_whom_it_dials_and_tells_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_nodes_autoconnect_and_target_decide_whom_it_dials_and_tells_identically_on_wz_and_libzenohc"
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc the_autoconnect_strategy_decides_which_end_dials_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg the-autoconnect-strategy-decides-which-end-dials-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc the_autoconnect_strategy_decides_which_end_dials_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}the_autoconnect_strategy_decides_which_end_dials_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}the_autoconnect_strategy_decides_which_end_dials_identically_on_wz_and_libzenohc"
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_gossip_target_that_names_clients_fails_the_open_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-gossip-target-that-names-clients-fails-the-open-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_gossip_target_that_names_clients_fails_the_open_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_gossip_target_that_names_clients_fails_the_open_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_gossip_target_that_names_clients_fails_the_open_identically_on_wz_and_libzenohc"
     # R3076 -- `listen/endpoints` is a SET. A peer that states two endpoints is reached at both
     # (a leaf of each, scouting off, so a leaf has no way to the hub but the endpoint it was
     # given); a bind that cannot be made fails the open with -4 by default and under an explicit
@@ -26698,29 +26586,26 @@ layer_c1cc_api_compat_c() {
     # because the real library names them in a hash order that differs from run to run (the Hello
     # row above). Needs only the oracle, not the SHM arm.
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_peer_that_states_two_listeners_is_reached_at_both_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-peer-that-states-two-listeners-is-reached-at-both-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_peer_that_states_two_listeners_is_reached_at_both_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_peer_that_states_two_listeners_is_reached_at_both_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_peer_that_states_two_listeners_is_reached_at_both_identically_on_wz_and_libzenohc"
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_listener_that_cannot_bind_fails_the_open_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-listener-that-cannot-bind-fails-the-open-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_listener_that_cannot_bind_fails_the_open_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_listener_that_cannot_bind_fails_the_open_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_listener_that_cannot_bind_fails_the_open_identically_on_wz_and_libzenohc"
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_listener_that_cannot_bind_is_skipped_when_told_to_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-listener-that-cannot-bind-is-skipped-when-told-to-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_listener_that_cannot_bind_is_skipped_when_told_to_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_listener_that_cannot_bind_is_skipped_when_told_to_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_listener_that_cannot_bind_is_skipped_when_told_to_identically_on_wz_and_libzenohc"
     # R3089 -- the bind phase's budget and retry. With a `listen/timeout_ms` that is not zero an
     # endpoint that cannot be bound is tried again on the `listen/retry` schedule: held up inside
     # the open until it binds (a port let go 0.7 s in is bound at the 1 s retry, or at 1.4 s on a
@@ -26728,26 +26613,24 @@ layer_c1cc_api_compat_c() {
     # `exit_on_failure` false, left to the background while the open returns at once and a leaf
     # started later is accepted. Seven settings, the real library's row asserted first.
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_bind_that_fails_is_tried_again_inside_its_budget_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-bind-that-fails-is-tried-again-inside-its-budget-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_bind_that_fails_is_tried_again_inside_its_budget_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_bind_that_fails_is_tried_again_inside_its_budget_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_bind_that_fails_is_tried_again_inside_its_budget_identically_on_wz_and_libzenohc"
     # R3096 -- the gossip half of a listener bound late. A hub whose only listener binds in the
     # background, a node B that dials it after the bind and also listens, and a node C that dials B
     # alone: C reaches the hub only by the address B was told, so all three hold two peers and hear
     # every sender only if the hub gossips the listener it bound late. The real library's rows are
     # asserted first, then the same line with a wz hub.
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_listener_bound_late_is_gossiped_to_a_node_that_dials_its_neighbour_on_wz_and_libzenohc" 1 \
+    _runci_leg a-listener-bound-late-is-gossiped-to-a-node-that-dials-its-neighbour-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_listener_bound_late_is_gossiped_to_a_node_that_dials_its_neighbour_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_listener_bound_late_is_gossiped_to_a_node_that_dials_its_neighbour_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_listener_bound_late_is_gossiped_to_a_node_that_dials_its_neighbour_on_wz_and_libzenohc"
     # R3125 -- the order a session starts its halves in, each row measured on the real library
     # before anything was repaired. A peer whose connect walk is one attempt the open waits for,
     # against an endpoint that accepts and says nothing for three seconds, answers a Scout only
@@ -26756,29 +26639,26 @@ layer_c1cc_api_compat_c() {
     # scouted its node does not search again when it is lost (the row was green from the first
     # run, so that item of the atom's list was a gap that was never there).
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_peer_answers_a_scout_only_after_its_connect_walk_ends_on_wz_and_libzenohc" 1 \
+    _runci_leg a-peer-answers-a-scout-only-after-its-connect-walk-ends-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_peer_answers_a_scout_only_after_its_connect_walk_ends_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_peer_answers_a_scout_only_after_its_connect_walk_ends_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_peer_answers_a_scout_only_after_its_connect_walk_ends_on_wz_and_libzenohc"
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_router_holds_its_open_for_scouting_delay_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-router-holds-its-open-for-scouting-delay-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_router_holds_its_open_for_scouting_delay_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_router_holds_its_open_for_scouting_delay_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_router_holds_its_open_for_scouting_delay_identically_on_wz_and_libzenohc"
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_client_that_scouted_its_node_does_not_search_again_when_it_is_lost_on_wz_and_libzenohc" 1 \
+    _runci_leg a-client-that-scouted-its-node-does-not-search-again-when-it-is-lost-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_client_that_scouted_its_node_does_not_search_again_when_it_is_lost_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_client_that_scouted_its_node_does_not_search_again_when_it_is_lost_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_client_that_scouted_its_node_does_not_search_again_when_it_is_lost_on_wz_and_libzenohc"
     # R3126 -- an IPv6 scouting group, on the four scopes one can have. The real library fails the
     # open on a link-local group (the kernel refuses to bind a link-local multicast address that
     # carries no scope id; upstream binds the scouting socket to the group itself) and opens on a
@@ -26786,13 +26666,12 @@ layer_c1cc_api_compat_c() {
     # refused by the config parser, then opened on a link-local group because it bound the
     # wildcard; the group-address bind is `UdpDriver::bind_scouting_group`.
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_node_scouting_on_an_ipv6_group_behaves_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-node-scouting-on-an-ipv6-group-behaves-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_node_scouting_on_an_ipv6_group_behaves_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_node_scouting_on_an_ipv6_group_behaves_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_node_scouting_on_an_ipv6_group_behaves_identically_on_wz_and_libzenohc"
     # R3127 -- the same group with an IPv6 interface named for it, on every address of the host
     # that can carry one. The real library takes the address literal as the interface and joins
     # the group once, on interface 0, so whether its Scout is heard is the host's (two peers find
@@ -26800,13 +26679,12 @@ layer_c1cc_api_compat_c() {
     # library's rows per address and asks wz to end each the same way. It prints how many
     # addresses it graded: a host with none (a hosted runner may be one) grades nothing.
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_node_scouting_on_an_ipv6_group_by_an_ipv6_interface_behaves_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-node-scouting-on-an-ipv6-group-by-an-ipv6-interface-behaves-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_node_scouting_on_an_ipv6_group_by_an_ipv6_interface_behaves_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_node_scouting_on_an_ipv6_group_by_an_ipv6_interface_behaves_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_node_scouting_on_an_ipv6_group_by_an_ipv6_interface_behaves_identically_on_wz_and_libzenohc"
     # R3138 -- the interface key as TEXT: a name, a padded name, a comma list, a name nothing
     # holds, an interface that is down, one that holds no IPv4 address. The real library splits on
     # commas, trims, takes a literal as it is and a name as the first IPv4 of that interface,
@@ -26816,28 +26694,27 @@ layer_c1cc_api_compat_c() {
     # failed the open (-4) on eighteen of the twenty texts of the host this was written on. The
     # texts come from the host's own tables, so a host with no multicast interface grades none.
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_node_scouting_by_an_interface_list_or_name_behaves_identically_on_wz_and_libzenohc" 1 \
+    _runci_leg a-node-scouting-by-an-interface-list-or-name-behaves-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_node_scouting_by_an_interface_list_or_name_behaves_identically_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_node_scouting_by_an_interface_list_or_name_behaves_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_node_scouting_by_an_interface_list_or_name_behaves_identically_on_wz_and_libzenohc"
     # R3064 -- which nodes hold a clock: a peer holds none unless the config says so, a router
     # holds one unless it says not, and `false` wins over a router's default, spelled as the key
     # a C program names or as the `timestamping/enabled` document. Nine rows, five of them
     # refusals on the real library. The C ABI never read this key into a session's clock before.
     wz_test_args wz-integration-tests zenoh_c_advanced_publisher_declare_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_nodes_clock_follows_its_role_and_its_config_on_wz_and_libzenohc" 1 \
+    _runci_leg a-nodes-clock-follows-its-role-and-its-config-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_nodes_clock_follows_its_role_and_its_config_on_wz_and_libzenohc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_nodes_clock_follows_its_role_and_its_config_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_nodes_clock_follows_its_role_and_its_config_on_wz_and_libzenohc"
     # The manifest's default build back in place of the cooperative one: the lanes after this
     # one read the library at the same path and were judged on that build.
-    _runci_build_capi_c_for_oracle "C1cc restore" || return 1
+    _runci_leg capi-c.restore -- _runci_build_capi_c_for_oracle "C1cc restore"
+    _runci_legs_close
 }
 
 # ─── Layer C1ce — §5.27 api-compat-c against the UNSTABLE oracle ────────
