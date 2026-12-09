@@ -1506,6 +1506,52 @@ impl Default for LinkRefusal {
     }
 }
 
+/// `link-activation`: When a session whose read task does not start with its open opens its
+/// links: its listeners, its groups and its dials. `at-open` is upstream's and
+/// zenoh-pico's: the open binds, joins and dials before it returns, and fails when the
+/// session's links do not come up. `at-first-run` holds them back until the read task first
+/// runs, and opens them on the thread that runs it: the program's run of a task it armed,
+/// or the start of the library's read task, which then answers what the open would have. A
+/// task withdrawn before it runs leaves the session with no link, and its close has none to
+/// end. What the program declared meanwhile goes out in each link's first replay. A session
+/// whose read task starts with its open, and one the application drives, open their links
+/// at the open under either value.
+/// Upstream: Opens the session's links in its open: the runtime's start binds its listeners
+/// and dials its connect endpoints before the open returns (`zenoh/src/api/session.rs` @
+/// `runtime.start().await?;`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkActivation {
+    /// `at-open`.
+    AtOpen,
+    /// `at-first-run`.
+    AtFirstRun,
+}
+
+impl LinkActivation {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::AtOpen => "at-open",
+            Self::AtFirstRun => "at-first-run",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["at-open", "at-first-run"];
+    const ALL: [Self; 2] = [Self::AtOpen, Self::AtFirstRun];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_LINK_ACTIVATION");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::AtOpen)
+    }
+}
+
+impl Default for LinkActivation {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
 /// that implementation's own behaviour ([`SessionPolicy::of_original`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1916,6 +1962,10 @@ pub struct SessionPolicy {
     /// says why (`io/zenoh-transport/src/unicast/universal/transport.rs` @
     /// `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`).
     link_refusal: LinkRefusalBound,
+    /// `link-activation`. Upstream: Opens the session's links in its open: the runtime's
+    /// start binds its listeners and dials its connect endpoints before the open returns
+    /// (`zenoh/src/api/session.rs` @ `runtime.start().await?;`).
+    link_activation: LinkActivationBound,
 }
 
 impl SessionPolicy {
@@ -1999,6 +2049,7 @@ impl SessionPolicy {
             declared_key_announce: Bound::build_default(),
             declared_key_retire: Bound::build_default(),
             link_refusal: Bound::build_default(),
+            link_activation: Bound::build_default(),
         }
     }
 
@@ -3098,6 +3149,20 @@ impl SessionPolicy {
         value: LinkRefusal,
     ) -> Result<(), OutsideDomain<LinkRefusal>> {
         self.link_refusal = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `link-activation` as this snapshot holds it.
+    pub const fn link_activation(&self) -> LinkActivation {
+        self.link_activation.get()
+    }
+
+    /// Selects `link-activation`, when the build's domain holds `value`.
+    pub fn select_link_activation(
+        &mut self,
+        value: LinkActivation,
+    ) -> Result<(), OutsideDomain<LinkActivation>> {
+        self.link_activation = Bound::select(value)?;
         Ok(())
     }
 }
@@ -10858,6 +10923,57 @@ impl PolicyField for LinkRefusal {
     }
 }
 
+/// How `link-activation` is held: in no byte when its domain is one value.
+type LinkActivationBound = Bound<LinkActivation, { LinkActivation::HELD }>;
+
+impl PolicyValue for LinkActivation {
+    const POLICY: &'static str = "link-activation";
+    const ALL: &'static [Self] = &[Self::AtOpen, Self::AtFirstRun];
+    const IDS: &'static [&'static str] = &["at-open", "at-first-run"];
+    const NAMES: &'static str = "link-activation\0at-open\0at-first-run";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LINK_ACTIVATION_ALLOWS_AT_OPEN"),
+            option_env!("WZ_POLICY_LINK_ACTIVATION_ALLOWS_AT_FIRST_RUN"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::AtOpen,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+const _: () = assert!(
+    LinkActivation::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<LinkActivation>(LinkActivation::DEFAULT as usize),
+    "the default of link-activation is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for LinkActivation {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_link_activation(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.link_activation.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
 const CARRIED: [bool; 30] = [
@@ -10909,7 +11025,7 @@ const fn count_set(flags: &[bool]) -> usize {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 46 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 47 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -11020,6 +11136,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<DeclaredKeyAnnounce>(),
     PolicyEntry::of::<DeclaredKeyRetire>(),
     PolicyEntry::of::<LinkRefusal>(),
+    PolicyEntry::of::<LinkActivation>(),
 ];
 
 /// The profile `standard`: Every policy at upstream's behaviour, stated explicitly, so a
@@ -11134,11 +11251,12 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
         Statement::new("link-refusal", "close-with-reason"),
+        Statement::new("link-activation", "at-open"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 45 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 46 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -11255,11 +11373,12 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
         Statement::new("link-refusal", "close-with-reason"),
+        Statement::new("link-activation", "at-open"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 45 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 46 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -11372,11 +11491,12 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("declared-key-announce", "at-first-entity"),
         Statement::new("declared-key-retire", "at-close"),
         Statement::new("link-refusal", "close-with-reason"),
+        Statement::new("link-activation", "at-open"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 45 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 46 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

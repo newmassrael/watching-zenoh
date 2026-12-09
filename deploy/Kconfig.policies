@@ -2958,4 +2958,47 @@ config WZ_POLICY_LINK_REFUSAL_ALLOWS_FIN
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_LINK_ACTIVATION
+	prompt "link-activation"
+	default WZ_POLICY_LINK_ACTIVATION_AT_OPEN
+	help
+	  When a session whose read task does not start with its open opens its links:
+	  its listeners, its groups and its dials. `at-open` is upstream's and
+	  zenoh-pico's: the open binds, joins and dials before it returns, and fails
+	  when the session's links do not come up. `at-first-run` holds them back until
+	  the read task first runs, and opens them on the thread that runs it: the
+	  program's run of a task it armed, or the start of the library's read task,
+	  which then answers what the open would have. A task withdrawn before it runs
+	  leaves the session with no link, and its close has none to end. What the
+	  program declared meanwhile goes out in each link's first replay. A session
+	  whose read task starts with its open, and one the application drives, open
+	  their links at the open under either value.
+	  Upstream: Opens the session's links in its open: the runtime's start binds its
+	  listeners and dials its connect endpoints before the open returns
+	  (`zenoh/src/api/session.rs` @ `runtime.start().await?;`).
+
+config WZ_POLICY_LINK_ACTIVATION_AT_OPEN
+	bool "at-open"
+
+config WZ_POLICY_LINK_ACTIVATION_AT_FIRST_RUN
+	bool "at-first-run"
+
+endchoice
+
+config WZ_POLICY_LINK_ACTIVATION_ALLOWS_AT_OPEN
+	bool "link-activation allows at-open" if !WZ_POLICY_LINK_ACTIVATION_AT_OPEN
+	default y
+	help
+	  Whether `at-open` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LINK_ACTIVATION_ALLOWS_AT_FIRST_RUN
+	bool "link-activation allows at-first-run" if !WZ_POLICY_LINK_ACTIVATION_AT_FIRST_RUN
+	default y
+	help
+	  Whether `at-first-run` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 endmenu
