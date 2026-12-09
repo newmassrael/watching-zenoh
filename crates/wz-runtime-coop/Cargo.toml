@@ -353,10 +353,11 @@ pool-monitor = ["wz-session-core?/pool-monitor"]
 # goes. Without it no link counts and the faces keep nothing.
 resource-snapshot = ["dep:wz-session-core", "wz-session-core/resource-snapshot"]
 
-# What a program reads of a link's frames lost (`wz-session-core`'s `link-loss-count`): a face's
-# session says how many frames its link did not write (`faces::FaceSession::lost_frames`), and a
-# handle on the place of a link's parts reads it through the count it keeps, with no lend of the
-# place (`faces::FaceAt::counted_by`). Without it no face says, and a handle keeps no count for it.
+# What a program reads of what a link lost (`wz-session-core`'s `link-loss-count`): a face's
+# session says the frames and messages its link did not carry
+# (`faces::FaceSession::link_loss`), and a handle on the place of a link's parts reads them through
+# the count it keeps, with no lend of the place (`faces::FaceAt::counted_by`). Without it no face
+# says, and a handle keeps no count for it.
 link-loss-count = []
 
 # A session that reassembles stages its fragments into the slots of a

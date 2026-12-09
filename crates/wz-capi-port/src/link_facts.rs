@@ -3,7 +3,8 @@
 
 //! What an engine says of each of its links beside the row a connectivity reader is handed
 //! ([`crate::SessionApi::face_link_facts_at`]): which end opened it, whether the two ends
-//! have told each other what they held when it came up, and how many frames it did not write.
+//! have told each other what they held when it came up, and how many frames and messages it did
+//! not carry; and what it counts of its links as a whole ([`SessionLinkCounts`]).
 //! Neither upstream says any; a row is a value every face event copies, so these ride beside it,
 //! read only when asked.
 
@@ -37,6 +38,11 @@ pub struct LinkFacts {
     /// count for the link: a group's member, whose frames the group's link sends, or an engine
     /// that keeps none.
     pub lost_frames: Option<u64>,
+    /// The network messages the session accepted for the link and did not put on the wire in the
+    /// link's current life, for any cause on its own side, a message sent in fragments counted
+    /// once (`wz_session_core::transport_tx::LinkTx::messages_lost_this_life`): a group's member
+    /// reports its group's link's. `None` where the engine keeps no such count.
+    pub messages_lost_this_life: Option<u64>,
 }
 
 impl LinkFacts {
@@ -51,6 +57,7 @@ impl LinkFacts {
             },
             declarations_synced: false,
             lost_frames: None,
+            messages_lost_this_life: None,
         }
     }
 
@@ -63,6 +70,17 @@ impl LinkFacts {
     pub fn synced(ours: bool, peer_hat: Option<bool>, theirs: bool) -> bool {
         ours && (peer_hat != Some(true) || theirs)
     }
+}
+
+/// What an engine counts of its links as a whole, beside any one link's facts
+/// ([`crate::SessionApi::session_link_counts`]): what no walk of the rows can sum, since a group's
+/// link is reported by each of its members.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SessionLinkCounts {
+    /// The messages the links of the groups the session joined lost in their joins' current
+    /// lives, each group's link once however many members it has, saturating; `None` where the
+    /// engine keeps no such count.
+    pub groups_messages_lost_this_life: Option<u64>,
 }
 
 #[cfg(test)]
@@ -98,6 +116,7 @@ mod tests {
                 role: LinkRole::Group,
                 declarations_synced: false,
                 lost_frames: None,
+                messages_lost_this_life: None,
             }
         );
         assert_eq!(
@@ -106,6 +125,7 @@ mod tests {
                 role: LinkRole::Unstated,
                 declarations_synced: false,
                 lost_frames: None,
+                messages_lost_this_life: None,
             }
         );
     }

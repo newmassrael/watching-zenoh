@@ -3838,8 +3838,12 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> MessageCount for KernelCount
     }
 
     #[cfg(feature = "link-facts")]
-    fn lost_frames(&self) -> u64 {
-        self.0.link.tx.lost_frames()
+    fn loss(&self) -> wz_runtime_coop::faces::LinkLoss {
+        let tx = &self.0.link.tx;
+        wz_runtime_coop::faces::LinkLoss {
+            frames: tx.lost_frames(),
+            messages_this_life: tx.messages_lost_this_life(),
+        }
     }
 }
 

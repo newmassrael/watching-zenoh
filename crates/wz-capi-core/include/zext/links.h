@@ -74,6 +74,8 @@ typedef uint8_t zext_link_role_t;
 /* lost_frames of a link whose count the session could not read: a group's
  * member, whose frames the group's link sends. */
 #define ZEXT_LINK_LOST_FRAMES_UNREAD UINT64_MAX
+/* messages_lost_this_life of a link whose count the session could not read. */
+#define ZEXT_LINK_LOST_MESSAGES_UNREAD UINT64_MAX
 
 /* ================================================ the links an entity may use
  *
@@ -522,7 +524,14 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * program, struct_size first. */
 
 /* Sized by the program: a program compiled before lost_frames sized it to
- * end at reserved, and the function writes no further than its struct_size. */
+ * end at reserved, one compiled before messages_lost_this_life to end at
+ * lost_frames, and the function writes no further than its struct_size.
+ * messages_lost_this_life counts the network messages the session accepted
+ * for the link and did not put on the wire in the link's current life, for
+ * any cause on its own side: every message of a frame the link did not write
+ * or of a batch given up, one dropped for want of room, one sent in fragments
+ * once. A link that comes back is a new link and starts at 0; a group's member
+ * reports its group's link. */
 typedef struct zext_link_facts_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -532,6 +541,8 @@ typedef struct zext_link_facts_t {
   bool declarations_synced; /* true once both ends told each other */
   uint8_t reserved[6];      /* zero */
   uint64_t lost_frames; /* frames handed to the link that it did not write */
+  uint64_t messages_lost_this_life; /* see above; ZEXT_LINK_LOST_MESSAGES_UNREAD
+                                       for a count the session does not keep */
 } zext_link_facts_t;
 
 /* Sized as zext_link_facts_t is: the base ends at accepted_synced. */
@@ -545,6 +556,9 @@ typedef struct zext_session_links_t {
   size_t dialled_synced;  /* of dialled, those whose declarations are synced */
   size_t accepted_synced; /* of accepted, those whose declarations are synced */
   uint64_t lost_frames;   /* summed over the counted links, saturating */
+  uint64_t messages_lost_this_life; /* summed over the counted links and the
+                                       links of the groups joined, each group
+                                       once, saturating */
 } zext_session_links_t;
 
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \

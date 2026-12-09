@@ -982,12 +982,13 @@ metrics-gzip = ["wz-admin?/metrics-gzip"]
 # What a connectivity reader is told of one link beside its row
 # (`wz_capi_port::SessionApi::face_link_facts_at`): which end opened it and whether the two ends have told
 # each other their declarations, read off what the face keeps of its link as it came up, and the
-# frames the link did not write, which its transmit half counts (`wz-session-core`'s
-# `link-loss-count`). The pico ABI's `link-facts`; without it the engine answers the port's
-# unstated facts.
+# frames and messages the link did not carry, which its transmit half counts (`wz-session-core`'s
+# `link-loss-count`), a group's member reading its group's link (`wz-session-mcu`'s). The pico
+# ABI's `link-facts`; without it the engine answers the port's unstated facts.
 link-facts = [
     "connectivity",
     "wz-session-core/link-loss-count",
+    "wz-session-mcu/link-loss-count",
     "wz-runtime-coop/link-loss-count",
 ]
 # The process's table of engines (`RowClaim`, `EngineHandle`): a row for each session open at once,

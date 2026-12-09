@@ -1542,6 +1542,13 @@
 "wz-capi-coop:tests::group::link_slots:::232a6708 query" = ""
 "wz-capi-coop:tests::group::link_slots:::232a6708 queryable" = ""
 
+# A group's member reports its group's link's lost messages (`link-facts`), and the session
+# counts the group's link once.
+"wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a" = "wz-capi-coop|hook|tests::group::lost_messages_of_a_group_member_are_its_group_links|"
+"wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a app-transport" = ""
+"wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a group" = ""
+"wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a link-facts" = ""
+
 # A group of shared memory in a build that asks no query: its puts go as their descriptor, and
 # the group's send part keeps nothing only a query's send reads (`GroupPush::is_shm`).
 "wz-capi-coop:tests::group::shared_memory:::4415e362" = "wz-capi-coop|hook|tests::group::shared_memory::|"
@@ -6722,6 +6729,13 @@
 "wz-session-mcu:group_drive:::fd0b0502 codec-push" = ""
 "wz-session-mcu:group_drive:::fd0b0502 multicast-send-hold" = ""
 "wz-session-mcu:group_drive:::fd0b0502 transport-multicast" = ""
+
+# The messages a group's link lost in the join's life (`link-loss-count`): each message of a
+# datagram the stack failed and each dropped before a frame took it, and the group's counts kept
+# at a word each with the count added.
+"wz-session-mcu:group_drive::stage::tests:::76f73e44" = "wz-session-mcu|hook|group_drive::stage::tests::|"
+"wz-session-mcu:group_drive::stage::tests:::76f73e44 group" = ""
+"wz-session-mcu:group_drive::stage::tests:::76f73e44 link-loss-count" = ""
 
 # The listener's lanes with the pool mark kept (`pool-monitor`): the most lanes that belonged to
 # a session at once is noted as each is reserved, and stays when they are let go
