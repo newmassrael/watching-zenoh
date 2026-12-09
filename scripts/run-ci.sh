@@ -24000,13 +24000,18 @@ layer_e3_router_multi_peer() {
 # feature-gated positive lanes; the feature binaries are supersets, so neither
 # clobbers the others.
 layer_e4_router_reject() {
-    (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
+    _e4_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E4 || return 1
+    _runci_leg demo -- _e4_cargo build -p wz-ap-demo --quiet
     wz_test_args wz-integration-tests wz_router_reject_without_feature
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+    _runci_leg router-reject-without-feature --after demo -- _e4_cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     wz_test_args wz-integration-tests wz_peer_reject_without_feature
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+    _runci_leg peer-reject-without-feature --after demo -- _e4_cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
+    _runci_legs_close
 }
 
 # ─── Layer E4i — the INERT-reporting gate for the advanced / group flags ──
