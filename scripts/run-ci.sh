@@ -24682,43 +24682,48 @@ layer_e6g_adminspace_read() {
 # never on a wz one — the R311y265 rule; WZ_PICO_REQUIRE escalates that SKIP to a FAIL
 # wherever the job provisions pico.
 layer_e6h_adminspace_config_hotreload() {
-    (cd crates && cargo build -p wz-ap-demo --features adminspace-config-hotreload --quiet) || return 1
-    (cd crates && cargo clippy -p wz-ap-demo --features adminspace-config-hotreload -- -D warnings) || return 1
+    _e6h_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E6h || return 1
+    _runci_leg demo -- _e6h_cargo build -p wz-ap-demo --features adminspace-config-hotreload --quiet
+    _runci_leg demo-clippy -- _e6h_cargo clippy -p wz-ap-demo --features adminspace-config-hotreload -- -D warnings
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get ]]; then
-        _pico_cli_unavailable "Layer E6h (pico config-hotreload z_put/z_get)" || return 1
-        return 0
+        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E6h (pico config-hotreload z_put/z_get)"
+    else
+        # Two legs: the storage lifecycle and (open-debt item 781) the volume lifecycle with its
+        # cascade.
+        wz_test_args wz-integration-tests wz_storage_host_config_hotreload_pico
+        _runci_leg wz-storage-host-config-hotreload-pico --after demo -- _runci_guarded_test "E6h config-hotreload storage and volume lifecycles" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+        # R2787 — the storage manager's DECLARATIVE document, written by a pico client
+        # below `@/<zid>/peer/config/plugins/storage_manager/`. A SECOND build, and it
+        # must come after the test above: the storage host applies a config-key write
+        # only with `zenoh-config`, and cargo uplifts every feature variant of the demo
+        # to one path, so building it first would run the test above against it.
+        _runci_leg demo-zenoh-config -- _e6h_cargo build -p wz-ap-demo --features adminspace-config-hotreload,zenoh-config --quiet
+        _runci_leg demo-zenoh-config-clippy -- _e6h_cargo clippy -p wz-ap-demo --features adminspace-config-hotreload,zenoh-config -- -D warnings
+        wz_test_args wz-integration-tests wz_storage_host_plugins_section_pico
+        _runci_leg wz-storage-host-plugins-section-pico --after demo-zenoh-config -- _e6h_cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+        # A `--config` file ALONE hosts the storage it declares and binds the endpoint
+        # it names (a peer-mode document that declares a storage selects the storage
+        # host). Same binary as the test above, for the same reason, and its clients
+        # are the demo itself, so it needs no pico CLI.
+        wz_test_args wz-integration-tests wz_storage_host_from_config_alone
+        _runci_leg wz-storage-host-from-config-alone --after demo-zenoh-config -- _e6h_cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+        # §5.23 `adminspace-core` — the config's `metadata`, served by this same
+        # build's storage host from a `--config` FILE and compared byte for byte with
+        # what a stock zenohd serves for the same value. Same binary as the test
+        # above (it needs `zenoh-config` to read the file), so it runs after it. The
+        # zenohd is the one this job's Layer Z provisions.
+        wz_test_args wz-integration-tests wz_storage_host_metadata_matches_zenohd
+        _runci_leg wz-storage-host-metadata-matches-zenohd --after demo-zenoh-config -- _e6h_cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     fi
-    # Two legs: the storage lifecycle and (open-debt item 781) the volume lifecycle with its
-    # cascade.
-    wz_test_args wz-integration-tests wz_storage_host_config_hotreload_pico
-    _runci_guarded_test "E6h config-hotreload storage and volume lifecycles" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 || return 1
-    # R2787 — the storage manager's DECLARATIVE document, written by a pico client
-    # below `@/<zid>/peer/config/plugins/storage_manager/`. A SECOND build, and it
-    # must come after the test above: the storage host applies a config-key write
-    # only with `zenoh-config`, and cargo uplifts every feature variant of the demo
-    # to one path, so building it first would run the test above against it.
-    (cd crates && cargo build -p wz-ap-demo --features adminspace-config-hotreload,zenoh-config --quiet) || return 1
-    (cd crates && cargo clippy -p wz-ap-demo --features adminspace-config-hotreload,zenoh-config -- -D warnings) || return 1
-    wz_test_args wz-integration-tests wz_storage_host_plugins_section_pico
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1) || return 1
-    # A `--config` file ALONE hosts the storage it declares and binds the endpoint
-    # it names (a peer-mode document that declares a storage selects the storage
-    # host). Same binary as the test above, for the same reason, and its clients
-    # are the demo itself, so it needs no pico CLI.
-    wz_test_args wz-integration-tests wz_storage_host_from_config_alone
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1) || return 1
-    # §5.23 `adminspace-core` — the config's `metadata`, served by this same
-    # build's storage host from a `--config` FILE and compared byte for byte with
-    # what a stock zenohd serves for the same value. Same binary as the test
-    # above (it needs `zenoh-config` to read the file), so it runs after it. The
-    # zenohd is the one this job's Layer Z provisions.
-    wz_test_args wz-integration-tests wz_storage_host_metadata_matches_zenohd
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1) || return 1
+    _runci_legs_close
 }
 
 # ─── Layer E6i — adminspace-read GET gate on the STORAGE-HOST tier (vs pico) ────
