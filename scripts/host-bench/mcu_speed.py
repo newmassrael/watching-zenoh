@@ -1593,6 +1593,55 @@ def cmd_selftest() -> int:
     found = readings(_cells([1.0, 1.0, 1.0], [2.0, 2.0, 2.0], workload="rtt"), "m")
     expect("a round-trip cell gives its five held rows", len(found) == len(GATED["rtt"]))
 
+    # A repetition the emulator did not carry is thrown away and the cell run again, within the spare
+    # attempts its cell has; a repetition the stacks lost is a result and is not run again.
+    def attempts_of(statuses: list[str], value: float):
+        said = iter(statuses)
+
+        def attempt(number: int) -> dict:
+            status = next(said)
+            if status == "measured":
+                return {"status": status, "figures": {m: value for m in GATED["put"]}, "number": number}
+            return {"status": status, "why": f"attempt {number}: the emulator measured itself"
+                    if status == "invalid" else f"attempt {number}: the image failed"}
+        return attempt
+
+    cell, spare = retried(attempts_of(["invalid", "measured"], 1.0), INVALID_RETRIES)
+    expect("a repetition the emulator did not carry is run again, and the attempt that was carried counts",
+           cell["status"] == "measured" and cell["number"] == 2 and cell["attempts"] == 2
+           and cell["invalid_attempts"] == ["attempt 1: the emulator measured itself"]
+           and spare == INVALID_RETRIES - 1)
+    cell, spare = retried(attempts_of(["lost"], 1.0), INVALID_RETRIES)
+    expect("a repetition the stacks lost is not run again",
+           cell["status"] == "lost" and cell["attempts"] == 1 and "invalid_attempts" not in cell
+           and spare == INVALID_RETRIES)
+    cell, spare = retried(attempts_of(["invalid"] * 3, 1.0), 2)
+    expect("past the cell's spare attempts the repetition stays one the emulator did not carry",
+           cell["status"] == "invalid" and cell["attempts"] == 3 and len(cell["invalid_attempts"]) == 2
+           and spare == 0)
+    filled = {"held": {"ratio_at_most": 1.0}, "debt": "a debt"}
+    key = "m/st/put/64/instr_per_put"
+    spares = {"W": INVALID_RETRIES, "P": INVALID_RETRIES}
+    cells = []
+    for arm, value, plan_of in (("W", 1.0, {1: ["invalid", "measured"]}), ("P", 2.0, {})):
+        for rep in (1, 2, 3):
+            cell, spares[arm] = retried(attempts_of(plan_of.get(rep, ["measured"]), value), spares[arm])
+            cells.append(dict(cell, arm=arm, threads="st", workload="put", size=64, rep=rep))
+    expect("a cell one repetition of which the emulator did not carry is measured three times of three",
+           readings(cells, "m")[key].state == "ratio"
+           and [j.outcome for j in pm.judge(readings(cells, "m"), {key: filled}, 0.05) if j.key == key] == ["PASS"])
+    cells = []
+    for arm, value in (("W", 1.0), ("P", 2.0)):
+        spare = INVALID_RETRIES
+        for rep in (1, 2, 3):
+            cell, spare = retried(attempts_of(["invalid"] * (INVALID_RETRIES + 1) if arm == "P" and rep == 1
+                                              else ["measured"], value), spare)
+            cells.append(dict(cell, arm=arm, threads="st", workload="put", size=64, rep=rep))
+    expect("a cell past its spare attempts is not measured, and not red",
+           [j.outcome for j in pm.judge(readings(cells, "m"), {key: filled}, 0.05) if j.key == key]
+           == ["NOT-MEASURED"])
+    expect("the spare attempts of a cell are a stated number", isinstance(INVALID_RETRIES, int) and INVALID_RETRIES > 0)
+
     # The table.
     machine = BOARDS[DEFAULT_BOARD].machine
     expect("the default matrix is two threading arms, each workload at its sizes, and their figures",
