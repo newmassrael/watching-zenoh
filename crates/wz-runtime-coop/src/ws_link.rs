@@ -436,6 +436,18 @@ impl WsFraming {
         rx_len.saturating_sub(MAX_HEAD_LEN)
     }
 
+    /// The least slot and receive buffer that carry a batch of `batch` bytes: the batch with the
+    /// head a send leaves room for in front of it, or the widest head a read takes, whichever is
+    /// wider.
+    pub(crate) const fn room_for(batch: usize) -> usize {
+        let head = if WS_HEADROOM > MAX_HEAD_LEN {
+            WS_HEADROOM
+        } else {
+            MAX_HEAD_LEN
+        };
+        batch.saturating_add(head)
+    }
+
     pub(crate) fn owes_control(&self) -> bool {
         let control = self.control.borrow();
         control.from < control.len

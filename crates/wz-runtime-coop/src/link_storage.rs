@@ -9,7 +9,9 @@
 use core::cell::Cell;
 
 use wz_session_core::byte_cells::{CellFlag, CountedByteCells, LentByteCells};
-use wz_session_core::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxLent, TxSlot};
+use wz_session_core::link::{
+    BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxLent, TxSlot, STREAM_BATCH_LENGTH_BYTES,
+};
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub use crate::link_region::TxAsk;
@@ -112,6 +114,54 @@ impl<F: CellFlag> LinkTables<F> {
     pub fn rx_in_use(&self) -> usize {
         self.rx.in_use()
     }
+}
+
+/// The least bytes a link's receive buffer and each of its outbound slots hold for a link of any
+/// framing this build carries to send a message of `message` bytes as a batch of its own, and to
+/// read one whole: a stream's batch counts the length in front of it
+/// ([`STREAM_BATCH_LENGTH_BYTES`]), a WebSocket's slot and buffer hold the head of its frame as
+/// well, and a serial line's the frame its stuffing makes of it. A datagram is the message alone,
+/// inside all of them. A session's handshake is such messages, sent before any batch is
+/// negotiated (`wz_session_core::handshake_bound`), so a link's buffers hold at least this room
+/// for its widest whatever batch the session advertises.
+pub const fn room_for_message(message: usize) -> usize {
+    wider(
+        wider(
+            message.saturating_add(STREAM_BATCH_LENGTH_BYTES),
+            ws_room(message),
+        ),
+        serial_room(message),
+    )
+}
+
+const fn wider(a: usize, b: usize) -> usize {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+#[cfg(feature = "ws")]
+const fn ws_room(message: usize) -> usize {
+    crate::ws_link::WsFraming::room_for(message)
+}
+
+// A build that carries no WebSocket asks no room of it.
+#[cfg(not(feature = "ws"))]
+const fn ws_room(_: usize) -> usize {
+    0
+}
+
+#[cfg(feature = "serial")]
+const fn serial_room(message: usize) -> usize {
+    crate::serial_link::SerialFraming::room_for(message)
+}
+
+// A build that carries no serial line asks no room of it.
+#[cfg(not(feature = "serial"))]
+const fn serial_room(_: usize) -> usize {
+    0
 }
 
 /// Where the buffers of a heap profile's link come from ([`CountKind::Buffers`]), as what opens
@@ -563,6 +613,55 @@ pub(crate) mod tests {
     use wz_session_core::bounded::{Arena, ARENA_ALIGN};
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     use wz_session_core::link::SESSION_TX_SLOTS;
+
+    #[cfg(feature = "ws")]
+    fn ws_carries(room: usize, message: usize) -> bool {
+        use crate::ws_link::WsFraming;
+        WsFraming::mtu(room) >= message && WsFraming::rx_capacity(room) >= message
+    }
+
+    #[cfg(not(feature = "ws"))]
+    fn ws_carries(_: usize, _: usize) -> bool {
+        true
+    }
+
+    #[cfg(feature = "serial")]
+    fn serial_carries(room: usize, message: usize) -> bool {
+        use crate::serial_link::SerialFraming;
+        SerialFraming::mtu(room) >= message && SerialFraming::rx_capacity(room) >= message
+    }
+
+    #[cfg(not(feature = "serial"))]
+    fn serial_carries(_: usize, _: usize) -> bool {
+        true
+    }
+
+    /// The room for a message carries it whole as a batch of its own on every framing the build
+    /// carries, and one byte less does not on the framing that asks the most: a stream's batch with
+    /// its length, a WebSocket's with the head of its frame, a serial line's frame. The control is
+    /// the stream's, the length alone. Turned red by a room that leaves out a framing's head or
+    /// stuffing, or that asks more than any framing needs.
+    #[test]
+    fn the_room_for_a_message_carries_it_on_every_framing_and_no_less_does() {
+        let carries = |room: usize, message: usize| {
+            room >= message + STREAM_BATCH_LENGTH_BYTES
+                && ws_carries(room, message)
+                && serial_carries(room, message)
+        };
+        assert!(
+            room_for_message(1) >= 1 + STREAM_BATCH_LENGTH_BYTES,
+            "CONTROL: a stream's batch counts its length"
+        );
+        for message in [1, 254, 409, 1_000] {
+            let room = room_for_message(message);
+            assert!(carries(room, message), "{message} bytes in {room}");
+            assert!(
+                !carries(room - 1, message),
+                "{message} bytes in {}",
+                room - 1
+            );
+        }
+    }
 
     /// One block of an arena's memory in a test, aligned as an arena's spans start.
     #[derive(Clone, Copy)]
