@@ -12,10 +12,11 @@
 //!
 //! A crate Layer C1 excludes from `cargo test --workspace` must be tested by another lane, since
 //! `cargo test` cannot fail on a crate it was told to skip. The population is every `--exclude
-//! <pkg>` in the body of `layer_c1_cargo_test`, read by brace-matching the function, and zero is a
-//! failure. Each excluded package must be a workspace member (`crates/Cargo.toml`'s `members`) and
-//! must be named by a `cargo test -p` invocation elsewhere in `scripts/run-ci.sh`, with the C1 body
-//! removed from the search so the exclusion cannot satisfy itself. Feature-only-reachable tests are
+//! <pkg>` in the body of `layer_c1_cargo_test`, read as bash splits the script
+//! (`wz_corpus::shell::parse_shell`: a brace in a heredoc or a string ends no function, and a
+//! comment is no code), and zero is a failure. Each excluded package must be a workspace member (`crates/Cargo.toml`'s `members`) and
+//! must be named by a `cargo test -p` invocation elsewhere in `scripts/run-ci.sh` (its other functions
+//! and the code outside them), so the exclusion cannot satisfy itself. Feature-only-reachable tests are
 //! the non-default test census's, not this gate's.
 //!
 //! # Differences from the script
@@ -24,11 +25,15 @@
 //!    temporary directory; what it prints is the same.
 //! 2. A `run-ci.sh` or manifest that is not UTF-8 is refused with one line on stderr (exit 1),
 //!    where the script dies with a traceback.
+//! 3. The script balanced braces from the function's opener, so a `}` in a heredoc or a string
+//!    ended the body early and an `--exclude` or `-p` in a comment counted; this reads the
+//!    functions with the shell reader the planner uses.
 
 use std::sync::LazyLock;
 
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::shell::parse_shell;
 use wz_corpus::{py, Corpus};
 
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
@@ -57,25 +62,6 @@ pub struct WorkspaceExcludeLane;
 
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &WorkspaceExcludeLane;
-
-/// The body of shell function `name`, by brace balance from its opener.
-fn function_body<'t>(text: &'t str, name: &str) -> Option<&'t str> {
-    let start = text.find(&format!("{name}() {{"))?;
-    let bytes = text.as_bytes();
-    let open = start + text[start..].find('{')?;
-    let mut depth = 0i64;
-    for (j, &byte) in bytes.iter().enumerate().skip(open) {
-        if byte == b'{' {
-            depth += 1;
-        } else if byte == b'}' {
-            depth -= 1;
-            if depth == 0 {
-                return Some(&text[open..=j]);
-            }
-        }
-    }
-    None
-}
 
 /// The `members` list of the workspace manifest, comment-stripped; the error is the script's
 /// `SystemExit` message.
@@ -126,7 +112,14 @@ fn run(inputs: &Inputs, report: &mut Report) -> Result<u8, String> {
             "workspace-exclude-lane: FAIL -- {RUN_CI} is missing"
         ));
     };
-    let Some(body) = function_body(text, C1_FN) else {
+    let defs = parse_shell(text).map_err(|e| {
+        format!(
+            "workspace-exclude-lane: FAIL -- {RUN_CI} cannot be read as shell ({}), so its \
+             `{C1_FN}()` cannot be told apart from the code around it",
+            e.0
+        )
+    })?;
+    let Some(body) = defs.funcs.get(C1_FN) else {
         return Err(format!(
             "workspace-exclude-lane: FAIL -- no `{C1_FN}()` in {RUN_CI}. That function IS \
              this gate's population; without it there is nothing to check and a pass would be \
@@ -147,7 +140,15 @@ fn run(inputs: &Inputs, report: &mut Report) -> Result<u8, String> {
              than let it report green forever."
         ));
     }
-    let elsewhere = text.replace(body, "");
+    // The other functions and the code outside them, comments left out.
+    let elsewhere: String = defs
+        .funcs
+        .iter()
+        .filter(|(name, _)| name.as_str() != C1_FN)
+        .map(|(_, text)| text.as_str())
+        .chain([defs.top.as_str()])
+        .collect::<Vec<_>>()
+        .join("\n");
     let members = workspace_members(inputs.manifest.as_deref())?;
     let named = DASH_P_RE.findall(&elsewhere);
     let mut fail: Vec<String> = Vec::new();
@@ -271,6 +272,39 @@ fn cases() -> Vec<(&'static str, String, u8, &'static str)> {
             2,
             "an absent C1 function did not hard-fail",
         ),
+        (
+            "brace in a heredoc",
+            COVERED.replace(
+                "    (cd crates && cargo test --workspace",
+                "    cat <<EOF\n}\nEOF\n    (cd crates && cargo test --workspace",
+            ),
+            0,
+            "a `}` in a heredoc ended the C1 body before its excludes",
+        ),
+        (
+            "brace in a string",
+            COVERED.replace(
+                "    (cd crates && cargo test --workspace",
+                "    echo \"}\"\n    (cd crates && cargo test --workspace",
+            ),
+            0,
+            "a `}` in a string ended the C1 body before its excludes",
+        ),
+        (
+            "a -p only in a comment",
+            COVERED.replace(
+                "    cargo test -p b --quiet",
+                "    # cargo test -p b --quiet",
+            ),
+            1,
+            "a `-p` only in a comment was accepted as an isolated lane",
+        ),
+        (
+            "unreadable",
+            format!("{COVERED}broken() {{\n    echo 'open\n}}\n"),
+            2,
+            "a run-ci.sh the shell reader cannot split did not hard-fail",
+        ),
     ]
 }
 
@@ -291,8 +325,8 @@ fn selftest() -> Report {
         return report;
     }
     report.out(
-        "  workspace-exclude-lane: selftest passed (unrun, self-satisfying, non-member, 2 \
-         population-zero, 1 clean)",
+        "  workspace-exclude-lane: selftest passed (unrun, self-satisfying, non-member, a -p \
+         only in a comment, 2 population-zero, 1 unreadable, 3 clean)",
     );
     report
 }
@@ -348,7 +382,7 @@ impl Gate for WorkspaceExcludeLane {
 
 #[cfg(test)]
 mod tests {
-    use super::{cases, check_over, drive, function_body, selftest, Inputs, MEMBERS_ABC};
+    use super::{cases, check_over, drive, selftest, Inputs, MEMBERS_ABC};
     use crate::gate::Report;
 
     #[test]
@@ -395,13 +429,48 @@ mod tests {
         case("no C1 function");
     }
 
+    /// Red if the C1 body is read by balancing braces again: a `}` in a heredoc or a string ends
+    /// it before its excludes, and a population of zero hard-fails.
+    #[test]
+    fn workspace_exclude_lane_gate_reads_a_brace_in_a_heredoc_or_a_string_as_text() {
+        case("brace in a heredoc");
+        case("brace in a string");
+    }
+
+    /// Red if a comment is read as code: a `-p` there runs nothing.
+    #[test]
+    fn workspace_exclude_lane_gate_catches_a_dash_p_only_in_a_comment() {
+        case("a -p only in a comment");
+    }
+
+    #[test]
+    fn workspace_exclude_lane_gate_hard_fails_a_script_it_cannot_split() {
+        case("unreadable");
+        let report = check_over(Ok(Inputs {
+            run_ci: Some(format!(
+                "{}broken() {{\n    echo 'open\n}}\n",
+                super::COVERED
+            )),
+            manifest: Some(format!("[workspace]\nmembers = [\n    {MEMBERS_ABC}]\n")),
+        }));
+        assert_eq!(
+            (report.code, report.stderr.as_str()),
+            (
+                1,
+                "workspace-exclude-lane: FAIL -- scripts/run-ci.sh cannot be read as shell \
+                 (line 11: a ' is not closed), so its `layer_c1_cargo_test()` cannot be told \
+                 apart from the code around it\n"
+            )
+        );
+    }
+
     #[test]
     fn workspace_exclude_lane_gate_selftest_passes() {
         let report = selftest();
         assert_eq!(report.code, 0);
         assert!(report.stdout.ends_with(
-            "  workspace-exclude-lane: selftest passed (unrun, self-satisfying, non-member, 2 \
-             population-zero, 1 clean)\n"
+            "  workspace-exclude-lane: selftest passed (unrun, self-satisfying, non-member, a -p \
+             only in a comment, 2 population-zero, 1 unreadable, 3 clean)\n"
         ));
     }
 
@@ -425,6 +494,5 @@ mod tests {
         assert!(report
             .stderr
             .contains("no `members = [...]` in crates/Cargo.toml"));
-        assert_eq!(function_body("f() { a { b } } c", "f"), Some("{ a { b } }"));
     }
 }
