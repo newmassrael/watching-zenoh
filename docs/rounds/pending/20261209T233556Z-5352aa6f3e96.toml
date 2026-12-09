@@ -1,0 +1,39 @@
+impact = ["watching-zenoh/local-ci-gates", "watching-zenoh/build-and-verify"]
+decision = '''
+- One lane, one item: no lane before land.sh; hosted CI judges lanes.
+- Shapes and lanes keyed by what they read; failures are never reused.
+- A key that misses a file the build read is UNSOUND and red.
+'''
+changes = '''
+- 5352aa6f3e docs(verify): Say verify-once runs a named red again, nev
+- f9c47c0551 refactor(land): Drop land.sh --verify; no lane runs befor
+- 20d94fbcee docs(verify): Name no lane run before a landing anywhere
+- 15edefea19 docs(verify): Land one lane as one item; receipts share t
+- 9d8151e347 feat(land): Land one lane as one verified item with --ver
+- f80c927bc9 feat(verify): Check each shape's key against what its bui
+- f16b36ed0b refactor(verify): Remove the batch split; the queue lands
+- 20ed3e6fdc fix(verify): Keep a shape's failure as a mark to compile 
+- febde4a86b fix(verify): Follow a repaired red lane in the Rust ledge
+- 684a483803 fix(verify): Key a lane by what its builds name outside p
+- d48c4c3f26 test(ci): Read a commit's facts for the hosted plan throu
+- a203342c04 test(plan): Read the plan store's bound on a clock a self
+- 5adf7c3019 test(ci): Hand the pools' selftests a pool that starts no
+- 2666587375 feat(verify): Split a red batch by the keys its members m
+- 0011a2bd9b feat(verify): Run the unheld lanes past a red shape, as l
+- 237f953eba feat(verify): Compile only the shapes with no pass at the
+- 6ebf3787ba feat(verify): Keep shape verdicts by key; follow a repair
+- 8ebb6ed317 refactor(ci): Run a build shape from a program of its own
+- 157186267a feat(plan): Key one cargo build by the files its closure 
+- 4f15a4c021 feat(plan): Follow what a build's inputs name outside the
+- 34d1af8ddd docs(verify): Key every verification action by what it re
+'''
+verification = '''
+- Selftests: gate_ledger, preflight_shapes, shape_runner, lane_digest.
+- Mutations went red: unkeyed input, flaky shape, land ordering.
+- wz-plan tests and clippy through bx before the merge.
+'''
+carry = '''
+- bx RFC 0084 stages 1-4 take over shape and lane keys from wz.
+- Owner: whether a flaky lane follows 0020 like shapes do.
+- dep-info audit on a real cargo build not yet run.
+'''
