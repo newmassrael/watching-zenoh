@@ -1160,6 +1160,7 @@ where
 mod tests {
     use super::*;
     use core::net::Ipv4Addr;
+    use wz_session_core::session_init_params::{TcpConnection, TcpMss};
 
     /// A dial knows its server by the host name its endpoint writes, at every address the name
     /// resolved to, and by the address it connects to when the endpoint writes an address or no
@@ -1795,6 +1796,26 @@ mod tests {
         }
 
         fn shutdown(&self) {}
+
+        fn tcp_connection(&self) -> Option<TcpConnection> {
+            Some(TcpConnection {
+                v6: false,
+                mss: TcpMss::Read(32_768),
+            })
+        }
+    }
+
+    /// A secure channel over a TCP connection answers its connection's, which the session of its
+    /// link bounds its batch by, as upstream's TLS link reads the MSS of its TCP socket. Turned red
+    /// by a stream left at the provided answer.
+    #[test]
+    fn a_secure_channel_answers_the_tcp_connection_under_it() {
+        let stream = TlsStream::handshaking(Connected, Certified(None), false);
+        assert!(
+            Connected.tcp_connection().is_some(),
+            "CONTROL: the connection under it answers"
+        );
+        assert_eq!(stream.tcp_connection(), Connected.tcp_connection());
     }
 
     /// How many names a stream lends for its peer, and how many of them are `expected`.

@@ -68,6 +68,7 @@ use wz_session_core::link::{
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
+use wz_session_core::session_init_params::TcpConnection;
 
 use crate::atomic::{AtomicU8, Ordering};
 use crate::erased_socket::{ErasedSocket, HoldsSocket, PlacedSockets, SocketFault, StreamSide};
@@ -354,6 +355,17 @@ pub trait StreamSocket: Sized {
     /// The zid of the key the peer proved when the stream was opened, for a stream that is a
     /// secure channel (decision D1); `None` for a plain connection, which proves nobody.
     fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
+        None
+    }
+
+    /// The TCP connection the stream is, as its socket reads it: its own address's family and the
+    /// MSS its stack answers for it, asked when the link over the stream takes its place under a
+    /// session, which bounds the batch it advertises by it (`BoxedLinkDriver::tcp_connection`). A
+    /// secure channel over a TCP connection answers its connection's, as upstream's TLS link reads
+    /// the MSS of its TCP socket (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+    /// `let mss = socket.mss().unwrap_or(mtu as u32) / 2;`). `None`, the provided form, for a
+    /// stream that is no TCP connection.
+    fn tcp_connection(&self) -> Option<TcpConnection> {
         None
     }
 

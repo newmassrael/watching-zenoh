@@ -630,6 +630,24 @@ mod tests {
         assert_eq!(named, ["lo"]);
     }
 
+    /// A stream reads the MSS of its connection, as upstream's TCP link does on unix, and names its
+    /// own address's family. Turned red by a stream left at the provided answer, or by one that
+    /// does not read the option.
+    #[test]
+    fn a_stream_reads_the_mss_of_its_connection() {
+        use wz_session_core::session_init_params::{TcpConnection, TcpMss};
+        let (near, _far) = pair();
+        let Some(TcpConnection {
+            v6,
+            mss: TcpMss::Read(mss),
+        }) = near.tcp_connection()
+        else {
+            panic!("a read MSS, got {:?}", near.tcp_connection());
+        };
+        assert!(!v6, "a connection over the IPv4 loopback");
+        assert!(mss > 0, "the stack's MSS, got {mss}");
+    }
+
     /// This end's address and the peer's, of a stream over IP.
     fn ip_ends(stream: &PosixTcpSocket) -> (SocketAddr, SocketAddr) {
         stream.ends().ip().expect("a stream over IP")

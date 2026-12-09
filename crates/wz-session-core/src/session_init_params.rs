@@ -432,6 +432,16 @@ pub enum TcpMss {
     Unread,
 }
 
+/// The TCP connection a link runs over, as the link read it when it was made:
+/// what [`TcpLinkMtu::mtu`] sizes the link's batch by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TcpConnection {
+    /// Whether the connection's local address is IPv6.
+    pub v6: bool,
+    /// What the read of the connection's MSS gave.
+    pub mss: TcpMss,
+}
+
 impl TcpLinkMtu {
     /// The MTU of a connection whose local address is IPv6 when `v6`, and
     /// whose MSS read gave `mss`.
