@@ -321,6 +321,9 @@ impl Held {
     }
 
     /// The record `id`, read where it lies, for as long as its caller's borrow of what holds it.
+    // Out of line: a chain's record and a kept one are read through this one body, where the
+    // machine's walk, an outlet's pass and its drain each read one.
+    #[inline(never)]
     fn runs<'r>(&self, id: ChunkId) -> Option<HeldRuns<'r>> {
         let chunks: ChunkSpan<'r> = self.chunks;
         let key = get_u32(chunks.bytes(id), R_KEY) as usize;
