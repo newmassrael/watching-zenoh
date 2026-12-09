@@ -100,14 +100,22 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// [`Self::face_link_at`], with what the face keeps of its link beside the row
     /// (`wz_capi_port::SessionApi::face_link_facts_at`): the end that opened it, as its establishment said,
     /// whether the two ends told each other their declarations, read as it is asked, and the frames
-    /// the link did not write. A group's member is a member by its row, no exchange of the group's
-    /// marks its declarations synced, and the group's link counts no member's frames.
+    /// and messages the link did not carry. A group's member is a member by its row, no exchange
+    /// of the group's marks its declarations synced, and the group's link counts no member's
+    /// frames: a member reports the messages its group's link lost in the join's life.
     #[cfg(feature = "link-facts")]
     fn face_link_facts_at(
         &self,
         at: usize,
         direct: &direct::DirectRows<L, C, Abi>,
     ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)>;
+
+    /// What the session counts of its links as a whole, beside any one link's facts
+    /// (`wz_capi_port::SessionApi::session_link_counts`): the unicast links that went since the
+    /// open, and the messages each group's link lost in its join's life, each group once, however
+    /// many members it has.
+    #[cfg(feature = "link-facts")]
+    fn session_link_counts(&self) -> wz_capi_port::SessionLinkCounts;
 
     /// What the link whose row names `said` said of itself as it came up, lent to `read`: read
     /// from the record of the face at the place `said` names while that face stands on the link
@@ -123,13 +131,14 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
 
     /// The one walk of the rows that stand, for [`Self::face_link_at`] and what reads beside it:
     /// the row at cursor `at` with its texts copied out, and what `face_says` reads of a face's
-    /// record, its row of the session's table and its facts, or `member_says` of a member's row.
+    /// record, its row of the session's table and its facts, or `member_says` of a member's row
+    /// and the messages its group's link lost in the join's life, where the build counts them.
     fn face_link_saying<T>(
         &self,
         at: usize,
         direct: &direct::DirectRows<L, C, Abi>,
         face_says: impl FnOnce(&Face<C, L, Abi>, &registry::RowHold, &UpFacts) -> T,
-        member_says: impl FnOnce(&FaceLinkRow) -> T,
+        member_says: impl FnOnce(&FaceLinkRow, Option<u64>) -> T,
     ) -> Option<(FaceLinkRow, LinkTexts, T)>;
 
     /// The row at cursor `at` of the faces as the changes taken out announced them
@@ -285,7 +294,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         direct: &direct::DirectRows<L, C, Abi>,
     ) -> Option<(FaceLinkRow, LinkTexts)> {
-        self.face_link_saying(at, direct, |_, _, _| (), |_| ())
+        self.face_link_saying(at, direct, |_, _, _| (), |_, _| ())
             .map(|(row, texts, ())| (row, texts))
     }
 
@@ -298,19 +307,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.face_link_saying(
             at,
             direct,
-            |face, row, facts| wz_capi_port::LinkFacts {
-                role: facts.role(),
-                declarations_synced: wz_capi_port::LinkFacts::synced(
-                    face.up.replay.finished(),
-                    facts.peer_hat,
-                    row.peer.remote_subscribers().initial_declarations_final(),
-                ),
+            |face, row, facts| {
                 // Read through what the face's record keeps of its link, with no lend of the
                 // place of its parts, which another thread may hold while it steps the link.
-                lost_frames: face.link.placed().and_then(LinkCounts::lost_frames),
+                let loss = face.link.placed().and_then(LinkCounts::link_loss);
+                wz_capi_port::LinkFacts {
+                    role: facts.role(),
+                    declarations_synced: wz_capi_port::LinkFacts::synced(
+                        face.up.replay.finished(),
+                        facts.peer_hat,
+                        row.peer.remote_subscribers().initial_declarations_final(),
+                    ),
+                    lost_frames: loss.map(|loss| loss.frames),
+                    messages_lost_this_life: loss.map(|loss| loss.messages_this_life),
+                }
             },
-            wz_capi_port::LinkFacts::unstated,
+            |row, group_lost| wz_capi_port::LinkFacts {
+                messages_lost_this_life: group_lost,
+                ..wz_capi_port::LinkFacts::unstated(row)
+            },
         )
+    }
+
+    #[cfg(feature = "link-facts")]
+    fn session_link_counts(&self) -> wz_capi_port::SessionLinkCounts {
+        #[cfg(feature = "group")]
+        let groups_messages_lost_this_life = self
+            .engine
+            .groups
+            .placed()
+            .filter_map(|(_, group)| group.messages_lost_this_life())
+            .fold(0, u64::saturating_add);
+        // A build that joins no group: no group's link lost anything.
+        #[cfg(not(feature = "group"))]
+        let groups_messages_lost_this_life = 0;
+        wz_capi_port::SessionLinkCounts {
+            links_lost: Some(self.engine.links_lost),
+            groups_messages_lost_this_life: Some(groups_messages_lost_this_life),
+        }
     }
 
     #[cfg(feature = "link-accessors")]
@@ -341,7 +375,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         direct: &direct::DirectRows<L, C, Abi>,
         face_says: impl FnOnce(&Face<C, L, Abi>, &registry::RowHold, &UpFacts) -> T,
-        member_says: impl FnOnce(&FaceLinkRow) -> T,
+        member_says: impl FnOnce(&FaceLinkRow, Option<u64>) -> T,
     ) -> Option<(FaceLinkRow, LinkTexts, T)> {
         let mut at = at;
         #[cfg(feature = "group")]
@@ -401,19 +435,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .groups
                 .placed()
                 .flat_map(|(place, group)| {
+                    let lost = group.messages_lost_this_life();
                     faces
                         .peers_of(place)
-                        .map(move |(_, facts)| self.member_row(group.row(), facts))
+                        .map(move |(_, facts)| (self.member_row(group.row(), facts), lost))
                 })
                 .nth(at);
-            if let Some(row) = member {
+            if let Some((row, lost)) = member {
                 let texts = FaceTexts {
                     names: None,
                     #[cfg(feature = "group")]
                     groups,
                 };
                 let (row, texts) = LinkTexts::copied(&row, &texts);
-                let said = member_says(&row);
+                let said = member_says(&row, lost);
                 return Some((row, texts, said));
             }
         }

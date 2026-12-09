@@ -314,8 +314,6 @@ def split_id(lane_id: str) -> tuple[str, str | None]:
 RUNCI = "scripts/run-ci.sh"
 #: The test records (`scripts/lib/test_sets.py`): `<layer>.txt` and the pending files a run wrote.
 TEST_SETS = "deploy/test-sets"
-_RECORD_PATH = re.compile(r"^deploy/test-sets/([A-Za-z0-9]+)\.txt$"
-                          r"|^deploy/test-sets/pending/([A-Za-z0-9]+)\.[0-9a-f]+\.txt$")
 #: A row of a record (`row_table.py`): `"<label> :: <name>" = ""`, its label `test_legs.escape`d.
 _RECORD_ROW = re.compile(r'^"([^"]*?) :: [^"]*" = "')
 #: A guarded leg where a command starts (a line, after `;`, `&`, `|`, `(` or `!`, after a
@@ -362,10 +360,14 @@ def unrecorded_at(root: Path, rev: str) -> dict[str, list[str]]:
     labels = leg_labels(text)
     found = git(root, "grep", "--full-name", "-I", "-e", '^"', rev, "--",
                 f"{TEST_SETS}/*.txt", check=False)
+    # Compiled here and not at import: a module that imports this one for its store reads no
+    # test record, and no lane may read them (`lane_digest.py --check`).
+    sets = re.escape(TEST_SETS)
+    record_path = re.compile(rf"^{sets}/([A-Za-z0-9]+)\.txt$|^{sets}/pending/([A-Za-z0-9]+)\.[0-9a-f]+\.txt$")
     recorded: dict[str, set[str]] = {}
     for line in found.splitlines():
         path, _, row = line.removeprefix(f"{rev}:").partition(":")
-        where = _RECORD_PATH.match(path)
+        where = record_path.match(path)
         got = _RECORD_ROW.match(row)
         if where and got:
             recorded.setdefault(where.group(1) or where.group(2), set()).add(got.group(1))

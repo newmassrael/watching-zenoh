@@ -275,6 +275,10 @@ pub const ZEXT_ERR_STEP_REENTERED: ZResult = -21;
 /// Nothing was dialled or bound.
 pub const ZEXT_ERR_NO_OWNED_ADDRESS: ZResult = -22;
 
+/// `zext_close` under `ZEXT_CLOSE_PENDING_REFUSE` found the session still owing its program a
+/// get's end or a query's Final: the session was not closed and stays open.
+pub const ZEXT_ERR_CLOSE_PENDING: ZResult = -23;
+
 // -25 to -32: the program's own transport.
 
 /// A call of the program's into its transport (`zext_transport_*`) named a link the transport

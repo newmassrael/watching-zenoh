@@ -7,7 +7,8 @@
 //! (`zenoh/src/net/routing/interceptor/downsampling.rs` @
 //! `Box::new(DownsamplingInterceptor::new(`); a size limit refuses a message whose payload is
 //! above it and passes one at it, in either direction
-//! (`zenoh/src/net/routing/interceptor/low_pass.rs` @ `impl InterceptorTrait for LowPassFilterInterceptor {`);
+//! (`zenoh/src/net/routing/interceptor/low_pass.rs` @
+//! `impl InterceptorTrait for LowPassInterceptor {`);
 //! a QoS overwrite gives a message the QoS it names, received or sent
 //! (`zenoh/src/net/routing/interceptor/qos_overwrite.rs` @ `if let Some(e) = self.overwrite.express {`).
 //!

@@ -1899,7 +1899,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/session/tests/admin_bytes_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/tests/declaration_watch.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/shm.rs` | S6 | |
-| `crates/wz-zenoh/src/api/sim_world.rs` | excluded: test | The simulated world of the unit tests: sessions opened for a driver over a transport the program supplies, turned from the test's thread; compiled only under `#[cfg(test)]` (`api/mod.rs`). |
+| `crates/wz-zenoh/src/api/sim_world.rs` | excluded: test | The simulated world of the unit tests: sessions opened for a driver over a transport the program supplies, turned from the test's thread; compiled only under `#[cfg(test)]` (`crates/wz-zenoh/src/api/mod.rs`). |
 | `crates/wz-zenoh/src/api/subscriber.rs` | S6 | |
 | `crates/wz-zenoh/src/api/time_base.rs` | S6 | |
 | `crates/wz-zenoh/src/api/timestamp_stack.rs` | S6 | |

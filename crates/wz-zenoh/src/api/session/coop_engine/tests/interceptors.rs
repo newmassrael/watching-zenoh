@@ -25,7 +25,7 @@
 //! message of a key per interval on each link, `zenoh/src/net/routing/interceptor/downsampling.rs`
 //! @ `*latest_message_timestamp = timestamp;`), the size limit (`low_pass_filter`,
 //! `zenoh/src/net/routing/interceptor/low_pass.rs` @
-//! `impl InterceptorTrait for LowPassFilterInterceptor {`) and the QoS overwrite (`qos/network`,
+//! `impl InterceptorTrait for LowPassInterceptor {`) and the QoS overwrite (`qos/network`,
 //! `zenoh/src/net/routing/interceptor/qos_overwrite.rs` @ `if let Some(e) = self.overwrite.express {`).
 //! Each is stated by one end of a link between two peers, and the other end hears what upstream's
 //! would.

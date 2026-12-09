@@ -1790,6 +1790,21 @@ impl<
         &self.counts
     }
 
+    /// The messages the group's link lost in this join's life
+    /// (`GroupTxCounts::messages_lost_this_life`), which each member of the group reports as its
+    /// link's: `None` in a build that keeps no such count (`link-facts`).
+    #[cfg(feature = "connectivity")]
+    pub(super) fn messages_lost_this_life(&self) -> Option<u64> {
+        #[cfg(feature = "link-facts")]
+        {
+            Some(u64::from(self.counts().messages_lost_this_life()))
+        }
+        #[cfg(not(feature = "link-facts"))]
+        {
+            None
+        }
+    }
+
     /// How many messages the group dropped before they reached its socket (`transport-stats`):
     /// the session's own, of every priority, that found no room within their wait, and the replies
     /// past the reply limit or the socket's room (`GroupTxCore::drops_total`), as the tokio

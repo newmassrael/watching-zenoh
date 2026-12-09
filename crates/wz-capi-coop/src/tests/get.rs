@@ -26,7 +26,7 @@ use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, SetClock, Sim, SimEngine, StandIn, STAND_IN_AT};
 use super::{CatchAll, Command};
-use crate::{CoopConfig, CoopLinks, EngineHold, Session};
+use crate::{CloseUnsettled, CoopConfig, CoopLinks, EngineHold, Session};
 
 /// What the callbacks of a get's legs saw: each reply as its kind, key and payload, and whether
 /// every callback has been dropped, which is when the get is over.
@@ -1137,6 +1137,49 @@ fn the_close_ends_every_owners_gets_once() {
             [1],
             "a cancellation after the close ends nothing again"
         );
+    });
+}
+
+/// A close that waits for the session's gets closes nothing while one stands and closes once it
+/// ended; a get asked once a close marked the session closing, before the close let it go, is
+/// refused under the hold every get begins in. The CONTROL is the get asked before the mark,
+/// standing. Turned red by a reading of what the session owes that passes over a standing get
+/// (`Session::owes_the_program`), or a get that reads the mark only before its hold
+/// (`Session::ask_legs`).
+#[test]
+fn a_close_that_waits_for_the_gets_closes_once_none_stands() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let owner: &'static Owner = Box::leak(Box::default());
+        assert_eq!(
+            ask_of(&engine, "demo/g/settled", owner, 1),
+            Ok(1),
+            "CONTROL: seed {seed:#x}: the get stands"
+        );
+        assert!(!engine.is_settled(), "the standing get is owed its end");
+        assert_eq!(engine.close_if_settled(), Err(CloseUnsettled));
+        assert!(!SessionDrive::is_closed(&*engine), "nothing closed");
+        assert!(owner.ended.lock().unwrap().is_empty(), "the get stands on");
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(owner),
+            true,
+        );
+        assert_eq!(
+            *owner.ended.lock().unwrap(),
+            [1],
+            "the cancellation ended it"
+        );
+        assert!(engine.is_settled(), "nothing owed once it ended");
+        engine.mark_closing();
+        assert_eq!(
+            ask_of(&engine, "demo/g/late", owner, 2),
+            Err(Refusal::Closed),
+            "a get after the mark, refused under its hold"
+        );
+        assert_eq!(engine.close_if_settled(), Ok(()));
+        assert!(SessionDrive::is_closed(&*engine), "closed once settled");
     });
 }
 

@@ -10,7 +10,8 @@ the code.
 
 - **Announce.** zenoh sends a key's declaration as the program declares it
   (`zenoh/src/api/session.rs` @ `body: DeclareBody::DeclareKeyExpr(DeclareKeyExpr {`);
-  zenoh-pico does the same (`vendor/zenoh-pico/src/net/primitives.c`, `_z_declare_resource`).
+  zenoh-pico does the same (`vendor/zenoh-pico/src/net/primitives.c` @
+  `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`).
 - **Retire.** zenoh sends the undeclaration when the last holder lets go
   (`zenoh/src/api/session.rs` @ `body: DeclareBody::UndeclareKeyExpr(UndeclareKeyExpr { id: expr_id }),`);
   zenoh-pico likewise (`_z_undeclare_resource`).

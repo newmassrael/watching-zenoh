@@ -25,7 +25,7 @@ use wz_session_core::sink::SampleRef;
 
 use super::sim::{each_seed, Sim, SimEngine, StandIn};
 use super::{CatchAll, Command};
-use crate::EngineHold;
+use crate::{CoopConfig, EngineHold};
 
 /// Counts its own drop: held by a callback, so the callback's drop is read off the count.
 struct Dropped(Arc<AtomicUsize>);
@@ -66,6 +66,48 @@ fn end_by_a_step(sim: &Sim, router: StandIn, engine: &SimEngine) {
     drop(router);
     sim.reads_until(engine, "the link's end to end the session", || {
         SessionDrive::is_closed(engine)
+    });
+}
+
+/// A peer whose dialled link its node closes goes on without it: the session stays open and a
+/// put on it is answered as sent, to no link, as zenoh-pico's peer drops that peer alone
+/// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `// Peer will be dropped thanks to the error`)
+/// and answers a send to no peer with success. The CONTROL is a client, whose session the same
+/// close ends. Turned red by a peer's dial role that ends the session at the loss of its link.
+#[test]
+fn a_peer_goes_on_when_the_node_it_dialled_closes_the_link() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, client) = opened(&sim);
+        end_by_a_step(&sim, router, &client);
+        assert!(
+            SessionDrive::is_closed(&*client),
+            "CONTROL: seed {seed:#x}: the close ends a client"
+        );
+        SessionDrive::close(&*client);
+
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let peer = sim.open(CoopConfig {
+            whatami: wz_session_core::WhatAmI::Peer,
+            ..sim.config()
+        });
+        assert_eq!(peer.faces_up(), 1, "CONTROL: the peer's link is up");
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&peer, "the peer's link to go", || peer.faces_up() == 0);
+        assert!(
+            !SessionDrive::is_closed(&*peer),
+            "the peer's session goes on"
+        );
+        let sent = peer.publish_on_wire_all(
+            "demo/ended/peer",
+            &WireKey::literal(),
+            b"v",
+            &wz_session_core::publish_options::PublishOptions::put(),
+        );
+        assert!(sent.is_ok(), "a put to no link is sent: {sent:?}");
+        SessionDrive::close(&*peer);
     });
 }
 

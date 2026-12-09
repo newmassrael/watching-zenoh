@@ -270,6 +270,10 @@
 "axis_reachable wz-session-mcu lifecycle-reset" = ""
 "axis_reachable wz-session-mcu lifecycle-status" = ""
 "axis_reachable wz-session-mcu lifecycle-verbs" = ""
+
+# `link-loss-count` joins with its OFF_AXIS row: its sites are a field and methods of the group
+# drive's transmit state, which the second clause reads off the sites.
+"axis_reachable wz-session-mcu link-loss-count" = ""
 "axis_reachable wz-session-mcu liveliness-token" = ""
 "axis_reachable wz-session-mcu query-get" = ""
 
@@ -1299,6 +1303,10 @@
 # by an image or a host node that binds the verbs (`host-slot-node
 # --features control`), never added to by a library caller.
 "off_axis wz-session-mcu lifecycle-verbs" = ""
+
+# The messages a group's link lost in the join's life (`GroupTxCounts::messages_lost_this_life`),
+# selected by `wz-capi-coop`'s `link-facts`, which is where a consumer reaches it.
+"off_axis wz-session-mcu link-loss-count" = ""
 "off_axis wz-session-mcu liveliness-token" = ""
 
 # A node that ASKS: `SlotDispatch::get`, its request and its error, in

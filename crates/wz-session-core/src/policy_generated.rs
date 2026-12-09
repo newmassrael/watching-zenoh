@@ -1215,8 +1215,7 @@ impl Default for DeclareQosExt {
 /// with one value, which no session or document chooses.
 /// Upstream: Hands a get asked for the latest reply of each key the replies it held back
 /// when its deadline passes before its last final, then the timeout reply
-/// (`zenoh/src/api/session.rs` @
-/// `tracing::debug!("Timeout on query {}! Send error and close.", qid);`).
+/// (`zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeldRepliesAtDeadline {
     /// `deliver`.
@@ -1804,7 +1803,7 @@ pub struct SessionPolicy {
     /// `held-replies-at-deadline`. Upstream: Hands a get asked for the latest reply of each
     /// key the replies it held back when its deadline passes before its last final, then
     /// the timeout reply (`zenoh/src/api/session.rs` @
-    /// `tracing::debug!("Timeout on query {}! Send error and close.", qid);`).
+    /// `Timeout on query {}! Send error and close.`).
     held_replies_at_deadline: HeldRepliesAtDeadlineBound,
     /// `redeclared-key-announce`. Upstream: Counts one more holder of a key expression the
     /// session declared already and sends no declaration of it again

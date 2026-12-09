@@ -929,8 +929,8 @@ type Queued = (Rc<str>, String, &'static str, String, Runs, Names, String);
 enum Step {
     /// it asks cargo about the graph
     Graph,
-    /// it builds these (workspace, package key) pairs, in these gitlinks
-    Builds(Vec<(String, String)>, Vec<String>),
+    /// it builds these (workspace, package key) pairs, in these gitlinks, asking this of each
+    Builds(Vec<(String, String)>, Vec<String>, lane_graph::Ask),
     Unresolved(String),
     Environ(String),
     /// it runs this gate through the wrapper, of its selftest alone or not
@@ -958,8 +958,16 @@ enum Step {
 /// is read from, the text, and the modes or names it is read for.
 type TextKey = (String, &'static str, String, String, Rc<str>, Runs, Names);
 
-/// A set of builds of a tree, by the commit and each workspace's package keys.
-type BuildsKey = (String, BTreeMap<String, BTreeSet<String>>);
+/// What the builds ask of each package they name, by workspace.
+type BuildAsks = IndexMap<String, BTreeMap<String, lane_graph::Ask>>;
+
+/// A set of builds of a tree, by the commit, each workspace's package keys and what is asked of
+/// each.
+type BuildsKey = (
+    String,
+    BTreeMap<String, BTreeSet<String>>,
+    BTreeMap<String, BTreeMap<String, lane_graph::Ask>>,
+);
 
 /// What a lane's builds read of a tree ([`Digester::built`]).
 struct Built {
@@ -981,6 +989,8 @@ struct Reach {
     links: IndexMap<String, String>,
     named_dirs: BTreeSet<String>,
     builds: IndexMap<String, BTreeSet<String>>,
+    /// what the builds ask of each package they name ([`lane_graph::Ask`])
+    asks: BuildAsks,
     unresolved: Vec<String>,
     /// why the dispatch script is an input whole
     whole: Vec<String>,
@@ -1031,8 +1041,21 @@ fn every_package(b: &Base) -> (Vec<(String, String)>, Vec<String>) {
     (pairs, links)
 }
 
-fn record_builds(got: Vec<(String, String)>, builds: &mut IndexMap<String, BTreeSet<String>>) {
+/// `_Reach.build`: the packages a cargo call builds, and what the call asks of each, merged with
+/// what every other call asks of it.
+fn record_builds(
+    got: Vec<(String, String)>,
+    ask: &lane_graph::Ask,
+    builds: &mut IndexMap<String, BTreeSet<String>>,
+    asks: &mut BuildAsks,
+) {
     for (root, key) in got {
+        let held = asks.entry(root.clone()).or_default();
+        let merged = match held.get(&key) {
+            Some(before) => lane_graph::merge_asks(before, ask),
+            None => ask.clone(),
+        };
+        held.insert(key.clone(), merged);
         builds.entry(root).or_default().insert(key);
     }
 }
@@ -1348,17 +1371,22 @@ impl Digester {
         named
     }
 
-    /// What `builds` reads of `b`'s tree; once per tree and builds, which many lanes share.
+    /// What `builds` reads of `b`'s tree, with what `asks` asks of each package; once per tree
+    /// and builds, which many lanes share.
     fn built(
         &mut self,
         b: &Base,
         builds: &IndexMap<String, BTreeSet<String>>,
+        asks: &BuildAsks,
     ) -> Result<Rc<Built>, Error> {
         let key: BuildsKey = (
             commit_of(&b.tree).to_string(),
             builds
                 .iter()
                 .map(|(root, keys)| (root.clone(), keys.clone()))
+                .collect::<BTreeMap<_, _>>(),
+            asks.iter()
+                .map(|(root, held)| (root.clone(), held.clone()))
                 .collect::<BTreeMap<_, _>>(),
         );
         if let Some(found) = self.built.get(&key) {
@@ -1370,7 +1398,8 @@ impl Digester {
         let mut links: IndexMap<String, String> = IndexMap::new();
         let mut lock: BTreeSet<String> = BTreeSet::new();
         for (root, keys) in &key.1 {
-            let (paths, ws_links, entries) = lane_graph::inputs(tree, &b.spaces[root], keys);
+            let (paths, ws_links, entries) =
+                lane_graph::inputs(tree, &b.spaces[root], keys, key.2.get(root))?;
             files.extend(paths);
             links.extend(ws_links);
             lock.extend(entries.into_iter().map(|e| format!("{root}: {e}")));
@@ -1586,6 +1615,7 @@ impl Digester {
             mut links,
             named_dirs,
             mut builds,
+            mut asks,
             unresolved,
             mut whole,
             reads_graph,
@@ -1620,7 +1650,7 @@ impl Digester {
             if got.is_empty() {
                 opaque.push(format!("declared package {spec} resolves to no package"));
             }
-            record_builds(got, &mut builds);
+            record_builds(got, &lane_graph::every_feature(), &mut builds, &mut asks);
         }
         if !entry.legs.is_empty() && tree.entries().contains_key(&entry.legs) {
             match lane_decl::leg_packages(tree.text(&entry.legs)?.unwrap_or_default()) {
@@ -1633,7 +1663,7 @@ impl Digester {
                                 entry.legs
                             ));
                         }
-                        record_builds(got, &mut builds);
+                        record_builds(got, &lane_graph::every_feature(), &mut builds, &mut asks);
                     }
                 }
                 Err(err) => opaque.push(format!("{}: {err}", entry.legs)),
@@ -1657,7 +1687,7 @@ impl Digester {
         }
         self.spent.add("analyse: dirs, globs, packages", since);
         let since = Instant::now();
-        let got = self.built(&b, &builds)?;
+        let got = self.built(&b, &builds, &asks)?;
         self.spent.add("analyse: builds", since);
         links.extend(got.links.iter().map(|(p, c)| (p.clone(), c.clone())));
         let lock = got.lock.clone();
@@ -1733,8 +1763,8 @@ impl Digester {
                         r.reads_graph = true;
                         r.graph_by.insert(reading.clone());
                     }
-                    Step::Builds(pairs, links) => {
-                        record_builds(pairs.clone(), &mut r.builds);
+                    Step::Builds(pairs, links, ask) => {
+                        record_builds(pairs.clone(), ask, &mut r.builds, &mut r.asks);
                         for link in links {
                             r.links.insert(link.clone(), gitlinks[link].clone());
                         }
@@ -1933,7 +1963,13 @@ impl Digester {
                         } else {
                             every_package(b)
                         };
-                        steps.push(Step::Builds(pairs, built_links));
+                        // A computed --features value is left out of the words, so what they
+                        // say of features is not read: every feature.
+                        steps.push(Step::Builds(
+                            pairs,
+                            built_links,
+                            lane_graph::every_feature(),
+                        ));
                     }
                     if refs.runs_lane {
                         steps.push(Step::Unresolved(format!(
@@ -1963,7 +1999,7 @@ impl Digester {
                     continue;
                 }
                 let (got, call_links, why) = resolve_call(b, &call)?;
-                steps.push(Step::Builds(got, call_links));
+                steps.push(Step::Builds(got, call_links, call.ask()));
                 if !why.is_empty() {
                     steps.push(Step::Unresolved(why));
                 }
@@ -2101,8 +2137,10 @@ impl Digester {
             let mut built: Vec<(String, BTreeSet<String>)> =
                 std::mem::take(&mut r.builds).into_iter().collect();
             built.sort();
+            let asks = std::mem::take(&mut r.asks);
             for (space, keys) in built {
-                let (paths, space_links, _) = lane_graph::inputs(tree, &b.spaces[&space], &keys);
+                let (paths, space_links, _) =
+                    lane_graph::inputs(tree, &b.spaces[&space], &keys, asks.get(&space))?;
                 r.files.extend(paths);
                 r.links.extend(space_links);
             }
