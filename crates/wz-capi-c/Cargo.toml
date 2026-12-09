@@ -171,6 +171,13 @@ os-host = [
     # A put's and a publisher's source info, which zenoh-c's options carry and the tokio engine's
     # runtime turns on for its build.
     "wz-session-core/pubsub-source-info",
+    # A policy's value chosen by the document a session opens from (`zext/policies`) and by the
+    # config doors, which a build of the session core without its defaults keeps at the build's
+    # default alone.
+    "wz-session-core/policy-selection",
+    # The session core's diagnostics, handed to the program's log closure as zenoh-c hands its log
+    # (`zc_init_log_with_callback`, `src/log.rs`).
+    "wz-session-core/log",
     # The session's node clock in the engine's place, which `z_timestamp_new` and the session's
     # own publications read; it stamps only with `timestamping`.
     "wz-capi-coop/node-clock",
