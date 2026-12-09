@@ -371,13 +371,13 @@ impl ShmBufInner {
     /// one nobody gives back keeps the buffer from its provider until the watchdog gives up on it.
     #[doc(hidden)]
     pub unsafe fn hand_over_reference(self) {
-        let this = std::mem::ManuallyDrop::new(self);
-        // SAFETY: each field is read once out of a value never used or dropped again, so each is
-        // dropped exactly once, here, and `Drop for ShmBufInner` does not run for it.
+        let mut this = std::mem::ManuallyDrop::new(self);
+        // SAFETY: each field is dropped once, in place, in a value never used or dropped again,
+        // and `Drop for ShmBufInner` does not run for it.
         unsafe {
-            drop(std::ptr::read(&this.metadata));
-            drop(std::ptr::read(&this.buf));
-            drop(std::ptr::read(&this.info));
+            std::ptr::drop_in_place(&mut this.metadata);
+            std::ptr::drop_in_place(&mut this.buf);
+            std::ptr::drop_in_place(&mut this.info);
         }
     }
 
