@@ -27326,19 +27326,27 @@ layer_c1ce_api_compat_c_unstable_oracle() {
 # build, so the example and the test are two invocations.
 layer_c1cq_capi_c_on_the_coop_engine() {
     local coop
-    coop="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
-    echo "  Layer C1cq: wz-capi-c on the cooperative engine ($coop)"
+    _c1cq_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _c1cq_coop() {
+        coop="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
+        echo "  Layer C1cq: wz-capi-c on the cooperative engine ($coop)"
+    }
+    _runci_legs_open C1cq || return 1
+    _runci_leg coop-features -- _c1cq_coop
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    _runci_guarded_test "C1cq wz-capi-c on the coop engine" \
-        cargo test -p wz-capi-c $coop --quiet || return 1
+    _runci_leg wz-capi-c-on-the-coop-engine --after coop-features -- _runci_guarded_test "C1cq wz-capi-c on the coop engine" \
+        cargo test -p wz-capi-c $coop --no-fail-fast --quiet
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-c $coop --example hold_a_listener) || return 1
+    _runci_leg build-capi-c-hold-a-listener --after coop-features -- _c1cq_cargo build -p wz-capi-c $coop --example hold_a_listener
     local listener="$WZ_ARTIFACTS/crates/target/debug/examples/hold_a_listener"
     wz_test_args wz-capi-c client_only_dials_a_listener
-    _runci_guarded_test "C1cq client-only build on a listener" \
+    _runci_leg client-only-build-on-a-listener --after build-capi-c-hold-a-listener -- _runci_guarded_test "C1cq client-only build on a listener" \
         env WZ_CAPI_C_LISTENER_BIN="$listener" \
         cargo test -p wz-capi-c --no-default-features --features os-host \
-        "${WZ_TEST_ARGS[@]}" || return 1
+        "${WZ_TEST_ARGS[@]}"
+    _runci_legs_close
 }
 
 # ─── Layer C1cd — §5.27 api-compat-c ATTACHMENT, pico + zenohd ──────
