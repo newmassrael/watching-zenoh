@@ -776,8 +776,10 @@ accept-cookie = ["wz-session-core/accept-cookie", "wz-runtime-coop/accept-cookie
 # for a message changes.
 face-send-places = []
 # A transport the program supplies: the session shell's links over the program's own network
-# stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them.
-app-transport = ["wz-runtime-coop/app-link"]
+# stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
+# and the port a C program's calls are made into (`program_port`), over the session core's
+# transport object, which every C ABI over this engine shares.
+app-transport = ["wz-runtime-coop/app-link", "wz-session-core/app-link"]
 # The multicast groups a session joins (`CoopConfig::groups`), each a face of the session: the
 # session shell's group session (`wz-session-mcu`'s `group_drive`, the one an MCU
 # image runs) hosted as a task of the session's local set, over the group the stack joins

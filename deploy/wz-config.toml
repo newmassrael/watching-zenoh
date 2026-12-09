@@ -42,8 +42,12 @@
 # capability is exported (core is the model under both ABIs and always has it). `default` is
 # whether a build that names nothing has it: on unless declared `default = "off"`, and
 # `default_off_abis` names the ABIs whose build that names nothing leaves an otherwise default-on
-# capability off. A build of the pico ABI that names nothing is zenoh-pico's own default build, and
-# one of the zenoh-c ABI zenoh-c's: a capability is on there exactly where `upstream_on` names that
+# capability off. `coop_only_abis` names the ABIs of two engines (the zenoh-c ABI's) that carry the
+# capability on their cooperative engine alone: their feature of it hands the tokio engine nothing,
+# and their crate refuses a build of it on that engine by name (docs/design/tokio-engine-exit.md A8:
+# no door is ported onto the engine that is leaving). A build of the pico ABI that names nothing
+# is zenoh-pico's own default build, and one of the zenoh-c ABI zenoh-c's: a capability is on
+# there exactly where `upstream_on` names that
 # original, so no extension of wz's is on until a build or a document turns it on (owner,
 # 2026-12-07), and `wz_config.py` refuses a `default` that departs from it
 # (`upstream_default_findings`). Core, the model under the ABIs,
@@ -1596,23 +1600,26 @@ id = "session-step"
 kconfig = "WZ_CAP_SESSION_STEP"
 default = "off"
 os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
+coop_only_abis = ["c"]
 implies = ["multi-thread"]
-help = "One step of a session the program runs on its own cycle, and what it left (zext_session_step and its report, wz-own door)."
+help = "One step of a session the program runs on its own cycle, and what it left (zext_session_step and wz_capi_c_session_step and their reports, wz-own doors)."
 
-# How the session a config opens is driven (zext_config_set_drive): by the library's read task, or
-# by the application on the one thread that opened it. Off in a build that names nothing, as in the
-# zenoh-pico preset, which has no such door.
+# How the session a config opens is driven (zext_config_set_drive, wz_capi_c_config_drive): by the
+# library's read task, or by the application on the one thread that opened it. Off in a build that
+# names nothing, as in the zenoh-pico, zenoh-c and zenoh presets, which have no such door. The
+# zenoh-c ABI carries it, and the step, on the cooperative engine alone.
 [[capability]]
 id = "config-drive"
 kconfig = "WZ_CAP_CONFIG_DRIVE"
 default = "off"
 os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
+coop_only_abis = ["c"]
 implies = ["multi-thread"]
-help = "A session driven by the application on the thread that opened it, chosen per config (zext_config_set_drive, wz-own door)."
+help = "A session driven by the application on the thread that opened it, chosen per config (zext_config_set_drive and wz_capi_c_config_drive, wz-own doors)."
 
 # A session's declarations told to its peers again (zext_session_redeclare), for a program that
 # holds that a peer lost them. Off in a build that names nothing, as in the zenoh-pico preset, which
@@ -2182,16 +2189,19 @@ help = "The message payload and instance key doors that read a schema from .prot
 id = "app-transport"
 kconfig = "WZ_CAP_APP_TRANSPORT"
 # Off by default: zenoh-pico opens its links on the system's sockets, and so does a build made as it
-# is. A program whose network stack is its own turns it on and hands each config the transport its
-# session opens every link on. It asks nothing of the operating system: the program's stack carries
-# the links. The pico ABI's doors are zext_* and part of its unstable surface; the model threads
-# the transport to each dial and listen of a session.
+# is, and so do zenoh-c and zenoh. A program whose network stack is its own turns it on and hands
+# each config the transport its session opens every link on. It asks nothing of the operating
+# system: the program's stack carries the links. The pico ABI's doors are zext_* and part of its
+# unstable surface, the zenoh-c ABI's are wz_capi_c_*, the one port of the program's calls both
+# make (`wz-capi-coop`'s `program_port`); the model threads the transport to each dial and listen
+# of a session. The cooperative engine alone carries it: the zenoh-c ABI's tokio build refuses it.
 default = "off"
 os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
+coop_only_abis = ["c"]
 implies = ["unstable-api"]
-help = "A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz-own doors)."
+help = "A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz_capi_c_transport_* and wz_capi_c_config_transport, wz-own doors)."
 
 [[capability]]
 id = "time-base"

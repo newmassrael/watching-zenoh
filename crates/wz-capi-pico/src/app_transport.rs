@@ -12,7 +12,8 @@
 //! under the port's lock, and the links over it are the engine's: the tokio engine's
 //! (`wz_runtime_tokio::app_link`) or the cooperative engine's (`wz_runtime_coop::app_link`),
 //! whichever the build has. This file is the pico ABI's names, result codes and ownership around
-//! them, and the port that turns the program's function pointers into the calls the engine makes.
+//! them; the port that turns the program's function pointers into the calls the engine makes is
+//! the one every C ABI over the cooperative engine shares (`wz_capi_coop::program_port`).
 //!
 //! # Who owns the transport
 //!
@@ -34,17 +35,13 @@
 use alloc::sync::Arc;
 use core::ffi::{c_char, c_void, CStr};
 
-use wz_session_core::app_link_table::AppLinkTable;
-use wz_session_core::app_link_table::{
-    AppLinkKind, DatagramFacts, DatagramMeta, InboundRefusal, LinkHandle, ProgramEvent,
-    ProgramOpen, ProgramSend,
-};
-use wz_session_core::app_transport::{AppPort, AppTransport, LockedCall, TableLock};
+use wz_capi_coop::program_port::{self, ProgramCalls};
+use wz_session_core::app_link_table::{AppLinkKind, DatagramFacts, DatagramMeta, InboundRefusal};
+use wz_session_core::app_transport::AppTransport;
 
 use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
 use crate::ffi::{guard_val, guarded};
-use crate::prelude::Box;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 
 /// A link of a transport the program supplies. 0 never names one.
@@ -67,22 +64,22 @@ pub const ZEXT_LINK_DATAGRAM_LISTEN: zext_link_kind_t = AppLinkKind::DatagramLis
 /// What the program's `open` and `send` answer.
 pub type zext_link_result_t = i8;
 /// Done: the link is up, or the send took `*written` bytes.
-pub const ZEXT_LINK_OK: zext_link_result_t = 0;
+pub const ZEXT_LINK_OK: zext_link_result_t = program_port::LINK_OK;
 /// Not now: the open is under way, or the send took nothing and `writable` follows.
-pub const ZEXT_LINK_WOULD_BLOCK: zext_link_result_t = 1;
+pub const ZEXT_LINK_WOULD_BLOCK: zext_link_result_t = program_port::LINK_WOULD_BLOCK;
 /// The link is closed.
-pub const ZEXT_LINK_CLOSED: zext_link_result_t = 2;
+pub const ZEXT_LINK_CLOSED: zext_link_result_t = program_port::LINK_CLOSED;
 /// The open or the send failed.
-pub const ZEXT_LINK_FAILED: zext_link_result_t = 3;
+pub const ZEXT_LINK_FAILED: zext_link_result_t = program_port::LINK_FAILED;
 
 /// What the program tells the session of a link.
 pub type zext_link_event_t = u8;
 /// The link the session asked to open is up.
-pub const ZEXT_LINK_EVENT_CONNECTED: zext_link_event_t = 0;
+pub const ZEXT_LINK_EVENT_CONNECTED: zext_link_event_t = program_port::EVENT_CONNECTED;
 /// The link is gone, or its open failed.
-pub const ZEXT_LINK_EVENT_CLOSED: zext_link_event_t = 1;
+pub const ZEXT_LINK_EVENT_CLOSED: zext_link_event_t = program_port::EVENT_CLOSED;
 /// A link whose send would block takes bytes again.
-pub const ZEXT_LINK_EVENT_WRITABLE: zext_link_event_t = 2;
+pub const ZEXT_LINK_EVENT_WRITABLE: zext_link_event_t = program_port::EVENT_WRITABLE;
 
 /// The program's `open(context, link, kind, locator)`; `locator` is NUL-terminated and valid for
 /// the call.
@@ -194,128 +191,6 @@ impl zext_owned_transport_t {
     }
 }
 
-/// The program's calls, as the engine's port. The program's own `drop(context)` runs when this
-/// does, which is when the last reference to the transport goes.
-struct ProgramPort {
-    context: *mut c_void,
-    open: zext_transport_open_fn,
-    send: zext_transport_send_fn,
-    close: zext_transport_close_fn,
-    drained: Option<zext_transport_drained_fn>,
-    drop: Option<zext_transport_drop_fn>,
-}
-
-// SAFETY: the context and the function pointers are the program's, and the header's threading
-// contract is the program's promise that its calls may be made from the session's threads.
-unsafe impl Send for ProgramPort {}
-// SAFETY: as above; the port holds no state of its own, so a shared reference adds nothing.
-unsafe impl Sync for ProgramPort {}
-
-/// The bytes of [`CLocator`]: the longest locator a port is handed for a link of any kind
-/// (`AppLinkKind::LONGEST_LOCATOR`, a group's endpoint where it is the longer), and the NUL after
-/// them.
-const C_LOCATOR_ROW: usize = AppLinkKind::LONGEST_LOCATOR + 1;
-
-/// A locator as the C string the program's open reads, held in a row of the caller's stack, so
-/// naming a link to the program takes nothing of the heap.
-struct CLocator([u8; C_LOCATOR_ROW]);
-
-impl CLocator {
-    /// `locator` and the NUL after it, or `None` for one the program could not read whole: with
-    /// a NUL of its own, or too long to leave the row its NUL.
-    fn new(locator: &str) -> Option<Self> {
-        let bytes = locator.as_bytes();
-        if bytes.len() >= C_LOCATOR_ROW || bytes.contains(&0) {
-            return None;
-        }
-        let mut row = [0u8; C_LOCATOR_ROW];
-        row.get_mut(..bytes.len())?.copy_from_slice(bytes);
-        Some(Self(row))
-    }
-
-    /// The C string, valid while `self` is.
-    fn as_ptr(&self) -> *const c_char {
-        self.0.as_ptr().cast()
-    }
-}
-
-impl AppPort for ProgramPort {
-    fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
-        let Some(text) = CLocator::new(locator) else {
-            return ProgramOpen::Refused;
-        };
-        // SAFETY: the program's open, with its own context and a string valid for the call.
-        let answer = unsafe { (self.open)(self.context, link, kind as u8, text.as_ptr()) };
-        open_answer(answer)
-    }
-
-    fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
-        let mut written = 0usize;
-        // SAFETY: the program's send, with its own context and bytes valid for the call.
-        let answer = unsafe {
-            (self.send)(
-                self.context,
-                link,
-                bytes.as_ptr(),
-                bytes.len(),
-                &mut written,
-            )
-        };
-        send_answer(answer, written)
-    }
-
-    fn close(&self, link: LinkHandle) {
-        // SAFETY: the program's close, with its own context.
-        unsafe { (self.close)(self.context, link) }
-    }
-
-    fn drained(&self, link: LinkHandle) {
-        if let Some(drained) = self.drained {
-            // SAFETY: the program's drained, with its own context.
-            unsafe { drained(self.context, link) }
-        }
-    }
-}
-
-/// The lock a transport's table is held under: the port's, a host's mutex or an image's critical
-/// section, whichever the build has, so the same transport serves either engine.
-struct PortLock(wz_platform::sync::Lock<AppLinkTable>);
-
-impl TableLock for PortLock {
-    fn lock_with(&self, f: &mut dyn FnMut(&mut AppLinkTable) -> LockedCall) -> LockedCall {
-        self.0.with(f)
-    }
-}
-
-impl Drop for ProgramPort {
-    fn drop(&mut self) {
-        if let Some(drop) = self.drop {
-            // SAFETY: the program's drop, once, after the last call of the others.
-            unsafe { drop(self.context) }
-        }
-    }
-}
-
-/// What an `open` answer means. Any value but the four is a failure.
-fn open_answer(answer: zext_link_result_t) -> ProgramOpen {
-    match answer {
-        ZEXT_LINK_OK => ProgramOpen::Up,
-        ZEXT_LINK_WOULD_BLOCK => ProgramOpen::Pending,
-        _ => ProgramOpen::Refused,
-    }
-}
-
-/// What a `send` answer means. Any value but the four is a failure; the table refuses a count
-/// past what was offered.
-fn send_answer(answer: zext_link_result_t, written: usize) -> ProgramSend {
-    match answer {
-        ZEXT_LINK_OK => ProgramSend::Wrote(written),
-        ZEXT_LINK_WOULD_BLOCK => ProgramSend::WouldBlock,
-        ZEXT_LINK_CLOSED => ProgramSend::Closed,
-        _ => ProgramSend::Failed,
-    }
-}
-
 /// What a refused call of the program's returns.
 fn refusal_code(refusal: InboundRefusal) -> ZResult {
     match refusal {
@@ -380,9 +255,7 @@ pub unsafe extern "C" fn zext_transport_new(
         let Some(facts) = DatagramFacts::from_bits(calls.datagram_facts) else {
             return Z_EINVAL;
         };
-        let mut table = AppLinkTable::new();
-        table.state_datagram_facts(facts);
-        let port = ProgramPort {
+        let calls = ProgramCalls {
             context: calls.context,
             open,
             send,
@@ -390,15 +263,13 @@ pub unsafe extern "C" fn zext_transport_new(
             drained: calls.drained,
             drop: calls.drop,
         };
-        let transport = AppTransport::new(
-            Box::new(PortLock(wz_platform::sync::Lock::new(table))),
-            Box::new(port),
-        );
         // A session the application drives binds the transport to its drive thread, which the
         // transport names by the calling thread's word: the cooperative engine's sessions alone.
         #[cfg(feature = "multi-thread")]
-        let transport = transport.with_thread_reader(wz_platform::os::current_word);
-        let transport = Arc::new(transport);
+        let thread: Option<fn() -> usize> = Some(wz_platform::os::current_word);
+        #[cfg(not(feature = "multi-thread"))]
+        let thread = None;
+        let transport = Arc::new(program_port::transport(calls, facts, thread));
         *this_ = zext_owned_transport_t {
             handle: Arc::into_raw(transport) as *mut c_void,
         };
@@ -573,11 +444,8 @@ pub unsafe extern "C" fn zext_transport_event(
         let Some(transport) = transport_of(transport) else {
             return Z_ERR_NULL;
         };
-        let event = match event {
-            ZEXT_LINK_EVENT_CONNECTED => ProgramEvent::Connected,
-            ZEXT_LINK_EVENT_CLOSED => ProgramEvent::Closed,
-            ZEXT_LINK_EVENT_WRITABLE => ProgramEvent::Writable,
-            _ => return Z_EINVAL,
+        let Some(event) = program_port::event_of(event) else {
+            return Z_EINVAL;
         };
         match transport.event(link, event) {
             Ok(()) => Z_OK,
@@ -784,6 +652,7 @@ mod tests {
     use super::*;
     use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN};
     use core::sync::atomic::{AtomicUsize, Ordering};
+    use wz_session_core::app_link_table::ProgramEvent;
 
     unsafe extern "C" fn refuse_open(
         _context: *mut c_void,
@@ -809,27 +678,6 @@ mod tests {
     unsafe extern "C" fn count_drop(context: *mut c_void) {
         // SAFETY: the test's counter, alive for the test.
         unsafe { &*(context as *const AtomicUsize) }.fetch_add(1, Ordering::SeqCst);
-    }
-
-    /// The locator the program's open reads is the locator's bytes and a NUL, held in place: one
-    /// of the longest kind's bound, a group's endpoint of `MAX_GROUP_ENDPOINT_LEN` bytes, is read
-    /// back whole (the CONTROL), and one a byte longer and one with a NUL of its own are refused.
-    /// Turned red by a row a byte short or sized by a locator's bound alone (the control refused),
-    /// a NUL left out (the read-back runs on) or the length check left out.
-    #[test]
-    fn the_locator_the_program_reads_is_held_in_place_to_the_bound() {
-        use wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN;
-        let head = "udp/239.7.7.7:7447#iface=lo;pad=";
-        let at_bound = alloc::format!("{head}{}", "1".repeat(MAX_GROUP_ENDPOINT_LEN - head.len()));
-        assert_eq!(at_bound.len(), MAX_GROUP_ENDPOINT_LEN);
-        for locator in ["tcp/127.0.0.1:7447", at_bound.as_str()] {
-            let held = CLocator::new(locator).expect("CONTROL: a locator within the bound is held");
-            // SAFETY: the row holds a NUL within it, and lives past the read.
-            let read = unsafe { CStr::from_ptr(held.as_ptr()) };
-            assert_eq!(read.to_bytes(), locator.as_bytes());
-        }
-        assert!(CLocator::new(&alloc::format!("{at_bound}1")).is_none());
-        assert!(CLocator::new("tcp/127.0.0.1:7447\0#iface=lo").is_none());
     }
 
     /// The program's table is read no further than its `struct_size`: this build's table whole, a
@@ -1068,27 +916,6 @@ mod tests {
             refusal_code(InboundRefusal::NoSuchLink),
             crate::result::ZEXT_ERR_LINK_UNKNOWN
         );
-    }
-
-    #[test]
-    fn an_open_answer_outside_the_four_is_a_refusal() {
-        assert_eq!(open_answer(ZEXT_LINK_OK), ProgramOpen::Up);
-        assert_eq!(open_answer(ZEXT_LINK_WOULD_BLOCK), ProgramOpen::Pending);
-        for answer in [ZEXT_LINK_CLOSED, ZEXT_LINK_FAILED, 4, -1, i8::MIN] {
-            assert_eq!(open_answer(answer), ProgramOpen::Refused, "{answer}");
-        }
-    }
-
-    #[test]
-    fn a_send_answer_maps_onto_what_the_session_does() {
-        assert_eq!(send_answer(ZEXT_LINK_OK, 7), ProgramSend::Wrote(7));
-        assert_eq!(
-            send_answer(ZEXT_LINK_WOULD_BLOCK, 7),
-            ProgramSend::WouldBlock
-        );
-        assert_eq!(send_answer(ZEXT_LINK_CLOSED, 0), ProgramSend::Closed);
-        assert_eq!(send_answer(ZEXT_LINK_FAILED, 0), ProgramSend::Failed);
-        assert_eq!(send_answer(9, 0), ProgramSend::Failed);
     }
 
     #[test]

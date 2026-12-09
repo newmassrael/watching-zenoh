@@ -356,6 +356,12 @@
 # off.
 "off_axis wz-capi-c advanced" = ""
 
+# `app-transport` the same: it gates `pub mod app_transport`, whose public items are the
+# `wz_capi_c_transport_*` doors, `wz_capi_c_config_transport` and the structs, constants and
+# function types they take, declared in `wz_capi_c.h`; off by default, as upstream opens its links
+# on the system's sockets.
+"off_axis wz-capi-c app-transport" = ""
+
 # The four instruments of the observation plane gate `pub mod clock_source`, `event_log`,
 # `supervision` and `snapshot`, whose public items are wz's own `wz_capi_c_*` doors, each
 # `#[no_mangle] extern "C"`, and the types and constants they take, all declared in
@@ -365,6 +371,10 @@
 # `config-verdict` gates `pub mod config_verdict`, `pub mod config_verdict_rows`, `pub mod
 # acl_verdict` and `wz_capi_c_config_device_requires`, wz's own config verdict doors declared in
 # `wz_capi_c.h`; off by default, as zenoh-c has no such doors.
+# `config-drive` the same: it gates `pub mod drive_mode`, whose public items are
+# `wz_capi_c_config_drive` and the drive constants, declared in `wz_capi_c.h`; off by default, as
+# upstream's runtime drives every session.
+"off_axis wz-capi-c config-drive" = ""
 "off_axis wz-capi-c config-verdict" = ""
 
 # `e2e-sender` gates `pub mod e2e_sender`, wz's own `wz_capi_c_e2e_sender_*` doors declared in
@@ -392,6 +402,11 @@
 # `wz_capi_c_segment_*` doors and the structs and constants they take, declared in
 # `wz_capi_c.h`; off by default, as upstream has no such doors.
 "off_axis wz-capi-c segment-sender" = ""
+
+# `session-step` the same: it gates `pub mod session_step`, whose public items are
+# `wz_capi_c_session_step` and the report it fills, declared in `wz_capi_c.h`; off by default, as
+# upstream has no step of a session on the program's thread.
+"off_axis wz-capi-c session-step" = ""
 "off_axis wz-capi-c supervision" = ""
 
 # `switch-doors` the same: it gates `pub mod switch_doors`, whose public items are the

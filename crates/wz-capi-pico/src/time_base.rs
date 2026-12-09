@@ -322,70 +322,10 @@ pub(crate) fn session_clock(time_base: Option<&TimeBaseHold>) -> SessionClock {
 /// What tells a read of a cooperative session on a time base that its clock moved on.
 pub(crate) use wz_capi_coop::time_base::clock_moves;
 
-/// The sleep of its time base that the opens of a cooperative session over the program's
-/// transport wait on: one wait, in the slot the session set aside in the time base when it opened,
-/// armed again in this one place by each open, so an open after the session's (a dial again, a
-/// group joined again) takes no memory.
+/// What bounds an open over the program's transport for a cooperative session on a time base: the
+/// engine's, which every C ABI over it opens such a session with.
 #[cfg(feature = "app-transport")]
-struct TimeBaseOpenSleep {
-    /// The armed wait, none between two opens. Declared before `room`, so that it leaves the time
-    /// base before the room gives its slot back.
-    sleep: wz_platform::sync::Lock<Option<wz_node_time::time_base::ProgramSleep>>,
-    room: wz_node_time::time_base::TimeBaseRoom,
-    time: wz_node_time::time_base::TimeBaseRef,
-}
-
-#[cfg(feature = "app-transport")]
-impl wz_capi_coop::app_link::OpenSleep for TimeBaseOpenSleep {
-    fn arm(&self, ms: u64) {
-        let deadline_ns = self
-            .time
-            .now_ns()
-            .saturating_add(ms.saturating_mul(1_000_000));
-        let armed = self.room.sleep_until(deadline_ns);
-        // The wait this takes the place of goes after the lock: its drop takes the time base's.
-        let earlier = self.sleep.with(|sleep| sleep.replace(armed));
-        drop(earlier);
-    }
-
-    fn poll_armed(&self, cx: &mut core::task::Context<'_>) -> core::task::Poll<()> {
-        // Polled out of its place and put back, so that the time base's lock, which a poll takes,
-        // is never taken under this one.
-        let Some(mut sleep) = self.sleep.with(Option::take) else {
-            return core::task::Poll::Ready(());
-        };
-        let polled = core::future::Future::poll(core::pin::Pin::new(&mut sleep), cx);
-        let displaced = self.sleep.with(|place| place.replace(sleep));
-        drop(displaced);
-        polled
-    }
-
-    fn disarm(&self) {
-        let armed = self.sleep.with(Option::take);
-        drop(armed);
-    }
-}
-
-/// What bounds an open over the program's transport for a cooperative session on `time_base`: the
-/// one sleep of it its opens arm, for a session on one; none for one on the host's clock, whose
-/// open waits the wall clock's bound.
-///
-/// The slot of that sleep is set aside in the time base here, at the open, as the watch of
-/// [`clock_moves`] is; `NoMemory` when the heap refuses it, which refuses the open.
-#[cfg(feature = "app-transport")]
-pub(crate) fn open_bound(
-    time_base: Option<&TimeBaseHold>,
-) -> Result<Option<wz_capi_coop::app_link::OpenBound>, wz_node_time::time_base::RoomRefused> {
-    let Some(time_base) = time_base else {
-        return Ok(None);
-    };
-    let bound: wz_capi_coop::app_link::OpenBound = alloc::sync::Arc::new(TimeBaseOpenSleep {
-        sleep: wz_platform::sync::Lock::new(None),
-        room: time_base.reserve(1, 0)?,
-        time: time_base.time(),
-    });
-    Ok(Some(bound))
-}
+pub(crate) use wz_capi_coop::time_base::open_bound;
 
 #[cfg(test)]
 mod tests {

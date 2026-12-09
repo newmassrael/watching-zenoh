@@ -94,6 +94,71 @@ pub fn clock_moves(
     Ok(Some(moves))
 }
 
+/// The sleep of its time base that the opens of a session over the program's transport wait on:
+/// one wait, in the slot the session set aside in the time base when it opened, armed again in
+/// this one place by each open, so an open after the session's (a dial again, a group joined
+/// again) takes no memory.
+#[cfg(feature = "app-transport")]
+struct TimeBaseOpenSleep {
+    /// The armed wait, none between two opens. Declared before `room`, so that it leaves the time
+    /// base before the room gives its slot back.
+    sleep: Lock<Option<wz_node_time::time_base::ProgramSleep>>,
+    room: TimeBaseRoom,
+    time: TimeBaseRef,
+}
+
+#[cfg(feature = "app-transport")]
+impl crate::app_link::OpenSleep for TimeBaseOpenSleep {
+    fn arm(&self, ms: u64) {
+        let deadline_ns = self
+            .time
+            .now_ns()
+            .saturating_add(ms.saturating_mul(1_000_000));
+        let armed = self.room.sleep_until(deadline_ns);
+        // The wait this takes the place of goes after the lock: its drop takes the time base's.
+        let earlier = self.sleep.with(|sleep| sleep.replace(armed));
+        drop(earlier);
+    }
+
+    fn poll_armed(&self, cx: &mut core::task::Context<'_>) -> core::task::Poll<()> {
+        // Polled out of its place and put back, so that the time base's lock, which a poll takes,
+        // is never taken under this one.
+        let Some(mut sleep) = self.sleep.with(Option::take) else {
+            return core::task::Poll::Ready(());
+        };
+        let polled = core::future::Future::poll(core::pin::Pin::new(&mut sleep), cx);
+        let displaced = self.sleep.with(|place| place.replace(sleep));
+        drop(displaced);
+        polled
+    }
+
+    fn disarm(&self) {
+        let armed = self.sleep.with(Option::take);
+        drop(armed);
+    }
+}
+
+/// What bounds an open over the program's transport for a session on `time_base`: the one sleep
+/// of it its opens arm, for a session on one; none for one on the host's clock, whose open waits
+/// the wall clock's bound.
+///
+/// The slot of that sleep is set aside in the time base here, at the open, as the watch of
+/// [`clock_moves`] is; `NoMemory` when the heap refuses it, which refuses the open.
+#[cfg(feature = "app-transport")]
+pub fn open_bound(
+    time_base: Option<&TimeBaseHold>,
+) -> Result<Option<crate::app_link::OpenBound>, RoomRefused> {
+    let Some(time_base) = time_base else {
+        return Ok(None);
+    };
+    let bound: crate::app_link::OpenBound = Arc::new(TimeBaseOpenSleep {
+        sleep: Lock::new(None),
+        room: time_base.reserve(1, 0)?,
+        time: time_base.time(),
+    });
+    Ok(Some(bound))
+}
+
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
