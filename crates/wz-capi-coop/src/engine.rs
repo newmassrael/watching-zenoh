@@ -14044,6 +14044,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     place.row.life.rest_when_lost();
                 }
             }
+            // A peer or a router goes on without the node it dialled once that link was up and is
+            // lost with nothing dialled again: zenoh-pico's peer drops that peer alone and keeps
+            // its session (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+            // `// Peer will be dropped thanks to the error`), a send to no peer answered as sent
+            // (`vendor/zenoh-pico/src/transport/common/tx.c` @
+            // `} else if (!_z_transport_peer_unicast_slist_is_empty(zn->_tp._transport._unicast._peers)) {`).
+            // A client's session ends with its link, as zenoh-pico's client transport does.
+            if config.whatami != WhatAmI::Client {
+                if let Some(place) = (*addr_of_mut!((*at).faces)).get_mut(0) {
+                    place.row.life.rest_when_lost();
+                }
+            }
             // The supervisor of the links, whose faces are the session's table's; the room
             // reserved above is the reader's seat's, where every read gathers its waits.
             LinkSupervisor::init_at(addr_of_mut!((*transport).links), links);
