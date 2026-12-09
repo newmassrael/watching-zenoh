@@ -7051,54 +7051,67 @@ EOF
 # back alone. A widener that always returned the workspace would pass the
 # positive case and make the hook cost the full lane every time.
 layer_c0d_doclink_dependents() {
-    local out
-    out="$(bash scripts/wz-verify.sh doclink_dependents wz-session-core)" || {
-        echo "  Layer C0d FAIL: the expander exited non-zero on a real crate" >&2
+    # The reader's own fixtures first: a gate that fails them grades nothing, so every other leg
+    # leans on them. The reader of macro bodies is itself witnessed there: it once ended a macro
+    # at the first column-0 `}`, so an INDENTED macro swallowed the doc comments after it and the
+    # blind-spot pin below reported links no macro emits.
+    _c0d_selftest() {
+        bash scripts/wz-verify.sh doclink_dependents --selftest && return 0
+        echo "  Layer C0d FAIL: the macro-body reader mis-closes an indented macro" >&2
         return 1
     }
 
-    grep -qx "wz-session-core" <<<"$out" || {
-        echo "  Layer C0d FAIL: the input crate is missing from its own expansion" >&2
-        return 1
-    }
-    # QUALIFIED edge: wz-runtime-tokio writes `[wz_session_core::...]` outright.
-    grep -qx "wz-runtime-tokio" <<<"$out" || {
-        echo "  Layer C0d FAIL: wz-runtime-tokio is absent from wz-session-core's" \
-            "expansion, but its sources carry [wz_session_core::...] doc links --" \
-            "the QUALIFIED half is not expanding" >&2
-        return 1
-    }
-    # R311y794 — UNQUALIFIED edge, and it is a SEPARATE arm because the two
-    # spellings are found by different code and y793 shipped only the first.
-    # wz-statechart-bridge reaches wz-session-core ONLY through `[Ident]` plus a
-    # `use wz_session_core::Ident`, so it is absent from the qualified answer and
-    # present in the right one. Measured: the union is 18 crates where the
-    # qualified spelling alone finds 14.
-    grep -qx "wz-statechart-bridge" <<<"$out" || {
-        echo "  Layer C0d FAIL: wz-statechart-bridge is absent from wz-session-core's" \
-            "expansion. It links in ONLY through an unqualified [Ident] resolved by a" \
-            "\`use wz_session_core::\` -- the spelling that carries more sites than the" \
-            "qualified one" >&2
-        return 1
-    }
-
-    # R311y795 — RE-EXPORT hop. wz-capi-core doc-links an identifier it imported
-    # from a crate that had itself `pub use`d it out of wz-session-core, so the
-    # edge exists only if the walk follows the re-export back to its origin.
-    # Measured: 3 such edges, all into wz-session-core.
-    grep -qx "wz-capi-core" <<<"$out" || {
-        echo "  Layer C0d FAIL: wz-capi-core is absent from wz-session-core's expansion." \
-            "It links in through a RE-EXPORT -- \`use <mid>::Ident\` where <mid> wrote" \
-            "\`pub use wz_session_core::Ident\` -- so the walk is not following the hop" >&2
-        return 1
+    # Every spelling of an edge into wz-session-core, each reported whether or not another is
+    # missing: they are found by different code.
+    _c0d_spellings() {
+        local out rc=0
+        out="$(bash scripts/wz-verify.sh doclink_dependents wz-session-core)" || {
+            echo "  Layer C0d FAIL: the expander exited non-zero on a real crate" >&2
+            return 1
+        }
+        grep -qx "wz-session-core" <<<"$out" || {
+            echo "  Layer C0d FAIL: the input crate is missing from its own expansion" >&2
+            rc=1
+        }
+        # QUALIFIED edge: wz-runtime-tokio writes `[wz_session_core::...]` outright.
+        grep -qx "wz-runtime-tokio" <<<"$out" || {
+            echo "  Layer C0d FAIL: wz-runtime-tokio is absent from wz-session-core's" \
+                "expansion, but its sources carry [wz_session_core::...] doc links --" \
+                "the QUALIFIED half is not expanding" >&2
+            rc=1
+        }
+        # R311y794 — UNQUALIFIED edge, and it is a SEPARATE arm because the two
+        # spellings are found by different code and y793 shipped only the first.
+        # wz-statechart-bridge reaches wz-session-core ONLY through `[Ident]` plus a
+        # `use wz_session_core::Ident`, so it is absent from the qualified answer and
+        # present in the right one.
+        grep -qx "wz-statechart-bridge" <<<"$out" || {
+            echo "  Layer C0d FAIL: wz-statechart-bridge is absent from wz-session-core's" \
+                "expansion. It links in ONLY through an unqualified [Ident] resolved by a" \
+                "\`use wz_session_core::\` -- the spelling that carries more sites than the" \
+                "qualified one" >&2
+            rc=1
+        }
+        # R311y795 — RE-EXPORT hop. wz-capi-core doc-links an identifier it imported
+        # from a crate that had itself `pub use`d it out of wz-session-core, so the
+        # edge exists only if the walk follows the re-export back to its origin.
+        grep -qx "wz-capi-core" <<<"$out" || {
+            echo "  Layer C0d FAIL: wz-capi-core is absent from wz-session-core's expansion." \
+                "It links in through a RE-EXPORT -- \`use <mid>::Ident\` where <mid> wrote" \
+                "\`pub use wz_session_core::Ident\` -- so the walk is not following the hop" >&2
+            rc=1
+        }
+        return "$rc"
     }
 
     # R311y795 — GLOB import. wz-session-core writes \`use wz_session_core_test_support::*\`,
     # which binds names this reader cannot enumerate, so the import ITSELF is the
     # edge. Asserted from the other direction on purpose: it is the test-support
     # crate that must pull wz-session-core in.
-    out="$(bash scripts/wz-verify.sh doclink_dependents wz-session-core-test-support)" || return 1
-    grep -qx "wz-session-core" <<<"$out" || {
+    _c0d_glob() {
+        local out
+        out="$(bash scripts/wz-verify.sh doclink_dependents wz-session-core-test-support)" || return 1
+        grep -qx "wz-session-core" <<<"$out" && return 0
         echo "  Layer C0d FAIL: wz-session-core is absent from" \
             "wz-session-core-test-support's expansion, though it glob-imports it --" \
             "a \`use wz_x::*\` binds names no reader here can enumerate and must count" \
@@ -7106,50 +7119,49 @@ layer_c0d_doclink_dependents() {
         return 1
     }
 
-    out="$(bash scripts/wz-verify.sh doclink_dependents wz-ap-demo)" || return 1
-    if [[ "$out" != "wz-ap-demo" ]]; then
+    _c0d_leaf() {
+        local out
+        out="$(bash scripts/wz-verify.sh doclink_dependents wz-ap-demo)" || return 1
+        [[ "$out" == "wz-ap-demo" ]] && return 0
         echo "  Layer C0d FAIL: wz-ap-demo is a leaf nothing links INTO and must expand" \
             "to itself alone; got: $(tr '\n' ' ' <<<"$out")" >&2
         return 1
-    fi
+    }
 
     # The refusal is read for its usage line: a run that failed to build the gate, or died for any
     # other reason, also exits non-zero and must not read as the refusal.
-    local c0d_empty
-    c0d_empty="$(mktemp)"
-    if bash scripts/wz-verify.sh doclink_dependents >"$c0d_empty" 2>&1 \
-        || ! grep -Fq "doclink_dependents: usage:" "$c0d_empty"; then
-        echo "  Layer C0d FAIL: an EMPTY crate set was not refused with the gate's usage" >&2
-        wz_build_evidence "$c0d_empty" 20 >&2
-        rm -f "$c0d_empty"
-        return 1
-    fi
-    rm -f "$c0d_empty"
+    _c0d_empty_set() {
+        local said
+        said="$(_runci_lane_mktemp)" || return 1
+        if bash scripts/wz-verify.sh doclink_dependents >"$said" 2>&1 \
+            || ! grep -Fq "doclink_dependents: usage:" "$said"; then
+            echo "  Layer C0d FAIL: an EMPTY crate set was not refused with the gate's usage" >&2
+            wz_build_evidence "$said" 20 >&2
+            return 1
+        fi
+    }
 
     # R311y796 — THE BLIND SPOT IS PINNED AT ZERO rather than described. A doc
     # link emitted by a macro, or written into a `#[doc = "..."]` attribute,
     # lands at the EXPANSION site rather than in the file the expander reads, so
-    # the crate edge it creates is missed. Measured empty this round -- 14
-    # macros do emit linked docs and none of those links names a foreign wz
-    # crate -- and the machinery is live, so emptiness is a fact about today
-    # that has to be re-checked rather than a property to assert once.
-    # The reader of macro bodies is itself witnessed: it once ended a macro at
-    # the first column-0 `}`, so an INDENTED macro swallowed the doc comments
-    # after it and the pin above reported links no macro emits.
-    if ! bash scripts/wz-verify.sh doclink_dependents --selftest; then
-        echo "  Layer C0d FAIL: the macro-body reader mis-closes an indented macro" >&2
-        return 1
-    fi
-
-    if ! bash scripts/wz-verify.sh doclink_dependents --check-blind-spots; then
+    # the crate edge it creates is missed. 14 macros do emit linked docs and none
+    # of those links names a foreign wz crate, and the machinery is live, so
+    # emptiness is a fact about today that has to be re-checked rather than a
+    # property to assert once.
+    _c0d_blind_spots() {
+        bash scripts/wz-verify.sh doclink_dependents --check-blind-spots && return 0
         echo "  Layer C0d FAIL: the expander's blind spot is no longer empty (above)" >&2
         return 1
-    fi
+    }
 
-    echo "  doclink-dependents gate: OK (four spellings expand -- qualified" \
-        "wz-runtime-tokio, unqualified wz-statechart-bridge, re-export wz-capi-core," \
-        "glob wz-session-core; wz-ap-demo expands to itself; an empty set is refused)"
-    return 0
+    _runci_legs_open C0d || return 1
+    _runci_leg doclink_dependents.selftest -- _c0d_selftest
+    _runci_leg spellings --after doclink_dependents.selftest -- _c0d_spellings
+    _runci_leg glob --after doclink_dependents.selftest -- _c0d_glob
+    _runci_leg leaf --after doclink_dependents.selftest -- _c0d_leaf
+    _runci_leg empty-set --after doclink_dependents.selftest -- _c0d_empty_set
+    _runci_leg blind-spots --after doclink_dependents.selftest -- _c0d_blind_spots
+    _runci_legs_close
 }
 
 # ─── Layer C0e — the inventory TAG reader tells a tag from a word ───────────
