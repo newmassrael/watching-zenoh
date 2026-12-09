@@ -25616,34 +25616,39 @@ layer_e9_apfull_preset_pico() {
 # so a build sitting behind the guard would leave the preset's advanced membership
 # ungated on machines without the foreign CLI.
 layer_e11_apfull_advanced_pubsub_pico() {
-    (cd crates && cargo build -p wz-ap-demo --no-default-features \
-        --features preset-ap-full --quiet) || return 1
+    _e11_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E11 || return 1
+    _runci_leg demo -- _e11_cargo build -p wz-ap-demo --no-default-features \
+        --features preset-ap-full --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_advanced_sub \
         || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_advanced_pub ]]; then
-        _pico_cli_unavailable "Layer E11" || return 1
-        return 0
+        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E11"
+    else
+        wz_test_args wz-integration-tests apfull_advanced_pubsub_pico_interop
+        _runci_leg cache-history-recovered --after demo -- _runci_guarded_test "E11 cache history recovered" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}apfull_cache_history_recovered_by_a_real_pico_advanced_subscriber"
+        wz_test_args wz-integration-tests apfull_advanced_pubsub_pico_interop
+        _runci_leg subscriber-recovers-history --after demo -- _runci_guarded_test "E11 subscriber recovers history" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}apfull_advanced_subscriber_recovers_history_from_a_real_pico_cache"
+        # R2659 — the THIRD leg, which this lane owned by its `#[ignore]` note and
+        # never named. `lane_feature_membership_gate` found it: the note says
+        # "Layer E11 runs via --ignored" and the two invocations above name the
+        # file's OTHER two tests, so it was selected by no lane and had never run on
+        # CI since `8bffc0fc` added it. It carries `wz-proves: keyexpr-canon`, so a
+        # proof claim rested on a test that never executed.
+        wz_test_args wz-integration-tests apfull_advanced_pubsub_pico_interop
+        _runci_leg double-star-keyexpr --after demo -- _runci_guarded_test "E11 double star keyexpr" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}apfull_double_star_adv_keyexpr_does_not_crash_a_real_pico_peer"
     fi
-    wz_test_args wz-integration-tests apfull_advanced_pubsub_pico_interop
-    _runci_guarded_test "E11 cache history recovered" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}apfull_cache_history_recovered_by_a_real_pico_advanced_subscriber" || return 1
-    wz_test_args wz-integration-tests apfull_advanced_pubsub_pico_interop
-    _runci_guarded_test "E11 subscriber recovers history" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}apfull_advanced_subscriber_recovers_history_from_a_real_pico_cache" || return 1
-    # R2659 — the THIRD leg, which this lane owned by its `#[ignore]` note and
-    # never named. `lane_feature_membership_gate` found it: the note says
-    # "Layer E11 runs via --ignored" and the two invocations above name the
-    # file's OTHER two tests, so it was selected by no lane and had never run on
-    # CI since `8bffc0fc` added it. It carries `wz-proves: keyexpr-canon`, so a
-    # proof claim rested on a test that never executed.
-    wz_test_args wz-integration-tests apfull_advanced_pubsub_pico_interop
-    _runci_guarded_test "E11 double star keyexpr" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}apfull_double_star_adv_keyexpr_does_not_crash_a_real_pico_peer" || return 1
+    _runci_legs_close
 }
 
 # ─── Layer E12 — AP-full ADMINSPACE plane against a real zenoh-pico ────
