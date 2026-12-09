@@ -9432,23 +9432,25 @@ layer_c1ak_cargo_test_transport_stats() {
 # exists), mirroring how y409 hosted C1w. The vsock twin C1ab stays local-only (out of
 # y410 scope).
 layer_c1al_cargo_test_unixpipe() {
-    _runci_guarded_test "C1al locator" cargo test -p wz-session-core --features alloc --lib locator --quiet \
-        || return 1
-    wz_test_args wz-runtime-tokio unixpipe_e2e || return 1
-    _runci_guarded_test "C1al unixpipe_e2e" \
-        cargo test -p wz-runtime-tokio --features transport-link-unixpipe "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _c1al_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1al || return 1
+    _runci_leg locator -- _runci_guarded_test "C1al locator" cargo test -p wz-session-core --features alloc --lib locator --quiet
+    wz_test_args wz-runtime-tokio unixpipe_e2e
+    _runci_leg unixpipe-e2e -- _runci_guarded_test "C1al unixpipe_e2e" \
+        cargo test -p wz-runtime-tokio --features transport-link-unixpipe "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio link_endpoints_pairing
-    _runci_guarded_test "C1al link_endpoints_pairing" cargo test -p wz-runtime-tokio --features transport-link-unixpipe "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
-    _runci_guarded_test "C1al mesh_accept_loop_holds_two_unixpipe_peers" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-unixpipe --lib mesh_accept_loop_holds_two_unixpipe_peers --quiet \
-        || return 1
-    _runci_guarded_test "C1al boundlistener_unixpipe_is_mesh_capable" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-unixpipe --lib boundlistener_unixpipe_is_mesh_capable --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features routing-accept,transport-link-unixpipe --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-unixpipe --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features transport-link-unixpipe --quiet -- -D warnings)
+    _runci_leg link-endpoints-pairing -- _runci_guarded_test "C1al link_endpoints_pairing" cargo test -p wz-runtime-tokio --features transport-link-unixpipe "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg mesh-accept-loop-holds-two-unixpipe-peers -- _runci_guarded_test "C1al mesh_accept_loop_holds_two_unixpipe_peers" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-unixpipe --lib mesh_accept_loop_holds_two_unixpipe_peers --quiet
+    _runci_leg boundlistener-unixpipe-is-mesh-capable -- _runci_guarded_test "C1al boundlistener_unixpipe_is_mesh_capable" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-unixpipe --lib boundlistener_unixpipe_is_mesh_capable --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.routing-accept.transport-link-unixpipe -- \
+        _c1al_cargo clippy -p wz-runtime-tokio --all-targets --features routing-accept,transport-link-unixpipe --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.transport-link-unixpipe -- \
+        _c1al_cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-unixpipe --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault.transport-link-unixpipe -- \
+        _c1al_cargo clippy -p wz-runtime-tokio --no-default-features --features transport-link-unixpipe --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1ba — transport-multilink §5.1: N-link aggregation clippy floor ─
