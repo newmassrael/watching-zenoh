@@ -171,6 +171,9 @@ pub(super) fn pico_program(program: &'static str, args: &[&str], ready: &str) ->
         let writer = stdout
             .try_clone()
             .expect("dup the pico program's stdout handle");
+        let held = stdout
+            .try_clone()
+            .expect("dup the pico program's stdout for its guard");
         let mut started = PicoProgram {
             program,
             child: ChildGuard::wrap(
@@ -183,7 +186,8 @@ pub(super) fn pico_program(program: &'static str, args: &[&str], ready: &str) ->
                     .stderr(Stdio::inherit())
                     .spawn()
                     .expect("spawn the pico program via stdbuf"),
-            ),
+            )
+            .holding(held),
             stdout,
         };
         match started.printed(READY_WAIT, "to say it is ready", |captured| {
