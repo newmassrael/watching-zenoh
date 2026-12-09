@@ -18439,18 +18439,23 @@ layer_c1bp_plugin_dynamic_loading() {
     # scopes the variable to this function and its children, so no later layer
     # inherits a requirement it did not build for.
     local -x WZ_EXAMPLE_CDYLIB_REQUIRE=1
-    (cd crates && cargo build -p wz-plugin-example --quiet) || return 1
+    _c1bp_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1bp || return 1
+    _runci_leg build-plugin-example -- _c1bp_cargo build -p wz-plugin-example --quiet
     # The ABI contract's own gate: the compatibility check is a pure function, so
     # it is unit-testable exhaustively in a way the e2e cannot be — a mismatched
     # ABI needs a second plugin built against a different contract.
-    (cd crates && cargo test -p wz-plugin-abi --quiet) || return 1
+    _runci_leg test-plugin-abi -- _c1bp_cargo test -p wz-plugin-abi --no-fail-fast --quiet
     # The host: dlopen, the gate, the lifecycle FSM, the registry. Drives the
     # REAL `.so` built above.
-    _runci_guarded_test "C1bp host" \
+    _runci_leg host --after build-plugin-example -- _runci_guarded_test "C1bp host" \
         cargo test -p wz-runtime-tokio --features plugin-dynamic-loading \
-        --lib --quiet plugin:: || return 1
-    (cd crates && cargo clippy -p wz-runtime-tokio --features plugin-dynamic-loading \
-        --all-targets -- -D warnings) || return 1
+        --lib --quiet plugin::
+    _runci_leg clippy-runtime-tokio-alltargets.plugin-dynamic-loading -- \
+        _c1bp_cargo clippy -p wz-runtime-tokio --features plugin-dynamic-loading \
+        --all-targets -- -D warnings
     # R2820 — the plane's own witnesses. `plugin_plane` compiles only beside
     # the `plugins` section (`adminspace-config-hotreload`), which the leg
     # above does not turn on, and three of the four load the example library
@@ -18458,30 +18463,33 @@ layer_c1bp_plugin_dynamic_loading() {
     # plugin.rs's convention — so it is that build, not this pin, that makes
     # them mean something). Pinned so a filter that selects a different set,
     # or none, reds rather than exits 0.
-    _runci_guarded_test "C1bp plugin_plane" \
+    _runci_leg plugin-plane --after build-plugin-example -- _runci_guarded_test "C1bp plugin_plane" \
         cargo test -p wz-runtime-tokio \
         --features plugin-dynamic-loading,adminspace-config-hotreload \
-        --lib plugin_plane --quiet || return 1
-    (cd crates && cargo clippy -p wz-runtime-tokio \
+        --lib plugin_plane --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.plugin-dynamic-loading.adminspace-config-hotreload -- \
+        _c1bp_cargo clippy -p wz-runtime-tokio \
         --features plugin-dynamic-loading,adminspace-config-hotreload \
-        --all-targets -- -D warnings) || return 1
+        --all-targets -- -D warnings
     # The AP-full binary for the pico e2e. `preset-ap-full` carries the plugin
     # host since R311y492, so no extra key here — and the e2e asserts the demo's
     # own BUILD FEATURES line rather than trusting this invocation.
-    (cd crates && cargo build -p wz-ap-demo --no-default-features \
-        --features preset-ap-full --quiet) || return 1
+    _runci_leg build-ap-demo-nodefault.preset-ap-full -- _c1bp_cargo build -p wz-ap-demo --no-default-features \
+        --features preset-ap-full --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get ]]; then
-        _pico_cli_unavailable "Layer C1bp" || return 1
-        return 0
+        _runci_leg pico-cli -- _pico_cli_unavailable "Layer C1bp"
+        _runci_legs_close
+        return
     fi
     for leg in \
         wz_plugin_dlopened_is_read_by_a_real_pico_beside_the_static_one \
         wz_plugin_non_plugin_shared_object_is_refused_and_the_node_survives; do
         wz_test_args wz-integration-tests wz_plugin_dynamic_loading_pico
-        _runci_guarded_test "C1bp pico $leg" \
+        _runci_leg "pico.${leg//_/-}" --after build-plugin-example,build-ap-demo-nodefault.preset-ap-full -- \
+            _runci_guarded_test "C1bp pico $leg" \
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+            --exact "${WZ_TEST_PREFIX}$leg"
     done
     # R2820 — the library plugin NOTIFICATION PLANE (§5.23
     # `adminspace-config-hotreload`). The binary above cannot drive it: the
@@ -18490,13 +18498,14 @@ layer_c1bp_plugin_dynamic_loading() {
     # build, and its leg straight after it — cargo uplifts every feature
     # variant of `wz-ap-demo` to one path. The leg's own control is its first
     # GET (storage_manager present, the library absent).
-    (cd crates && cargo build -p wz-ap-demo --no-default-features \
-        --features preset-ap-full,zenoh-config --quiet) || return 1
+    _runci_leg build-ap-demo-nodefault.preset-ap-full.zenoh-config -- _c1bp_cargo build -p wz-ap-demo --no-default-features \
+        --features preset-ap-full,zenoh-config --quiet
     wz_test_args wz-integration-tests wz_plugin_dynamic_loading_pico
-    _runci_guarded_test "C1bp config write" \
+    _runci_leg config-write --after build-plugin-example,build-ap-demo-nodefault.preset-ap-full.zenoh-config -- \
+        _runci_guarded_test "C1bp config write" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}wz_plugin_config_write_starts_and_stops_a_library_plugin_via_pico" || return 1
+        --exact "${WZ_TEST_PREFIX}wz_plugin_config_write_starts_and_stops_a_library_plugin_via_pico"
     # `plugins_loading/enabled` and `plugins_loading/search_dirs`: the same document to a zenohd
     # and to this build's storage host, which reads both keys only with `plugin-dynamic-loading`
     # and takes a `--config` file only with `zenoh-config`. A row hands it either as the file each
@@ -18504,9 +18513,11 @@ layer_c1bp_plugin_dynamic_loading() {
     # (zenohd's `--cfg`, the storage host's flags). The zenohd is the one the `interop` job
     # builds before this lane.
     wz_test_args wz-integration-tests wz_storage_host_plugins_loading_matches_zenohd
-    _runci_guarded_test "C1bp plugins_loading vs zenohd" \
+    _runci_leg plugins-loading-vs-zenohd --after build-plugin-example,build-ap-demo-nodefault.preset-ap-full.zenoh-config -- \
+        _runci_guarded_test "C1bp plugins_loading vs zenohd" \
         cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+    _runci_legs_close
 }
 
 # ─── Layer L — every committed Cargo.lock agrees with its manifests ────
