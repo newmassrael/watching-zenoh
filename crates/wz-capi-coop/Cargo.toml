@@ -773,13 +773,12 @@ accept-cookie = ["wz-session-core/accept-cookie", "wz-runtime-coop/accept-cookie
 # face, the session's lock, under which an operation runs in its caller and a publish's one leg
 # reaches every face, each send lending its face's link by a try of the face's place; the held
 # operations, the walk that holds every face and each face's leg are not compiled (`build.rs`,
-# `wz_one_send_place`). A build with `threads` without it takes the one-lock form
-# (`wz_one_lock`): the session's lock is the one send place and the read steps each link under
-# it, zenoh-pico's transmit lock and session lock as one (docs/design/session-pico-preset.md,
-# stage 1), and the face's locks, the plans and the Finals kept in their rows are not compiled. A
-# send lock of the session's own apart from its lock (docs/c-abi-migration/feat-peer.md, W6) is
-# not built. A build whose only face is the dial role's keeps its form either way. Nothing the
-# receive does for a message changes.
+# `wz_one_send_place`). A build with `threads` without it takes zenoh-pico's locks
+# (`wz_send_lock`, docs/design/session-pico-preset.md, stage 1): the session's lock, one send lock
+# of the session's taken before it by every send (zenoh-pico's transmit lock), and each face's
+# read slot, the read stepping each face with neither of the others held; the plans and the
+# Finals kept in their rows are not compiled. A build whose only face is the dial role's keeps
+# its form either way. Nothing the receive does for a message changes.
 face-send-places = []
 # A transport the program supplies: the session shell's links over the program's own network
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,

@@ -292,7 +292,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`io/zenoh-transport/src/common/pipeline.rs` @ `let mut queue = zlock!(self.stage_in[idx]);`).
     /// It stands behind a wait on a face it may send nothing to, as it decides its faces only
     /// under the lock. The session's reader stands behind no one (`Self::passes_over`).
-    #[cfg(all(wz_one_lock, wz_behind_waiters))]
+    #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
     pub(super) fn behind_waiting_sends(&self) {
         let waited = self.rooms.waited();
         if waited.is_empty() {

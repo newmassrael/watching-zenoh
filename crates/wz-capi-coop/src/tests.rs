@@ -6420,6 +6420,9 @@ mod open_turn;
 // A read task's step and its callbacks where the session's one lock keeps every value.
 #[cfg(wz_one_lock)]
 mod one_lock;
+// The sends of a read task's session whose faces share the session's send lock.
+#[cfg(wz_send_lock)]
+mod send_lock;
 // A link placed while a send holds the dial role's send place: the place is
 // held by the test's thread, which only the face locks' form keeps apart from the session's lock
 // (not the one-lock form's); a lost link dialled again at once needs no departure told
@@ -6498,18 +6501,16 @@ mod link_policies;
 
 /// The one-lock form (`wz_one_lock`, the crate's build script) is kept by exactly the builds whose
 /// read task runs beside the program's calls with no face's locks to hold its values under: a
-/// `threads` build of a target with no host's lock or without 8- and 64-bit atomics, one whose
+/// `threads` build of a target with no host's lock or without 8- and 64-bit atomics, or one whose
 /// environment withholds the face's locks (`WZ_COOP_VALUE_LOCKS=off`, read here as the compiler
-/// was handed it), or one that takes faces past the dial role's (`listen`, `group`) without
-/// `face-send-places`, the zenoh-pico preset's form, whose faces share one send place. Such a
-/// build plans no send apart from the session's lock (`wz_plans`) and gives no face a send place
-/// of its own (`wz_face_places`); a face's own place is built exactly where the switch is named
-/// outside that form. A build whose faces join a second link to their peer (`transport-multilink`
-/// with `listen`) keeps the face's locks where it names the switch and its target gives them, its
-/// joined links let go of under their face's place (`wz_joins_apart`). Turned red by a script
-/// that gives the locks the environment withholds, keeps the face's locks in a build that takes
-/// faces without the switch, keeps the one lock beside the face's locks, gives the one-lock form
-/// plans or face places, or has joins choose the one-lock form again.
+/// was handed it). Such a build plans no send apart from the session's lock (`wz_plans`) and
+/// gives no face a send place of its own (`wz_face_places`), which is built exactly where
+/// `face-send-places` is named outside that form. A build whose faces join a second link to their
+/// peer (`transport-multilink` with `listen`) keeps the face's locks where its target gives them,
+/// its joined links let go of under their face's place (`wz_joins_apart`). Turned red by a script
+/// that gives the locks the environment withholds, keeps the one lock beside the face's locks,
+/// gives the one-lock form plans or face places, gives a face its own place without the switch,
+/// or has joins choose the one-lock form again.
 #[test]
 fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_locks() {
     let withheld = option_env!("WZ_COOP_VALUE_LOCKS") == Some("off");
@@ -6519,8 +6520,7 @@ fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_lock
             any(unix, windows),
             target_has_atomic = "8",
             target_has_atomic = "64"
-        ))
-        && (!takes_faces || cfg!(feature = "face-send-places"));
+        ));
     let face_joins = cfg!(all(feature = "transport-multilink", feature = "listen"));
     assert_eq!(cfg!(wz_face_joins), face_joins);
     let one_lock = cfg!(feature = "threads") && !face_locks;
@@ -6529,13 +6529,33 @@ fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_lock
         cfg!(wz_joins_apart),
         face_joins && cfg!(feature = "threads") && !one_lock
     );
-    assert_eq!(cfg!(wz_plans), cfg!(feature = "threads") && !one_lock);
     assert!(!(one_lock && cfg!(wz_face_places)));
     assert_eq!(
         cfg!(wz_face_places),
         takes_faces && !one_lock && cfg!(feature = "face-send-places")
     );
     assert_eq!(cfg!(any(wz_face_places, wz_one_send_place)), takes_faces);
+}
+
+/// The send-lock form (`wz_send_lock`) is kept by exactly the `threads` builds with the face's
+/// locks that take faces past the dial role's and name no `face-send-places`: zenoh-pico's locks,
+/// every face sharing one send place behind the session's send lock. Such a build writes no plan
+/// (`wz_plans`), which every other `threads` build with the face's locks writes, and keeps the
+/// Finals in no row (`wz_finals_kept`). Turned red by a script that keeps the per-face form in a
+/// build without the switch, takes the send-lock form where the switch is named or the dial role's
+/// face is the only one, or writes plans in it.
+#[test]
+fn the_send_lock_form_is_kept_by_exactly_the_threads_builds_whose_faces_share_one_place() {
+    let takes_faces = cfg!(any(feature = "listen", feature = "group"));
+    let threads_with_face_locks = cfg!(all(feature = "threads", not(wz_one_lock)));
+    let send_lock = threads_with_face_locks && takes_faces && !cfg!(feature = "face-send-places");
+    assert_eq!(cfg!(wz_send_lock), send_lock);
+    assert!(!(send_lock && cfg!(wz_face_places)));
+    assert_eq!(cfg!(wz_plans), threads_with_face_locks && !send_lock);
+    assert_eq!(
+        cfg!(wz_finals_kept),
+        cfg!(wz_plans) && cfg!(feature = "queryable")
+    );
 }
 
 /// How many threads step the faces at once is asked of every build: a build whose read task makes

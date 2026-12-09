@@ -1125,9 +1125,10 @@ transport-qos = ["wz-capi-coop?/transport-qos"]
 # (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_mutex_lock(`), the
 # library has one send place for every face, the session's lock: a put is one leg that writes each
 # peer in turn, and the library links none of the per-face holds. In the multi-threaded library
-# (`multi-thread`) that one place is the session's one lock, under which its read task steps each
-# link too (the engine's one-lock form, docs/design/session-pico-preset.md, stage 1); with the
-# switch it keeps each face's locks and the plans its sends are written from.
+# (`multi-thread`) every send takes the session's send lock before the session's lock, as
+# zenoh-pico's take their transport's transmit lock, and the read task steps each link under its
+# read slot alone (docs/design/session-pico-preset.md, stage 1); with the switch each face keeps
+# its own place and the plans its sends are written from.
 face-send-places = ["peer", "wz-capi-coop?/face-send-places"]
 # `concurrent-reads`: reads of one session from several threads at once (`wz-capi-coop`'s
 # `concurrent-reads`): a `zp_read` beside the read task, or beside another thread's, waits for the
