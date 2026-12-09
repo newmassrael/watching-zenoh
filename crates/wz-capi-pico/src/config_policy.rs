@@ -4615,7 +4615,7 @@ mod build_default_tests {
     use super::PolicyStatements;
     use wz_session_core::policy::{
         ConcurrentReads, HandshakeCookie, Original, RedeclaredKeyAnnounce, SessionPolicy,
-        TxExpiryKeepsSession,
+        TxExpiryKeepsSession, ORIGINAL_DEFAULTS, POLICIES,
     };
     use wz_session_core::policy_binding::PolicyValue;
 
@@ -4630,27 +4630,28 @@ mod build_default_tests {
             crate::session::resolve_snapshots(&PolicyStatements::none()),
             Ok((opened, crate::session::opening_limits()))
         );
+        // Each policy zenoh-pico gives a value of its own stands where the snapshot opened it, a
+        // value the build's domain holds; every other is the build's.
         let mut build = SessionPolicy::defaults();
-        assert!(build
-            .select_handshake_cookie(opened.handshake_cookie())
-            .is_ok());
-        assert!(build
-            .select_tx_expiry_keeps_session(opened.tx_expiry_keeps_session().into())
-            .is_ok());
-        // zenoh-pico's Declares carry no QoS extension, its own value of `declare-qos-ext`.
-        assert!(build
-            .select_declare_qos_ext(opened.declare_qos_ext())
-            .is_ok());
-        // zenoh-pico sends a key's declaration whenever its program declares the key.
-        assert!(build
-            .select_redeclared_key_announce(opened.redeclared_key_announce())
-            .is_ok());
+        for (policy, original, _) in ORIGINAL_DEFAULTS {
+            if *original != Original::ZenohPico {
+                continue;
+            }
+            let entry = POLICIES
+                .iter()
+                .find(|entry| entry.id() == *policy)
+                .expect("the table names declared policies");
+            entry
+                .select(&mut build, entry.value_in(&opened))
+                .expect("the value a session opened at is inside the build's domain");
+        }
         if RedeclaredKeyAnnounce::DOMAIN.contains(RedeclaredKeyAnnounce::Again)
             && !RedeclaredKeyAnnounce::STATED
         {
             assert_eq!(
                 opened.redeclared_key_announce(),
-                RedeclaredKeyAnnounce::Again
+                RedeclaredKeyAnnounce::Again,
+                "zenoh-pico sends a key's declaration whenever its program declares the key"
             );
         }
         assert_eq!(opened, build, "every other policy is the build's");
