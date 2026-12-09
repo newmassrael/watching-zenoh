@@ -54,10 +54,16 @@ largest first. The rule takes the first tier that fits.
 | plan | roles (position) | tiers |
 |---|---|---|
 | `pair` | client side, server side | 2 and 2 cores; 1 and 1 |
-| `routed` | client, server, router | 2, 2 and 8; 2, 2 and 4; 1, 1 and 2; 1, 1 and 1 |
+| `routed` | client, server, router | 2, 2 and 8; 2, 2 and 4; 1, 1 and 3; 1, 1 and 2; 1, 1 and 1 |
 
 Two cores a side where the host has them, because zenoh-c and zenoh run several threads a process and
 one SMT pair would bind them where it binds pico's one (the reason `pin-sides` had).
+
+**Two CPUs a role at the least.** A derived role of fewer than two CPUs (one core of one thread, on a
+host without SMT) takes the next core too: a process held to a single CPU measured a 2 ms scheduler tick
+in both libraries. So an eight-CPU host without SMT gives the routed plan 2, 2 and 3 CPUs (tier 1, 1
+and 3), and an eight-thread host of four SMT cores gives it one core, two CPUs, a role. A layout given
+by hand may name one CPU a role; the floor is the rule's, not a check.
 
 **Order.** The candidate cores (allowed in full, not the system core, not the harness core, not touched
 by a role given by hand) are ordered by class (higher capacity, then performance before efficiency

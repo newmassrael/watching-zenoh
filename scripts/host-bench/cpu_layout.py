@@ -27,7 +27,8 @@ tiers, each the cores of every role, the largest first; the first tier that fits
 cores (those this process may run on in full, apart from the system's, the harness's and every core a
 given role touches) are ordered by class (higher capacity, performance before efficiency cores, more
 threads), then last-level cache, then package, then lowest CPU; for each tier each NUMA node is tried
-alone, lowest first, then the host as a whole, and the roles take consecutive cores in the plan's order.
+alone, lowest first, then the host as a whole, and the roles take consecutive cores in the plan's order, a
+role of fewer than MIN_ROLE_CPUS CPUs (one core of one thread) taking the next core too.
 The same topology, affinity and plan give the same layout.
 
 THE RECORD (`Layout.record`) is what a reading carries; `comparable` says whether two records are one
@@ -55,8 +56,12 @@ SYSTEM_CPU = 0
 #: core-scaling cells ask.
 PLANS: dict[str, tuple[tuple[int, ...], ...]] = {
     "pair": ((2, 2), (1, 1)),
-    "routed": ((2, 2, 8), (2, 2, 4), (1, 1, 2), (1, 1, 1)),
+    "routed": ((2, 2, 8), (2, 2, 4), (1, 1, 3), (1, 1, 2), (1, 1, 1)),
 }
+#: The fewest CPUs a derived role is given: a role of one core of one thread (a host without SMT) is given
+#: cores until it has this many, since a process held to a single CPU measured a 2 ms scheduler tick in both
+#: libraries.
+MIN_ROLE_CPUS = 2
 #: The role names `show` and `idle` give each plan's positions.
 DEFAULT_ROLES = {"pair": ("client", "server"), "routed": ("client", "server", "router")}
 #: What a reading made before the record is read as (`recorded`).
@@ -354,6 +359,22 @@ def given_cpus(topology: Topology, said: str, spec: str, kept: set[Core]) -> lis
     return cpus
 
 
+def allot(pool: list[Core], need: list[int]) -> list[list[Core]] | None:
+    """Consecutive cores of `pool` for each role in turn: `need` cores, and more while the role has fewer than
+    MIN_ROLE_CPUS CPUs; None when the pool runs out first."""
+    out: list[list[Core]] = []
+    at = 0
+    for count in need:
+        chunk: list[Core] = []
+        while len(chunk) < count or sum(len(core.cpus) for core in chunk) < MIN_ROLE_CPUS:
+            if at >= len(pool):
+                return None
+            chunk.append(pool[at])
+            at += 1
+        out.append(chunk)
+    return out
+
+
 def derive(topology: Topology, plan: str, roles, given: dict[str, str] | None = None,
            labels: dict[str, str] | None = None, avoid=frozenset()) -> Layout:
     """The layout of `plan` for `roles` (one name a position of the plan) on `topology`: each role in
@@ -415,23 +436,24 @@ def derive(topology: Topology, plan: str, roles, given: dict[str, str] | None = 
     for index, tier in enumerate(tiers):
         need = [tier[roles.index(role)] for role in missing]
         for where, pool in pools:
-            if len(pool) < sum(need):
+            taken = allot(pool, need)
+            if taken is None:
                 continue
-            at = 0
-            for role, count in zip(missing, need):
-                groups[role] = tuple(core.cpus for core in pool[at:at + count])
-                at += count
-            each = ", ".join(f"{role} {count} core{'' if count == 1 else 's'}" for role, count in zip(missing, need))
+            for role, chunk in zip(missing, taken):
+                groups[role] = tuple(core.cpus for core in chunk)
+            each = ", ".join(f"{role} {len(chunk)} core{'' if len(chunk) == 1 else 's'}"
+                             for role, chunk in zip(missing, taken))
             how = (f"{' and '.join(missing)} derived by plan {plan}, tier {index + 1} of {len(tiers)} ({each}), "
                    f"on {where}; {apart}")
             return Layout(plan, roles, {role: groups[role] for role in roles}, origin, harness_cpus,
-                          tuple(tier[roles.index(role)] for role in roles), how, topology)
+                          tuple(len(groups[role]) for role in roles), how, topology)
     fewest = sum(tiers[-1][roles.index(role)] for role in missing)
     beside = ", the given roles' cores" if touched else ""
     busy = " and the busy cores" if avoid else ""
     raise Refused(f"this host has {len(candidates)} whole core{'' if len(candidates) == 1 else 's'} this process "
                   f"may run on outside the core of CPU {SYSTEM_CPU}{beside}{busy}, and plan {plan} needs "
-                  f"{fewest} for {' and '.join(missing)} at the least; name the CPUs of each role to run here")
+                  f"{fewest} for {' and '.join(missing)} at the least, and {MIN_ROLE_CPUS} CPUs a role; name the "
+                  f"CPUs of each role to run here")
 
 
 def resolve(plan: str, given: dict[str, str], labels: dict[str, str] | None = None,
@@ -462,7 +484,8 @@ def recorded(record: object, flags: dict[str, str], fixed: dict[str, str]) -> di
     layout = record.get("layout") if isinstance(record, dict) else None
     if layout is not None:
         return check_record(layout, "the reading's layout")
-    if isinstance(record, dict) and all(isinstance(record.get(key), str) and record.get(key) for key in flags.values()):
+    if flags and isinstance(record, dict) and all(isinstance(record.get(key), str) and record.get(key)
+                                                  for key in flags.values()):
         roles, legacy = {role: sorted(set(cpu_list(record[key]))) for role, key in flags.items()}, "flags"
     else:
         roles, legacy = {role: sorted(set(cpu_list(spec))) for role, spec in fixed.items()}, "fixed-default"
@@ -691,6 +714,9 @@ def cmd_selftest() -> int:
         # Big and little cores by capacity, the little ones first in number.
         sized = read_topology(fake_sys(base / "sized", [[i] for i in range(8)],
                                        capacity_of=lambda i: 512 if i < 4 else 1024), set(range(8)), base / "none")
+        # Eight and four CPUs of one thread a core: a host without SMT.
+        flat8 = read_topology(fake_sys(base / "flat8", [[i] for i in range(8)]), set(range(8)), base / "none")
+        flat4 = read_topology(fake_sys(base / "flat4", [[i] for i in range(4)]), set(range(4)), base / "none")
         offline = read_topology(fake_sys(base / "offline", [[i, i + 4] for i in range(4)], online=[0, 1, 2, 3, 4, 5]),
                                 None, base / "none")
 
@@ -730,6 +756,17 @@ def cmd_selftest() -> int:
     expect("a role's spread order is one CPU a core before the second threads",
            spanned.spread("router")[:8] == list(range(5, 13)) and spanned.spread("client") == [1, 2, 17, 18])
 
+    flat_pair = derive(flat8, "pair", ("client", "server"))
+    expect("a pair on eight CPUs without SMT takes two cores a side past CPU 0",
+           flat_pair.cpus("client") == [1, 2] and flat_pair.cpus("server") == [3, 4] and flat_pair.harness == (0,))
+    flat_routed = derive(flat8, "routed", ("client", "server", "router"))
+    expect("a role of one single-thread core is given a second, so no role runs on one CPU",
+           [flat_routed.cpus(r) for r in ("client", "server", "router")] == [[1, 2], [3, 4], [5, 6, 7]]
+           and flat_routed.tier == (2, 2, 3) and "tier 3 of 5" in flat_routed.how)
+    expect("a host without SMT too small for two CPUs a role is refused, and says so",
+           "and 2 CPUs a role" in refused(lambda: derive(flat4, "pair", ("client", "server"))))
+    expect("given roles may name one CPU each: the floor is the rule's, not a check of a given layout",
+           derive(flat8, "pair", ("client", "server"), {"client": "1", "server": "2"}).cpus("server") == [2])
     mixed = derive(hybrid, "pair", ("client", "server"))
     expect("on a hybrid host each side is two performance cores past the core of CPU 0",
            mixed.cpus("client") == [2, 3, 4, 5] and mixed.cpus("server") == [6, 7, 8, 9]
@@ -823,6 +860,8 @@ def cmd_selftest() -> int:
     expect("a reading with its flags and no layout is read as its flags, marked LEGACY",
            flagged["legacy"] == "flags" and flagged["roles"] == {"client": [1, 5], "server": [2, 6]})
     expect("a reading's own layout is read as it is", recorded({"layout": record}, flags, fixed) == record)
+    expect("a runner that recorded no flags reads a reading with no layout as its old fixed default",
+           recorded({"client_cpus": "1,5"}, {}, fixed)["legacy"] == "fixed-default")
     expect("a legacy reading compares by its CPUs alone",
            comparable(flagged, record) is None and comparable(old, record) is not None
            and comparable(old, recorded({}, flags, fixed)) is None)
