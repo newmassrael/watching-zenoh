@@ -2462,8 +2462,8 @@ pub struct Session<
     /// dispatch once the link owes none (`parked`).
     #[cfg(wz_finals_kept)]
     requests_kept: parked::KeptRequests,
-    /// How long the read of a link stops for room before what it owes is settled by the session's
-    /// expiry policy: a blocking message's wait (`blocking_wait_us`).
+    /// How long what the reader owes a link waits for the link's room before it is settled by the
+    /// session's expiry policy: a blocking message's wait (`blocking_wait_us`).
     #[cfg(wz_finals_kept)]
     owed_wait_us: u64,
     /// What the session's watchers of its faces are owed, and who they are (`connectivity`).

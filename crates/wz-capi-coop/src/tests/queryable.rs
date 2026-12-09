@@ -1013,13 +1013,13 @@ fn a_kept_query_answered_once_its_link_has_room_sends_every_reply() {
 /// A link that takes no bytes for longer than the session's wait for room has what the reader
 /// owes it settled by the session's expiry policy: the first query's reply is the one frame the
 /// stream link keeps of what its stream did not take, its Final finds no room and is left in its
-/// row, and the read of the link stops there. With the policy that keeps the session, the Final
-/// is let go of past its wait and counted, the read goes on, and once the link takes bytes again
-/// the reply the link kept and the next query's answer reach the router, the Final let go of
-/// among none of them; with the policy that closes it, the session is closed. The CONTROL is the
-/// read before the wait is spent, stopped at the first query. Turned red by a stop the wait does
-/// not end, by an owed answer let go of before its wait, by one let go of uncounted, or by an
-/// answer of the next query lost.
+/// row, and the next query the read takes is kept, not handed, while the link owes it. With the
+/// policy that keeps the session, the Final is let go of past its wait and counted, the kept
+/// query is handed, and once the link takes bytes again the reply the link kept and the next
+/// query's answer reach the router, the Final let go of among none of them; with the policy that
+/// closes it, the session is closed. The CONTROL is the session before the wait is spent, the
+/// first query alone handed. Turned red by a wait the expiry does not end, by an owed answer let go
+/// of before its wait, by one let go of uncounted, or by an answer of the next query lost.
 #[cfg(wz_finals_kept)]
 #[test]
 fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
@@ -1071,7 +1071,7 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
             assert_eq!(
                 *asked.lock().unwrap(),
                 1,
-                "CONTROL: the read waits for room at the first query"
+                "CONTROL: the next query is kept while the first's answers wait for room"
             );
             assert_eq!(
                 engine.answers_expired(),
@@ -1095,7 +1095,7 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
             assert_eq!(
                 *asked.lock().unwrap(),
                 2,
-                "the read went on: the next query reaches the callback"
+                "the kept query reaches the callback"
             );
             assert_eq!(engine.answers_expired(), 1, "only the first query's Final");
             assert_eq!(
