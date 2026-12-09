@@ -93,6 +93,9 @@ features = [
 # any object it takes, reached or not.
 [dev-dependencies]
 critical-section = { version = "1", features = ["std"] }
+# The network a group test enters for itself (`enter_network`): the group tests of `multicast` need
+# a multicast route, which a network of their own gives them wherever they run.
+wz-codegen-build = { path = "../wz-codegen-build" }
 
 # The configurations this crate has, which Layers C1bf and C1bz build in place of
 # `--all-features` (`scripts/lib/doc_feature_sets.py`). `session-slot` names
