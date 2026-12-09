@@ -1,7 +1,6 @@
 # Footprint lanes measured on a probe of the facade
 
-Status: design, 2026-12-09. Step 1 (section 6) is landed as the UNMEASURED verdict; the rest is
-the order of the work.
+Status: done, 2026-12-09. The four steps of section 6 are made; Layer F measures the probe.
 
 ## 1. What is asked
 
@@ -55,6 +54,9 @@ have no call of their own and are reached through the session.
   entry of `CODEC_UNREACHED` was measured on the demo. They are re-read on the probe's first
   run in one commit: a witness the probe's baseline does not define fails as WITNESS MISSING
   until the probe reaches it, which is how a missing call is found by name.
+- The probe reaches active scouting, so `codec-scout` and `codec-hello` carry a floor and a
+  witness like every other codec and `CODEC_UNREACHED` is gone: a codec the probe does not
+  reach is a call missing from the probe, found by its witness, not an entry to pin.
 - The two whole-catalog lanes keep their judgement (they built; a DEFECT is a library that did
   not), with a number now.
 - `UNMEASURED` stays the verdict of a lane whose binary does not compile: with the probe that is

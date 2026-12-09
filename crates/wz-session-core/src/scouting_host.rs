@@ -121,6 +121,10 @@ impl PartialEq<Vec<u8>> for ScoutFrame {
 /// The Scout of `params` as one datagram: the header, the protocol's version, the flags byte
 /// stating `what` and, when the window names its asker, the zid. `None` when it does not fit a
 /// frame, which no Scout this codec writes does; the host then reports the send as failed.
+///
+/// Its own frame so the Scout's write is one symbol a footprint build can name: Layer F reads
+/// `codec-scout`'s elision by it.
+#[inline(never)]
 fn scout_frame(params: &ScoutParams) -> Option<ScoutFrame> {
     // `what` in the flags byte's low three bits; the I flag and the zid's length above them are
     // the document's, from whether a zid is presented. No zid is the Scout that names no asker
