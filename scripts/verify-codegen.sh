@@ -197,7 +197,12 @@ stem_variants() {
 
 emit() {
     local label="$1" backend="$2" scxml="$3"
-    local out="$WORK/$label/$backend"
+    shift 3
+    # The rest are the instance's arguments (`--type-arg W=uint8` ...), named in the output
+    # directory so each instance of a generic is emitted and counted apart.
+    local -a instance_args=("$@")
+    local out
+    out="$WORK/$label/$backend$(instance_dir "${instance_args[@]}")"
     mkdir -p "$out"
 
     local stderr_file="$out/.stderr"
@@ -250,9 +255,76 @@ emit() {
         --language "$backend" \
         --output-dir "$out" \
         "${extra_args[@]}" \
+        "${instance_args[@]}" \
         "$scxml" \
         >/dev/null || code=$?
     echo "$code"
+}
+
+# The directory suffix of an instance's arguments: empty for a document that is no generic.
+instance_dir() {
+    local suffix="" arg
+    for arg in "$@"; do
+        [[ "$arg" == --* ]] && continue
+        suffix+=".${arg//=/-}"
+    done
+    printf '%s' "$suffix"
+}
+
+# The members of a numeric class of a type parameter (vendor/sce docs/adr/0166, D2): the classes
+# whose members are finite, at each of which SCE itself judges a generic (D4). Nothing for any
+# other class.
+class_members() {
+    case "$1" in
+        unsigned) echo "uint8 uint16 uint32 uint64" ;;
+        signed) echo "int8 int16 int32 int64" ;;
+        integer) echo "uint8 uint16 uint32 uint64 int8 int16 int32 int64" ;;
+        float) echo "float32 float64" ;;
+        *) return 1 ;;
+    esac
+}
+
+# INSTANCES: one line per instance of the input to emit, each the generate arguments that name it.
+# A document that is no generic is one instance of no arguments. A generic generates nothing of its
+# own (docs/adr/0166, D6), so it is verified at every member of each of its type parameters'
+# numeric classes, every combination of them, as SCE judges it at each (D4). A generic that also
+# takes a bound or an algorithm, or a type parameter of a class with no finite members, names no
+# instance this script can choose, and is refused by name.
+declare -a INSTANCES=()
+instances_of() {
+    local doc="$1"
+    local -a params
+    mapfile -t params < <(grep -oE '<sce:type-param[^>]*>' "$doc")
+    if [[ ${#params[@]} -eq 0 ]]; then
+        if grep -qE '<sce:(bound|algorithm)-param' "$doc"; then
+            echo "verify-codegen: $doc takes a bound or an algorithm as a parameter, which names no instance to verify" >&2
+            return 1
+        fi
+        INSTANCES=("")
+        return 0
+    fi
+    if grep -qE '<sce:(bound|algorithm)-param' "$doc"; then
+        echo "verify-codegen: $doc takes a bound or an algorithm as a parameter, which names no instance to verify" >&2
+        return 1
+    fi
+    local -a combos=("")
+    local p name class members member combo
+    for p in "${params[@]}"; do
+        name="$(sed -nE 's/.*name="([^"]*)".*/\1/p' <<<"$p")"
+        class="$(sed -nE 's/.*of="([^"]*)".*/\1/p' <<<"$p")"
+        if ! members="$(class_members "$class")"; then
+            echo "verify-codegen: $doc's type parameter $name is of '${class:-no class}', whose members are not finite: no instance to verify" >&2
+            return 1
+        fi
+        local -a next=()
+        for combo in "${combos[@]}"; do
+            for member in $members; do
+                next+=("${combo:+$combo }--type-arg $name=$member")
+            done
+        done
+        combos=("${next[@]}")
+    done
+    INSTANCES=("${combos[@]}")
 }
 
 count_emitted() {
@@ -457,6 +529,11 @@ printf "verify-codegen: sce      = %s (vendor pin)\n" "$SCE_CODEGEN"
 echo
 
 INPUT_STEM="$(extract_stem "$INPUT")"
+instances_of "$INPUT" || exit 1
+if [[ -n "$UPSTREAM" && -n "${INSTANCES[0]}" ]]; then
+    echo "verify-codegen: $INPUT is a generic; an upstream fixture is compared with a document that is none" >&2
+    exit 2
+fi
 UPSTREAM_STEM=""
 if [[ -n "$UPSTREAM" ]]; then
     UPSTREAM_STEM="$(extract_stem "$UPSTREAM")"
@@ -477,10 +554,18 @@ fi
 printf "%-8s | %-12s | %-7s | %s\n" backend status files note
 printf "%-8s-+-%-12s-+-%-7s-+-%s\n" "--------" "------------" "-------" "----"
 
+for instance in "${INSTANCES[@]}"; do
 for be in "${BACKENDS[@]}"; do
-    code_in=$(emit input "$be" "$INPUT")
-    files_in=$(count_emitted "$WORK/input/$be")
+    # Word-split on purpose: an instance is its generate arguments, none holding a space.
+    # shellcheck disable=SC2086
+    set -- $instance
+    in_dir="$WORK/input/$be$(instance_dir "$@")"
+    code_in=$(emit input "$be" "$INPUT" "$@")
+    files_in=$(count_emitted "$in_dir")
     note=""
+    if [[ -n "$instance" ]]; then
+        note="${instance//--type-arg /}"
+    fi
 
     unlowered_here=0
     if [[ " ${UNLOWERED_ON[$INPUT_STEM]:-} " == *" $be "* ]]; then
@@ -489,17 +574,17 @@ for be in "${BACKENDS[@]}"; do
     if [[ "$unlowered_here" -eq 1 ]]; then
         # Known to be refused here: the refusal, in SCE's words, is the pass.
         if [[ "$code_in" -eq 7 ]] \
-                && grep -qF "${UNLOWERED_BECAUSE[$INPUT_STEM]}" "$WORK/input/$be/.stderr"; then
+                && grep -qF "${UNLOWERED_BECAUSE[$INPUT_STEM]}" "$in_dir/.stderr"; then
             layer1="unlowered"
             n_unlowered=$((n_unlowered+1))
         elif [[ "$code_in" -eq 0 ]]; then
             layer1="EMITS"
             n_fail=$((n_fail+1))
-            note="SCE lowers it here now: drop $be from UNLOWERED_ON[$INPUT_STEM]"
+            note="${note:+$note; }SCE lowers it here now: drop $be from UNLOWERED_ON[$INPUT_STEM]"
         else
             layer1="fail($code_in)"
             n_fail=$((n_fail+1))
-            note="not the refusal UNLOWERED_BECAUSE[$INPUT_STEM] names"
+            note="${note:+$note; }not the refusal UNLOWERED_BECAUSE[$INPUT_STEM] names"
         fi
     elif [[ "$code_in" -eq 0 && "$files_in" -gt 0 ]]; then
         layer1="ok"
@@ -507,8 +592,8 @@ for be in "${BACKENDS[@]}"; do
     else
         layer1="fail($code_in)"
         n_fail=$((n_fail+1))
-        if [[ -s "$WORK/input/$be/.stderr" ]]; then
-            note="stderr: $(head -1 "$WORK/input/$be/.stderr" | cut -c1-50)"
+        if [[ -s "$in_dir/.stderr" ]]; then
+            note="${note:+$note; }stderr: $(head -1 "$in_dir/.stderr" | cut -c1-50)"
         fi
     fi
 
@@ -518,7 +603,7 @@ for be in "${BACKENDS[@]}"; do
         files_up=$(count_emitted "$WORK/upstream/$be")
         if [[ "$code_up" -ne 0 || "$files_up" -eq 0 ]]; then
             layer2="up:fail"
-        elif ! hold_document_digest input "$be" "$WORK/input/$be" \
+        elif ! hold_document_digest input "$be" "$in_dir" \
                 || ! hold_document_digest upstream "$be" "$WORK/upstream/$be"; then
             layer2="DIGEST"
             n_diff_mismatch=$((n_diff_mismatch+1))
@@ -528,7 +613,7 @@ for be in "${BACKENDS[@]}"; do
             # both sides) to BOTH trees so cross-mentions and import
             # stem references normalize symmetrically. See
             # normalize_tree + extract_import_stems docstrings.
-            normalize_tree "$WORK/input/$be" "${ALL_STEMS[@]}"
+            normalize_tree "$in_dir" "${ALL_STEMS[@]}"
             normalize_tree "$WORK/upstream/$be" "${ALL_STEMS[@]}"
             # `-w` (ignore all whitespace including newlines): SCE
             # codegen emits long-identifier statements as single-line
@@ -543,7 +628,7 @@ for be in "${BACKENDS[@]}"; do
             # (literal byte equality is wire-bytes territory — Layer 3).
             if diff -wrq \
                     --exclude=".stderr" \
-                    "$WORK/input/$be" "$WORK/upstream/$be" \
+                    "$in_dir" "$WORK/upstream/$be" \
                     >"$WORK/$be.diff" 2>&1; then
                 layer2="match"
                 n_diff_match=$((n_diff_match+1))
@@ -560,6 +645,7 @@ for be in "${BACKENDS[@]}"; do
         status="$layer1/$layer2"
     fi
     printf "%-8s | %-12s | %-7s | %s\n" "$be" "$status" "$files_in" "$note"
+done
 done
 
 echo

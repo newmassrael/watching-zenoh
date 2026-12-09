@@ -862,6 +862,18 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
+            },
+            "redeclared-key-announce": {
+              "description": "What a session sends when its program declares a key the session declared already, for another publisher, subscriber, queryable or token, or for a part of an advanced publisher or subscriber.",
+              "enum": [
+                "once",
+                "again"
+              ],
+              "default": "once",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             }
           },
           "additionalProperties": false
