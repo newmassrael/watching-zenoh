@@ -171,72 +171,73 @@ inputs = [
 ]
 products = ["target/zenohd-stats/zenohd"]
 
-# The workspace binaries a test spawns, with their default features, each in a target directory of
-# its own (crates/target/fixtures/<package>): a lane that builds one at another feature set builds it
-# where it always did, and a test reads that build when it is there and this one when it is not.
+# The workspace binaries a test spawns, each form in a target directory of its own: the default
+# features in crates/target/fixtures/<package>, a set of features a test asks for
+# (`WZ_FIXTURE_FEATURES`, `wz_codegen_build::ensure_fixture_with`) beside it, named by the set. The
+# form is the caller's, so each is located by asking the recipe where it is.
 
 [[fixture]]
 name = "wz-ap-demo"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-ap-demo"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
-products = ["crates/target/fixtures/wz-ap-demo/debug/wz-ap-demo"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-ap-demo", "--where"]
 
 [[fixture]]
 name = "wz-e2e-pubsub"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-pubsub"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
-products = ["crates/target/fixtures/wz-e2e-pubsub/debug/wz-e2e-pubsub"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-pubsub", "--where"]
 
 [[fixture]]
 name = "wz-e2e-queryable"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-queryable"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
-products = ["crates/target/fixtures/wz-e2e-queryable/debug/wz-e2e-queryable"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-queryable", "--where"]
 
 [[fixture]]
 name = "wz-e2e-silent-peer"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-silent-peer"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
-products = ["crates/target/fixtures/wz-e2e-silent-peer/debug/wz-e2e-silent-peer"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-silent-peer", "--where"]
 
 [[fixture]]
 name = "wz-e2e-admin-probe"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-admin-probe"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
-products = ["crates/target/fixtures/wz-e2e-admin-probe/debug/wz-e2e-admin-probe"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-admin-probe", "--where"]
 
 [[fixture]]
 name = "wz-e2e-zget"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-zget"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
-products = ["crates/target/fixtures/wz-e2e-zget/debug/wz-e2e-zget"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-zget", "--where"]
 
 [[fixture]]
 name = "wz-e2e-liveliness"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-liveliness"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
-products = ["crates/target/fixtures/wz-e2e-liveliness/debug/wz-e2e-liveliness"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-liveliness", "--where"]
 
 [[fixture]]
 name = "wz-e2e-liveliness-token"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-liveliness-token"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
-products = ["crates/target/fixtures/wz-e2e-liveliness-token/debug/wz-e2e-liveliness-token"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-liveliness-token", "--where"]
 
 [[fixture]]
 name = "wz-e2e-declare-observer"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-declare-observer"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
-products = ["crates/target/fixtures/wz-e2e-declare-observer/debug/wz-e2e-declare-observer"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-declare-observer", "--where"]
 
 # The zenoh-c ABI's library in the forms the tests read, each in a target directory of its own
 # (scripts/lib/wz-builds.sh). The oracle form is built in the arm of the zenoh-c oracle the caller

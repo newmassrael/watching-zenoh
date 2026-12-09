@@ -40,7 +40,10 @@ mod scratch;
 pub mod spawn;
 mod zenohd_oracle;
 
-pub use fixture::{ensure_fixture, try_ensure_fixture, FIXTURES_PROGRAM};
+pub use fixture::{
+    ensure_fixture, ensure_fixture_with, try_ensure_fixture, try_ensure_fixture_with,
+    FIXTURES_PROGRAM,
+};
 pub use network::{enter_network, NetworkRun, NETWORK_PROGRAM, NET_FIXTURE_ENV};
 
 /// The name libtest knows test function `$test` of the calling file by, for a test binary that

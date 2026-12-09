@@ -11,11 +11,36 @@
 # The caller has run wz_artifact_root_init (scripts/lib/artifact-root.sh), so WZ_ARTIFACTS names
 # the artifact root, and runs from the checkout's root.
 
-# wz_build_package <package> <target dir>: a binary package of the workspace with its default
-# features, into a target directory of its own, so no lane's build of the same package at another
-# feature set is replaced by it.
+# wz_build_package <package> <target dir> [<features>]: a binary package of the workspace with its
+# default features and `<features>` (a comma list), into a target directory of its own, so no build
+# of the same package at another feature set is replaced by it.
 wz_build_package() {
-    (cd crates && cargo build -p "$1" --target-dir "$2" --quiet)
+    local -a features=()
+    [[ -n "${3:-}" ]] && features=(--features "$3")
+    (cd crates && cargo build -p "$1" "${features[@]}" --target-dir "$2" --quiet)
+}
+
+# wz_fixture_features: the features a test asks a package fixture for (`WZ_FIXTURE_FEATURES`, a
+# comma list), each once and sorted, so one set has one spelling and one directory.
+wz_fixture_features() {
+    local -a words=()
+    IFS=',' read -r -a words <<<"${WZ_FIXTURE_FEATURES// /}"
+    [[ ${#words[@]} -gt 0 ]] || return 0
+    printf '%s\n' "${words[@]}" | sed '/^$/d' | LC_ALL=C sort -u | paste -sd, -
+}
+
+# wz_package_fixture_dir <package>: the target directory of the form of a package fixture asked for:
+# crates/target/fixtures/<package> for its default features, and for a set of features the same
+# name with the first 12 hex digits of the set's SHA-256 after a `+`.
+wz_package_fixture_dir() {
+    local features digest
+    features="$(wz_fixture_features)"
+    if [[ -z "$features" ]]; then
+        echo "$WZ_ARTIFACTS/crates/target/fixtures/$1"
+        return 0
+    fi
+    digest="$(printf '%s' "$features" | sha256sum)"
+    echo "$WZ_ARTIFACTS/crates/target/fixtures/$1+${digest:0:12}"
 }
 
 # wz_build_declared_node <node> <dir>: the node `<node>` declares, packaged for this host by

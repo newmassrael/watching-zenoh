@@ -332,9 +332,11 @@ pub mod common {
 
     /// A workspace binary a test spawns: the build a lane made at the path every lane build of it
     /// writes (`crates/target/{debug,release}`), else the `<package>` test fixture
-    /// (`scripts/lib/fixtures.toml`), built with its default features in a target directory of its
-    /// own, so a test run by itself has the binary it would otherwise ask someone to build. One that
-    /// can be had neither way fails the test with the reason.
+    /// (`scripts/lib/fixtures.toml`) with its default features, so a test run by itself has the
+    /// binary it would otherwise ask someone to build. One that can be had neither way fails the
+    /// test with the reason. A test whose binary needs features states them with
+    /// [`workspace_binary_with`] instead: the lane's build carries whatever features its last
+    /// build gave it.
     pub fn workspace_binary(package: &str) -> PathBuf {
         let name = format!("{package}{}", std::env::consts::EXE_SUFFIX);
         for profile in ["debug", "release"] {
@@ -343,15 +345,31 @@ pub mod common {
                 return built;
             }
         }
-        wz_codegen_build::ensure_fixture(package);
-        let path = artifact(format!("crates/target/fixtures/{package}/debug")).join(&name);
+        workspace_binary_with(package, &[])
+    }
+
+    /// The workspace binary of `package` built with its default features and `features`, the
+    /// form of its test fixture the test asks for (`WZ_FIXTURE_FEATURES`), each form in a target
+    /// directory of its own. Never the lane's build at the shared path, whose features are those of
+    /// whichever build ran last.
+    pub fn workspace_binary_with(package: &str, features: &[&str]) -> PathBuf {
+        let features = features.join(",");
+        let path = wz_codegen_build::ensure_fixture_with(
+            package,
+            &[(PACKAGE_FEATURES_VAR, features.as_str())],
+        );
         assert!(
             path.is_file(),
-            "{} is absent although the {package} fixture (scripts/lib/fixtures.toml) was made",
+            "{} is absent although the {package} fixture with features [{features}] \
+             (scripts/lib/fixtures.toml) was made",
             path.display()
         );
         path
     }
+
+    /// The variable a package fixture's recipe reads its features from (`scripts/lib/wz-builds.sh`,
+    /// `wz_fixture_features`).
+    pub const PACKAGE_FEATURES_VAR: &str = "WZ_FIXTURE_FEATURES";
 
     /// Locate the freshly-built `wz-ap-demo` binary. Cargo emits it at
     /// `crates/target/<profile>/wz-ap-demo`; the test profile is
@@ -373,6 +391,12 @@ pub mod common {
     /// mislead those.
     pub fn wz_ap_demo_binary() -> PathBuf {
         workspace_binary("wz-ap-demo")
+    }
+
+    /// `wz-ap-demo` built with `features` ([`workspace_binary_with`]): what a test that spawns
+    /// it with a role or a transport outside the default build states.
+    pub fn wz_ap_demo_binary_with(features: &[&str]) -> PathBuf {
+        workspace_binary_with("wz-ap-demo", features)
     }
 
     /// The flag a leg gives every `wz-ap-demo` it spawns to run it on the zenoh API over the
@@ -7436,7 +7460,8 @@ pub mod common {
         connect: &str,
         mut mk_probe_stderr: impl FnMut() -> File,
     ) {
-        let demo = wz_ap_demo_binary();
+        // A client that connects and puts, which the default build is.
+        let demo = wz_ap_demo_binary_with(&[]);
         assert_demo_binary_newer_than_sources(&demo);
         let probe_stderr = mk_probe_stderr();
         let probe_writer = probe_stderr

@@ -5,7 +5,9 @@
 # build-wz-fixture.sh -- the recipe of the test fixtures that are builds of this tree's own
 # programs (scripts/lib/fixtures.toml, store "cargo"):
 #
-#   bash scripts/build-wz-fixture.sh package <package>     a workspace binary, default features
+#   bash scripts/build-wz-fixture.sh package <package>     a workspace binary, its default features
+#                                                          and WZ_FIXTURE_FEATURES (a comma list)
+#   bash scripts/build-wz-fixture.sh package <package> --where   where that form is
 #   bash scripts/build-wz-fixture.sh hold-a-listener       the listening pico node (Layer C1co)
 #   bash scripts/build-wz-fixture.sh dial-a-listener       the dialing pico session (Layer C1co)
 #   bash scripts/build-wz-fixture.sh pico-library <form>   the pico C library, reference|default
@@ -32,7 +34,7 @@ source scripts/lib/wz-builds.sh
 
 refuse() {
     echo "build-wz-fixture: $*" >&2
-    echo "  usage: build-wz-fixture.sh package <package> | hold-a-listener | dial-a-listener |" >&2
+    echo "  usage: build-wz-fixture.sh package <package> [--where] | hold-a-listener | dial-a-listener |" >&2
     echo "         pico-library reference|default | capi-c default|lifecycle|oracle [--where] |" >&2
     echo "         declared-node <node>" >&2
     exit 2
@@ -41,7 +43,16 @@ refuse() {
 case "${1:-}" in
     package)
         [[ -n "${2:-}" ]] || refuse "package names no package"
-        wz_build_package "$2" "$WZ_ARTIFACTS/crates/target/fixtures/$2"
+        # The form is the caller's (`WZ_FIXTURE_FEATURES`), so where it is depends on it.
+        dir="$(wz_package_fixture_dir "$2")"
+        if [[ "${3:-}" == --where ]]; then
+            echo "$dir/debug/$2"
+            exit 0
+        fi
+        [[ -z "${3:-}" ]] || refuse "package takes --where or nothing after its name, not '$3'"
+        features="$(wz_fixture_features)"
+        wz_build_package "$2" "$dir" "$features"
+        printf '%s\n' "$features" >"$dir/features"
         ;;
     hold-a-listener)
         wz_build_hold_a_listener "$WZ_ARTIFACTS/crates/target/fixtures/hold-a-listener"
