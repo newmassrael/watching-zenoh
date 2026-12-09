@@ -121,6 +121,9 @@ struct State {
     moves: u64,
     /// The world's time since which it was at rest with nothing carried, in nanoseconds.
     quiet_from_ns: u64,
+    /// The world's time it last carried bytes to a session, in nanoseconds: when what a session
+    /// last heard reached it.
+    carried_at_ns: u64,
     /// Whether the world drops what any session sends, as a network that falls silent does.
     silent: bool,
     /// Whether a turn of a session the world turns found its run over.
@@ -198,6 +201,7 @@ impl World {
         Arc::new(Self {
             state: Mutex::new(State {
                 quiet_from_ns: EPOCH_NS,
+                carried_at_ns: EPOCH_NS,
                 ..State::default()
             }),
             time_base: TimeBase::new(WorldTime(Arc::clone(&now_ns))),
@@ -319,6 +323,7 @@ impl World {
                 return ProgramSend::Wrote(bytes.len());
             }
             state.moves += 1;
+            state.carried_at_ns = self.now_ns();
             to
         };
         let Some(transport) = self.transport_at(to.transport) else {
@@ -515,7 +520,7 @@ impl World {
         format!(
             "{} listeners, {} streams, {owing} of {} transports owing, {again} sessions to be \
              turned again at once, dials refused {:?}, waits {:?} ms, keep-alive waits {:?} ms, \
-             {} ms of its time",
+             bytes last carried at {} ms, {} ms of its time",
             state.listeners.len(),
             state.streams.len(),
             state.transports.len(),
@@ -530,6 +535,7 @@ impl World {
                 .iter()
                 .map(|turned| turned.lease_in_ms)
                 .collect::<Vec<_>>(),
+            (state.carried_at_ns - EPOCH_NS) / 1_000_000,
             (self.now_ns() - EPOCH_NS) / 1_000_000,
         )
     }
@@ -688,10 +694,12 @@ mod tests {
 
     /// The sessions of the world run on its time alone: once the world falls silent, a dialler
     /// keeps its peer through as many passes as a run allows while the world's time stands still
-    /// (THE CONTROL: a pass counts no time, and no host clock is read), and lets go of it once the
-    /// world's time has moved past its lease. Turned red by a session whose lease reads the host's
-    /// clock (it would never expire here, the world's time aside), or a world that moves its time
-    /// in a pass.
+    /// (THE CONTROL: a pass counts no time, and no host clock is read), and lets go of it once a
+    /// whole lease of the world's time has passed since it last heard the peer, which may be before
+    /// the silence. Turned red by a session whose lease reads the host's clock (it would never
+    /// expire here, the world's time aside), a world that moves its time in a pass, or a session
+    /// whose closing, a handshake's deadline, leaves its link's due to be read anew at every turn,
+    /// so the world never rests and its time stands still.
     #[test]
     fn a_peer_fallen_silent_is_let_go_of_on_the_worlds_time_alone() {
         const LEASE_MS: u64 = 1_000;
@@ -718,6 +726,7 @@ mod tests {
         });
         world.turns_until("the world at rest", || world.rests());
         world.fall_silent();
+        let heard = world.state().carried_at_ns;
         let still = world.now_ns();
         for _ in 0..TURNS {
             world.pass();
@@ -733,8 +742,8 @@ mod tests {
             world.streams().1 == 0
         });
         assert!(
-            world.now_ns() - still >= LEASE_MS * 1_000_000,
-            "the peer was let go of before the world's time passed the lease ({})",
+            world.now_ns() - heard >= LEASE_MS * 1_000_000,
+            "the peer was let go of before a lease passed since it was last heard ({})",
             world.reading()
         );
         assert_eq!(
