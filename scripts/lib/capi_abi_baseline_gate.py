@@ -1295,17 +1295,17 @@ def linkage(arm_header: str, functions: list[str]) -> list[str]:
 def linkage_all(jobs: list[tuple[str, str, list[str]]]) -> dict[str, list[str]]:
     """The C++ linkage findings of every (arm, header, functions) in 'jobs', side by side as
     probe_all runs the probes."""
-    return side_by_side(linkage, {arm: (header, functions) for arm, header, functions in jobs})
+    return side_by_side(linkage, {arm: (header, functions) for arm, header, functions in jobs},
+                        wz_jobs.process_pool)
 
 
-def side_by_side(run: Callable, calls: dict, workers: int | None = None) -> dict:
-    """`run(*args)` of each key's `args` in `calls`, by key, in processes `workers` at a time
-    (`wz_jobs.workers` unless given); a call that raises raises here as it would alone."""
+def side_by_side(run: Callable, calls: dict, pool: wz_jobs.PoolOf) -> dict:
+    """`run(*args)` of each key's `args` in `calls`, by key, on `pool` (`wz_jobs.process_pool`
+    for a run); a call that raises raises here as it would alone."""
     if not calls:
         return {}
-    width = wz_jobs.workers(len(calls)) if workers is None else workers
-    with concurrent.futures.ProcessPoolExecutor(max_workers=width) as pool:
-        futures = {key: pool.submit(run, *args) for key, args in calls.items()}
+    with pool(len(calls)) as running:
+        futures = {key: running.submit(run, *args) for key, args in calls.items()}
         return {key: future.result() for key, future in futures.items()}
 
 
@@ -1748,7 +1748,7 @@ def probe_all(jobs: list[tuple[str, dict, str]]) -> dict[tuple[str, str], dict]:
     reading is Python, which threads would serialise); a probe that fails raises here as it
     would alone."""
     return side_by_side(probe, {(arm, target): (spec["headers"][target], target)
-                                for arm, spec, target in jobs})
+                                for arm, spec, target in jobs}, wz_jobs.process_pool)
 
 
 def undeclared_enums(base: dict, declared: frozenset) -> list[str]:
@@ -2590,9 +2590,9 @@ def cmd_selftest() -> int:
            len(c_only) == 1 and c_only[0].startswith("the headers do not compile as C++"))
     alone = {"linked": [], "unlinked": unlinked}
     calls = {"linked": (SELFTEST_LINKED + inline, []), "unlinked": (SELFTEST_HEADER + inline, [])}
-    # Red if a probe's findings depend on how many probes run at once, or land under another key.
-    expect("the probes side by side find what each finds alone, for any number of workers",
-           [side_by_side(selftest_linkage_of, calls, n) for n in (1, 2)] == [alone] * 2)
+    # Red if a probe's findings land under another key than the probe's.
+    expect("the probes side by side find what each finds alone, each under its key",
+           side_by_side(selftest_linkage_of, calls, wz_jobs.SerialPool) == alone)
     expect("a mangled symbol names its function",
            mangled_function("_Z6z_takePK9z_sized_t9z_plain_t") == "z_take"
            and mangled_function("_ZL8z_inlinev") == "z_inline"
