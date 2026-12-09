@@ -9162,6 +9162,53 @@ id and one declaration in the session.
 # `_z_declaration_t declaration = _z_make_decl_keyexpr(*out_id, &expr);`).
 zenoh-pico = "again"
 
+[[policy]]
+id = "declared-key-announce"
+kind = "choice"
+kconfig = "WZ_POLICY_DECLARED_KEY_ANNOUNCE"
+choices = ["at-declare", "at-first-entity"]
+default = "at-declare"
+upstream = "Sends a key expression's declaration as the program declares it (`zenoh/src/api/session.rs` @ `body: DeclareBody::DeclareKeyExpr(DeclareKeyExpr {`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: a peer receives a key's declaration when the program declares it, or later.
+wire = "visible"
+since = 2
+help = '''
+When a key the program declares goes on the wire. `at-declare` is upstream's
+and zenoh-pico's: the declaration is sent as the program declares the key.
+`at-first-entity` keeps it in the session until a publisher, subscriber,
+queryable, querier, token or liveliness subscriber is declared on it, and sends
+it then, before that entity; a put, a delete or a get on a key no entity named
+yet sends the key whole. A key no entity ever named is never on the wire, and
+its undeclaration sends nothing. What the session receives is read the same
+under either value.
+'''
+
+[[policy]]
+id = "declared-key-retire"
+kind = "choice"
+kconfig = "WZ_POLICY_DECLARED_KEY_RETIRE"
+choices = ["at-undeclare", "at-close"]
+default = "at-undeclare"
+upstream = "Sends a key expression's undeclaration when its last holder lets go of it (`zenoh/src/api/session.rs` @ `body: DeclareBody::UndeclareKeyExpr(UndeclareKeyExpr { id: expr_id }),`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: a peer receives a key's undeclaration, or keeps the key until the close.
+wire = "visible"
+since = 2
+help = '''
+What a session sends when the last holder of a key it declared on the wire lets
+go of it. `at-undeclare` is upstream's and zenoh-pico's: the key's
+undeclaration is sent then. `at-close` sends nothing: the key stays declared to
+every peer, under its id, until the session closes, and a later declaration of
+the same key takes it back under that id with nothing sent. Such a key keeps its
+row; when the table is full, one of them is undeclared on the wire to make
+room. A key that never went on the wire sends nothing under either value.
+'''
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and
@@ -9255,6 +9302,8 @@ tls-material-at-link = "off"
 tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 redeclared-key-announce = "once"
+declared-key-announce = "at-declare"
+declared-key-retire = "at-undeclare"
 
 # `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
 # and send no declarations needs, each argued in docs/design/fixed-keys-profile.md.
@@ -9341,6 +9390,8 @@ tls-material-at-link = "off"
 tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 redeclared-key-announce = "once"
+declared-key-announce = "at-declare"
+declared-key-retire = "at-undeclare"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
 # on wz's own behaviours in one line. A build that leaves out one of those capabilities refuses the
@@ -9424,6 +9475,8 @@ tls-material-at-link = "off"
 tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 redeclared-key-announce = "once"
+declared-key-announce = "at-first-entity"
+declared-key-retire = "at-close"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────
 #

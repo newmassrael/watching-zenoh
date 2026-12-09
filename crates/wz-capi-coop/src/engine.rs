@@ -8058,6 +8058,16 @@ impl<Abi: EngineCallbacks>
     }
 }
 
+/// `wire`, the ABI's naming of a put's, a delete's or a get's key, where the session may send
+/// it so: `None` where it names a declaration the peers were not told, whose key then goes whole
+/// ([`SessionTables::names_on_wire`](wz_session_core::session_tables::SessionTables::names_on_wire)).
+fn sent_wire<'w, Abi: EngineCallbacks>(
+    tables: &CoopTables<Abi>,
+    wire: &'w WireKey,
+) -> Option<&'w WireKey> {
+    (wire.is_literal() || tables.names_on_wire(wire.declared())).then_some(wire)
+}
+
 /// What the ABI's key `wire` names of `keyexpr`: the whole key under id 0 for a literal, else
 /// the declaration and the rest of the key past it. Read before a link is lent, as the ABI's key
 /// is not shared with the thread a link may be lent on.
@@ -8567,7 +8577,9 @@ impl LegRid {
 #[cfg(feature = "query")]
 struct GetSend<'a> {
     keyexpr: &'a str,
-    abi: (ExprId, Option<&'a str>),
+    /// The id and the rest the key goes by where the link names it as the ABI did, read under the
+    /// get's first hold ([`sent_wire`]): the whole key until then.
+    abi: core::cell::Cell<(ExprId, Option<&'a str>)>,
     /// A query's parts; none for a snapshot, whose Interest names the key alone.
     request: Option<wz_session_core::query_parts::QueryParts<'a>>,
     /// The id every leg carries, written by the decision once the get's row is begun.
@@ -8790,7 +8802,7 @@ impl GetSend<'_> {
         get_key_on_link(
             actions,
             self.keyexpr,
-            self.abi,
+            self.abi.get(),
             |mapping_id, suffix| match self.request {
                 Some(query) => wz_session_core::wire_key::WireKey::from_parts(mapping_id, suffix)
                     .is_some_and(|key| {
@@ -8826,7 +8838,7 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
     use wz_session_core::get_legs::LegColumn;
     let send = GetSend {
         keyexpr: "demo/a",
-        abi: (0, Some("demo/a")),
+        abi: core::cell::Cell::new((0, Some("demo/a"))),
         request: None,
         rid: core::cell::Cell::new(7),
         refused: core::cell::Cell::new(None),
@@ -8873,7 +8885,7 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
     for passes_ended in [true, false] {
         let send = GetSend {
             keyexpr: "demo/a",
-            abi: (0, Some("demo/a")),
+            abi: core::cell::Cell::new((0, Some("demo/a"))),
             request: None,
             rid: core::cell::Cell::new(7),
             refused: core::cell::Cell::new(None),
@@ -8911,7 +8923,7 @@ fn a_gets_answered_column_keeps_each_note_until_it_is_taken() {
     use wz_session_core::get_legs::LegColumn;
     let send = GetSend {
         keyexpr: "demo/a",
-        abi: (0, Some("demo/a")),
+        abi: core::cell::Cell::new((0, Some("demo/a"))),
         request: None,
         rid: core::cell::Cell::new(7),
         refused: core::cell::Cell::new(None),
@@ -11137,6 +11149,30 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     where
         C: Clone;
 
+    /// The table's declaration of `keyexpr` on the links of `set` ([`Self::declare_own_key`]),
+    /// under the ids the session may take: refused as the table refuses it, nothing sent.
+    fn declare_key_row(
+        &mut self,
+        keyexpr: &str,
+        set: RowLinks,
+    ) -> Result<
+        wz_session_core::session_tables::KeyexprDeclared,
+        wz_session_core::registry_error::RegisterError,
+    >;
+
+    /// Tell the peers the declaration `declared` names where it is still the session's alone
+    /// (`declared-key-announce` `at-first-entity`): the first entity named on it moves it on the
+    /// wire before the entity is announced, as every declaration is told, from its row. Refused,
+    /// the declaration held back again, where a client's one link refused it; nothing for one
+    /// told already, and for none.
+    fn tell_named_key(
+        &mut self,
+        declared: wz_session_core::session_tables::KeyexprRef,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> Result<(), Declined>
+    where
+        C: Clone;
+
     /// Give back the hold of its own declaration a declaring request's key step took
     /// ([`wz_capi_port::OwnDeclaration::handed`]) for an entity refused before its row took it
     /// over, as a holder's is given back ([`Self::let_go_of_keyexpr`]). Nothing for a declaration
@@ -11550,25 +11586,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         // dictionary names its key in this session's space too, so no key expression is
         // declared under one. One declaration, whatever ids the session shares: the table's
         // declaration is one body for both.
-        #[cfg(feature = "shared-key-ids")]
-        let shared = self.key_ids.as_ref();
-        let usable = |id: ExprId| -> bool {
-            #[cfg(feature = "shared-key-ids")]
-            {
-                shared.is_none_or(|ids| ids.next_free_id(id) == Some(id))
+        let set = link_sets::of_set(links);
+        // A full table makes room of a declaration the session keeps for the peers until its close
+        // (`declared-key-retire` `at-close`), whose retraction they are told before anything else.
+        let declared = match self.declare_key_row(keyexpr, set) {
+            Err(wz_session_core::registry_error::RegisterError::TableFull) => {
+                match tables_mut(&mut self.app).evict_retired_keyexpr() {
+                    Some(gone) => {
+                        self.retract_keyexpr(Some(gone), legs);
+                        self.declare_key_row(keyexpr, set)
+                    }
+                    None => Err(wz_session_core::registry_error::RegisterError::TableFull),
+                }
             }
-            #[cfg(not(feature = "shared-key-ids"))]
-            {
-                let _ = id;
-                true
-            }
-        };
-        let declared = tables_mut(&mut self.app).declare_keyexpr_on(
-            keyexpr,
-            link_sets::of_set(links),
-            false,
-            usable,
-        )?;
+            made => made,
+        }?;
+        // Whether the peers are told it now: a new declaration the session holds `Local` until its
+        // first entity (`declared-key-announce` `at-first-entity`) is told by that entity's key
+        // step (`Self::tell_named_key`).
+        let told = tables(&self.app)
+            .keyexpr(declared.handle)
+            .is_some_and(|row| row.told());
         // A declaration held once more is told again only where the session's
         // `redeclared-key-announce` says so, as zenoh-pico's session sends it whenever its program
         // declares the key. A new one is told each link from its row, as every declaration is; one made while a link is down, that a replay has
@@ -11588,14 +11626,59 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 tables_mut(&mut self.app).undeclare_keyexpr(declared.handle);
                 return Err(Declined::ExceedsCapacity);
             }
-            if self.announce_whole(DeclaredRow::of(declared.handle), None, legs) {
+            if told && self.announce_whole(DeclaredRow::of(declared.handle), None, legs) {
                 self.take_back_keyexpr(declared.handle, legs);
                 return Err(Declined::ExceedsCapacity);
             }
-        } else if self.engine.policy.redeclared_key_announce() == RedeclaredKeyAnnounce::Again {
+        } else if told
+            && self.engine.policy.redeclared_key_announce() == RedeclaredKeyAnnounce::Again
+        {
             self.announce_again(DeclaredRow::of(declared.handle), legs);
         }
         Ok(declared)
+    }
+
+    #[inline(never)]
+    fn declare_key_row(
+        &mut self,
+        keyexpr: &str,
+        set: RowLinks,
+    ) -> Result<
+        wz_session_core::session_tables::KeyexprDeclared,
+        wz_session_core::registry_error::RegisterError,
+    > {
+        #[cfg(feature = "shared-key-ids")]
+        let shared = self.key_ids.as_ref();
+        let usable = |id: ExprId| -> bool {
+            #[cfg(feature = "shared-key-ids")]
+            {
+                shared.is_none_or(|ids| ids.next_free_id(id) == Some(id))
+            }
+            #[cfg(not(feature = "shared-key-ids"))]
+            {
+                let _ = id;
+                true
+            }
+        };
+        tables_mut(&mut self.app).declare_keyexpr_on(keyexpr, set, false, usable)
+    }
+
+    fn tell_named_key(
+        &mut self,
+        declared: wz_session_core::session_tables::KeyexprRef,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> Result<(), Declined>
+    where
+        C: Clone,
+    {
+        let Some(row) = tables_mut(&mut self.app).tell_keyexpr(declared) else {
+            return Ok(());
+        };
+        if self.announce_whole(DeclaredRow::of(row), None, legs) {
+            tables_mut(&mut self.app).untell_keyexpr(row);
+            return Err(Declined::ExceedsCapacity);
+        }
+        Ok(())
     }
 
     fn give_back_own(
@@ -11626,8 +11709,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         C: Clone,
     {
         let KeyNaming { naming, retract } = named;
+        // The declaration the order's key is named by goes on the wire with its first entity, the
+        // one place a declaration the session holds back is told (`declared-key-announce`). A
+        // matching listener is named on no wire, so it tells none.
+        let tells = order.table() != Some(DeclaredTable::MatchingListeners);
         let (step, announced, retracts, gate) = match naming {
-            Naming::Given { retraction } => return Ok(retract.of(retraction)),
+            Naming::Given { retraction } => {
+                if tells {
+                    self.tell_named_key(order.wire().declared(), legs)
+                        .map_err(DeclareRefusal::Entity)?;
+                }
+                return Ok(retract.of(retraction));
+            }
             Naming::Own {
                 step,
                 announced,
@@ -11678,6 +11771,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 }
             }
         }
+        if tells {
+            let told = self
+                .tell_named_key(order.wire().declared(), legs)
+                .and_then(|()| self.tell_named_key(own.declaration(), legs));
+            if let Err(why) = told {
+                self.give_back_own(&own, legs);
+                return Err(DeclareRefusal::Entity(why));
+            }
+        }
         order.named_by(&own, announced);
         let named = retracts.then(|| own.retraction());
         stepped.own = Some(own);
@@ -11713,7 +11815,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             return;
         };
         let place = self.place(DeclaredTable::Keyexprs, gone.rank.get());
-        self.retract(place, Some(Delta::KeyexprGone(gone.id)), gone.links, legs);
+        // One the peers were never told goes with nothing sent, every replay moved past its place.
+        let told = gone.told.then_some(Delta::KeyexprGone(gone.id));
+        self.retract(place, told, gone.links, legs);
     }
 
     #[cfg(feature = "liveliness")]
@@ -16787,7 +16891,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match put.named {
             PutNamed::Given { keyexpr, wire } => Some(PutKey {
                 keyexpr,
-                wire: PutWire::Given(wire),
+                // A key the program named by a declaration the session holds back still goes
+                // whole, to the links and the groups alike (`declared-key-announce`).
+                wire: match sent_wire(tables(&core.app), wire) {
+                    Some(wire) => PutWire::Given(wire),
+                    None => PutWire::Row(WireKey::literal()),
+                },
                 matching: None,
                 links: RowLinks::ANY,
                 node: None,
@@ -19693,7 +19802,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // reported by the write (`GetSend::told`) and taken back in the hold after it.
         let send = GetSend {
             keyexpr,
-            abi: abi_names(wire, keyexpr),
+            abi: core::cell::Cell::new((0, Some(keyexpr))),
             request,
             rid: core::cell::Cell::new(0),
             refused: core::cell::Cell::new(None),
@@ -19727,6 +19836,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !tables(&core.app).has_room_for_get(ask.kind) {
                 refused = true;
                 return;
+            }
+            // A key the program named by a declaration the session holds back still goes whole
+            // (`declared-key-announce`).
+            if let Some(wire) = sent_wire(tables(&core.app), wire) {
+                send.abi.set(abi_names(wire, keyexpr));
             }
             // A face whose link ends under its send is passed over where the session passes over such
             // a face (`GetSend::told`).
@@ -20160,12 +20274,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .placed()
                     .find(|(placed, _)| *placed == group_place)
                     .map(|(_, group)| group);
+                // The key as the session may send it, as a link is sent it (`GetSend::abi`).
+                let literal = WireKey::literal();
+                let sent = sent_wire(tables(&core.app), wire).unwrap_or(&literal);
                 let written = group.zip(place.tx()).is_some_and(|(group, tx)| {
                     group.ask(
                         tx,
                         rid,
                         keyexpr,
-                        wire,
+                        sent,
                         request,
                         #[cfg(feature = "transport-shm")]
                         asked_for.shm,

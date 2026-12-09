@@ -1293,6 +1293,91 @@ impl Default for RedeclaredKeyAnnounce {
     }
 }
 
+/// `declared-key-announce`: When a key the program declares goes on the wire. `at-declare`
+/// is upstream's and zenoh-pico's: the declaration is sent as the program declares the key.
+/// `at-first-entity` keeps it in the session until a publisher, subscriber, queryable,
+/// querier, token or liveliness subscriber is declared on it, and sends it then, before
+/// that entity; a put, a delete or a get on a key no entity named yet sends the key whole.
+/// A key no entity ever named is never on the wire, and its undeclaration sends nothing.
+/// What the session receives is read the same under either value.
+/// Upstream: Sends a key expression's declaration as the program declares it
+/// (`zenoh/src/api/session.rs` @ `body: DeclareBody::DeclareKeyExpr(DeclareKeyExpr {`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclaredKeyAnnounce {
+    /// `at-declare`.
+    AtDeclare,
+    /// `at-first-entity`.
+    AtFirstEntity,
+}
+
+impl DeclaredKeyAnnounce {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::AtDeclare => "at-declare",
+            Self::AtFirstEntity => "at-first-entity",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["at-declare", "at-first-entity"];
+    const ALL: [Self; 2] = [Self::AtDeclare, Self::AtFirstEntity];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_DECLARED_KEY_ANNOUNCE");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::AtDeclare)
+    }
+}
+
+impl Default for DeclaredKeyAnnounce {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// `declared-key-retire`: What a session sends when the last holder of a key it declared on
+/// the wire lets go of it. `at-undeclare` is upstream's and zenoh-pico's: the key's
+/// undeclaration is sent then. `at-close` sends nothing: the key stays declared to every
+/// peer, under its id, until the session closes, and a later declaration of the same key
+/// takes it back under that id with nothing sent. Such a key keeps its row; when the table
+/// is full, one of them is undeclared on the wire to make room. A key that never went on
+/// the wire sends nothing under either value.
+/// Upstream: Sends a key expression's undeclaration when its last holder lets go of it
+/// (`zenoh/src/api/session.rs` @
+/// `body: DeclareBody::UndeclareKeyExpr(UndeclareKeyExpr { id: expr_id }),`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclaredKeyRetire {
+    /// `at-undeclare`.
+    AtUndeclare,
+    /// `at-close`.
+    AtClose,
+}
+
+impl DeclaredKeyRetire {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::AtUndeclare => "at-undeclare",
+            Self::AtClose => "at-close",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["at-undeclare", "at-close"];
+    const ALL: [Self; 2] = [Self::AtUndeclare, Self::AtClose];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_DECLARED_KEY_RETIRE");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::AtUndeclare)
+    }
+}
+
+impl Default for DeclaredKeyRetire {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
 /// that implementation's own behaviour ([`SessionPolicy::of_original`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1680,6 +1765,14 @@ pub struct SessionPolicy {
     /// session declared already and sends no declaration of it again
     /// (`zenoh/src/api/session.rs` @ `Some((expr_id, res)) if force || res.declared => {`).
     redeclared_key_announce: RedeclaredKeyAnnounceBound,
+    /// `declared-key-announce`. Upstream: Sends a key expression's declaration as the
+    /// program declares it (`zenoh/src/api/session.rs` @
+    /// `body: DeclareBody::DeclareKeyExpr(DeclareKeyExpr {`).
+    declared_key_announce: DeclaredKeyAnnounceBound,
+    /// `declared-key-retire`. Upstream: Sends a key expression's undeclaration when its
+    /// last holder lets go of it (`zenoh/src/api/session.rs` @
+    /// `body: DeclareBody::UndeclareKeyExpr(UndeclareKeyExpr { id: expr_id }),`).
+    declared_key_retire: DeclaredKeyRetireBound,
 }
 
 impl SessionPolicy {
@@ -1758,6 +1851,8 @@ impl SessionPolicy {
             declare_qos_ext: Bound::build_default(),
             held_replies_at_deadline: Bound::build_default(),
             redeclared_key_announce: Bound::build_default(),
+            declared_key_announce: Bound::build_default(),
+            declared_key_retire: Bound::build_default(),
         }
     }
 
@@ -2785,6 +2880,34 @@ impl SessionPolicy {
         value: RedeclaredKeyAnnounce,
     ) -> Result<(), OutsideDomain<RedeclaredKeyAnnounce>> {
         self.redeclared_key_announce = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `declared-key-announce` as this snapshot holds it.
+    pub const fn declared_key_announce(&self) -> DeclaredKeyAnnounce {
+        self.declared_key_announce.get()
+    }
+
+    /// Selects `declared-key-announce`, when the build's domain holds `value`.
+    pub fn select_declared_key_announce(
+        &mut self,
+        value: DeclaredKeyAnnounce,
+    ) -> Result<(), OutsideDomain<DeclaredKeyAnnounce>> {
+        self.declared_key_announce = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `declared-key-retire` as this snapshot holds it.
+    pub const fn declared_key_retire(&self) -> DeclaredKeyRetire {
+        self.declared_key_retire.get()
+    }
+
+    /// Selects `declared-key-retire`, when the build's domain holds `value`.
+    pub fn select_declared_key_retire(
+        &mut self,
+        value: DeclaredKeyRetire,
+    ) -> Result<(), OutsideDomain<DeclaredKeyRetire>> {
+        self.declared_key_retire = Bound::select(value)?;
         Ok(())
     }
 }
@@ -10217,6 +10340,108 @@ impl PolicyField for RedeclaredKeyAnnounce {
     }
 }
 
+/// How `declared-key-announce` is held: in no byte when its domain is one value.
+type DeclaredKeyAnnounceBound = Bound<DeclaredKeyAnnounce, { DeclaredKeyAnnounce::HELD }>;
+
+impl PolicyValue for DeclaredKeyAnnounce {
+    const POLICY: &'static str = "declared-key-announce";
+    const ALL: &'static [Self] = &[Self::AtDeclare, Self::AtFirstEntity];
+    const IDS: &'static [&'static str] = &["at-declare", "at-first-entity"];
+    const NAMES: &'static str = "declared-key-announce\0at-declare\0at-first-entity";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_DECLARED_KEY_ANNOUNCE_ALLOWS_AT_DECLARE"),
+            option_env!("WZ_POLICY_DECLARED_KEY_ANNOUNCE_ALLOWS_AT_FIRST_ENTITY"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::AtDeclare,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+const _: () = assert!(
+    DeclaredKeyAnnounce::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<DeclaredKeyAnnounce>(DeclaredKeyAnnounce::DEFAULT as usize),
+    "the default of declared-key-announce is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for DeclaredKeyAnnounce {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_declared_key_announce(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.declared_key_announce.get()
+    }
+}
+
+/// How `declared-key-retire` is held: in no byte when its domain is one value.
+type DeclaredKeyRetireBound = Bound<DeclaredKeyRetire, { DeclaredKeyRetire::HELD }>;
+
+impl PolicyValue for DeclaredKeyRetire {
+    const POLICY: &'static str = "declared-key-retire";
+    const ALL: &'static [Self] = &[Self::AtUndeclare, Self::AtClose];
+    const IDS: &'static [&'static str] = &["at-undeclare", "at-close"];
+    const NAMES: &'static str = "declared-key-retire\0at-undeclare\0at-close";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_DECLARED_KEY_RETIRE_ALLOWS_AT_UNDECLARE"),
+            option_env!("WZ_POLICY_DECLARED_KEY_RETIRE_ALLOWS_AT_CLOSE"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::AtUndeclare,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+const _: () = assert!(
+    DeclaredKeyRetire::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<DeclaredKeyRetire>(DeclaredKeyRetire::DEFAULT as usize),
+    "the default of declared-key-retire is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for DeclaredKeyRetire {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_declared_key_retire(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.declared_key_retire.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
 const CARRIED: [bool; 30] = [
@@ -10268,7 +10493,7 @@ const fn count_set(flags: &[bool]) -> usize {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 41 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 43 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -10374,6 +10599,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<DeclareQosExt>(),
     PolicyEntry::of::<HeldRepliesAtDeadline>(),
     PolicyEntry::of::<RedeclaredKeyAnnounce>(),
+    PolicyEntry::of::<DeclaredKeyAnnounce>(),
+    PolicyEntry::of::<DeclaredKeyRetire>(),
 ];
 
 /// The profile `standard`: Every policy at upstream's behaviour, stated explicitly, so a
@@ -10483,11 +10710,13 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("tls-empty-roots-refused", "off"),
         Statement::new("declare-qos-ext", "stamped"),
         Statement::new("redeclared-key-announce", "once"),
+        Statement::new("declared-key-announce", "at-declare"),
+        Statement::new("declared-key-retire", "at-undeclare"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 40 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 42 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -10599,11 +10828,13 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("tls-empty-roots-refused", "off"),
         Statement::new("declare-qos-ext", "stamped"),
         Statement::new("redeclared-key-announce", "once"),
+        Statement::new("declared-key-announce", "at-declare"),
+        Statement::new("declared-key-retire", "at-undeclare"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 40 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 42 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -10711,11 +10942,13 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("tls-empty-roots-refused", "off"),
         Statement::new("declare-qos-ext", "stamped"),
         Statement::new("redeclared-key-announce", "once"),
+        Statement::new("declared-key-announce", "at-first-entity"),
+        Statement::new("declared-key-retire", "at-close"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 40 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 42 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

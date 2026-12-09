@@ -6141,6 +6141,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.install_key_gates();
             #[cfg(wz_interest_future)]
             core.keep_peer_interests();
+            // When the program's declarations go on the wire, and whether they leave it before the
+            // close, is the session's, stated before anything is declared.
+            tables_mut(&mut core.app).rule_keyexprs(
+                core.engine.policy.declared_key_announce(),
+                core.engine.policy.declared_key_retire(),
+            );
             core.open_ports()?;
             #[cfg(not(feature = "group"))]
             core.join_groups()?;

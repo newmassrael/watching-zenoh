@@ -874,6 +874,30 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
+            },
+            "declared-key-announce": {
+              "description": "When a key the program declares goes on the wire.",
+              "enum": [
+                "at-declare",
+                "at-first-entity"
+              ],
+              "default": "at-declare",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "declared-key-retire": {
+              "description": "What a session sends when the last holder of a key it declared on the wire lets go of it.",
+              "enum": [
+                "at-undeclare",
+                "at-close"
+              ],
+              "default": "at-undeclare",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             }
           },
           "additionalProperties": false

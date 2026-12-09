@@ -1004,6 +1004,18 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["once", "again"],
         "once",
     ),
+    (
+        "declared-key-announce",
+        "WZ_POLICY_DECLARED_KEY_ANNOUNCE",
+        &["at-declare", "at-first-entity"],
+        "at-declare",
+    ),
+    (
+        "declared-key-retire",
+        "WZ_POLICY_DECLARED_KEY_RETIRE",
+        &["at-undeclare", "at-close"],
+        "at-undeclare",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the

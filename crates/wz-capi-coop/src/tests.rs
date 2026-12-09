@@ -483,13 +483,18 @@ struct Seen {
     /// (the direct read's tests read it).
     undeclared_subscribers: Vec<u64>,
     /// The id of each key expression the router was declared, in the order the declarations
-    /// arrived (the link sets' and the shared key ids' tests read it).
-    #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
+    /// arrived.
     keyexprs: Vec<u64>,
     /// The id of each key expression the router was told went, in the order the retractions
     /// arrived.
-    #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
     undeclared_keyexprs: Vec<u64>,
+    /// How each Push the router was sent named its key on the wire: its id and the rest after it,
+    /// in the order they arrived.
+    push_keys: Vec<(wz_session_core::wire_id::ExprId, Option<String>)>,
+    /// How each query the session asked named its key on the wire: its id and the rest after it,
+    /// in the order they arrived.
+    #[cfg(feature = "query")]
+    request_wire: Vec<(wz_session_core::wire_id::ExprId, Option<String>)>,
     interests: usize,
     /// The id of each Interest the router was sent, in the order they arrived.
     interest_ids: Vec<u64>,
@@ -1057,13 +1062,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(key) => {
                                 seen.declared_kinds.push("keyexpr");
-                                #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
                                 seen.keyexprs.push(key.id);
-                                #[cfg(not(any(
-                                    feature = "link-sets",
-                                    feature = "shared-key-ids"
-                                )))]
-                                let _ = key;
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclSubscriber(
                                 gone,
@@ -1076,7 +1075,6 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             ) => {
                                 seen.queryables.push(queryable.id);
                             }
-                            #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
                                 seen.undeclared_keyexprs.push(gone.id);
                             }
@@ -1155,8 +1153,13 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             seen.interest_keys.push((id, rest.map(str::to_owned)));
                         }
                     }
-                    if record.push().is_some() {
+                    if let Some(push) = record.push() {
                         seen.pushes += 1;
+                        let (id, rest, _sender) =
+                            wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                &push.keyexpr.body,
+                            );
+                        seen.push_keys.push((id, rest.map(str::to_owned)));
                     }
                     #[cfg(feature = "queryable")]
                     if let Some(response) = record.response() {
@@ -1189,6 +1192,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     if let Some(request) = record.request() {
                         seen.queries += 1;
                         seen.request_ids.push(request.rid);
+                        let (id, rest, _sender) =
+                            wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                &request.keyexpr.body,
+                            );
+                        seen.request_wire.push((id, rest.map(str::to_owned)));
                         if let wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) =
                             &request.body
                         {
@@ -2370,6 +2378,276 @@ fn a_key_declared_once_more_is_sent_again_only_where_the_policy_says() {
         engine.undeclare_entity(subscriber);
         second.release(&*engine);
         first.release(&*engine);
+    }
+}
+
+/// A session open to `router` whose `declared-key-announce` and `declared-key-retire` are
+/// `announce` and `retire`, and whose `redeclared-key-announce` is upstream's `once`.
+fn open_keyed(
+    router: &Router,
+    announce: wz_session_core::policy::DeclaredKeyAnnounce,
+    retire: wz_session_core::policy::DeclaredKeyRetire,
+) -> EngineHold<Engine> {
+    let opening = config(router);
+    let mut policy = crate::engine::resolve_policy(&opening);
+    policy
+        .select_declared_key_announce(announce)
+        .expect("policy-selection keeps every value in the test build's domain");
+    policy
+        .select_declared_key_retire(retire)
+        .expect("policy-selection keeps every value in the test build's domain");
+    policy
+        .select_redeclared_key_announce(wz_session_core::policy::RedeclaredKeyAnnounce::Once)
+        .expect("policy-selection keeps every value in the test build's domain");
+    open_with_policy(opening, policy)
+}
+
+/// Declare a subscriber on the literal `key` and wait for the router to hear it: what was sent
+/// before it has reached the router by then.
+fn fence(engine: &EngineHold<Engine>, router: &Router, key: &'static str) {
+    let before = router.seen(|s| s.subscribers.len());
+    engine
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    until(engine, "the router to hear the fence", || {
+        router.seen(|s| s.subscribers.len() > before)
+    });
+}
+
+/// Under `declared-key-announce` `at-first-entity` a declared key is not sent until the first
+/// entity named by it: a put on it goes with the key whole, and the subscriber declared on it is
+/// told after the key it names. Upstream's `at-declare` sends the key as it is declared, and the
+/// put names it. Turned red by a declaration sent whatever the policy (`declare_own_key`'s
+/// `told`), a put that names a held-back declaration (`sent_wire` in `Session::key_of`), or an
+/// entity told before its key (`EngineState::tell_named_key` in `name_key`).
+#[test]
+fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says() {
+    use wz_session_core::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    for announce in [
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyAnnounce::AtFirstEntity,
+    ] {
+        let router = Router::start(CatchAll::None);
+        let engine = open_keyed(&router, announce, DeclaredKeyRetire::AtUndeclare);
+        let before = router.seen(|s| s.declared_kinds.len());
+        let hold = engine
+            .acquire_keyexpr("demo/first")
+            .expect("room for a key expression declaration");
+        let id = hold.mapping_id();
+        let put = |payload: &'static [u8]| {
+            let pushes = router.seen(|s| s.pushes);
+            engine
+                .publish_on_wire_all(
+                    "demo/first",
+                    &WireKey::aliased(id, None),
+                    payload,
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                )
+                .expect("a put the link carries");
+            until(&engine, "the router to receive the put", || {
+                router.seen(|s| s.pushes > pushes)
+            });
+            router.seen(|s| s.push_keys.last().cloned().expect("a push"))
+        };
+        let (named, rest) = put(b"before");
+        match announce {
+            DeclaredKeyAnnounce::AtDeclare => {
+                assert_eq!(named, id, "upstream: the put names the declaration");
+                assert_eq!(router.seen(|s| s.keyexprs.clone()), [id]);
+            }
+            DeclaredKeyAnnounce::AtFirstEntity => {
+                assert_eq!(
+                    (named, rest.as_deref()),
+                    (0, Some("demo/first")),
+                    "the key whole"
+                );
+                assert!(
+                    router.seen(|s| s.keyexprs.is_empty()),
+                    "nothing declared yet"
+                );
+            }
+        }
+        let subscriber = engine
+            .declare_entity_on_wire(
+                "demo/first",
+                WireKey::aliased(id, None),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
+            )
+            .expect("the session declares the subscriber")
+            .id;
+        until(&engine, "the router to hear the subscriber", || {
+            router.seen(|s| s.declared_kinds[before..].contains(&"subscriber"))
+        });
+        assert_eq!(
+            router.seen(|s| s.declared_kinds[before..].to_vec()),
+            ["keyexpr", "subscriber"],
+            "{announce:?}: the key once, before the entity named by it"
+        );
+        assert_eq!(router.seen(|s| s.keyexprs.clone()), [id], "{announce:?}");
+        let (named, _) = put(b"after");
+        assert_eq!(named, id, "{announce:?}: a told declaration names the put");
+        engine.undeclare_entity(subscriber);
+        hold.release(&*engine);
+        until(&engine, "the router to hear the key go", || {
+            router.seen(|s| s.undeclared_keyexprs == [id])
+        });
+    }
+}
+
+/// A key no entity was named by under `at-first-entity` goes with nothing on the wire: neither
+/// its declaration nor its retraction is sent. Turned red by a retraction sent for a declaration
+/// no peer was told (`EngineState::retract_keyexpr`'s `told`).
+#[test]
+fn a_key_no_entity_was_named_by_leaves_nothing_on_the_wire() {
+    use wz_session_core::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    let router = Router::start(CatchAll::None);
+    let engine = open_keyed(
+        &router,
+        DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyRetire::AtUndeclare,
+    );
+    let hold = engine
+        .acquire_keyexpr("demo/unnamed")
+        .expect("room for a key expression declaration");
+    hold.release(&*engine);
+    fence(&engine, &router, "demo/fence");
+    assert_eq!(
+        router.seen(|s| (s.keyexprs.clone(), s.undeclared_keyexprs.clone())),
+        (Vec::new(), Vec::new())
+    );
+}
+
+/// Under `declared-key-retire` `at-close` a told key's last release sends nothing, and the key
+/// declared again holds the same id with nothing sent; upstream's `at-undeclare` retracts it and
+/// declares it again under a new declaration. Turned red by a release that retracts a told key
+/// under `at-close` (`release_keyexpr` in the tables), or a declaration that makes a new one
+/// beside the retired one.
+#[test]
+fn a_released_key_stays_declared_until_the_close_where_the_policy_says() {
+    use wz_session_core::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    for retire in [DeclaredKeyRetire::AtUndeclare, DeclaredKeyRetire::AtClose] {
+        let router = Router::start(CatchAll::None);
+        let engine = open_keyed(&router, DeclaredKeyAnnounce::AtDeclare, retire);
+        let hold = engine
+            .acquire_keyexpr("demo/kept")
+            .expect("room for a key expression declaration");
+        let id = hold.mapping_id();
+        hold.release(&*engine);
+        fence(&engine, &router, "demo/fence/1");
+        let again = engine
+            .acquire_keyexpr("demo/kept")
+            .expect("room for a key expression declaration");
+        fence(&engine, &router, "demo/fence/2");
+        let (declared, undeclared) =
+            router.seen(|s| (s.keyexprs.clone(), s.undeclared_keyexprs.clone()));
+        match retire {
+            DeclaredKeyRetire::AtUndeclare => {
+                assert_eq!(undeclared, [id], "upstream retracts it");
+                assert_eq!(declared.len(), 2, "and declares it again");
+            }
+            DeclaredKeyRetire::AtClose => {
+                assert_eq!(again.mapping_id(), id, "the same declaration");
+                assert_eq!((declared, undeclared), (std::vec![id], Vec::new()));
+            }
+        }
+        again.release(&*engine);
+    }
+}
+
+/// What a session receives is read alike under either `declared-key-announce` value: a key the
+/// router declares, then a push naming it, reaches the session's subscriber. Turned red by a
+/// policy that reaches the peers' declarations of the session (read in `DeclareKeyexpr`).
+#[test]
+fn a_peers_declared_key_is_read_alike_under_either_announce_value() {
+    use wz_session_core::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    for announce in [
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyAnnounce::AtFirstEntity,
+    ] {
+        let router = Router::start(CatchAll::None);
+        let engine = open_keyed(&router, announce, DeclaredKeyRetire::AtUndeclare);
+        let got = Arc::new(Mutex::new(Vec::<String>::new()));
+        let into = got.clone();
+        let before = router.seen(|s| s.subscribers.len());
+        engine
+            .declare_entity_on_wire(
+                "demo/peer/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.keyexpr.to_string());
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        until(&engine, "the router to hear the subscriber", || {
+            router.seen(|s| s.subscribers.len() > before)
+        });
+        router.send(Command::DeclareKeyexpr(7, "demo/peer/k"));
+        router.send(Command::PushAliasThenUndeclare(7, b"by id"));
+        until(&engine, "the push naming the router's id", || {
+            !got.lock().unwrap().is_empty()
+        });
+        assert_eq!(
+            got.lock().unwrap()[0],
+            "demo/peer/k",
+            "{announce:?}: the router's id resolves to its key"
+        );
+    }
+}
+
+/// A get on a declared key under `at-first-entity` names the key whole while no entity told
+/// it, and upstream's `at-declare` names the declaration. Turned red by a get that names a
+/// held-back declaration (`sent_wire` in `Session::get_on`).
+#[cfg(feature = "query")]
+#[test]
+fn a_get_on_a_held_back_key_names_it_whole() {
+    use wz_session_core::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    for announce in [
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyAnnounce::AtFirstEntity,
+    ] {
+        let router = Router::start(CatchAll::None);
+        let engine = open_keyed(&router, announce, DeclaredKeyRetire::AtUndeclare);
+        let hold = engine
+            .acquire_keyexpr("demo/asked")
+            .expect("room for a key expression declaration");
+        let id = hold.mapping_id();
+        let issued = engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/asked",
+                wire: &WireKey::aliased(id, None),
+                of: wz_capi_port::GetOf::Query(&get::remote_get()),
+            },
+            None,
+            wz_capi_port::ReplyCallback::shared(|_: &wz_session_core::reply_sink::ReplyRef<'_>| {}),
+        );
+        assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
+        until(&engine, "the router to receive the query", || {
+            router.seen(|s| !s.request_wire.is_empty())
+        });
+        let (named, rest) = router.seen(|s| s.request_wire[0].clone());
+        match announce {
+            DeclaredKeyAnnounce::AtDeclare => assert_eq!(named, id),
+            DeclaredKeyAnnounce::AtFirstEntity => {
+                assert_eq!((named, rest.as_deref()), (0, Some("demo/asked")));
+            }
+        }
+        hold.release(&*engine);
     }
 }
 
