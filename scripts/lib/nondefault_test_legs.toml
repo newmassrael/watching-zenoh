@@ -6733,9 +6733,10 @@
 # The messages a group's link lost in the join's life (`link-loss-count`): each message of a
 # datagram the stack failed and each dropped before a frame took it, and the group's counts kept
 # at a word each with the count added.
-"wz-session-mcu:group_drive::stage::tests:::76f73e44" = "wz-session-mcu|hook|group_drive::stage::tests::|"
-"wz-session-mcu:group_drive::stage::tests:::76f73e44 group" = ""
-"wz-session-mcu:group_drive::stage::tests:::76f73e44 link-loss-count" = ""
+"wz-session-mcu:group_drive::stage::tests:::55fb922a" = "wz-session-mcu|hook|group_drive::stage::tests::|"
+"wz-session-mcu:group_drive::stage::tests:::55fb922a codec-push" = ""
+"wz-session-mcu:group_drive::stage::tests:::55fb922a link-loss-count" = ""
+"wz-session-mcu:group_drive::stage::tests:::55fb922a transport-multicast" = ""
 
 # The listener's lanes with the pool mark kept (`pool-monitor`): the most lanes that belonged to
 # a session at once is noted as each is reserved, and stays when they are let go
