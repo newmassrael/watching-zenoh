@@ -12072,32 +12072,23 @@ layer_c1own_own_space_witnesses() {
         echo "  Layer C1own FAIL: python3 not on PATH — the witness lint cannot run" >&2
         return 1
     fi
-    bash scripts/wz-verify.sh own_space_witness_lint >/dev/null || return 1
-    local log union
-    log="$(mktemp)"
+    local union growable fixed
+    growable="$(_runci_lane_mktemp)" || return 1
+    fixed="$(_runci_lane_mktemp)" || return 1
     # `session-unicast` and `rx-push`: the witnesses are handed frames, and since 3e2315471e
     # every one of them is compiled only with the receive that lends them (the fan's fixtures and
     # the switchboard plane's test read `session-unicast`, the latter `rx-push` too).
     union=codec-push,codec-declare,codec-response,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp,query-queryable,query-attachment,query-selector-parameters,query-reply-err,query-reply,declare-subscriber,declare-queryable,liveliness-token,liveliness-subscriber,liveliness-get,switchboard,session-unicast,rx-push
-    # Two legs into one executed list: the growable backing, and the fixed one
-    # (`bounded-heapless`), where the slot observer's fan exists. That module is
-    # compiled only there, so its witness pair would be in the source and never in
-    # the executed list under the first leg alone, which `--executed` reads as a
-    # witness that did not run.
-    # Both legs run whatever the other did, and each runs every test binary, so one red shows
-    # every red beside it.
-    local runs=0
-    _runci_guarded_test "C1own own_space" \
-        cargo test -p wz-session-core --features "$union" --no-fail-fast own_space >"$log" 2>&1 \
-        || runs=1
-    _runci_guarded_test "C1own own_space bounded-heapless" \
-        cargo test -p wz-session-core --features "$union,bounded-heapless" --no-fail-fast own_space \
-        >>"$log" 2>&1 || runs=1
-    if (( runs != 0 )); then
+    # One run of the witnesses into its own log, shown when it is red. The per-test lines are what
+    # `--executed` reads, so the run is not quiet.
+    _c1own_witness_run() {
+        local label="$1" features="$2" log="$3"
+        _runci_guarded_test "$label" \
+            cargo test -p wz-session-core --features "$features" --no-fail-fast own_space \
+            >"$log" 2>&1 && return 0
         cat "$log" >&2
-        rm -f "$log"
         return 1
-    fi
+    }
     # R2275 (item 615) — the `--executed` reading's own summary is this lane's
     # evidence, and it was being thrown at /dev/null. Every other command here
     # already writes to a temp log, so C1own exited 0 having printed NOTHING
@@ -12108,16 +12099,30 @@ layer_c1own_own_space_witnesses() {
     # list, so a witness that stopped running cannot leave the count standing.
     # Only the summary is echoed; the per-witness `WITNESS <name>` lines stay
     # out of the run log, which is what `>/dev/null` was really there for.
-    local rc=0 lint
-    lint="$(bash scripts/wz-verify.sh own_space_witness_lint --executed "$log" 2>&1)" || rc=1
-    rm -f "$log"
-    if (( rc != 0 )); then
-        echo "$lint" >&2
-        return 1
-    fi
-    _runci_lane_did C1own "$(grep -c '^WITNESS ' <<<"$lint")" \
-        "own-space witness(es) present in the source AND in cargo's executed list"
-    return 0
+    _c1own_witnesses_executed() {
+        local executed lint
+        executed="$(_runci_lane_mktemp)" || return 1
+        cat "$growable" "$fixed" >"$executed" || return 1
+        if ! lint="$(bash scripts/wz-verify.sh own_space_witness_lint --executed "$executed" 2>&1)"; then
+            echo "$lint" >&2
+            return 1
+        fi
+        echo "  C1own: $(grep -c '^WITNESS ' <<<"$lint") own-space witness(es) present in the" \
+            "source AND in cargo's executed list"
+    }
+    _runci_legs_open C1own || return 1
+    _runci_leg own_space_witness_lint -- bash scripts/wz-verify.sh own_space_witness_lint >/dev/null
+    # Two runs into one executed list: the growable backing, and the fixed one
+    # (`bounded-heapless`), where the slot observer's fan exists. That module is
+    # compiled only there, so its witness pair would be in the source and never in
+    # the executed list under the first run alone, which `--executed` reads as a
+    # witness that did not run.
+    _runci_leg own-space -- _c1own_witness_run "C1own own_space" "$union" "$growable"
+    _runci_leg own-space.bounded-heapless -- \
+        _c1own_witness_run "C1own own_space bounded-heapless" "$union,bounded-heapless" "$fixed"
+    _runci_leg witnesses-executed --after own-space,own-space.bounded-heapless -- \
+        _c1own_witnesses_executed
+    _runci_legs_close
 }
 
 # ─── Layer C1h — wz-session-core arbitrary-subset composability matrix ─
