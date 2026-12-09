@@ -106,7 +106,8 @@ mod tests {
     #[test]
     fn jobs_reads_wz_jobs_and_the_cpus_of_its_mask() {
         if std::env::var_os(CHILD).is_some() {
-            println!("jobs={}", jobs());
+            // On a line of its own: the harness prints the test's name in front of its output.
+            println!("\nwz-jobs-count={}", jobs());
             return;
         }
         let cpus = std::thread::available_parallelism().map_or(1, usize::from);
@@ -126,7 +127,7 @@ mod tests {
             let out = cmd.output().expect("the child run");
             let said = String::from_utf8_lossy(&out.stdout).to_string();
             said.lines()
-                .find_map(|l| l.strip_prefix("jobs="))
+                .find_map(|l| l.strip_prefix("wz-jobs-count="))
                 .and_then(|n| n.trim().parse::<usize>().ok())
                 .unwrap_or_else(|| panic!("the child said no count: {said}"))
         };
