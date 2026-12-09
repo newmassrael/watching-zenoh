@@ -304,6 +304,14 @@ enum Command {
     /// router's space with no suffix, undeclare the id, and push `.1` on it again, which the
     /// receiver can no longer resolve.
     PushAliasThenUndeclare(wz_session_core::wire_id::ExprId, &'static [u8]),
+    /// As zenoh-pico's `z_put` example sends them, each in a batch of its own and nothing between
+    /// them: declare the key `.1` under id `.0` of the sender's space, push `.2` naming that id
+    /// with no suffix, undeclare the id, then close the session and stop.
+    DeclaredPutThenClose(
+        wz_session_core::wire_id::ExprId,
+        &'static str,
+        &'static [u8],
+    ),
     /// In one batch window, so that one frame carries both: push `.2` on the key `.1`, then
     /// retract subscriber `.0` of the router's.
     PushThenUndeclareSubscriber(u64, &'static str, &'static [u8]),
@@ -1506,6 +1514,30 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 );
                 let _ = self.actions.send_network_message(aliased(), true, false);
                 let _ = self.actions.batch_stop();
+            }
+            Command::DeclaredPutThenClose(id, key, value) => {
+                let declare = wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                    key,
+                )
+                .expect("a declaration");
+                let push = wz_session_core::push_build::build_push_aliased(id, None, value)
+                    .expect("a Push naming an id");
+                let undeclare = wz_session_core::declare_build::build_undeclare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                );
+                for message in [
+                    NetworkMessage::Declare(Box::new(declare)),
+                    NetworkMessage::Push(Box::new(push)),
+                    NetworkMessage::Declare(Box::new(undeclare)),
+                ] {
+                    let _ = self.actions.send_network_message(message, true, false);
+                }
+                self.actions.send_close_with_reason(CloseReason::Generic);
+                self.local.run_until_idle();
+                return false;
             }
             #[cfg(any(
                 feature = "remote-declaration-watch",
@@ -6347,6 +6379,9 @@ mod key_set;
 // A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
 #[cfg(feature = "listen")]
 mod link_interest;
+// A client's put on a key it declared, retracted and closed on at once, as zenoh-pico's z_put.
+#[cfg(feature = "listen")]
+mod declared_put;
 mod link_sets;
 // A publish to all of its faces or none, on a build that carries it out.
 #[cfg(wz_atomic_tx)]

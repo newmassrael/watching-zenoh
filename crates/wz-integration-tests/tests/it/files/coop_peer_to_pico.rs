@@ -112,6 +112,8 @@ pub(super) fn listening_peer() -> (Session, String) {
 /// [`listening_peer`] whose configuration also states the members `more` (JSON5 members of the
 /// document's top level, each followed by a comma).
 pub(super) fn listening_peer_stating(more: &str) -> (Session, String) {
+    // A leg run with RUST_LOG set traces the peer as zenoh's tests do; unset, errors alone.
+    zenoh::init_log_from_env_or("error");
     let port = free_port();
     let endpoint = format!("tcp/127.0.0.1:{port}");
     let config = Config::from_json5(&format!(
