@@ -486,6 +486,57 @@ keys (`_reached_code` and its Rust port) and keeps the tools key and the printed
 over the run's lanes, ahead of the run's jobs; the soft-job budget of the push chain carries it. A
 landing that moves one lane runs that lane's job, and a night after a quiet day runs only its audit.
 
+### 2.8 One reading of a commit's lanes, read by every run of it
+
+**Measured.** CI's plan at 38ed7c45b7 took 75 s, 70.5 of them in the `lanes` phase (listing the
+units and analysing what each reads) and little in making digests. Read on a loaded workstation (a
+reference, not a judgement), every one of the 476 units took about what ci.yml's 31 lanes took
+(81.9 s against 92.7 s at 8ca3407a66): the analysis is shared by the lanes, so reading all of them
+costs about what reading one workflow's does.
+
+**Who reads one commit.** A push starts one workflow, ci.yml, whose `plan` job every other job
+already `needs`: within a run the reading is made once. Across runs it is made again by each: the
+nights of CI, Nightly, Platform and Mutation, which `night-dispatch.yml` starts one at a time once
+`main` has moved, most often at the head the push run read; `lane-verdicts.yml`'s record of each
+run that ends, which reads the run's head again to file its passes (`keyer`); a re-run attempt;
+a candidate's dispatch at a `sha`. On 2026-12-09 the record's three plans took 414, 136 and 126 s.
+
+**Why no caller workflow.** Calling ci.yml, Platform and Mutation from one workflow would make the
+push run start Platform and Mutation again (2.4 took them off the push), or make the night one run
+of every night's jobs at once, which is the pool's wait that 2.4 and 4 measure; and the night
+readers find each night by its workflow and name. Runs started apart share a reading through a
+store, not through `needs`.
+
+**The table.** `lane_digest.py --table <rev> --out <file>` writes one JSON reading of a commit:
+its format, the reader's version (`_reader_version`), the tree, the reader it was read with
+(`hosted`, the reader `keyer` uses: a runner's machine is its image, held in K), and for every unit
+of `lanes(root, rev)` its lane, part, `opaque`, `class` and `D(L, t)` (none for an opaque or S
+unit). All units, not one workflow's: the cost is the same and every later reader finds its own.
+About 476 entries of 150 bytes.
+
+**Where it is kept.** The Actions cache, class `lane-table`, key `lane-table-<tree>-<reader>` with
+no restore prefix: a table of another tree or another reader's code is never restored. The first
+job of a run that reads lanes (each `plan` job, the record) restores it by that key, which
+`lane_digest.py --table-key <rev>` prints without reading any lane; on a miss it makes the table
+and saves it. As with the manifest, only `main`'s runs save where `main`'s runs read, so a pull
+request cannot place a table `main` reads. No ref and no commit holds it: a derived reading kept
+in the tree would be an input of the lanes that read the tree, and could disagree with it.
+
+**How it is read.** `WZ_LANE_TABLE` names the file. `lanes(root, rev, only)` and
+`digest(root, rev, unit, env_reader=hosted_reader)` answer from it when `rev`'s tree and this
+process's reader version are the table's; every other question (another commit, such as
+`red_lanes`'s base; `decls_from`; another reader; a unit it does not hold; a table that does not
+parse) is read as today. The table is the same function's answer to the same inputs, so reading it
+cannot reuse what making it would not.
+
+**Selftest.** At one tree and reader the plan reads the table and makes no record; one byte of a
+lane's input is another tree, so another key, and the units are made; a table of another reader
+version, another tree or another reader is not read; a unit the table lacks is made; a table that
+does not parse is no table.
+
+**Judged by** the first night after it lands: each plan after the first at one head says
+`table read` and its `lanes` phase falls from 126-414 s to the restore's seconds.
+
 ## 3. What this leaves
 
 - **The pool.** Every hosted verdict of this tree waits on the account's twenty jobs, most of which
