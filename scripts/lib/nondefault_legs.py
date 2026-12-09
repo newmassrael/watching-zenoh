@@ -1202,14 +1202,14 @@ def selftest() -> int:
     # A leg is judged by the names its commands list against the names they ran.
     head = "     Running unittests src/lib.rs (target/debug/deps/a-0123456789abcdef)\n"
     listing = head + "m::x: test\nm::y: test\n"
-    run = head + "test m::x ... ok\ntest m::y ... ok\ntest result: ok. 2 passed; 0 failed\n"
+    ran = head + "test m::x ... ok\ntest m::y ... ok\ntest result: ok. 2 passed; 0 failed\n"
     cargo = ["cargo", *leg_argv(legs[0])]
-    two = read_leg([(0, run, listing, cargo)])
+    two = read_leg([(0, ran, listing, cargo)])
     assert (two.status, two.findings, two.names) == (0, [], ["a|src/lib.rs|m::x", "a|src/lib.rs|m::y"]), two
     passed, out, err = judge(legs[0], two, 7)
     assert passed and out == "  nondefault-tests: label a:*:1 -> 2 test(s) [a:*:1, 7s]\n" and not err
     # Red if a test the listing names did not run, though the exit is 0 and one test passed.
-    one = read_leg([(0, run.replace("test m::y ... ok\n", "").replace("2 passed", "1 passed"), listing, cargo)])
+    one = read_leg([(0, ran.replace("test m::y ... ok\n", "").replace("2 passed", "1 passed"), listing, cargo)])
     passed, out, err = judge(legs[0], one, 1)
     assert not passed and "listed and not run: m::y" in err and not out, err
     # Red if the leg lists nothing: a filter that selects nothing still exits 0.
@@ -1222,7 +1222,7 @@ def selftest() -> int:
     assert ignored.findings == ["no test of the leg passed: every one it listed was ignored"], ignored
     # A command of several that lists nothing is no finding while another ran a test.
     exe = ["/t/debug/deps/it-0123456789abcdef", "m::", "--quiet"]
-    both = read_leg([(0, "test result: ok. 0 passed; 0 failed\n", "", exe), (0, run, listing, cargo)])
+    both = read_leg([(0, "test result: ok. 0 passed; 0 failed\n", "", exe), (0, ran, listing, cargo)])
     assert both.findings == [] and len(both.names) == 2, both
     passed, out, err = judge(legs[0], Reading(101, "boom\n"), 1)
     assert not passed and err.startswith("nondefault-tests: FAIL -- label a:*:1 (exit 101)\n"), err
