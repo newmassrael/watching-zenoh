@@ -753,6 +753,13 @@ config WZ_CAP_PLACED_CHANNELS
 	  Channels for samples, queries and replies laid out over memory the program hands over: a full one refuses the newest or drops the oldest, as its options say, and counts what it lost, and a receive waits until an absolute deadline (zext_channel_*, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_SCOUT_STORAGE
+	bool "scout-storage"
+	default n
+	help
+	  A scout whose window, its table of Hellos and its read buffer, lies in memory the program lends for the call, and the bytes it takes for a config (zext_scout_in, zext_scout_storage_size, wz-own doors).
+	  Exported by: pico.
+
 config WZ_CAP_SHARED_KEY_IDS
 	bool "shared-key-ids"
 	default n
