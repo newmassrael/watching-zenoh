@@ -393,7 +393,7 @@ mod tests {
         assert!(!groups().tells_groups_apart());
     }
 
-    /// Each group takes its own loopback over the session's, at the socket: two groups of one
+    /// Each group takes its own loopback over the session's, at the socket: two groups, each of a
     /// joiner whose session loops back, the first stating loopback off and the second on, each with
     /// a second member on this host that states none. What the first group's member sends does not
     /// come back to this host; what the second's sends does. Red when `join` binds every group
@@ -433,14 +433,16 @@ mod tests {
         let iface = named
             .map(|iface| format!("#iface={iface}"))
             .unwrap_or_default();
-        let joiner = HostGroups {
-            loopback: Loopback::On,
-            ..groups()
-        };
         for (address, stated, comes_back) in [
             ("239.255.77.41", MulticastLoopback::Off, false),
             ("239.255.77.42", MulticastLoopback::On, true),
         ] {
+            // A joiner of each group's own: a joiner keeps the port of every group it joined, and
+            // a build of one group face holds one.
+            let joiner = HostGroups {
+                loopback: Loopback::On,
+                ..groups()
+            };
             let group = read(&format!("udp/{address}:{}{iface}", free()));
             let own = GroupOptions {
                 loopback: Some(stated),
