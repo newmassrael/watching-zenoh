@@ -16366,16 +16366,18 @@ _c1bs_has_net_raw() {
 }
 
 layer_c1bq_zero_copy_arena() {
-    # R2275 (item 615) — `tests` carries this lane's evidence. Every arm below
-    # captures or quiets its output, so the lane exited 0 printing nothing at
-    # all (SILENT in hosted run 33568402673, jobs 6 and 38).
-    local tests=0
-    (cd crates && cargo clippy -p wz-runtime-tokio \
-        --features runtime-zero-copy --all-targets --quiet -- -D warnings) || return 1
+    _c1bq_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1bq || return 1
+    # R2275 (item 615) — every arm below captures or quiets its output, so the
+    # lane's evidence is the line the ledger's close prints (SILENT once, in
+    # hosted run 33568402673, jobs 6 and 38).
+    _runci_leg clippy-runtime-tokio-alltargets.runtime-zero-copy -- \
+        _c1bq_cargo clippy -p wz-runtime-tokio --features runtime-zero-copy --all-targets --quiet -- -D warnings
 
-    _runci_guarded_test "C1bq zero_copy" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        --lib zero_copy:: --quiet || return 1
-    tests=$((tests + _RUNCI_GUARDED_RAN))
+    _runci_leg zero-copy -- _runci_guarded_test "C1bq zero_copy" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
+        --lib zero_copy:: --quiet
 
     # R2742 — the LINK-RX half of the same feature, which this lane's filter did
     # not reach. `--lib zero_copy::` names the reassembly arena's module and
@@ -16387,71 +16389,61 @@ layer_c1bq_zero_copy_arena() {
     # A second `cargo test` invocation rather than a widened filter: libtest
     # takes ONE filter string, and `--lib zero_copy:: link_rx_` would select
     # neither.
-    _runci_guarded_test "C1bq link_rx" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        --lib link_rx_ --quiet || return 1
-    tests=$((tests + _RUNCI_GUARDED_RAN))
+    _runci_leg link-rx -- _runci_guarded_test "C1bq link_rx" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
+        --lib link_rx_ --quiet
 
     # R3239 — the TRANSMIT half of the same feature: the stream link's pool
     # (`link_tx_pool::`, which also holds the pooled queue's lifecycle tests),
     # the write half over it (`stream_link::`, its pooled byte-identity legs),
     # and the counting-allocator proof that a frame costs no allocation. Each a
     # filter of its own for the reason given above, each guarded the same way.
-    _runci_guarded_test "C1bq link_tx" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        --lib link_tx_ --quiet || return 1
-    tests=$((tests + _RUNCI_GUARDED_RAN))
-    _runci_guarded_test "C1bq stream_link" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        --lib stream_link:: --quiet || return 1
-    tests=$((tests + _RUNCI_GUARDED_RAN))
+    _runci_leg link-tx -- _runci_guarded_test "C1bq link_tx" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
+        --lib link_tx_ --quiet
+    _runci_leg stream-link -- _runci_guarded_test "C1bq stream_link" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
+        --lib stream_link:: --quiet
     wz_test_args wz-runtime-tokio stream_tx_pool_allocations
-    _runci_guarded_test "C1bq transmit allocation" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
-    tests=$((tests + _RUNCI_GUARDED_RAN))
+    _runci_leg transmit-allocation -- _runci_guarded_test "C1bq transmit allocation" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
+        "${WZ_TEST_ARGS[@]}" --quiet
     # The serial link's write half over the same pool (its own feature).
     wz_test_args wz-runtime-tokio serial_tx_pool_allocations
-    _runci_guarded_test "C1bq serial transmit allocation" cargo test -p wz-runtime-tokio \
+    _runci_leg serial-transmit-allocation -- _runci_guarded_test "C1bq serial transmit allocation" cargo test -p wz-runtime-tokio \
         --features runtime-zero-copy,transport-link-serial \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
-    tests=$((tests + _RUNCI_GUARDED_RAN))
+        "${WZ_TEST_ARGS[@]}" --quiet
     # The datagram links' write halves over their two-class pools (UDP end to
     # end, the quinn and tungstenite seams, and a multicast group's pipeline
     # with its fragmented residue), each its own feature.
     wz_test_args wz-runtime-tokio datagram_tx_pool_allocations
-    _runci_guarded_test "C1bq datagram transmit allocation" cargo test -p wz-runtime-tokio \
+    _runci_leg datagram-transmit-allocation -- _runci_guarded_test "C1bq datagram transmit allocation" cargo test -p wz-runtime-tokio \
         --features runtime-zero-copy,transport-link-udp,transport-link-ws,transport-link-quic-datagram,transport-multicast,transport-fragmentation \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
-    tests=$((tests + _RUNCI_GUARDED_RAN))
+        "${WZ_TEST_ARGS[@]}" --quiet
     # ARCHITECTURE 9.1 and 9.3 -- the fragmented transmit (each fragment
     # encoded into its own lent slot) and the reassembled receive (read in
     # its pool slot), each counted by the allocator and read by address.
-    _runci_guarded_test "C1bq fragment and reassembly allocation" cargo test -p wz-runtime-tokio \
+    _runci_leg fragment-and-reassembly-allocation -- _runci_guarded_test "C1bq fragment and reassembly allocation" cargo test -p wz-runtime-tokio \
         --features runtime-zero-copy,codec-push,transport-unicast,transport-fragmentation \
-        --test fragment_tx_lend_allocations --test reassembly_lend_allocations --quiet || return 1
-    tests=$((tests + _RUNCI_GUARDED_RAN))
+        --test fragment_tx_lend_allocations --test reassembly_lend_allocations --no-fail-fast --quiet
     # R3255 -- the datagram RECEIVE over the node's pool (the dial, accept and
     # group reads over real loopback sockets). Its unit tests are in the
     # `link_rx_` filter above; this is the counting-allocator proof.
     wz_test_args wz-runtime-tokio datagram_rx_pool_allocations
-    _runci_guarded_test "C1bq datagram receive allocation" cargo test -p wz-runtime-tokio \
+    _runci_leg datagram-receive-allocation -- _runci_guarded_test "C1bq datagram receive allocation" cargo test -p wz-runtime-tokio \
         --features runtime-zero-copy,transport-link-udp \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
-    tests=$((tests + _RUNCI_GUARDED_RAN))
+        "${WZ_TEST_ARGS[@]}" --quiet
 
     # The DEFAULT arena, which every other Router in the tree runs. The seam
     # moved `reassembly_dispatch`'s staging out from under all of them.
-    _runci_guarded_test "C1bq reassembly_dispatch" cargo test -p wz-session-core --features reassembly \
-        --lib reassembly_dispatch:: --quiet || return 1
-    tests=$((tests + _RUNCI_GUARDED_RAN))
+    _runci_leg reassembly-dispatch -- _runci_guarded_test "C1bq reassembly_dispatch" cargo test -p wz-session-core --features reassembly \
+        --lib reassembly_dispatch:: --quiet
 
     # The feature must compose with the transports that actually drive a Router,
     # not only standalone: the unicast and multicast loops each thread the
     # dispatcher through their own generic paths.
-    (cd crates && cargo clippy -p wz-runtime-tokio \
-        --features runtime-zero-copy,transport-unicast,transport-multicast,transport-fragmentation \
-        --all-targets --quiet -- -D warnings) || return 1
+    _runci_leg clippy-runtime-tokio-alltargets.runtime-zero-copy.transport-unicast.transport-multicast.transport-fragmentation -- \
+        _c1bq_cargo clippy -p wz-runtime-tokio --features runtime-zero-copy,transport-unicast,transport-multicast,transport-fragmentation --all-targets --quiet -- -D warnings
 
     # The facade arm the preset actually ships.
-    (cd crates && cargo build -p wz --features preset-ap-full --quiet) || return 1
-    _runci_lane_did C1bq "$tests" "arena test(s) over 11 suite(s), plus 2 clippy + 1 preset build"
+    _runci_leg build-wz.preset-ap-full -- _c1bq_cargo build -p wz --features preset-ap-full --quiet
+    _runci_legs_close
 }
 
 layer_c1cj_replay_c_abi() {
