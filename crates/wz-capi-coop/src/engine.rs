@@ -9358,6 +9358,15 @@ fn leg_outcome(result: Result<(), SendWireError>) -> Result<usize, FanoutError> 
     }
 }
 
+/// Whether the legs of a put whose take read `reached` go to the face at place `at`, whose link
+/// is up where `up` says so: what the count of a given-up buffer's receivers reads each face by
+/// (`Session::plan_shm_uses`), as the legs themselves read it (`Session::on_face_legs`).
+#[cfg(all(wz_face_places, feature = "transport-shm"))]
+fn leg_goes_to(reached: &DroppedOn, at: usize, up: impl FnOnce() -> bool) -> bool {
+    let _ = up;
+    reached.contains(at)
+}
+
 /// The bytes of each link's driver's cell a session lays out: the one part of a link a cell
 /// holds, whatever the clock and the sink. The link is its own gate (`LinkCalls::gate`), placed in
 /// no cell, and its actions lie in the face's row (`direct::RowRoom`).
@@ -18018,7 +18027,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.faces
                 .placed()
                 .filter(|(at, place)| {
-                    faces.contains(*at) && place.row.peer.subscribers().shm_admits(protocol)
+                    leg_goes_to(faces, *at, || place.face.up_wire(place.row).is_some())
+                        && place.row.peer.subscribers().shm_admits(protocol)
                 })
                 .count()
         });
@@ -26538,5 +26548,51 @@ mod session_monitor_tests {
         drop(held);
         waiter.join().expect("the waiter ran");
         assert_eq!(*monitor.lock.lock(), ["teller", "waiter"]);
+    }
+}
+
+#[cfg(all(test, wz_face_places, feature = "transport-shm"))]
+mod leg_goes_to_tests {
+    //! Which faces the legs of a put go to, as the count of a given-up buffer's receivers reads
+    //! them.
+    use super::leg_goes_to;
+    use crate::arena::DroppedOn;
+
+    /// A set that names a place it has no word for stands for every face, and the legs of a put
+    /// whose take read one go to each face whose link is up: a face whose link is not is sent no
+    /// leg, so the count of the faces sent a buffer's descriptor passes it over and the last
+    /// receiver holds the buffer alone. A set that names its places sends legs to those alone,
+    /// whose links were read up as the set was read. The CONTROL is a face of every set whose
+    /// link is up. Turned red by a rule that reads only whether the set holds the place (a face
+    /// of no link counted under a set of every face, a reference no leg takes until the put
+    /// returns).
+    #[test]
+    fn a_set_of_every_face_sends_no_leg_to_a_face_whose_link_is_down() {
+        let mut every = DroppedOn::none(0);
+        every.insert(usize::MAX);
+        assert!(
+            every.is_every(),
+            "a place past the words stands for every face"
+        );
+        assert!(
+            !leg_goes_to(&every, 3, || false),
+            "a face whose link is down"
+        );
+        assert!(
+            leg_goes_to(&every, 3, || true),
+            "CONTROL: a face whose link is up"
+        );
+        let mut named = DroppedOn::none(0);
+        named.insert(3);
+        assert!(
+            leg_goes_to(&named, 3, || panic!(
+                "a named place's link was read up by its set"
+            )),
+            "a place the set names"
+        );
+        assert!(
+            !leg_goes_to(&named, 4, || true),
+            "a place the set does not name"
+        );
     }
 }
