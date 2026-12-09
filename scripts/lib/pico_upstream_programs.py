@@ -215,7 +215,7 @@ import tempfile
 import threading
 import time
 import types
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from typing import Callable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -2110,6 +2110,9 @@ class Library:
     runtime: list[pathlib.Path]
     # Whether its build carries the tls/ link, as its header states it (`header_tls`).
     tls: bool = False
+    # Every field below is named where it is given: two of them are a value and its reason, and a
+    # value handed in the place of another would read as the build's state.
+    _: KW_ONLY
     # The Mbed TLS crypto library a program that calls Mbed TLS itself is built with beside it (None:
     # no such program is built against it).
     crypto: Crypto | None = None
@@ -3092,7 +3095,6 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
     shutil.copytree(build / "include", include, dirs_exist_ok=True)
     label = "zenoh-pico (control)" + "".join(f" {name}={value}" for name, value in sorted(values.items()))
     tls = header_tls(header)
-    multi = header_multi_thread(header, "zenoh-pico's config.h")
     crypto = (Crypto([tls_prefix / "include"], [str(tls_prefix / "lib" / "libmbedcrypto.a")])
               if tls and tls_prefix is not None else None)
     includes = [include] + ([tls_prefix / "include"] if tls_prefix is not None else [])
@@ -3102,13 +3104,20 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
             if len(hits) != 1:
                 raise Refusal(f"the reference build left {len(hits)} {pattern} under {build}, not one")
             return hits[0]
-        return Library(REFERENCE, label, includes, [str(one("zenohpico.lib"))], [one("zenohpico.dll")], tls, crypto,
-                       multi)
+        return control_library(label, includes, [str(one("zenohpico.lib"))], [one("zenohpico.dll")], header, crypto)
     libdir = build / "lib"
     if not (libdir / "libzenohpico.so").exists():
         raise Refusal(f"the reference build left no libzenohpico.so in {libdir}")
-    return Library(REFERENCE, label, includes, ["-L", str(libdir), "-lzenohpico", f"-Wl,-rpath,{libdir}"], [], tls,
-                   crypto, multi)
+    return control_library(label, includes, ["-L", str(libdir), "-lzenohpico", f"-Wl,-rpath,{libdir}"], [], header,
+                           crypto)
+
+
+def control_library(label: str, includes: list[pathlib.Path], link: list[str], runtime: list[pathlib.Path],
+                    header: str, crypto: Crypto | None) -> Library:
+    """The control as the programs are built against it: its tls/ link and its threading arm as the
+    config.h its build generated (`header`) states them."""
+    return Library(REFERENCE, label, includes, link, runtime, header_tls(header), crypto=crypto,
+                   multi=header_multi_thread(header, "zenoh-pico's config.h"))
 
 
 def vendored_crypto(host, scratch: pathlib.Path) -> Crypto:
@@ -4633,6 +4642,20 @@ def selftest() -> int:
                and [args.endswith(" /link /INCREMENTAL:NO") for _, args in asan_host.calls]
                == [True, False, False, True],
                asan_host.calls)
+    single = control_library("p", [], [], [], "#define Z_FEATURE_MULTI_THREAD 0\n#define Z_FEATURE_LINK_TLS 0\n", None)
+    multi = control_library("p", [], [], [], "#define Z_FEATURE_MULTI_THREAD 1\n#define Z_FEATURE_LINK_TLS 0\n", None)
+    expect("the control's arm is the one its config.h states", not single.multi and multi.multi
+           and not single.tls and single.crypto is None, (single, multi))
+
+    def positional_past_tls() -> bool:
+        try:
+            Library(REFERENCE, "p", [], [], [], False, None)  # type: ignore[misc]
+        except TypeError:
+            return True
+        return False
+
+    expect("a library's fields after its tls/ link are named where they are given, so none lands in another's "
+           "place", positional_past_tls())
     for (host, sc_id), why in HOST_CANNOT_CARRY.items():
         found = [sc for multi in BOTH_ARMS for sc in selected(host, None, None, multi) if sc.id == sc_id]
         expect(f"{sc_id} is declared not carried by {host} of a scenario that host plays, with its control, "
