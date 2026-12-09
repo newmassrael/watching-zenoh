@@ -35,7 +35,10 @@
 //! replay answers a refused turn as its pace says (`ReplayPacing::after_refusal`), as the tokio
 //! host does: it tries again from the entry the link refused after the pace's own retry wait, or,
 //! with no retry wait or after the no-progress bound, gives the replay up and the link with it
-//! ([`TurnEnd::EndsLink`]).
+//! ([`TurnEnd::EndsLink`]). A send refused by a link whose sends had ended, its writer gone, gives
+//! the replay up and leaves the link to its receive, paced or not: the receive ends it once it has
+//! read what its peer sent before its end, which an end asked of the link would lose, as a client
+//! that closes right after its put leaves its put behind it.
 //!
 //! The replay a link comes up with ends, when the session and the remote meet as the peer hat's
 //! two north-bound peers and the session's config says so (`CoopConfig::initial_interest`), with
@@ -173,6 +176,9 @@ struct Stopped {
     at: usize,
     /// Whether the link refused it; a link whose place lent no wire stopped it with no refusal.
     refused: bool,
+    /// Whether the link's sends had ended when it refused it ([`Legs::take_ended`]): its writer
+    /// gone, so nothing more is told over it, and its receive ends it.
+    ended: bool,
 }
 
 /// What a turn of a replay leaves of the link it was told over.
@@ -182,6 +188,7 @@ pub(super) enum TurnEnd {
     Kept,
     /// The replay was given up on a turn the link refused, at once without a pace or when the
     /// pace said so: the link is to end, and the session tells everything again over the next one.
+    /// Never for a link whose sends had ended under the turn, which its receive ends.
     EndsLink,
 }
 
@@ -427,6 +434,13 @@ impl Replay {
         now_ms: u64,
         pacing: Option<ReplayPacing>,
     ) -> TurnEnd {
+        // A link whose sends ended under the turn is told nothing more, and is not ended here: its
+        // receive ends it once it has read what its peer sent before its end, which an end asked of
+        // it now would lose.
+        if done.stopped.is_some_and(|stopped| stopped.ended) {
+            self.discard();
+            return TurnEnd::Kept;
+        }
         let refused = done.stopped.is_some_and(|stopped| stopped.refused);
         let end = if ReplayPacing::REACHABLE {
             if let Some(stopped) = done.stopped {
@@ -738,6 +752,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(wz_plans)]
     fn excluded_at_write(&mut self, at: usize) -> bool;
 
+    /// The link of the face at `at` refused a change at a plan's write with its sends ended, its
+    /// writer gone (`Session::leg_refused`): the face's replay is given up, nothing more being
+    /// owed over that link, and the link is left to its receive, which ends it.
+    #[cfg(wz_plans)]
+    fn ended_at_write(&mut self, at: usize);
+
     /// The link of the face at `at` refused the operation's own message as it was sent, under the
     /// session's lock (`Legs::own`): the face leaves the view and its link is ended, as one whose
     /// link refused it at a plan's write does (`Session::leg_refused`), where a refusal excludes
@@ -998,6 +1018,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .replay
                     .refused_at_write(place, told, owes_final, now_ms, pacing)
             })
+    }
+
+    #[cfg(wz_plans)]
+    fn ended_at_write(&mut self, at: usize) {
+        if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
+            face.up.replay.discard();
+        }
     }
 
     #[cfg(wz_plans)]
@@ -1589,6 +1616,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         Some(Stopped {
                             at: start,
                             refused: false,
+                            ended: false,
                         })
                     }
                 }
@@ -1603,12 +1631,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             WriteEnd::NoRoom => Some(Stopped {
                 at: start,
                 refused: false,
+                ended: false,
             }),
             WriteEnd::Refused(owed) if whole.map(Owed::Declared) == Some(owed) => {
                 out.whole_refused = true;
                 Some(Stopped {
                     at: start,
                     refused: false,
+                    ended: false,
                 })
             }
             WriteEnd::Refused(_) => {
@@ -1617,6 +1647,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(Stopped {
                     at: start,
                     refused: true,
+                    ended: false,
                 })
             }
         };
@@ -2855,9 +2886,10 @@ impl<'t, Abi: EngineCallbacks> TransferWalk<'t, Abi> {
         }
     }
 
-    /// The link answered the change [`Self::next`] handed out as [`Legs::tell`] does: what the
-    /// walk did, where it stops at that change, which one the link took does not.
-    fn answer(&mut self, took: Option<bool>) -> Option<Transferred> {
+    /// The link answered the change [`Self::next`] handed out as [`Legs::tell`] does, its sends
+    /// `ended` where it refused it as one whose writer is gone: what the walk did, where it stops
+    /// at that change, which one the link took does not.
+    fn answer(&mut self, took: Option<bool>, ended: bool) -> Option<Transferred> {
         if took == Some(true) {
             self.told = true;
             self.place = self.place.saturating_add(1);
@@ -2868,6 +2900,7 @@ impl<'t, Abi: EngineCallbacks> TransferWalk<'t, Abi> {
             stopped: Some(Stopped {
                 at: self.place,
                 refused: took.is_some(),
+                ended: ended && took == Some(false),
             }),
         })
     }
@@ -2889,6 +2922,7 @@ impl<'t, Abi: EngineCallbacks> TransferWalk<'t, Abi> {
             stopped: Some(Stopped {
                 at: self.place,
                 refused: false,
+                ended: false,
             }),
         }
     }
@@ -2929,7 +2963,7 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCa
         .took();
         #[cfg(not(feature = "interest-answer"))]
         let took = legs.tell(at, &wire, row, &delta, &mut None);
-        if let Some(done) = walk.answer(took) {
+        if let Some(done) = walk.answer(took, legs.take_ended()) {
             return done;
         }
     }
@@ -2955,7 +2989,9 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCa
 /// (`declaration-refusal-excludes`) the refusing face leaves the view ([`exclude_refusing`]),
 /// and no later change is sent it, unless a refusal fails the change whole
 /// (`refusal_fails_whole`, a client's declaration): the change then goes back, so the face missed
-/// nothing that stands and stays in the view.
+/// nothing that stands and stays in the view. A face whose link refused it with its sends ended
+/// has its replay given up and its link left to its receive, which ends it, nothing sent over the
+/// link reaching its peer again.
 #[inline(never)]
 /// Move the replay of each face [`fan_out`] walks (its link up and holding a wire) by a change at
 /// `place` (`Replay::moved_by`), where the tables keep what each face was told and the one writer
@@ -3036,6 +3072,12 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallback
         #[cfg(not(feature = "interest-answer"))]
         let took = legs.tell(at, &wire, row, delta, entry);
         refused |= took == Some(false);
+        // A link whose sends ended under the change is told nothing more and is not ended here:
+        // its receive ends it once it has read what its peer sent before its end.
+        if legs.take_ended() && took == Some(false) {
+            face.up.replay.discard();
+            continue;
+        }
         let leaves = face.up.replay.answered(place, took, refusal_fails_whole);
         #[cfg(feature = "declaration-refusal-excludes")]
         if leaves {
@@ -3242,6 +3284,9 @@ pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi
     /// alone.
     #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
     tells: bool,
+    /// Whether the last change sent now was refused by a link whose sends had ended
+    /// ([`Self::take_ended`]).
+    ended: bool,
     /// The faces still owed changes of the declarations as the operation decides, which no message
     /// of its own overtakes (`Self::stand_behind`), and those its own message was held back from.
     #[cfg(not(wz_plans))]
@@ -3269,6 +3314,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             own,
             #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
             tells: true,
+            ended: false,
             #[cfg(not(wz_plans))]
             behind: super::ToldFaces::NONE,
             #[cfg(not(wz_plans))]
@@ -3293,6 +3339,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             own: None,
             #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
             tells: false,
+            ended: false,
             #[cfg(not(wz_plans))]
             behind: super::ToldFaces::NONE,
             #[cfg(not(wz_plans))]
@@ -3313,6 +3360,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             own: None,
             #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
             tells: true,
+            ended: false,
         }
     }
 
@@ -3512,11 +3560,29 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             return Some(true);
         }
         let _ = (at, row, entry);
+        // A write that finds the link's writer gone closes its sends, so a refusal is read with
+        // them: the first change refused for it, and every one after it.
+        let ended = core::cell::Cell::new(false);
         // No change waits for room under a hold: one a link has no room for stays owed
         // (`Replays::tell_owed`).
         let send = TriedSend::new(delta);
-        let took = super::send_through(wire, self.tx, &send)?;
-        send.answer(took)
+        let took = super::send_through(wire, self.tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+            let took = send.send_to(actions);
+            ended.set(!took && !actions.sends_open());
+            took
+        });
+        self.ended = ended.get();
+        send.answer(took?)
+    }
+
+    /// Whether the last change sent through these legs, since this was last asked, was refused by
+    /// a link whose sends had ended: its writer gone, which nothing sent over it outlives. A link's
+    /// sends that ended stay ended, so of the changes told one face the last says it whichever
+    /// first found them ended. Read with the refusal it explains. Such a link is not ended by the
+    /// refusal; its receive ends it once it has read what its peer sent before its end. Never for a
+    /// plan's legs, whose write reads it (`Session::leg_refused`).
+    fn take_ended(&mut self) -> bool {
+        core::mem::take(&mut self.ended)
     }
 }
 
@@ -4839,29 +4905,40 @@ mod tests {
 
             let mut taken = walk(0);
             assert_eq!(entity(taken.next()), ids[0]);
-            assert!(taken.answer(Some(true)).is_none());
+            assert!(taken.answer(Some(true), false).is_none());
             assert_eq!(entity(taken.next()), ids[1]);
-            assert!(taken.answer(Some(true)).is_none());
+            assert!(taken.answer(Some(true), false).is_none());
             assert!(
                 matches!(taken.next(), Some((None, Delta::Final(7)))),
                 "CONTROL: the end follows the last declaration"
             );
-            assert!(taken.answer(Some(true)).is_none());
+            assert!(taken.answer(Some(true), false).is_none());
             assert!(taken.next().is_none(), "CONTROL: nothing after the end");
             let done = taken.done();
             assert!(done.told && done.stopped.is_none());
 
             let mut refused = walk(0);
             assert_eq!(entity(refused.next()), ids[0]);
-            assert!(refused.answer(Some(true)).is_none());
+            assert!(refused.answer(Some(true), false).is_none());
             assert_eq!(entity(refused.next()), ids[1]);
             let done = refused
-                .answer(Some(false))
+                .answer(Some(false), false)
                 .expect("a refusal stops the walk");
             let stopped = done.stopped.expect("stopped short");
             assert!(done.told, "the first declaration was taken");
             assert_eq!(stopped.at, 1, "at the refused declaration's place");
-            assert!(stopped.refused);
+            assert!(stopped.refused && !stopped.ended);
+
+            let mut ended = walk(0);
+            assert_eq!(entity(ended.next()), ids[0]);
+            let done = ended
+                .answer(Some(false), true)
+                .expect("a refusal of a link whose sends ended stops the walk");
+            let stopped = done.stopped.expect("stopped short");
+            assert!(
+                stopped.refused && stopped.ended,
+                "refused by a link whose sends ended"
+            );
 
             let mut roomless = walk(1);
             assert_eq!(
@@ -4869,16 +4946,20 @@ mod tests {
                 ids[1],
                 "a walk begins at its first place"
             );
-            let done = roomless.answer(None).expect("no room stops the walk");
+            let done = roomless.answer(None, true).expect("no room stops the walk");
             let stopped = done.stopped.expect("stopped short");
             assert!(!done.told);
             assert_eq!(stopped.at, 1);
             assert!(!stopped.refused, "with no refusal");
+            assert!(
+                !stopped.ended,
+                "an ended note read with no refusal explains none"
+            );
 
             let unlinked = walk(1).unlinked();
             let stopped = unlinked.stopped.expect("a walk with no link stops at once");
             assert_eq!(stopped.at, 1, "at its first place");
-            assert!(!unlinked.told && !stopped.refused);
+            assert!(!unlinked.told && !stopped.refused && !stopped.ended);
         });
     }
 
@@ -5012,6 +5093,47 @@ mod tests {
         assert_eq!(replay.next_turn_ms(), None);
     }
 
+    /// A turn refused by a link whose sends had ended under it gives the replay up and keeps the
+    /// link, paced or not, retrying or not: nothing more is owed over it, and its receive ends it
+    /// once it has read what its peer sent. The CONTROL is the same turn refused by a link that
+    /// still writes, which a session that is not paced answers by ending the link. Turned red by
+    /// `Replay::end_turn` answering an ended link's refusal as the pace answers a refusal.
+    #[test]
+    fn a_turn_refused_by_a_link_whose_sends_ended_keeps_the_link() {
+        let refused_at_start = |turn: &Turn, ended: bool| Transferred {
+            told: false,
+            stopped: Some(Stopped {
+                at: turn.places.start,
+                refused: true,
+                ended,
+            }),
+        };
+        for pace in [None, pace_answering(0, 0), pace_answering(3, 50)] {
+            let mut replay = Replay::idle();
+            replay.begin(5, 100);
+            let turn = replay.plan(100, pace, usize::MAX).expect("a turn is due");
+            let done = refused_at_start(&turn, true);
+            assert_eq!(
+                replay.end_turn(turn, done, Written::default(), 100, pace),
+                TurnEnd::Kept,
+                "the link is left to its receive"
+            );
+            assert!(replay.finished(), "nothing more is owed over it");
+            assert_eq!(replay.next_turn_ms(), None, "and no turn is due");
+        }
+        let mut replay = Replay::idle();
+        replay.begin(5, 100);
+        let turn = replay
+            .plan(100, None, usize::MAX)
+            .expect("CONTROL: a turn is due");
+        let done = refused_at_start(&turn, false);
+        assert_eq!(
+            replay.end_turn(turn, done, Written::default(), 100, None),
+            TurnEnd::EndsLink,
+            "CONTROL: a refusal of a link that writes ends it"
+        );
+    }
+
     /// With a retry wait, a refused turn is tried again after that wait and not the turn
     /// interval, until no declaration has gone out for the no-progress bound, counted from the
     /// start of the replay when none has.
@@ -5142,7 +5264,11 @@ mod tests {
     fn stopped_at_once(refused: bool) -> Transferred {
         Transferred {
             told: false,
-            stopped: Some(Stopped { at: 0, refused }),
+            stopped: Some(Stopped {
+                at: 0,
+                refused,
+                ended: false,
+            }),
         }
     }
 
@@ -5242,6 +5368,7 @@ mod tests {
             stopped: Some(Stopped {
                 at: 4,
                 refused: false,
+                ended: false,
             }),
         };
         assert_eq!(replay.end_turn(turn, full, short, 110, pace), TurnEnd::Kept);
@@ -5259,6 +5386,7 @@ mod tests {
             stopped: Some(Stopped {
                 at: 4,
                 refused: true,
+                ended: false,
             }),
         };
         let end = replay.end_turn(turn, refused, Written::default(), 110, pace);
