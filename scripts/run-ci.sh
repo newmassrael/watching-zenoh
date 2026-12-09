@@ -24473,10 +24473,14 @@ layer_e6_peer_mesh() {
 # `wz_peer_` fn prefix keeps the default Layer E sweep's `--skip wz_peer` from
 # double-running it on an arbitrary-feature binary.
 layer_e6b_adminspace_introspection() {
-    (cd crates && cargo build -p wz-ap-demo --features routing-peer,adminspace-introspection-handlers --quiet) || return 1
+    _e6b_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E6b || return 1
+    _runci_leg demo -- _e6b_cargo build -p wz-ap-demo --features routing-peer,adminspace-introspection-handlers --quiet
     wz_test_args wz-integration-tests wz_peer_adminspace_introspection
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+    _runci_leg introspection --after demo -- _e6b_cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # R311y270 — the CROSS-IMPL half, on the SAME binary: a real zenoh-pico z_get
     # CLI reads wz's admin bodies (the adminspace-core node record + the
     # introspection subscriber leg). §5.23 was wz<->wz only until now, which is why
@@ -24489,21 +24493,22 @@ layer_e6b_adminspace_introspection() {
     # FAIL wherever the job provisions pico, so a hosted lane cannot go green having
     # run nothing.
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get ]]; then
-        _pico_cli_unavailable "Layer E6b (pico adminspace z_get)" || return 1
-        return 0
+        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E6b (pico adminspace z_get)"
+    else
+        wz_test_args wz-integration-tests wz_peer_adminspace_to_pico_zget
+        _runci_leg adminspace-to-pico-zget --after demo -- _e6b_cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
+        # R311y350 — locator-tcp's cross-impl witness rides THIS lane, not Layer E: it
+        # needs the same routing-peer + adminspace binary built above (Layer E builds the
+        # demo with default features, which reject `--peer`). The atom is the canonical
+        # `tcp/...` string wz RENDERS into `@/<zid>/peer` from a BARE addr -- a foreign
+        # peer reads it, which is what killed R311y348's proposal to exclude the 8
+        # locator-* atoms from the A4 denominator as non-observable.
+        wz_test_args wz-integration-tests wz_peer_locator_render_to_pico_zget
+        _runci_leg locator-render-to-pico-zget --after demo -- _e6b_cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     fi
-    wz_test_args wz-integration-tests wz_peer_adminspace_to_pico_zget
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
-    # R311y350 — locator-tcp's cross-impl witness rides THIS lane, not Layer E: it
-    # needs the same routing-peer + adminspace binary built above (Layer E builds the
-    # demo with default features, which reject `--peer`). The atom is the canonical
-    # `tcp/...` string wz RENDERS into `@/<zid>/peer` from a BARE addr -- a foreign
-    # peer reads it, which is what killed R311y348's proposal to exclude the 8
-    # locator-* atoms from the A4 denominator as non-observable.
-    wz_test_args wz-integration-tests wz_peer_locator_render_to_pico_zget
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+    _runci_legs_close
 }
 
 # ─── Layer E6c — transport-multilink: demo-binary N-link aggregation E2E ───────
