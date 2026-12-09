@@ -14814,6 +14814,35 @@
         "The four nights are asked of this commit at once.",
         "The hosts are provisioned with jre and tlc after this landing."
       ]
+    },
+    "Round 5002": {
+      "decision_summary": "Five branches land as one batch on main.\nA hold fails when the gate it runs does not pass.\nA release DLL row is held to what its build compiles and to the pinned toolchain.\nThe DLL states the maker's copyright only when the package gives it.",
+      "changes_bullets": [
+        "vpins-1209: hold_within fails on a gate run that exits non-zero.",
+        "vpins-1209: the SCE pin copies are held by one table against their source.",
+        "vpins-1209: the formal tools are needed by the determinism lane alone.",
+        "gate-holes-1209b: gate holes the lanes found are closed.",
+        "dllcopy-1209: the version resource carries LegalCopyright from the package.",
+        "winpin-1209: a Windows row is keyed by its build digest, not the whole statement.",
+        "winpin-1209: a Windows row read off the pinned toolchain is refused in C0.",
+        "t9demo-1209: C1ch compiles each drop-in form per engine as its own leg.",
+        "t9demo-1209: the admin space tests run on the simulated world."
+      ],
+      "verification_bullets": [
+        "vpins-1209: a hold over a red gate now fails, and over a green gate passes.",
+        "winpin-1209: pico_windows_package selftest and check pass on MSVC 14.52.",
+        "t9demo-1209: the coop and tokio drop-in forms pass clippy with warnings denied.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The legs of g2 and g3 land in the next batch with one ratchet commit.",
+        "The default build's narrowed exports are recorded once the gate reads the baseline's stamp.",
+        "The Windows rows are read again by the next Platform run of this tree."
+      ]
     }
   },
   "inventory_entries": {
