@@ -164,3 +164,43 @@ stack and driver within ten of P's, the difference in the library (the wz crates
 zenoh-pico's 1,157, its heap's 310 and the system library's 593). The put crosses twelve layers on
 W, from the publisher's write to the link's send of the slot, each 60 to 310 instructions; step 3
 reads them against that trace as well as the host's.
+
+## 7. Step 3: a leading frame leaves from where it was written
+
+### 7.1 Measured basis
+
+The flat profile of a put on `35a7ead3f7` (callgrind self instructions per put, the difference of
+the 12,000 and 2,000 put runs) puts about 550 instructions a message in the transmit ring's
+bookkeeping: `publish_through` 141, `resume_with` 65, `Book::first` 87, `Book::settle` 75 (five
+calls a message), `reserve_clear` 60, `Book::reserved` 38, `take_hold` 25, `lend_clear` 36. The
+layers above the place (`dispatch_network_message_in` 189, `send_as` 148, `TxRoute::write` 119,
+`push_within` 224) recompute what the link's negotiation settled in 30 to 60 of theirs; the rest is
+the message's own work. zenoh-pico writes its one buffer to the socket under its transmit mutex and
+keeps nothing it wrote (`vendor/zenoh-pico/src/transport/common/tx.c` @
+`static z_result_t _z_transport_tx_send_n_msg(`).
+
+### 7.2 What makes the difference
+
+A frame that leads an empty ring is still booked as a record the whole way: reserved, found again by
+its place (`resume_with`), published, found again as the first record (`Book::first`), taken, and
+the book settled after each. The record exists so a reader that comes later finds the bytes; a frame
+the stream takes whole as it is handed back is read by no later reader. And the book is settled again
+by each question it is asked (`first`, `reserve`, `leads`), though each change that leaves a record
+gone (`forget`, `took`) settles it already.
+
+### 7.3 The target structure
+
+1. **A leading reservation is written before it is published.** The hand-over takes the reservation
+   back, and learns whether it leads, in one take of the hold (`TxRing::hand_through`). A record that
+   leads is the oldest and still the writer's, so no reader can take it: where no reader is taking,
+   the hand-over seals it and hands its bytes to the stream where they lie, and one more take either
+   lets the record go (the stream took it whole) or publishes it with what the stream took counted
+   as taken (`Book::part`), the rest owed. A record that does not lead is published as before. Two
+   takes a message where there were three, and the record never walked as the first one.
+2. **The book is settled once, by the change that leaves a record gone.** `Book::first`,
+   `Book::reserve` and `Book::leads` read a settled book: every operation that marks a record gone
+   settles before it lets the hold go, which is the book's invariant, held by a test of each.
+3. **The layers above the place** (the negotiation's send plan, 6.3 item 3) follow, judged on what
+   1 and 2 leave.
+
+Measured with `put,declare-sub,get` on the host and the MCU's put, against `2a1fa7235c`.
