@@ -293,7 +293,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "liveliness")]
     pub(super) fn hand_lost_tokens(&self) {
         let mut news = TokenNews::default();
-        while {
+        while let Some(leg) = {
             let mut guard = self.lock();
             let core = &mut guard.0;
             let taken = core
@@ -301,12 +301,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .take_lost_token(&core.matching, &mut core.faces, &mut news);
             // Every token handed: the places departed faces kept for theirs go.
             #[cfg(feature = "listen")]
-            if !taken {
+            if taken.is_none() {
                 core.let_go_retracted();
             }
             taken
         } {
-            self.hand_peer_token(&news, true);
+            self.hand_peer_token(&news, leg, true);
         }
     }
 
@@ -314,16 +314,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// pinned walk a sample takes ([`Self::pin_and_call`]): every row it reaches is pinned in one
     /// hold of the session's lock and handed the token after it, so a row a callback declares is
     /// handed the next token and not this one. A closed session pins no row, unless `past_close`:
-    /// the retractions of a link whose loss ended the session.
+    /// the retractions of a link whose loss ended the session. `leg` is the place of the face the
+    /// token came over, which each row is told it through (`PortLiveliness::hand_through`).
     #[cfg(feature = "liveliness")]
-    pub(super) fn hand_peer_token(&self, news: &TokenNews, past_close: bool) {
+    pub(super) fn hand_peer_token(&self, news: &TokenNews, leg: u64, past_close: bool) {
         let sample = news.sample();
         let mut fan =
             PinnedFanOut::token(sample.keyexpr, news.historical()).through(news.face_link());
         let Some(held) = self.pin_hold(past_close) else {
             return;
         };
-        self.pin_and_call(held, Walk::Token(sample, Some(&mut fan)), past_close);
+        self.pin_and_call(
+            held,
+            Walk::Token(sample, Some(&mut fan), Some(leg)),
+            past_close,
+        );
     }
 
     /// Hand the session's own token `sample` tells of, declared or retracted on this thread, to each
@@ -339,7 +344,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.live() else {
             return;
         };
-        self.pin_and_call(held, Walk::Token(sample, Some(&mut fan)), false);
+        self.pin_and_call(
+            held,
+            Walk::Token(sample, Some(&mut fan), Some(registry::OWN_TOKENS_LEG)),
+            false,
+        );
     }
 
     /// Hand the tokens the session already knows to the liveliness subscriber `handle` names, the
@@ -387,7 +396,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(not(feature = "liveliness-to-self"))]
                 let next =
                     registry::next_history_token(&core.0.app, &core.0.faces, u64::from(id), cursor);
-                let Some((at, token_id, text)) = next else {
+                let Some((at, leg, token_id, text)) = next else {
                     break;
                 };
                 key.clear();
@@ -403,9 +412,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if calls.put(call).is_err() {
                     break;
                 }
-                (at, token_id)
+                (at, leg, token_id)
             };
-            let (at, token_id) = next;
+            let (at, leg, token_id) = next;
             cursor = at;
             let keyexpr = key.as_str();
             let sample = wz_session_core::declare::liveliness_sample::LivelinessSample {
@@ -413,7 +422,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 keyexpr,
                 token_id,
             };
-            self.call_pinned(&mut calls, true, Walk::Token(sample, None), false);
+            self.call_pinned(
+                &mut calls,
+                true,
+                Walk::Token(sample, None, Some(leg)),
+                false,
+            );
         }
     }
 
@@ -456,9 +470,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let reach = match walk {
             Walk::Sample(_, fan) => PinReach::Fan(fan),
             #[cfg(feature = "liveliness")]
-            Walk::Token(_, Some(fan)) => PinReach::Fan(fan),
+            Walk::Token(_, Some(fan), _) => PinReach::Fan(fan),
             #[cfg(feature = "liveliness")]
-            Walk::Token(_, None) => return true,
+            Walk::Token(_, None, _) => return true,
             #[cfg(feature = "queryable")]
             Walk::Query(query, _) => PinReach::Query(query),
             Walk::Verdict(matching) => PinReach::Verdict {
@@ -574,8 +588,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "liveliness")]
                         ListenerCall::Tokens(call) => {
                             let call = LivelinessCall::new(call);
-                            if let (true, &Walk::Token(sample, _)) = (open, &walk) {
-                                self.tell_token(&call, sample);
+                            if let (true, &Walk::Token(sample, _, leg)) = (open, &walk) {
+                                self.tell_token(&call, sample, leg);
                             }
                             call.end()
                         }
@@ -697,11 +711,13 @@ pub(super) enum Walk<'w, 'r> {
     /// A sample, for the subscribers `fan` reaches.
     Sample(&'w SampleRef<'r>, &'w mut PinnedFanOut<'r>),
     /// A token's news, for the liveliness subscribers a fan reaches, or, with none, for the rows
-    /// its pinner named alone (a history's).
+    /// its pinner named alone (a history's), with the leg it came through where it came through
+    /// one (a face's place, or the session's own tokens'), which each row is told it through.
     #[cfg(feature = "liveliness")]
     Token(
         wz_session_core::declare::liveliness_sample::LivelinessSample<'w>,
         Option<&'w mut PinnedFanOut<'r>>,
+        Option<u64>,
     ),
     /// A peer's query, for the queryables it reaches.
     #[cfg(feature = "queryable")]

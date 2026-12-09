@@ -542,9 +542,27 @@ pub fn hold_over_this_repository(gate: &'static dyn Gate) {
 #[cfg(test)]
 pub const HOLD_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(720);
 
+/// What a run that did not pass printed from its first line that says `FAIL`, which with the
+/// lines under it is what the gate judged, at most [`FAILED_LINES`] lines; its last lines when no
+/// line says `FAIL`.
+#[cfg(test)]
+fn failed_lines(report: &Report) -> String {
+    let all: Vec<&str> = report.stdout.lines().chain(report.stderr.lines()).collect();
+    let from = all
+        .iter()
+        .position(|l| l.contains("FAIL"))
+        .unwrap_or(all.len().saturating_sub(FAILED_LINES));
+    all[from..all.len().min(from + FAILED_LINES)].join("\n")
+}
+
+/// How many of a failed run's lines its hold writes.
+#[cfg(test)]
+const FAILED_LINES: usize = 40;
+
 /// [`hold_over_this_repository`] with each run given `limit`: a run past it is a finding of the
 /// gate, its argv and the time it was given. Each hold writes, beside its findings and as they
-/// are, the number of its runs and its longest, so the limit can be held to what runs take.
+/// are, the number of its runs and its longest, so the limit can be held to what runs take, and
+/// each run's exit code: what the gate judged of this repository, which the hold does not judge.
 #[cfg(test)]
 fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
     let words = |form: &[&str]| form.iter().map(|arg| arg.to_string()).collect();
@@ -567,13 +585,15 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
     let mut uncovered = Vec::new();
     let mut longest = (std::time::Duration::ZERO, String::new());
     let mut count = 0;
+    let mut exits = Vec::new();
     for run in runs {
         let argv = run.argv.clone();
         let traced = wz_corpus::hold::within(limit, move || {
             let cx = Context::new(this_repository()).fed(run.stdin);
-            traced_main(gate, &cx, &run.argv).1
+            let (report, reads) = traced_main(gate, &cx, &run.argv);
+            (report.code, reads, failed_lines(&report))
         });
-        let (reads, took) = match traced {
+        let ((code, reads, failed), took) = match traced {
             Ok(done) => done,
             Err(took) => wz_corpus::hold::failed(
                 HOLD,
@@ -588,6 +608,14 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
             ),
         };
         count += 1;
+        exits.push(format!("`{}` {code}", argv.join(" ")));
+        if code != 0 {
+            wz_corpus::hold::note(&format!(
+                "{HOLD} hold {}: `{}` exited {code}:\n{failed}",
+                gate.name(),
+                argv.join(" ")
+            ));
+        }
         if took >= longest.0 {
             longest = (took, argv.join(" "));
         }
@@ -612,10 +640,11 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
     uncovered.dedup();
     let name = gate.name();
     wz_corpus::hold::note(&format!(
-        "{HOLD} hold {name}: {count} run(s), the longest `{}` {:.1}s of a limit of {:?}",
+        "{HOLD} hold {name}: {count} run(s), the longest `{}` {:.1}s of a limit of {:?}; exits {}",
         longest.1,
         longest.0.as_secs_f64(),
-        limit
+        limit,
+        exits.join(", ")
     ));
     if gate.reads().is_none() {
         wz_corpus::hold::failed(
@@ -730,11 +759,42 @@ pub fn list_holds(corpus: &Corpus, kind: &str, sites: &[Site]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        declared_reads, held_main, hold_within, list_findings, prog, Context, Gate, Origin, Reads,
-        Report, Site, SELFTEST,
+        declared_reads, failed_lines, held_main, hold_within, list_findings, prog, Context, Gate,
+        Origin, Reads, Report, Site, FAILED_LINES, SELFTEST,
     };
     use std::path::PathBuf;
     use wz_corpus::Read;
+
+    /// Red if a hold of a run that did not pass leaves out the lines that say why, or writes more
+    /// than its bound of them.
+    #[test]
+    fn a_failed_runs_hold_writes_from_its_first_fail_line_or_its_last_lines() {
+        let report = Report {
+            stdout: "  counted 3\n  FAIL one\n  - the first\n".to_string(),
+            stderr: "  FAIL two\n".to_string(),
+            code: 1,
+        };
+        assert_eq!(
+            failed_lines(&report),
+            "  FAIL one\n  - the first\n  FAIL two"
+        );
+        let long = Report {
+            stdout: format!("FAIL\n{}", "  - more\n".repeat(FAILED_LINES * 2)),
+            stderr: String::new(),
+            code: 1,
+        };
+        assert_eq!(failed_lines(&long).lines().count(), FAILED_LINES);
+        let quiet = Report {
+            stdout: (0..FAILED_LINES + 5)
+                .map(|n| format!("line {n}\n"))
+                .collect(),
+            stderr: String::new(),
+            code: 2,
+        };
+        let shown = failed_lines(&quiet);
+        assert_eq!(shown.lines().count(), FAILED_LINES);
+        assert!(shown.ends_with(&format!("line {}", FAILED_LINES + 4)));
+    }
 
     /// A gate whose every mode says which it is.
     struct Probe {

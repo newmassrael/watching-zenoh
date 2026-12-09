@@ -130,14 +130,23 @@ pub struct PyRefs {
     pub environ: Vec<String>,
 }
 
-/// `PyOptions`: a script's argparse options as a call site spells them.
+/// `PyOptions`: what of a script's command line its call sites decide, as they spell it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PyOptions {
-    /// each option string of a `store_true` option -> its dest
+    /// each option string of a `store_true` option of argparse -> its dest
     pub flags: IndexMap<String, String>,
     /// the option strings that take exactly one value
     pub valued: BTreeSet<String>,
+    /// the words the script tests its command line for ([`CommandLine`]): a run is given
+    /// [`WORD_DEST`] and the word where its command line holds the word itself
+    pub words: BTreeSet<String>,
+    /// the argparse dests only a word of the command line sets, whose tests a run decides
+    pub word_dests: BTreeSet<String>,
 }
+
+/// `_WORD_DEST`: the prefix of the dest a word of the command line gives a run ([`call_modes`],
+/// [`CommandLine`]): a name no `store_true` dest can be.
+pub const WORD_DEST: &str = "word:";
 
 /// Cargo subcommands that read the package graph and build nothing.
 pub const CARGO_READS: [&str; 7] = [
@@ -168,29 +177,59 @@ const PARSES: [&str; 4] = [
     "parse_intermixed_args",
     "parse_known_intermixed_args",
 ];
-const UNREAD_MODES: [&str; 10] = [
-    "set_defaults",
-    "fromfile_prefix_chars",
-    "Namespace(",
+/// What calls a function, or reads or sets a name, by a name no code spells: a script that holds
+/// one is read whole.
+const UNREAD_MODES: [&str; 6] = [
     "__dict__",
-    "setattr(",
     "vars(",
     "globals()",
     "sys.modules",
     "eval(",
     "exec(",
 ];
-/// `_UNREAD_MODE`: a word of [`UNREAD_MODES`] as a name of its own, not the end of a longer one.
+/// What sets an option of argparse by a way no call site shows: a script that holds one has no
+/// argparse option a call site decides.
+const UNREAD_OPTIONS: [&str; 4] = [
+    "set_defaults",
+    "fromfile_prefix_chars",
+    "Namespace(",
+    "setattr(",
+];
+/// `_spelled_re`: a word of `words` as a name of its own, not the end of a longer one
+/// (`warn_reexec(`).
+fn spelled_re(words: &[&str]) -> Re {
+    let alternatives: Vec<String> = words
+        .iter()
+        .map(|w| format!(r"(?<!\w){}", pyre::escape(w)))
+        .collect();
+    Re::new(&alternatives.join("|"), pyre::NONE)
+}
+/// `_UNREAD_MODE`.
 fn unread_mode_re() -> &'static Re {
     static CELL: OnceLock<Re> = OnceLock::new();
-    CELL.get_or_init(|| {
-        let alternatives: Vec<String> = UNREAD_MODES
-            .iter()
-            .map(|w| format!(r"(?<!\w){}", pyre::escape(w)))
-            .collect();
-        Re::new(&alternatives.join("|"), pyre::NONE)
-    })
+    CELL.get_or_init(|| spelled_re(&UNREAD_MODES))
 }
+/// `_UNREAD_OPTION`.
+fn unread_option_re() -> &'static Re {
+    static CELL: OnceLock<Re> = OnceLock::new();
+    CELL.get_or_init(|| spelled_re(&UNREAD_OPTIONS))
+}
+/// Builtins that read a list they are handed and keep no hold of it.
+const LIST_READERS: [&str; 11] = [
+    "len",
+    "list",
+    "tuple",
+    "set",
+    "frozenset",
+    "sorted",
+    "reversed",
+    "enumerate",
+    "iter",
+    "any",
+    "all",
+];
+/// Methods of a list that read it and change nothing.
+const LIST_READ_METHODS: [&str; 3] = ["index", "count", "copy"];
 /// What may stand in the word a script's name ends, backed over to find the word's start.
 const WORD_TAIL: &str = "_./${}-\"'";
 
@@ -1208,12 +1247,13 @@ fn seam_parameter(t: &Tree, function: Id, name: &str) -> bool {
 }
 
 /// `_argv_seams`: the calls that hand a parse of the command line a list made elsewhere. A parse
-/// may be given a list only as `parse_args(<p>)` in a top-level function, `p` a
-/// [`seam_parameter`]; a call of that function that leaves `p` out, passes None or passes its
-/// own such parameter on (the function then a seam in turn) hands on the script's command line,
-/// any other call hands a list. None when a parse is given anything else, or a seam function is
-/// named other than as the function of a call.
-fn argv_seams(t: &Tree) -> Option<HashSet<Id>> {
+/// may be given the words of the command line after the script's name (a list `line` reads from
+/// index 1), or a list only as `parse_args(<p>)` in a top-level function, `p` a
+/// [`seam_parameter`]; a call of that function that leaves `p` out, passes None, passes those
+/// words or passes its own such parameter on (the function then a seam in turn) hands on the
+/// script's command line, any other call hands a list. None when a parse is given anything else,
+/// or a seam function is named other than as the function of a call.
+fn argv_seams(t: &Tree, line: &CommandLine) -> Option<HashSet<Id>> {
     let mut defs: IndexMap<String, Vec<Id>> = IndexMap::new();
     for &s in t.body() {
         if let Some(name) = def_name(t, s) {
@@ -1243,6 +1283,9 @@ fn argv_seams(t: &Tree) -> Option<HashSet<Id>> {
         let parses =
             matches!(t.kind(*func), K::Attribute { attr, .. } if PARSES.contains(&attr.as_str()));
         if !parses || (args.is_empty() && keywords.is_empty()) {
+            continue;
+        }
+        if args.len() == 1 && keywords.is_empty() && line.level(t, args[0]) == Some(1) {
             continue;
         }
         let function = owner.get(&node).copied()?;
@@ -1333,7 +1376,8 @@ fn argv_seams(t: &Tree) -> Option<HashSet<Id>> {
                     .find(|(word, _)| *word == Some(param.as_str()))
                     .map(|&(_, v)| v),
             };
-            let Some(value) = value.filter(|&v| !is_none(t, v)) else {
+            let Some(value) = value.filter(|&v| !is_none(t, v) && line.level(t, v) != Some(1))
+            else {
                 continue;
             };
             if let (Some(passed), Some(caller)) = (t.name_id(value), owner.get(&call).copied()) {
@@ -1349,21 +1393,32 @@ fn argv_seams(t: &Tree) -> Option<HashSet<Id>> {
     Some(handed)
 }
 
-/// `py_options`: the options of a script that parses its own command line once with argparse;
-/// None when it has no `store_true` option a call site alone decides, or when a parse is given a
-/// list [`argv_seams`] does not read.
+/// `py_options`: what of a script's command line its call sites decide: its `store_true` options of
+/// argparse when it parses its own command line once and nothing else can set one
+/// ([`UNREAD_OPTIONS`], a list given to a parse other than its command line or a seam's,
+/// [`argv_seams`]; an action of its own), and the words its tests of the command line hold
+/// ([`CommandLine`]). Options with nothing to decide when it has neither. None, no run of it read
+/// apart, when code may call a function by a name no code spells ([`UNREAD_MODES`]) or change its
+/// command line, or the text does not parse.
 pub fn py_options(text: &str) -> Option<PyOptions> {
     if unread_mode_re().search(text).is_some() {
         return None;
     }
     let t = pyparse::parse(text).ok()?;
-    argv_seams(&t)?;
-    let tests = argv_tests(&t)?;
+    let consts = module_constants(&t);
+    let parses = parse_targets(&t);
+    let mut line = CommandLine::new(&t, &parses, &BTreeSet::new());
+    if !line.readable {
+        return None;
+    }
     let mut flags: IndexMap<String, String> = IndexMap::new();
     let mut valued: BTreeSet<String> = BTreeSet::new();
     let mut others: BTreeSet<String> = BTreeSet::new();
-    let consts = module_constants(&t);
-    for node in t.walk(t.root) {
+    let mut decided = unread_option_re().search(text).is_none() && argv_seams(&t, &line).is_some();
+    let tuples = string_tuples(&t);
+    let loops = loop_strings(&t, &tuples);
+    let walked = if decided { t.walk(t.root) } else { vec![] };
+    for node in walked {
         let K::Call {
             func,
             args,
@@ -1375,35 +1430,29 @@ pub fn py_options(text: &str) -> Option<PyOptions> {
         let K::Attribute { attr, .. } = t.kind(*func) else {
             continue;
         };
+        if attr == "add_parser"
+            && (keywords
+                .iter()
+                .any(|&k| matches!(keyword_arg(&t, k), None | Some("aliases")))
+                || args.iter().any(|&a| matches!(t.kind(a), K::Starred { .. })))
+        {
+            // Another word may name the same parser: a test of the parser's name does not say
+            // which word the command line holds.
+            decided = false;
+            break;
+        }
         if attr != "add_argument" {
             continue;
         }
-        // An option string is spelled as itself or by a module constant's name.
-        let names: Vec<String> = args
-            .iter()
-            .filter_map(|&a| match t.const_str(a) {
-                Some(s) => Some(s.to_string()),
-                None => t.name_id(a).and_then(|n| consts.get(n).cloned()),
-            })
-            .collect();
-        if names.is_empty() {
+        let variants = argument_names(&t, node, &consts, &tuples, &loops);
+        if variants.is_empty() {
             continue;
         }
-        let mut kw: IndexMap<String, Id> = IndexMap::new();
-        for &k in keywords {
-            if let K::Keyword {
-                arg: Some(arg),
-                value,
-            } = t.kind(k)
-            {
-                if !arg.is_empty() {
-                    kw.insert(arg.clone(), *value);
-                }
-            }
-        }
+        let kw = keywords_of(&t, keywords);
         let action = kw.get("action").copied();
         if action.is_some_and(|a| t.const_str(a).is_none()) {
-            return None;
+            decided = false;
+            break;
         }
         let word = action
             .and_then(|a| t.const_str(a))
@@ -1411,53 +1460,281 @@ pub fn py_options(text: &str) -> Option<PyOptions> {
             .to_string();
         let default = kw.get("default").copied();
         let default_false = default.is_none_or(|d| matches!(t.kind(d), K::Constant(C::False)));
-        if word == "store_true" && names.iter().all(|n| n.starts_with('-')) && default_false {
-            let d = dest(&names, &kw, &t);
-            for n in &names {
-                flags.insert(n.clone(), d.clone());
-            }
-            continue;
-        }
-        others.insert(dest(&names, &kw, &t));
         let nargs = kw.get("nargs").copied();
         let one = nargs.is_none_or(|n| matches!(t.kind(n), K::Constant(c) if c.equals_one()));
-        if !NO_VALUE.contains(&word.as_str()) && one {
-            valued.extend(names.iter().filter(|n| n.starts_with('-')).cloned());
-        }
-    }
-    flags.retain(|_, d| !others.contains(d));
-    // A word a test of the whole command line holds is an option of its own, unless argparse has it.
-    for (_, words) in &tests {
-        for w in words {
-            if w.starts_with('-') && !valued.contains(w) {
-                flags.entry(w.clone()).or_insert_with(|| w.clone());
+        for names in variants {
+            if word == "store_true" && names.iter().all(|n| n.starts_with('-')) && default_false {
+                let d = dest(&names, &kw, &t);
+                for n in &names {
+                    flags.insert(n.clone(), d.clone());
+                }
+                continue;
+            }
+            // Any other option sharing a dest with a flag can set it without the flag.
+            others.insert(dest(&names, &kw, &t));
+            if !NO_VALUE.contains(&word.as_str()) && one {
+                valued.extend(names.iter().filter(|n| n.starts_with('-')).cloned());
             }
         }
     }
-    if flags.is_empty() {
-        None
+    let mut word_dests: BTreeSet<String> = BTreeSet::new();
+    if decided {
+        flags.retain(|_, d| !others.contains(d));
+        word_dests = argparse_word_dests(&t, &consts, &tuples, &loops);
+        line = CommandLine::new(&t, &parses, &word_dests);
     } else {
-        Some(PyOptions { flags, valued })
+        flags.clear();
+        valued.clear();
+    }
+    Some(PyOptions {
+        flags,
+        valued,
+        words: line.words(),
+        word_dests,
+    })
+}
+
+/// A keyword argument's name; None for `**`.
+fn keyword_arg(t: &Tree, k: Id) -> Option<&str> {
+    match t.kind(k) {
+        K::Keyword { arg, .. } => arg.as_deref().filter(|a| !a.is_empty()),
+        _ => None,
     }
 }
 
-/// `_plain_sys`: whether the name `sys` is the module `sys`: imported once as itself at the top,
-/// bound nowhere else, and nothing imported of it (`from sys import argv` reads the command line
-/// by another name).
-fn plain_sys(t: &Tree) -> bool {
-    let walked = t.walk(t.root);
-    if walked.iter().any(
-        |&n| matches!(t.kind(n), K::ImportFrom { module: Some(m), level: 0, .. } if m == "sys"),
-    ) {
-        return false;
+/// The named keyword arguments of a call, by their names.
+fn keywords_of(t: &Tree, keywords: &[Id]) -> IndexMap<String, Id> {
+    let mut kw: IndexMap<String, Id> = IndexMap::new();
+    for &k in keywords {
+        if let (Some(arg), K::Keyword { value, .. }) = (keyword_arg(t, k), t.kind(k)) {
+            kw.insert(arg.to_string(), *value);
+        }
     }
-    binding_counts(t).get("sys") == Some(&1)
-        && t.body().iter().any(|&s| match t.kind(s) {
-            K::Import(names) => names
+    kw
+}
+
+/// `_parse_targets`: the names an argparse parse of a command line binds its result to.
+fn parse_targets(t: &Tree) -> BTreeSet<String> {
+    let mut parsed: BTreeSet<String> = BTreeSet::new();
+    for node in t.walk(t.root) {
+        let K::Assign { targets, value } = t.kind(node) else {
+            continue;
+        };
+        let parses = matches!(t.kind(*value), K::Call { func, .. }
+            if matches!(t.kind(*func), K::Attribute { attr, .. } if PARSES.contains(&attr.as_str())));
+        if !parses {
+            continue;
+        }
+        for &target in targets {
+            let first = match t.kind(target) {
+                K::Tuple { elts, .. } if !elts.is_empty() => elts[0],
+                _ => target,
+            };
+            if let Some(n) = t.name_id(first) {
+                parsed.insert(n.to_string());
+            }
+        }
+    }
+    parsed
+}
+
+/// `_string_tuples`: the names a top-level assignment binds to a tuple of string literals and
+/// nothing binds again, with their tuples' elements.
+fn string_tuples(t: &Tree) -> HashMap<String, Vec<Id>> {
+    let counts = binding_counts(t);
+    let mut tuples: HashMap<String, Vec<Id>> = HashMap::new();
+    for &stmt in t.body() {
+        let (target, value) = match t.kind(stmt) {
+            K::Assign { targets, value } if targets.len() == 1 => (targets[0], Some(*value)),
+            K::AnnAssign { target, value, .. } => (*target, *value),
+            _ => continue,
+        };
+        let Some(name) = t.name_id(target) else {
+            continue;
+        };
+        if counts.get(name) != Some(&1) {
+            continue;
+        }
+        if let Some(K::Tuple { elts, .. }) = value.map(|v| t.kind(v)) {
+            if elts.iter().all(|&e| t.const_str(e).is_some()) {
+                tuples.insert(name.to_string(), elts.clone());
+            }
+        }
+    }
+    tuples
+}
+
+/// `_loop_strings`: each name read in the body of a `for` over a tuple of `tuples` that the loop
+/// binds and its body does not, with the tuple's name: `add_argument(flag)` in a loop over
+/// `MODE_FLAGS` declares an option of each of its strings.
+fn loop_strings(t: &Tree, tuples: &HashMap<String, Vec<Id>>) -> HashMap<Id, String> {
+    let mut out: HashMap<Id, String> = HashMap::new();
+    for node in t.walk(t.root) {
+        let K::For {
+            target, iter, body, ..
+        } = t.kind(node)
+        else {
+            continue;
+        };
+        let (Some(name), Some(over)) = (t.name_id(*target), t.name_id(*iter)) else {
+            continue;
+        };
+        if !tuples.contains_key(over) {
+            continue;
+        }
+        let inside: Vec<Id> = body.iter().flat_map(|&s| t.walk(s)).collect();
+        if inside
+            .iter()
+            .any(|&n| bound_names(t, n).iter().any(|b| b == name))
+        {
+            continue;
+        }
+        for n in inside {
+            if matches!(t.kind(n), K::Name { id, ctx: Ctx::Load } if id == name) {
+                out.insert(n, over.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// `_argument_names`: the option strings of each argument an `add_argument` call declares: one of
+/// each string of the tuple a loop's name takes ([`loop_strings`]), or the strings it spells as
+/// themselves or by a module constant's name; none when it spells none.
+fn argument_names(
+    t: &Tree,
+    call: Id,
+    consts: &IndexMap<String, String>,
+    tuples: &HashMap<String, Vec<Id>>,
+    loops: &HashMap<Id, String>,
+) -> Vec<Vec<String>> {
+    let K::Call { args, .. } = t.kind(call) else {
+        return vec![];
+    };
+    if let [only] = args.as_slice() {
+        if let Some(over) = loops.get(only) {
+            return tuples[over]
                 .iter()
-                .any(|&a| matches!(t.kind(a), K::Alias { name, asname: None } if name == "sys")),
-            _ => false,
+                .filter_map(|&e| t.const_str(e).map(|s| vec![s.to_string()]))
+                .collect();
+        }
+    }
+    // An option string is spelled as itself or by a module constant's name.
+    let names: Vec<String> = args
+        .iter()
+        .filter_map(|&a| match t.const_str(a) {
+            Some(s) => Some(s.to_string()),
+            None => t.name_id(a).and_then(|n| consts.get(n).cloned()),
         })
+        .collect();
+    if names.is_empty() {
+        vec![]
+    } else {
+        vec![names]
+    }
+}
+
+/// `_word_dests`: the argparse dests only a word of the command line sets, as it is: a
+/// positional that takes one word, which no other argument shares, and the dest of
+/// `add_subparsers`, which no argument shares; none that code assigns. None at all when an
+/// argument's dest cannot be read.
+fn argparse_word_dests(
+    t: &Tree,
+    consts: &IndexMap<String, String>,
+    tuples: &HashMap<String, Vec<Id>>,
+    loops: &HashMap<Id, String>,
+) -> BTreeSet<String> {
+    let mut set_by: HashMap<String, usize> = HashMap::new();
+    let mut single: BTreeSet<String> = BTreeSet::new();
+    let mut subs: BTreeSet<String> = BTreeSet::new();
+    let mut assigned: HashSet<String> = HashSet::new();
+    for node in t.walk(t.root) {
+        if let K::Attribute { attr, ctx, .. } = t.kind(node) {
+            if *ctx != Ctx::Load {
+                assigned.insert(attr.clone());
+            }
+        }
+        let K::Call {
+            func,
+            args,
+            keywords,
+        } = t.kind(node)
+        else {
+            continue;
+        };
+        let K::Attribute { attr, .. } = t.kind(*func) else {
+            continue;
+        };
+        let kw = keywords_of(t, keywords);
+        let named = kw.get("dest").copied();
+        if named.is_some_and(|d| t.const_str(d).is_none()) {
+            return BTreeSet::new();
+        }
+        if attr == "add_subparsers" {
+            if let Some(d) = named.and_then(|d| t.const_str(d)) {
+                subs.insert(d.to_string());
+            }
+            continue;
+        }
+        if attr != "add_argument" {
+            continue;
+        }
+        let variants = argument_names(t, node, consts, tuples, loops);
+        if variants.is_empty()
+            || keywords.iter().any(|&k| keyword_arg(t, k).is_none())
+            || (variants.len() == 1 && variants[0].len() != args.len())
+        {
+            return BTreeSet::new();
+        }
+        for names in variants {
+            let name = dest(&names, &kw, t);
+            *set_by.entry(name.clone()).or_default() += 1;
+            if names.len() == 1
+                && !names[0].starts_with('-')
+                && kw
+                    .keys()
+                    .all(|k| ["help", "metavar", "choices"].contains(&k.as_str()))
+            {
+                single.insert(name);
+            }
+        }
+    }
+    single
+        .into_iter()
+        .filter(|d| set_by.get(d) == Some(&1))
+        .chain(subs.into_iter().filter(|d| !set_by.contains_key(d)))
+        .filter(|d| !assigned.contains(d))
+        .collect()
+}
+
+/// `_plain_sys`: whether the name `sys` is the module `sys` wherever it is read: every binding of it
+/// is an `import sys`, and nothing is imported of `sys` or as another name (`from sys import
+/// argv`, `import sys as s` read the command line by another name).
+fn plain_sys(t: &Tree) -> bool {
+    let mut plain = 0usize;
+    for n in t.walk(t.root) {
+        match t.kind(n) {
+            K::ImportFrom {
+                module: Some(m),
+                level: 0,
+                ..
+            } if m == "sys" => return false,
+            K::Import(names) => {
+                for &a in names {
+                    if let K::Alias { name, asname } = t.kind(a) {
+                        if name == "sys" {
+                            if asname.is_some() {
+                                return false;
+                            }
+                            plain += 1;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    plain > 0 && binding_counts(t).get("sys") == Some(&plain)
 }
 
 /// `_ends_test`: whether a statement surely ends the block it is in: a `return`, a `raise`, a
@@ -1477,55 +1754,378 @@ fn ends_test(t: &Tree) -> impl Fn(Id) -> bool + '_ {
     }
 }
 
-/// `_argv_tests`: the tests a script makes of its whole command line, `sys.argv[1:] == [<word>,
-/// ...]` (`sys` the module, [`plain_sys`]), in walk order: each test and its words. None when it
-/// reads `sys.argv` any other way: then no call site's words decide what it runs.
-fn argv_tests(t: &Tree) -> Option<Vec<(Id, Vec<String>)>> {
-    let is_argv = |n: Id| matches!(t.kind(n), K::Attribute { value, attr, .. } if attr == "argv" && t.name_id(*value) == Some("sys"));
-    let mut tests: Vec<(Id, Vec<String>)> = Vec::new();
-    let mut seen: HashSet<Id> = HashSet::new();
-    let walked = t.walk(t.root);
-    for &node in &walked {
-        let K::Compare {
-            left,
-            ops,
-            comparators,
-        } = t.kind(node)
-        else {
-            continue;
+/// `_WordTest`: a test of the words of a run's command line ([`CommandLine`]).
+#[derive(Clone, Debug)]
+struct WordTest {
+    /// the test holds only if the run's words hold every word of one of these
+    alts: Vec<BTreeSet<String>>,
+    /// the test is `!=` or `not in`: it fails only if they do
+    negated: bool,
+    /// the test holds exactly when they do (`w in argv` of a list from index 0 or 1)
+    sure: bool,
+}
+
+/// `_CommandLine`: how a script reads its own command line, by its syntax. A list of its words is
+/// `sys.argv` ([`plain_sys`]), a slice of one from a constant, or a parameter of a top-level
+/// function that every call of it passes such a list for, of the same start, and that it never
+/// binds; the level of each is the index of `sys.argv` it starts at ([`CommandLine::level`]). The
+/// command line can be read when no code may change it: `sys.argv` is not bound, and none of these
+/// lists but a slice (a copy) is handed anywhere but to an index, a test, a truth test, a read-only
+/// method, a loop, a builtin that reads it, a parse of argparse or such a parameter. Its tests are
+/// `w in argv`, `argv[i] == w`, `argv[i] in (w, ...)`, `argv[k:] == [w, ...]` and their negations, and the
+/// same of a dest of argparse that only a word of the command line sets (`word_dests`, of a
+/// parse's result, `parses`).
+struct CommandLine {
+    readable: bool,
+    plain: bool,
+    /// each name read that is such a list, and its level
+    loads: HashMap<Id, i128>,
+    /// each test of the words, by the comparison
+    tests: HashMap<Id, WordTest>,
+    /// the strings the tests spell
+    spelled: HashSet<Id>,
+}
+
+impl CommandLine {
+    fn new(t: &Tree, parses: &BTreeSet<String>, word_dests: &BTreeSet<String>) -> CommandLine {
+        let walked = t.walk(t.root);
+        let named_sys = walked.iter().any(|&n| t.name_id(n) == Some("sys"));
+        let plain = plain_sys(t);
+        let mut line = CommandLine {
+            readable: plain || !named_sys,
+            plain,
+            loads: HashMap::new(),
+            tests: HashMap::new(),
+            spelled: HashSet::new(),
         };
-        if ops.len() != 1 || ops[0] != CmpOp::Eq {
-            continue;
+        if !line.readable {
+            return line;
         }
-        let K::Subscript { value, slice, .. } = t.kind(*left) else {
-            continue;
-        };
-        let from_one = matches!(
-            t.kind(*slice),
-            K::Slice { lower: Some(lower), upper: None, step: None }
-                if matches!(t.kind(*lower), K::Constant(C::Int(Some(1))))
-        );
-        if !from_one || !is_argv(*value) {
-            continue;
+        let mut parents: HashMap<Id, Id> = HashMap::new();
+        for &p in &walked {
+            for c in t.children(p) {
+                parents.insert(c, p);
+            }
         }
-        let K::List { elts, .. } = t.kind(comparators[0]) else {
-            continue;
+        let bindings = binding_counts(t);
+        let mut defs: IndexMap<String, Id> = IndexMap::new();
+        for &s in t.body() {
+            if let K::FunctionDef { name, .. } = t.kind(s) {
+                if bindings.get(name) == Some(&1) {
+                    defs.insert(name.clone(), s);
+                }
+            }
+        }
+        // A function named other than as the function of a call is called by no site read here.
+        let mut calls: HashMap<String, Vec<Id>> = HashMap::new();
+        for &node in &walked {
+            let K::Name { id, ctx: Ctx::Load } = t.kind(node) else {
+                continue;
+            };
+            if !defs.contains_key(id) {
+                continue;
+            }
+            match parents.get(&node).map(|&c| (c, t.kind(c))) {
+                Some((call, K::Call { func, .. })) if *func == node => {
+                    calls.entry(id.clone()).or_default().push(call);
+                }
+                _ => {
+                    defs.shift_remove(id);
+                }
+            }
+        }
+        let positional = |function: Id| -> Vec<String> {
+            let K::FunctionDef { args, .. } = t.kind(function) else {
+                return vec![];
+            };
+            let K::Arguments {
+                posonly,
+                args: plain,
+                ..
+            } = t.kind(*args)
+            else {
+                return vec![];
+            };
+            posonly
+                .iter()
+                .chain(plain)
+                .filter_map(|&p| match t.kind(p) {
+                    K::Arg { name, .. } => Some(name.clone()),
+                    _ => None,
+                })
+                .collect()
         };
-        let words: Option<Vec<String>> = elts
-            .iter()
-            .map(|&e| t.const_str(e).map(str::to_string))
-            .collect();
-        let Some(words) = words else {
-            continue;
+        let passed = |call: Id, function: Id, param: &str| -> Option<Id> {
+            let K::Call { args, keywords, .. } = t.kind(call) else {
+                return None;
+            };
+            if args.iter().any(|&a| matches!(t.kind(a), K::Starred { .. }))
+                || keywords.iter().any(|&k| keyword_arg(t, k).is_none())
+            {
+                return None;
+            }
+            match positional(function).iter().position(|p| p == param) {
+                Some(i) if i < args.len() => Some(args[i]),
+                _ => keywords.iter().find_map(|&k| match t.kind(k) {
+                    K::Keyword { value, .. } if keyword_arg(t, k) == Some(param) => Some(*value),
+                    _ => None,
+                }),
+            }
         };
-        seen.insert(*value);
-        tests.push((node, words));
+        // Each parameter (function, name) that is such a list, by its level.
+        let mut params: HashMap<(String, String), i128> = HashMap::new();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (name, &function) in &defs {
+                let K::FunctionDef { args, .. } = t.kind(function) else {
+                    continue;
+                };
+                let K::Arguments {
+                    posonly,
+                    args: plain,
+                    kwonly,
+                    ..
+                } = t.kind(*args)
+                else {
+                    continue;
+                };
+                let inside = t.walk(function);
+                for &p in posonly.iter().chain(plain).chain(kwonly) {
+                    let K::Arg { name: param, .. } = t.kind(p) else {
+                        continue;
+                    };
+                    let key = (name.clone(), param.clone());
+                    if params.contains_key(&key) || !calls.contains_key(name) {
+                        continue;
+                    }
+                    let bound: usize = inside
+                        .iter()
+                        .map(|&n| bound_names(t, n).iter().filter(|b| *b == param).count())
+                        .sum();
+                    if bound != 1 {
+                        continue;
+                    }
+                    let levels: BTreeSet<Option<i128>> = calls[name]
+                        .iter()
+                        .map(|&c| passed(c, function, param).and_then(|v| line.level(t, v)))
+                        .collect();
+                    if let [Some(level)] = levels.into_iter().collect::<Vec<_>>().as_slice() {
+                        params.insert(key, *level);
+                        for &n in &inside {
+                            if matches!(t.kind(n), K::Name { id, ctx: Ctx::Load } if id == param) {
+                                line.loads.insert(n, *level);
+                            }
+                        }
+                        changed = true;
+                    }
+                }
+            }
+        }
+        let held = |e: Id| -> bool {
+            // Whether a list of the words that is no copy goes only where nothing changes it.
+            let Some(&p) = parents.get(&e) else {
+                return false;
+            };
+            match t.kind(p) {
+                K::Subscript { value, ctx, .. } => return *value == e && *ctx == Ctx::Load,
+                K::Compare { .. } | K::FormattedValue { .. } => return true,
+                // `not` is the one that takes a list; any other raises.
+                K::UnaryOp { .. } => return true,
+                K::If { test, .. } | K::While { test, .. } | K::IfExp { test, .. } => {
+                    return *test == e
+                }
+                K::Attribute { attr, .. } => {
+                    return LIST_READ_METHODS.contains(&attr.as_str())
+                        && parents.get(&p).is_some_and(
+                            |&c| matches!(t.kind(c), K::Call { func, .. } if *func == p),
+                        );
+                }
+                K::For { iter, .. } | K::Comprehension { iter, .. } => return *iter == e,
+                _ => {}
+            }
+            let (call, key) = match t.kind(p) {
+                K::Keyword { .. } => (parents.get(&p).copied(), keyword_arg(t, p)),
+                _ => (Some(p), None),
+            };
+            let Some(K::Call { func, args, .. }) = call.map(|c| t.kind(c)) else {
+                return false;
+            };
+            if key.is_none() && !args.contains(&e) {
+                return false;
+            }
+            match t.kind(*func) {
+                K::Attribute { attr, .. } => {
+                    PARSES.contains(&attr.as_str()) && key.is_none() && args.as_slice() == [e]
+                }
+                K::Name { id: f, .. } => {
+                    if LIST_READERS.contains(&f.as_str())
+                        && !bindings.contains_key(f)
+                        && key.is_none()
+                    {
+                        return true;
+                    }
+                    let Some(&function) = defs.get(f) else {
+                        return false;
+                    };
+                    let key = match key {
+                        Some(k) => Some(k.to_string()),
+                        None => {
+                            let at = args.iter().position(|&a| a == e).unwrap_or(usize::MAX);
+                            positional(function).get(at).cloned()
+                        }
+                    };
+                    key.is_some_and(|k| params.contains_key(&(f.clone(), k)))
+                }
+                _ => false,
+            }
+        };
+        for &node in &walked {
+            let bare = matches!(t.kind(node), K::Attribute { value, attr, .. }
+                if attr == "argv" && t.name_id(*value) == Some("sys"))
+                || line.loads.contains_key(&node);
+            if bare && !held(node) {
+                line.readable = false;
+                line.loads.clear();
+                return line;
+            }
+        }
+        // One word of the run's command line, or a dest only such a word sets.
+        let subject = |line: &CommandLine, e: Id| -> bool {
+            match t.kind(e) {
+                K::Subscript { value, slice, .. } => match t.kind(*slice) {
+                    K::Constant(C::Int(Some(i))) => line
+                        .level(t, *value)
+                        .is_some_and(|inner| *i >= 0 && inner + *i >= 1),
+                    _ => false,
+                },
+                K::Attribute { value, attr, .. } => {
+                    t.name_id(*value).is_some_and(|v| parses.contains(v))
+                        && word_dests.contains(attr)
+                }
+                _ => false,
+            }
+        };
+        let strings = |e: Id, lists_only: bool| -> Option<Vec<Id>> {
+            let elts = match t.kind(e) {
+                K::List { elts, .. } => elts,
+                K::Tuple { elts, .. } | K::Set(elts) if !lists_only => elts,
+                _ => return None,
+            };
+            elts.iter()
+                .all(|&x| t.const_str(x).is_some())
+                .then(|| elts.clone())
+        };
+        let text = |e: Id| t.const_str(e).unwrap_or_default().to_string();
+        for &node in &walked {
+            let K::Compare {
+                left,
+                ops,
+                comparators,
+            } = t.kind(node)
+            else {
+                continue;
+            };
+            if ops.len() != 1 {
+                continue;
+            }
+            let (op, left, right) = (ops[0], *left, comparators[0]);
+            let mut found: Option<(Vec<Id>, Vec<BTreeSet<String>>, bool)> = None;
+            match op {
+                CmpOp::In | CmpOp::NotIn => {
+                    let inner = line.level(t, right);
+                    let word = t.const_str(left);
+                    if let (Some(w), Some(inner)) = (word, inner) {
+                        if inner >= 1 || w.starts_with('-') {
+                            found = Some((
+                                vec![left],
+                                vec![BTreeSet::from([w.to_string()])],
+                                inner <= 1,
+                            ));
+                        }
+                    } else if subject(&line, left) {
+                        if let Some(words) = strings(right, false).filter(|w| !w.is_empty()) {
+                            let alts = words.iter().map(|&w| BTreeSet::from([text(w)])).collect();
+                            found = Some((words, alts, false));
+                        }
+                    }
+                }
+                CmpOp::Eq | CmpOp::NotEq => {
+                    for (a, b) in [(left, right), (right, left)] {
+                        if subject(&line, a) && t.const_str(b).is_some() {
+                            found = Some((vec![b], vec![BTreeSet::from([text(b)])], false));
+                            break;
+                        }
+                        let inner = line.level(t, a);
+                        if let (Some(inner), Some(words)) = (inner, strings(b, true)) {
+                            if inner >= 1 && !words.is_empty() {
+                                let alt = words.iter().map(|&w| text(w)).collect();
+                                found = Some((words, vec![alt], false));
+                                break;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if let Some((spelled, alts, sure)) = found {
+                let negated = matches!(op, CmpOp::NotEq | CmpOp::NotIn);
+                line.tests.insert(
+                    node,
+                    WordTest {
+                        alts,
+                        negated,
+                        sure,
+                    },
+                );
+                line.spelled.extend(spelled);
+            }
+        }
+        line
     }
-    let argv: Vec<Id> = walked.into_iter().filter(|&n| is_argv(n)).collect();
-    if argv.iter().any(|n| !seen.contains(n)) || (!argv.is_empty() && !plain_sys(t)) {
-        return None;
+
+    /// The index of `sys.argv` the list `e` starts at, if it is a list of the command line's
+    /// words this reader follows; None otherwise.
+    fn level(&self, t: &Tree, e: Id) -> Option<i128> {
+        if !self.readable {
+            return None;
+        }
+        match t.kind(e) {
+            K::Attribute { value, attr, .. }
+                if attr == "argv" && t.name_id(*value) == Some("sys") && self.plain =>
+            {
+                Some(0)
+            }
+            K::Subscript { value, slice, .. } => {
+                let K::Slice {
+                    lower,
+                    upper: None,
+                    step: None,
+                } = t.kind(*slice)
+                else {
+                    return None;
+                };
+                let start = match lower {
+                    None => 0,
+                    Some(low) => match t.kind(*low) {
+                        K::Constant(C::Int(Some(v))) if *v >= 0 => *v,
+                        _ => return None,
+                    },
+                };
+                Some(self.level(t, *value)? + start)
+            }
+            K::Name { ctx: Ctx::Load, .. } => self.loads.get(&e).copied(),
+            _ => None,
+        }
     }
-    Some(tests)
+
+    /// Every word a test reads.
+    fn words(&self) -> BTreeSet<String> {
+        self.tests
+            .values()
+            .flat_map(|test| test.alts.iter().flatten().cloned())
+            .collect()
+    }
 }
 
 /// The lists of statements a node holds (the fields of `ast` whose items are statements).
@@ -1584,9 +2184,12 @@ const TEMP_CALL: &str = "mkdtemp";
 /// `/` a string that does not leave it (no leading "/", no ".." segment). A string joined onto
 /// such a path names a file of that directory and nothing of the tree. A module that can bind a
 /// name by a computed name has none, and so has one that binds `tempfile`, `pathlib`, a name it
-/// imports of them or `str` again.
+/// imports of them or `str` again. A parameter is one where every call of its function passes it
+/// one ([`TempPaths::passed`]).
 struct TempPaths<'a> {
     t: &'a Tree,
+    /// the top-level functions code outside the module may call; None for every one
+    outside: Option<BTreeSet<String>>,
     flow: Flow<'a>,
     dynamic: bool,
     /// each name an import binds once to one of the two modules, or to a name of one
@@ -1599,7 +2202,7 @@ struct TempPaths<'a> {
 }
 
 impl<'a> TempPaths<'a> {
-    fn new(t: &'a Tree) -> Self {
+    fn new(t: &'a Tree, outside: Option<BTreeSet<String>>) -> Self {
         let walked = t.walk(t.root);
         let bindings = binding_counts(t);
         let once = |name: &str| bindings.get(name) == Some(&1);
@@ -1648,6 +2251,7 @@ impl<'a> TempPaths<'a> {
         }
         TempPaths {
             t,
+            outside,
             flow,
             dynamic,
             modules,
@@ -1750,6 +2354,9 @@ impl<'a> TempPaths<'a> {
     /// of an assignment of one.
     fn binds_path(&mut self, node: Id) -> bool {
         let t = self.t;
+        if matches!(t.kind(node), K::Arg { .. }) {
+            return self.passed(node);
+        }
         if !matches!(t.kind(node), K::Name { .. }) {
             return false;
         }
@@ -1770,55 +2377,135 @@ impl<'a> TempPaths<'a> {
             _ => false,
         }
     }
+
+    /// `_TempPaths._passed`: whether every call of the function `param` is a parameter of passes
+    /// it such a path, by its place or its name. Every call is read only of an undecorated
+    /// function its definition alone binds, in a function's scope, or in the module's where no
+    /// code outside the module may call it (`outside`), and that every name of which calls; any
+    /// other takes what a caller this reader does not see gives it (the tree's root).
+    fn passed(&mut self, param: Id) -> bool {
+        let t = self.t;
+        let K::Arg { name: wanted, .. } = t.kind(param) else {
+            return false;
+        };
+        let Some(&arguments) = self.flow.parents.get(&param) else {
+            return false;
+        };
+        let Some(&function) = self.flow.parents.get(&arguments) else {
+            return false;
+        };
+        let (
+            K::Arguments {
+                posonly,
+                args,
+                kwonly,
+                ..
+            },
+            K::FunctionDef {
+                name, decorators, ..
+            },
+        ) = (t.kind(arguments), t.kind(function))
+        else {
+            return false;
+        };
+        if !decorators.is_empty() {
+            return false;
+        }
+        let at = posonly.iter().chain(args).position(|&p| p == param);
+        if at.is_none() && !kwonly.contains(&param) {
+            return false;
+        }
+        let scope = self.flow.resolve(function, name);
+        if matches!(t.kind(scope), K::ClassDef { .. }) {
+            return false;
+        }
+        if scope == t.root && self.outside.as_ref().is_none_or(|o| o.contains(name)) {
+            return false;
+        }
+        let key = (scope, name.clone());
+        let calls = self.flow.loads.get(&key).cloned().unwrap_or_default();
+        if self.binds.get(&key).map(Vec::as_slice) != Some(&[function][..]) || calls.is_empty() {
+            return false;
+        }
+        for r in calls {
+            let Some(K::Call {
+                func,
+                args: given,
+                keywords,
+            }) = self.flow.parents.get(&r).map(|&c| t.kind(c))
+            else {
+                return false;
+            };
+            if *func != r
+                || given
+                    .iter()
+                    .any(|&a| matches!(t.kind(a), K::Starred { .. }))
+                || keywords.iter().any(
+                    |&k| !matches!(t.kind(k), K::Keyword { arg: Some(a), .. } if !a.is_empty()),
+                )
+            {
+                return false;
+            }
+            let value = match at {
+                Some(i) if i < given.len() => Some(given[i]),
+                _ => keywords.iter().find_map(|&k| match t.kind(k) {
+                    K::Keyword {
+                        arg: Some(a),
+                        value,
+                    } if a == wanted => Some(*value),
+                    _ => None,
+                }),
+            };
+            if !value.is_some_and(|v| self.path(v)) {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// `_py_reached`: the nodes a run reaches when its command line holds the `store_true` options
 /// whose dests are `given`: never the body of a test of an option not given, nor of a test of the
-/// whole command line ([`argv_tests`]) that holds an option not given, nor a statement of a block
-/// after one that surely ends it ([`ends_test`]) or after a test of an option given, in a run
-/// alone, whose body surely ends it; a function only where a reached node names it or a decorator
-/// other than a standard wrapper may keep it; a call that hands a parse a list made elsewhere
-/// ([`argv_seams`]) gives every dest where it is reached. None, the whole text, when a reached
-/// node can reach a definition by a computed name.
+/// command line's words ([`CommandLine`]) that holds none of its alternatives (a run given
+/// [`WORD_DEST`] and a word for each word it holds), nor the `else` of one that surely holds; nor a
+/// statement of a block after one that surely ends it ([`ends_test`]) or after a test of an
+/// option given, in a run alone, or of the words that surely holds, whose body surely ends it; a
+/// function only where a reached node names it or a decorator other than a standard wrapper may
+/// keep it; a call that hands a parse a list made elsewhere ([`argv_seams`]) gives every dest
+/// where it is reached. None, the whole text, when a reached node can reach a definition by a
+/// computed name.
 fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Vec<Id>> {
     let mut dests: BTreeSet<String> = opts.flags.values().cloned().collect();
-    let mut parsed: BTreeSet<String> = BTreeSet::new();
-    let mut declared: HashSet<Id> = HashSet::new();
-    let handed = argv_seams(t).unwrap_or_default();
-    // A test of the whole command line: its words are spelled to be compared, not passed to a
-    // run of the script.
-    let whole: HashMap<Id, Vec<String>> = argv_tests(t).unwrap_or_default().into_iter().collect();
+    let parsed = parse_targets(t);
+    let tuples = string_tuples(t);
+    let loops = loop_strings(t, &tuples);
+    let line = CommandLine::new(t, &parsed, &opts.word_dests);
+    let mut declared: HashSet<Id> = line.spelled.clone();
+    let handed = argv_seams(t, &line).unwrap_or_default();
+    let every: BTreeSet<String> = opts
+        .flags
+        .values()
+        .cloned()
+        .chain(opts.words.iter().map(|w| format!("{WORD_DEST}{w}")))
+        .collect();
     for node in t.walk(t.root) {
         match t.kind(node) {
-            K::Assign { targets, value } => {
-                let parses = match t.kind(*value) {
-                    K::Call { func, .. } => {
-                        matches!(t.kind(*func), K::Attribute { attr, .. } if PARSES.contains(&attr.as_str()))
-                    }
-                    _ => false,
-                };
-                if parses {
-                    for &target in targets {
-                        let first = match t.kind(target) {
-                            K::Tuple { elts, .. } if !elts.is_empty() => elts[0],
-                            _ => target,
-                        };
-                        if let Some(n) = t.name_id(first) {
-                            parsed.insert(n.to_string());
-                        }
-                    }
-                }
-            }
             K::Attribute { attr, ctx, .. } if *ctx != Ctx::Load => {
                 dests.remove(attr);
             }
-            K::Call { func, args, .. } if matches!(t.kind(*func), K::Attribute { attr, .. } if attr == "add_argument") =>
-            {
-                declared.extend(args.iter().copied());
-            }
-            K::Compare { comparators, .. } if whole.contains_key(&node) => {
-                if let K::List { elts, .. } = t.kind(comparators[0]) {
-                    declared.extend(elts.iter().copied());
+            K::Call { func, args, .. } => {
+                let K::Attribute { attr, .. } = t.kind(*func) else {
+                    continue;
+                };
+                if !["add_argument", "add_parser", "add_subparsers"].contains(&attr.as_str()) {
+                    continue;
+                }
+                declared.extend(t.walk(node));
+                if let [only] = args.as_slice() {
+                    if let Some(over) = loops.get(only).filter(|_| attr == "add_argument") {
+                        // The strings of a tuple a loop declares an option of each of declare them.
+                        declared.extend(tuples[over].iter().copied());
+                    }
                 }
             }
             _ => {}
@@ -1870,17 +2557,38 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
     // While no reached code runs the script again with other options, the run is this one
     // alone: an option it is given holds, so the `else` of a test of it is not reached.
     let mut alone = true;
+    let word = |w: &String| format!("{WORD_DEST}{w}");
     loop {
-        // A run goes no further in a block than a statement that surely ends it, or a test of an
-        // option it is given, alone, whose body surely ends it (`if args.selftest: return`).
+        // Whether a test of the words surely holds (true) or surely fails (false) in this run.
+        let decided = |test: Id| -> Option<bool> {
+            let w = line.tests.get(&test)?;
+            if !w
+                .alts
+                .iter()
+                .any(|alt| alt.iter().all(|x| on.contains(&word(x))))
+            {
+                return Some(w.negated);
+            }
+            if alone
+                && w.sure
+                && w.alts.len() == 1
+                && w.alts[0].iter().all(|x| given.contains(&word(x)))
+            {
+                return Some(!w.negated);
+            }
+            None
+        };
+        // A run goes no further in a block than a statement that surely ends it, or an `if` of
+        // an option it is given, alone, or of a test of the words that surely holds, whose body
+        // surely ends it (`if args.selftest: return`).
         let cuts = |s: Id| -> bool {
             if ends(s) {
                 return true;
             }
             match t.kind(s) {
                 K::If { test, body, .. } => {
-                    alone
-                        && option_test(*test).is_some_and(|o| given.contains(o))
+                    (alone && option_test(*test).is_some_and(|o| given.contains(o))
+                        || decided(*test) == Some(true))
                         && body.last().is_some_and(|&b| ends(b))
                 }
                 _ => false,
@@ -1941,27 +2649,23 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
                     }
                 }
             }
-            if let K::If { test, orelse, .. } = t.kind(node) {
+            if let K::If { test, body, orelse } = t.kind(node) {
                 if option_test(*test).is_some_and(|o| !on.contains(o)) {
                     roots.push(*test);
                     roots.extend(block(orelse, &cuts));
                     continue;
                 }
-                let lacks = whole.get(test).is_some_and(|words| {
-                    words
-                        .iter()
-                        .any(|w| opts.flags.get(w).is_some_and(|d| !on.contains(d)))
-                });
-                if lacks {
-                    // The command line is not these words when one of them is an option it lacks.
+                if let Some(holds) = decided(*test) {
+                    // A test of the words that surely holds or fails reaches only the branch it
+                    // takes.
                     roots.push(*test);
-                    roots.extend(block(orelse, &cuts));
+                    roots.extend(block(if holds { body } else { orelse }, &cuts));
                     continue;
                 }
             }
             if handed.contains(&node) {
                 // The run parses a list made elsewhere: any option may hold from here on.
-                more.extend(opts.flags.values().cloned());
+                more.extend(every.iter().cloned());
             }
             if let K::If { test, body, .. } = t.kind(node) {
                 if alone && option_test(*test).is_some_and(|o| given.contains(o)) {
@@ -1983,12 +2687,7 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
                     .const_str(node)
                     .filter(|_| !declared.contains(&node) && !bound.contains(&node)),
             } {
-                more.extend(
-                    opts.flags
-                        .iter()
-                        .filter(|(o, _)| *o == s)
-                        .map(|(_, d)| d.clone()),
-                );
+                more.extend(dests_of(opts, s));
             }
             roots.extend(run_children(t, node, &cuts));
         }
@@ -2005,6 +2704,21 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
         }
         on.extend(more);
     }
+}
+
+/// `_dests_of`: the dests a run is given where its command line holds `word`: the flag it
+/// spells, and the word itself where a test reads it.
+fn dests_of(opts: &PyOptions, word: &str) -> BTreeSet<String> {
+    let mut got: BTreeSet<String> = opts
+        .flags
+        .iter()
+        .filter(|(o, _)| *o == word)
+        .map(|(_, d)| d.clone())
+        .collect();
+    if opts.words.contains(word) {
+        got.insert(format!("{WORD_DEST}{word}"));
+    }
+    got
 }
 
 fn use_names(uses: &mut IndexMap<String, Names>, module: &str, names: Names) {
@@ -2053,6 +2767,13 @@ pub fn python_refs(
         })
         .collect();
     let nodes = reached.unwrap_or(walked);
+    // Who may call a top-level function but the module's own code: nobody in a run, its
+    // importers' names in a module imported, anybody in the whole text.
+    let outside: Option<BTreeSet<String>> = match (used, given) {
+        (Some(used), _) => Some(used.clone()),
+        (None, Some(_)) => Some(BTreeSet::new()),
+        (None, None) => None,
+    };
     let mut temps: Option<TempPaths> = None;
     let mut consumed: HashSet<Id> = HashSet::new();
     let mut imports: Vec<String> = Vec::new();
@@ -2139,13 +2860,20 @@ pub fn python_refs(
             } if !consumed.contains(&node) => {
                 let segs = div_segments(&t, node, &mut consumed);
                 // A path joined onto a directory the code made for itself names nothing of the tree.
-                if !segs.is_empty() && !temps.get_or_insert_with(|| TempPaths::new(&t)).path(node) {
+                if !segs.is_empty()
+                    && !temps
+                        .get_or_insert_with(|| TempPaths::new(&t, outside.clone()))
+                        .path(node)
+                {
                     found.push((segs.join("/"), line_runs(&t, node, &lines)));
                 }
             }
             K::Constant(C::Str(value)) if !bare.contains(&node) => {
                 if let Some(&j) = joined.get(&node) {
-                    if temps.get_or_insert_with(|| TempPaths::new(&t)).path(j) {
+                    if temps
+                        .get_or_insert_with(|| TempPaths::new(&t, outside.clone()))
+                        .path(j)
+                    {
                         continue;
                     }
                 }
@@ -2410,9 +3138,11 @@ fn site_words(rest: &str) -> Vec<String> {
 pub type Runs = Option<BTreeSet<BTreeSet<String>>>;
 
 /// `call_modes`: the runs of the python script `path` that the lines of a shell text make: for each
-/// place a line runs it, the dests of the `store_true` options it passes there. Each run is read
-/// alone ([`python_runs_refs`]): one run's options do not hold in another's. None, every mode,
-/// when that cannot be read.
+/// place a line runs it, the dests of the `store_true` options it passes there, and [`WORD_DEST`]
+/// and the word for each word of `opts.words` its command line holds. Each run is read alone
+/// ([`python_runs_refs`]): one run's options do not hold in another's. None, every mode, when
+/// that cannot be read, or a word the shell computes may stand where an option could, or anywhere
+/// when the script tests its words.
 pub fn call_modes(text: &str, path: &str, opts: Option<&PyOptions>) -> Runs {
     let opts = opts?;
     let site = Re::new(
@@ -2452,16 +3182,28 @@ pub fn call_modes(text: &str, path: &str, opts: Option<&PyOptions>) -> Runs {
                 .find(|&(_, c)| py::is_space(c) || ";|&)<>".contains(c))
                 .map_or(after.len(), |(i, _)| i);
             let words = site_words(&after[skip..]);
+            let mut ended = false;
             let mut i = 0;
             while i < words.len() {
                 let raw = &words[i];
                 i += 1;
                 if raw.contains('$') || raw.contains('\x60') {
-                    return None;
+                    if !opts.words.is_empty() || !ended {
+                        return None;
+                    }
+                    continue;
                 }
                 let w = raw.replace(['"', '\''], "");
+                // A test of the words reads each word, an option's value and a word after `--` too.
+                if opts.words.contains(&w) {
+                    given.insert(format!("{WORD_DEST}{w}"));
+                }
+                if ended {
+                    continue;
+                }
                 if w == "--" {
-                    break;
+                    ended = true;
+                    continue;
                 }
                 if !w.starts_with('-') || w == "-" {
                     continue;
@@ -2494,8 +3236,19 @@ pub fn call_modes(text: &str, path: &str, opts: Option<&PyOptions>) -> Runs {
                 };
                 let missed = hit.is_empty();
                 given.extend(hit);
-                if takes && missed && !eq {
+                if takes && missed && !eq && i < words.len() {
+                    let value = &words[i];
                     i += 1;
+                    if value.contains('$') || value.contains('\x60') {
+                        if !opts.words.is_empty() {
+                            return None;
+                        }
+                        continue;
+                    }
+                    let value = value.replace(['"', '\''], "");
+                    if opts.words.contains(&value) {
+                        given.insert(format!("{WORD_DEST}{value}"));
+                    }
                 }
             }
             runs.insert(given);
@@ -2765,12 +3518,17 @@ pub(crate) mod tests {
         assert!(reads_runci(
             &python_refs(&respawn, Some(&set(&["read"])), None).unwrap()
         ));
-        let own_list = READER.replace(
-            "args = ap.parse_args()",
-            "args = ap.parse_args(sys.argv[1:])",
-        );
-        assert!(py_options(&own_list).is_none());
-        assert!(reads_runci(
+        let own_list = READER
+            .replace("import argparse\n", "import argparse\nimport sys\n")
+            .replace(
+                "args = ap.parse_args()",
+                "args = ap.parse_args(sys.argv[1:])",
+            );
+        // Red if a parse handed the words after the script's name is not read as its own
+        // command line.
+        assert_eq!(own_list.matches("sys").count(), 2);
+        assert_eq!(py_options(&own_list), py_options(READER));
+        assert!(!reads_runci(
             &python_refs(&own_list, Some(&set(&["read"])), None).unwrap()
         ));
     }
@@ -2833,7 +3591,8 @@ pub(crate) mod tests {
         // statement that surely ends its block, a branch of
         // a test of the whole command line whose words it is not given, or a function it never
         // names; if a path joined onto a directory the code made with tempfile names a path of
-        // the tree; or if a case that may run anything is narrowed.
+        // the tree, or a parameter an importer or a caller with the tree may pass is read as one;
+        // or if a case that may run anything is narrowed.
         assert!(cases.len() >= 10, "the table lost its cases");
         let answers: BTreeSet<bool> = cases
             .iter()
@@ -2854,10 +3613,13 @@ pub(crate) mod tests {
                         python_refs(text, given.as_ref(), used.as_ref())
                     })
                 }
-                None => {
-                    let given = (!case["given"].is_null()).then(|| words(&case["given"]));
-                    python_refs(text, given.as_ref(), None)
-                }
+                None => match case.get("used").filter(|u| !u.is_null()) {
+                    Some(used) => python_refs(text, None, Some(&words(used))),
+                    None => {
+                        let given = (!case["given"].is_null()).then(|| words(&case["given"]));
+                        python_refs(text, given.as_ref(), None)
+                    }
+                },
             };
             let reads: BTreeSet<String> = refs.unwrap().found.into_iter().map(|(p, _)| p).collect();
             assert_eq!(

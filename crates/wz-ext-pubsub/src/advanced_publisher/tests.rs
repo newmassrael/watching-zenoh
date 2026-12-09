@@ -922,9 +922,10 @@ fn a_heartbeat_payload_is_the_last_number_as_the_serializer_writes_it() {
     for next in [1u32, 2, 0x4001, u32::MAX] {
         assert_eq!(
             heartbeat_payload(next).map(|payload| payload.to_vec()),
-            Some(wz_session_core::serde_codec::z_serialize::<u32>(
-                &(next - 1)
-            )),
+            Some(
+                wz_session_core::serde_codec::z_serialize::<u32>(&(next - 1))
+                    .expect("a test runs under no serialization quota")
+            ),
             "the counter at {next}"
         );
     }

@@ -75,3 +75,5 @@ tokio = { version = "1", features = ["full"] }
 zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-coop", "transport_tcp"] }
 # The admin-space test reads the bridge's JSON reply array by key.
 serde_json = "1.0.145"
+# The port picker every test of the workspace takes its loopback numbers from.
+wz-host-test-support = { path = "../wz-host-test-support" }

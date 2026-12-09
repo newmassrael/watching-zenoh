@@ -1637,6 +1637,18 @@ jobs:
           work="$(cygpath -u "$RUNNER_TEMP")/pico-size-$WZ_PACKAGE_ARCH"
           python scripts/lib/pico_windows_package.py --size-features "$(cygpath -w "$work/reading")"
 
+      # The like-for-like twin's DLL and PDB (`pico-api-windows-WIDTH`), which the step above keeps on
+      # every run (pico_windows_package.py `kept_after`): the twin read by area against its Linux twin
+      # with `size_ledger_gate.py --explain --dll` from this run's bytes, which no other step builds.
+      - name: Upload the like-for-like library and its symbols
+        if: ${{ !cancelled() && (steps.size-features.outcome == 'success' || steps.size-features.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-api-library-${{ matrix.arch }}
+          path: ${{ runner.temp }}/pico-size-${{ matrix.arch }}/reading/libraries/host-peer-admin
+          if-no-files-found: warn
+          retention-days: 7
+
       # The DLL and the PDB of each library a red row of the step above reads, which it keeps beside
       # its reading and no other step builds again, so the row is read function by function from this
       # run with the two `size_ledger_gate.py --explain --dll` runs the step printed under it.

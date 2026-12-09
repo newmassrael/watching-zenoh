@@ -70,9 +70,14 @@ time-base = []
 # the libraries they link (`wz-app-frame`, the models of `wz-session-core`).
 e2e-sender = ["unstable-api", "dep:wz-app-frame"]
 e2e-receiver = ["unstable-api", "dep:wz-app-frame"]
-e2e-sender-demux = ["e2e-receiver"]
+e2e-sender-demux = ["e2e-receiver", "wz-session-core/e2e-sender-demux"]
 e2e-supervision = ["unstable-api", "wz-session-core/e2e-supervision"]
-instance-key = ["unstable-api", "dep:wz-app-frame", "wz-app-frame/instance-key"]
+instance-key = [
+    "unstable-api",
+    "dep:wz-app-frame",
+    "wz-app-frame/instance-key",
+    "wz-session-core/instance-key",
+]
 message-catalog = ["unstable-api", "dep:wz-app-frame"]
 message-payload = ["message-catalog", "dep:wz-app-frame", "wz-app-frame/message-payload"]
 # The doors of `message-payload` and `instance-key` that read a schema from `.proto` text, over the

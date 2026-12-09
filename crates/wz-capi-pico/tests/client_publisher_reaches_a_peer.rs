@@ -25,6 +25,7 @@ use wz_capi_pico::{
     z_view_string_t, zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
     Z_CONFIG_MODE_KEY, Z_OK,
 };
+use wz_host_test_support::free_port;
 
 /// What the listener's subscriber heard: the session's puts and the publisher's.
 #[derive(Default)]
@@ -54,14 +55,6 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, ctx: *mut c_voi
 
 /// The context is the test's, which outlives the subscriber.
 unsafe extern "C" fn on_drop(_ctx: *mut c_void) {}
-
-/// A port of the loopback no socket holds now.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|socket| socket.local_addr())
-        .expect("a port of the loopback")
-        .port()
-}
 
 /// `put` on `key` through `send` every 20 ms until `count` moves past 0 or 5 s pass: whether it
 /// moved. Every call must answer `Z_OK`.

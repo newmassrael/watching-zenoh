@@ -39,6 +39,11 @@ doctest = false
 [features]
 default = ["zenoh/default"]
 internal = []
+# `serialize-quota`: a serializer held to the quota of its bytes the process's runtime limits state
+# (`SERIALIZE_QUOTA_BYTES`): `ZSerializer::try_serialize` refuses a value past it whole and
+# `ZSerializer::serialize` panics naming it. wz's own, off as upstream's serializer refuses no value;
+# without it the serializer is its payload alone.
+serialize-quota = ["wz-session-core/serialize-quota"]
 unstable = [
     "zenoh/internal",
     "zenoh/unstable",

@@ -207,14 +207,26 @@ zext_config_apply_file(z_loaned_config_t *config, const char *path);
  * only the zext member's zext/limits is read: the limits of the machines the
  * process makes apart from any session, its supervisor
  * (SUPERVISION_CHECKPOINTS), its message catalogs (MESSAGE_CATALOG_ENTRIES)
- * and its reception supervisors (E2E_SUPERVISED_STREAMS). Each is at most the
- * build's value, which sizes what the build reserves; a limit the document
- * does not state keeps the build's value, and a second call replaces the
- * first. Requires: the config-document capability. Since revision 11.
+ * and the replay depth of their messages (CATALOG_REPLAY_DEPTH_MAX), its
+ * reception supervisors (E2E_SUPERVISED_STREAMS), its receiving judges'
+ * sender slots (E2E_SENDER_SLOTS), its instance keyers' fields and
+ * instances (INSTANCE_KEY_FIELDS, INSTANCES_PER_MESSAGE), the slots of its
+ * event log (EVENT_RING_SLOTS, with the event-ring capability) and the places
+ * of its clock registry (CLOCK_SOURCES, with the clock-source capability).
+ * Each is at most the build's value, which sizes what the build reserves; a
+ * limit the document does not state keeps the build's value, and a second
+ * call replaces the first. Requires: the config-document capability. Since
+ * revision 11.
  *
  * ORDER. The process's first such machine takes the limits: the first call
- * of a zext_supervision_* function, zext_stream_supervisor_new or
- * zext_message_catalog_new. A program states them before that call; a call
+ * of a zext_supervision_* function, zext_stream_supervisor_new,
+ * zext_message_catalog_new, zext_e2e_receiver_new or a function that makes an
+ * instance keyer, and, with the event-ring or the clock-source capability,
+ * the process's first object (z_config_default or any other), which lays the
+ * event log and the clock registry in the block it reserves (and
+ * zext_object_pool_storage_size, which sizes that block, reads them without
+ * taking them). A program states them before that
+ * call; a call
  * of this function after it answers Z_EINVAL and the process keeps the
  * limits it took.
  *

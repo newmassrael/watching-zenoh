@@ -93,7 +93,7 @@ static RESOLVED_FEATURES: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
         concat!(
             r#"\b([A-Za-z_][A-Za-z0-9_]*)="\$\((?:[^)]*--(?:resolve-features|resolve-build|build-cargo-args"#,
-            r"|bench-cargo-args)\b|\s*pico_[a-z_]*args\b)",
+            r"|bench-cargo-args|default-on-engine)\b|\s*pico_[a-z_]*args\b)",
         ),
         pyre::NONE,
     )
@@ -126,6 +126,8 @@ static MANIFEST_NAME: LazyLock<Re> =
 struct Row {
     target: String,
     func: String,
+    /// What libtest names the test before `func` (`test_sources::libtest_prefix`).
+    prefix: String,
     /// binary -> features, in the order the note names the binaries.
     requires: Vec<(String, BTreeSet<String>)>,
     orphaned: Vec<String>,
@@ -287,6 +289,7 @@ fn ignored_tests(
             rows.push(Row {
                 target: test_sources::stem(&path).to_string(),
                 func: fm.g(1).to_string(),
+                prefix: test_sources::libtest_prefix(&path),
                 requires,
                 orphaned,
                 owners: OWNER.findall(&unescape_rust_string(note)),
@@ -522,7 +525,19 @@ fn lane_runs(events: &[(usize, Event)]) -> Vec<(usize, String, Builds)> {
     out
 }
 
-fn selects(name: &str, positive: &Option<Filter>, skips: &[String], exact: bool) -> bool {
+/// Whether an invocation runs the test `func`, which libtest names `full`. The lane is read with
+/// each `wz_test_args` call back in its one-file spelling (`--test <file> [<filter>]`,
+/// `--exact <test>`), whose filter is the test's own name; a sweep's filter and every `--skip`
+/// are libtest's, held to the whole name.
+fn selects(
+    func: &str,
+    full: &str,
+    retargeted: bool,
+    positive: &Option<Filter>,
+    skips: &[String],
+    exact: bool,
+) -> bool {
+    let name = if retargeted { func } else { full };
     if let Some(positive) = positive {
         let candidates: &[String] = match positive {
             Filter::One(one) => std::slice::from_ref(one),
@@ -536,7 +551,7 @@ fn selects(name: &str, positive: &Option<Filter>, skips: &[String], exact: bool)
             return false;
         }
     }
-    !skips.iter().any(|s| name.contains(s.as_str()))
+    !skips.iter().any(|s| full.contains(s.as_str()))
 }
 
 /// The text of a file as `read_text(errors="ignore")` reads it: invalid bytes dropped.
@@ -624,7 +639,16 @@ fn check(
             if !inv.targets.is_empty() && !inv.targets.contains(&row.target) {
                 continue;
             }
-            if selects(&row.func, &inv.positive, &inv.skips, inv.exact) {
+            let full = format!("{}{}", row.prefix, row.func);
+            let retargeted = !inv.targets.is_empty();
+            if selects(
+                &row.func,
+                &full,
+                retargeted,
+                &inv.positive,
+                &inv.skips,
+                inv.exact,
+            ) {
                 claimed.push((lane, builds));
             }
         }
@@ -1091,6 +1115,29 @@ mod tests {
         ));
     }
 
+    /// Red if a scalar holding a build's resolved cargo arguments by `--default-on-engine` is read
+    /// as a filter assembled at runtime.
+    #[test]
+    fn lane_feature_membership_gate_reads_an_engines_default_as_cargo_arguments() {
+        let body = concat!(
+            "    local coop\n",
+            "    coop=\"$(python3 scripts/lib/wz_config.py --default-on-engine c coop)\" || return 1\n",
+            "    other=\"$(python3 scripts/lib/wz_config.py --check)\"\n",
+        );
+        let arrays = cargo_arg_arrays(body);
+        assert!(arrays.contains("coop"));
+        assert!(!arrays.contains("other"));
+        let inv = parse_invocation(
+            "cargo test -p wz-capi-c $coop -- --ignored --quiet",
+            &[],
+            10,
+            &arrays,
+        )
+        .expect("read");
+        assert_eq!(inv.package.as_deref(), Some("wz-capi-c"));
+        assert_eq!(inv.positive, None);
+    }
+
     #[test]
     fn lane_feature_membership_gate_reads_an_invocation_as_cargo_does() {
         let arrays: BTreeSet<String> = ["args".to_string()].into();
@@ -1118,19 +1165,48 @@ mod tests {
             read("cargo test -p p -- --ignored --skip"),
             Err(Stop::Crash(_))
         ));
-        assert!(selects(
-            "a_test",
-            &Some(Filter::One("a_".into())),
-            &[],
-            false
-        ));
+        let one = |f: &str| Some(Filter::One(f.into()));
+        assert!(selects("a_test", "a_test", true, &one("a_"), &[], false));
+        assert!(!selects("a_test", "a_test", true, &one("a_"), &[], true));
         assert!(!selects(
             "a_test",
-            &Some(Filter::One("a_".into())),
+            "a_test",
+            false,
+            &None,
+            &strings(&["test"]),
+            false
+        ));
+        // Red if a `--skip` is held to the test's own name, not the module path libtest gives a
+        // merged file's test: `--skip apfull` then runs every test of `apfull_x`.
+        let merged = "files::apfull_x::coop_leg";
+        assert!(!selects(
+            "coop_leg",
+            merged,
+            false,
+            &None,
+            &strings(&["apfull"]),
+            false
+        ));
+        assert!(selects("coop_leg", merged, false, &None, &[], false));
+        // A retargeted one-file call names the test by its own name, `--exact` included.
+        assert!(selects(
+            "coop_leg",
+            merged,
+            true,
+            &one("coop_leg"),
             &[],
             true
         ));
-        assert!(!selects("a_test", &None, &strings(&["test"]), false));
+        // A sweep's `--exact` is the whole name.
+        assert!(!selects(
+            "coop_leg",
+            merged,
+            false,
+            &one("coop_leg"),
+            &[],
+            true
+        ));
+        assert!(selects("coop_leg", merged, false, &one(merged), &[], true));
     }
 
     #[test]

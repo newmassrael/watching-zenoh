@@ -3899,6 +3899,7 @@ dependencies = [
  "sce-forge-runtime",
  "sce-rust-runtime",
  "wz-codecs",
+ "wz-host-test-support",
  "wz-session-core",
  "wz-switchboard-schema",
  "zenoh",
@@ -3992,6 +3993,7 @@ dependencies = [
  "wz-runtime-coop",
  "wz-runtime-core",
  "wz-runtime-posix",
+ "wz-session-control",
  "wz-session-core",
  "wz-session-mcu",
  "wz-shm-host",
@@ -4361,12 +4363,14 @@ dependencies = [
  "hmac",
  "libc",
  "libloading",
+ "proc-macro2",
  "proptest",
  "sce-forge-runtime",
  "sce-rust-mesh",
  "sce-rust-runtime",
  "sha3",
  "socket2",
+ "syn 2.0.117",
  "tempfile",
  "tokio",
  "tokio-serial",
@@ -4476,6 +4480,7 @@ name = "wz-mesh-client"
 version = "0.1.0"
 dependencies = [
  "sce-rust-mesh",
+ "wz-host-test-support",
  "zenoh",
 ]
 
@@ -4592,6 +4597,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "wz-codegen-build",
+ "wz-host-test-support",
  "wz-session-core",
  "zenoh",
 ]
@@ -4774,6 +4780,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-session-control"
+version = "0.1.0"
+dependencies = [
+ "wz-session-core",
+]
+
+[[package]]
 name = "wz-session-core"
 version = "0.1.0"
 dependencies = [
@@ -4914,6 +4927,7 @@ dependencies = [
  "tempfile",
  "wz-admin",
  "wz-codegen-build",
+ "wz-host-test-support",
  "wz-node-time",
  "wz-platform",
  "wz-session-core",

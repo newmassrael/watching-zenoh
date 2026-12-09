@@ -11,22 +11,11 @@ use std::time::{Duration, Instant};
 use wz_ap_demo_app::session::{attach, Attached};
 use wz_ap_demo_app::temp_payload::TempPayload;
 use wz_ap_demo_app::{new_engine, Engine, SensorMonitorPolicy, SensorMonitorState};
+use wz_host_test_support::free_port;
 use zenoh::{Config, Session, Wait};
 
 const TEMP: &str = "demo/sensor/temp";
 const RESET: &str = "demo/sensor/reset";
-
-/// A loopback port nothing holds, below every platform's ephemeral range, each handed out once.
-fn free_port() -> u16 {
-    use std::sync::atomic::{AtomicU16, Ordering};
-
-    static HANDED_OUT: AtomicU16 = AtomicU16::new(0);
-    let start = 30_000 + (std::process::id() % 2_000) as u16;
-    (0..2_000)
-        .map(|_| start + HANDED_OUT.fetch_add(1, Ordering::Relaxed) % 2_000)
-        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
-        .expect("a free port below the ephemeral range")
-}
 
 /// A peer that looks for nobody, listening on `listen` and dialling `connect`.
 fn peer(listen: &str, connect: &str) -> Session {

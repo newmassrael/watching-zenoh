@@ -14323,6 +14323,69 @@
         "The ci.yml and platform.yml nights still start from a schedule.",
         "Whether to keep the record run is left to the owner."
       ]
+    },
+    "Round 4983": {
+      "decision_summary": "Twelve red-repay branches land as one batch on main.\nEach branch repays a hosted or local red its own lane attributed.\nRouter, capabilities, Layer C1bn, formal root and coop reds are paid.\nThe C1nh legs, the integration batch witness and the catalog are paid.\nThe pico upstream scenarios a host cannot carry are judged on rates.\nThe facade-forward and prose-feature scripts retire into wz-verify.\nThe release DLL size rows lock to the profile statement they read.\nA shared half opens its routing spans once per node, not per link.",
+      "changes_bullets": [
+        "routerred-b: a face is released when its held message is dropped.",
+        "nhcaps: the no-heap map reads the three capabilities it left unread.",
+        "c1bn-ledger: each check of Layer C1bn runs as a leg of its own.",
+        "fm-abstract-root: one abstract API promise refines every API model.",
+        "reds1209b: C1nh every-capability legs hold to the link's interfaces.",
+        "coop-lib-reds: coop tests gate on their one reader's feature.",
+        "batchw-1209: the integration test witnesses the batch zenohd answers.",
+        "zcrash-catalog: a replay depth is judged by the catalog's own limit.",
+        "zcrash-sprt: pico upstream scenarios are judged by sequential rates.",
+        "c0red-retire: two gate scripts retire into wz-verify ports.",
+        "ad1-1209: the size rows lock to the statement they read.",
+        "z8-spans: routing spans of a shared half open once per node."
+      ],
+      "verification_bullets": [
+        "Each branch was checked by its lane on its own commit.",
+        "Static gates on the merged batch tree: all exit 0.",
+        "merge_keeps_parents_gate on origin/main..HEAD: exit 0.",
+        "The pre-push hook of the queue integrator judges the batch.",
+        "The lanes the batch moved run hosted on the landed commit."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Read the hosted CI run of the landed commit job by job.",
+        "Count the failed and the skipped jobs against run 48176532883's base.",
+        "The next batch holds z8-liveliness, itcoop12, tsets and c1cn-times."
+      ]
+    },
+    "Round 4984": {
+      "decision_summary": "Ten lane branches land as one batch on main.\nLiveliness tokens two faces hold under one id are told per face.\nThe fuzz targets build again and a landing lane lints them.\nLayer Z8 runs as six shards and an examples job within its budget.\nThe admin metrics leg is served from the links' registry on coop.\nSlot inserts take their slot in one body per shape, smaller images.\nLane comments drop hand-kept counts; guarded legs resolve python.\nThe perf matrix records where a cell's time goes.",
+      "changes_bullets": [
+        "z8-liveliness: tip 14835ba58c.",
+        "itcoop12-families-r: tip 5fe49cf942.",
+        "tsets-1208: tip 4b20f4f70d.",
+        "c1cn-times: tip 0cb735807c.",
+        "z8-matrix: tip 702db6b89f.",
+        "trows2-1209: tip 53203a4d23.",
+        "ad3-1209: tip e2165c21a0.",
+        "perf-phases: tip 9fbec0b1ac.",
+        "fuzzred-1209: tip 528b8a8a8e.",
+        "coop-token-collision: tip e169df23fa."
+      ],
+      "verification_bullets": [
+        "Each branch was checked by its lane on its own commit.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch.",
+        "The lanes the batch moved run hosted on the landed commit."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Read the hosted CI run of the landed commit job by job.",
+        "Prove Layer Fzl red on each fuzz defect, then green on the tip.",
+        "m2b stays out until its size is back at or under main."
+      ]
     }
   },
   "inventory_entries": {

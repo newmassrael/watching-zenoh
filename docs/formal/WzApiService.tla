@@ -1,8 +1,12 @@
 ------------------------------- MODULE WzApiService -------------------------------
 (***************************************************************************)
-(* What a program written to wz's C API may rely on (level 1 of SCE ADR    *)
-(* 0115, D1): every clause of PicoApiService, and one clause wz promises   *)
-(* past it.                                                                *)
+(* What a program written to wz's C API may rely on: every clause of       *)
+(* PicoApiService, and one clause wz promises past it. Its promise         *)
+(* (WzRefines) is composed as SCE composes a timed module's                *)
+(* (W3CTest388Timed, TimedRefines): the refinement of ApiService it        *)
+(* extends from PicoApiService (Refines), and its own clause beside it.    *)
+(* That every behaviour of it is one of PicoApiService is checked as well  *)
+(* (RefinesPico).                                                          *)
 (*                                                                         *)
 (* DELIVERED. A reliable sample put with congestion control BLOCK reaches  *)
 (* every subscriber whose key expression intersects its key and that was   *)
@@ -110,6 +114,9 @@ RefinesPico == Spec
 
 \* No settle passed while a reliable BLOCK sample was owed to a known subscriber.
 DeliveredBySettle == ~short
+
+\* wz's promise: ApiService, kept as PicoApiService keeps it, and DELIVERED.
+WzRefines == Refines /\ []DeliveredBySettle
 
 (***************************************************************************)
 (* Mutants. Each is a step that a configuration which must fail puts in    *)

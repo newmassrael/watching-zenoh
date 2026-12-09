@@ -2409,6 +2409,37 @@ mod enforcement {
         assert!(sampler.is_due(period_us));
     }
 
+    /// `SNAPSHOT_HISTOGRAM_BUCKETS` stated below the build's: the sampler's snapshots carry the
+    /// stated count, the counters' tail folded into its last bucket. A build that keeps the
+    /// build's value alone refuses the statement itself, and a count over the build's is refused.
+    #[test]
+    fn snapshot_histogram_buckets_stated_is_the_count_the_snapshot_carries() {
+        let mut over = RuntimeLimits::defaults();
+        assert!(over
+            .select_snapshot_histogram_buckets(caps::SNAPSHOT_HISTOGRAM_BUCKETS + 1)
+            .is_err());
+        let sampler = sampled_at_zero(&RuntimeLimits::defaults());
+        assert_eq!(
+            usize::from(sampler.latest().unwrap().buckets),
+            caps::SNAPSHOT_HISTOGRAM_BUCKETS
+        );
+        let value = caps::SNAPSHOT_HISTOGRAM_BUCKETS / 2;
+        let mut limits = RuntimeLimits::defaults();
+        let stated = limits.select_snapshot_histogram_buckets(value);
+        if value == 0 || SnapshotHistogramBuckets::DOMAIN.is_singleton() {
+            assert!(
+                value == 0 || stated.is_err(),
+                "a build of one value refuses another"
+            );
+            return;
+        }
+        stated.expect("a count under the build's is inside the domain");
+        let sampler = sampled_at_zero(&limits);
+        let latest = sampler.latest().unwrap();
+        assert_eq!(usize::from(latest.buckets), value);
+        assert_eq!(latest.histogram().len(), value);
+    }
+
     /// The shape of a replay cache of `depth` frames for one instance.
     #[cfg(feature = "replay-cache")]
     fn replay_shape(depth: usize) -> crate::replay_publisher::Shape {

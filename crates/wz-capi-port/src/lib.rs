@@ -536,12 +536,28 @@ pub trait PortLiveliness: wz_session_core::callbacks::LivelinessCallback {
     fn column_route(&self) -> Option<EntityRow> {
         None
     }
+
+    /// Hand `sample` to the callback as the change of a token that reached the engine through leg
+    /// `leg`, a name the engine gives each face it tells the subscription through: a callback
+    /// that tells its legs apart pairs a token's `Delete` with its `Put` within the leg, so two
+    /// faces' tokens under one id stay two. Any other callback is handed it as [`Self::hand`]
+    /// hands it.
+    ///
+    /// [`Self::hand`]: wz_session_core::callbacks::LivelinessCallback::hand
+    fn hand_through(&self, leg: u64, sample: LivelinessSample<'_>) {
+        let _ = leg;
+        self.hand(sample);
+    }
 }
 
 impl PortLiveliness for LivelinessSink {
     #[cfg(feature = "column-sides")]
     fn column_route(&self) -> Option<EntityRow> {
         LivelinessSink::column_route(self)
+    }
+
+    fn hand_through(&self, leg: u64, sample: LivelinessSample<'_>) {
+        self.call_through(leg, sample);
     }
 }
 
@@ -857,6 +873,13 @@ pub trait SharedLiveliness: Send + Sync {
     /// The callback of one more leg: one for a callback made per leg ([`LivelinessSink::per_leg`]),
     /// none for one called the same way through every leg.
     fn mint_leg(&self) -> Option<Box<SharedLivelinessFn>>;
+
+    /// Hand `sample` to the callback of the leg the engine names `leg`
+    /// ([`LivelinessSink::call_through`]): the one callback where every leg is called the same way.
+    fn call_through(&self, leg: u64, sample: LivelinessSample<'_>) {
+        let _ = leg;
+        self.call(sample);
+    }
 }
 
 /// A callback called the same way through every leg ([`LivelinessSink::shared`]).
@@ -880,6 +903,10 @@ impl<F: for<'a> Fn(LivelinessSample<'a>) + Send + Sync> SharedLiveliness for Eve
 struct PerLeg<M> {
     mint: M,
     first: Box<SharedLivelinessFn>,
+    /// The legs an engine named (`call_through`), each minted the first time it was named and
+    /// kept with the subscription: an engine names a leg by a face's place, which a face that
+    /// comes later takes again once every token of the one before was told gone through it.
+    named: wz_platform::sync::Lock<alloc::vec::Vec<(u64, Arc<SharedLivelinessFn>)>>,
 }
 
 #[cfg(feature = "shared-sinks")]
@@ -890,6 +917,20 @@ impl<M: Fn() -> Box<SharedLivelinessFn> + Send + Sync> SharedLiveliness for PerL
 
     fn mint_leg(&self) -> Option<Box<SharedLivelinessFn>> {
         Some((self.mint)())
+    }
+
+    fn call_through(&self, leg: u64, sample: LivelinessSample<'_>) {
+        // Called with the lock let go of, so a callback that reaches the subscription again
+        // finds it free.
+        let minted = self.named.with(|named| {
+            if let Some((_, minted)) = named.iter().find(|(named, _)| *named == leg) {
+                return Arc::clone(minted);
+            }
+            let minted: Arc<SharedLivelinessFn> = Arc::from((self.mint)());
+            named.push((leg, Arc::clone(&minted)));
+            minted
+        });
+        minted(sample);
     }
 }
 
@@ -990,7 +1031,11 @@ impl LivelinessSink {
     #[cfg(feature = "shared-sinks")]
     pub fn per_leg(mint: impl Fn() -> Box<SharedLivelinessFn> + Send + Sync + 'static) -> Self {
         let first = mint();
-        Self::Shared(ManuallyDrop::new(Arc::new(PerLeg { mint, first })))
+        Self::Shared(ManuallyDrop::new(Arc::new(PerLeg {
+            mint,
+            first,
+            named: wz_platform::sync::Lock::new(alloc::vec::Vec::new()),
+        })))
     }
 
     /// The callback of one more leg of the subscription, for an engine that tells it through
@@ -1004,6 +1049,20 @@ impl LivelinessSink {
             Self::Column(_) => None,
             Self::Shared(shared) => shared.mint_leg(),
         }
+    }
+
+    /// Hand `sample` to the callback of the leg `leg` names, minted the first time it is named,
+    /// for a callback made per leg ([`Self::per_leg`]): an engine that tells the subscription a
+    /// token of each face through a leg of that face's keeps two faces' tokens under one id apart.
+    /// Any other callback is called as [`Self::call`] calls it.
+    pub fn call_through(&self, leg: u64, sample: LivelinessSample<'_>) {
+        #[cfg(feature = "shared-sinks")]
+        if let Self::Shared(shared) = self {
+            shared.call_through(leg, sample);
+            return;
+        }
+        let _ = leg;
+        self.call(sample);
     }
 
     /// Hand `sample` to the callback: one minted per leg is told through the leg it was made with.
@@ -2626,6 +2685,57 @@ mod shared_sink_tests {
                 .is_none(),
             "a shared callback is one for every leg"
         );
+    }
+
+    /// A leg an engine names is minted the first time it is named and told again through the same
+    /// callback after, each name its own; a callback shared the same way through every leg is
+    /// called for each name. Turned red by a `call_through` that mints at every call (three legs
+    /// minted past the first), that tells every name through one leg (`[3, 0]`), or that keeps
+    /// the shared callback from a named call.
+    #[test]
+    fn a_named_leg_is_minted_once_and_told_what_came_through_it() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
+        static MINTED: AtomicUsize = AtomicUsize::new(0);
+        static TOLD: [AtomicUsize; 3] = [
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        ];
+        let sink = LivelinessSink::per_leg(|| -> Box<SharedLivelinessFn> {
+            let leg = MINTED.fetch_add(1, Ordering::SeqCst);
+            Box::new(move |_sample: LivelinessSample<'_>| {
+                if let Some(told) = TOLD.get(leg) {
+                    told.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        });
+        let sample = LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: "demo/named",
+            token_id: 1,
+        };
+        sink.call_through(7, sample);
+        sink.call_through(9, sample);
+        sink.call_through(7, sample);
+        assert_eq!(
+            MINTED.load(Ordering::SeqCst),
+            3,
+            "the sink's own leg and one for each name"
+        );
+        assert_eq!(
+            TOLD.each_ref().map(|told| told.load(Ordering::SeqCst)),
+            [0, 2, 1],
+            "each name told through its own leg, the sink's own told nothing"
+        );
+        let shared_calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&shared_calls);
+        let shared = LivelinessSink::shared(move |_sample: LivelinessSample<'_>| {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        shared.call_through(7, sample);
+        shared.call_through(9, sample);
+        assert_eq!(shared_calls.load(Ordering::SeqCst), 2);
     }
 
     /// A Rust closure, which reads the sample itself, is handed the session's sample when it is to

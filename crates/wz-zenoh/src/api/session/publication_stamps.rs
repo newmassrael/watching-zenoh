@@ -31,23 +31,10 @@ use zenoh_core::Wait;
 
 use crate::api::config::Config;
 use crate::api::sample::{Sample, SampleKind};
+use wz_host_test_support::free_port;
 
 /// What a subscriber is handed: its kind, its payload and the timestamp it carries.
 type Heard = (SampleKind, String, Option<uhlc::Timestamp>);
-
-/// A loopback port nothing holds, below every platform's ephemeral range, so a session that
-/// listens on it is never handed another between the choice and the use; each number is handed
-/// out once, as the tests of a process run side by side.
-fn free_port() -> u16 {
-    use std::sync::atomic::{AtomicU16, Ordering};
-
-    static HANDED_OUT: AtomicU16 = AtomicU16::new(0);
-    let start = 34_000 + (std::process::id() % 2_000) as u16;
-    (0..2_000)
-        .map(|_| start + HANDED_OUT.fetch_add(1, Ordering::Relaxed) % 2_000)
-        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
-        .expect("a free port below the ephemeral range")
-}
 
 /// A peer that looks for nobody, listening on `listen` and dialling `connect`, whose role
 /// stamps where `stamps`.

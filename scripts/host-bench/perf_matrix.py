@@ -120,6 +120,15 @@ committed rows.
         the Winsock AFD provider): each process's system calls, its services and its AFD operations divided by
         the messages of its own side (COUNT_DIVISORS), printed a process a line
         (docs/win-budget/win-io-structure.md, W0a); exit 2 when a line is refused
+    perf_matrix.py phases RESULT
+        where the wall-clock time of the run RESULT (a perf.json) went: each cell's seconds by phase (PHASE_COLUMNS:
+        the server side's start, the client side's open and close, the warm-up, the measured part, a publisher's
+        tail, the wait for the subscriber's mark, the stop, the runs after the first and the waits between them),
+        summed by transport, workload and batching and over the run; exit 2 when the run carries no timing
+    perf_matrix.py lengths LONG SHORT
+        two runs of the same cells (perf.json) at two lengths, SHORT the shorter in --warmup-ms, --window-s or
+        --pings and alike in all else (LENGTH_HELD): each row of W over P with its verdict and interval at both,
+        and the rows the shorter length moved; exit 0 none moved, 1 one did, 2 an input refused
     perf_matrix.py idle-cpus [SECONDS] [PER_SIDE]
         each CPU's busy share over SECONDS (default 5) and its physical core, and a pinning of two sides of
         at least PER_SIDE (default 4) CPUs of whole cores, the least busy first, printed as the words
@@ -1859,6 +1868,37 @@ def searches_no_drop(arm: str, traced: bool) -> bool:
     return arm in REFERENCE_ARMS and not traced
 
 
+class Phases:
+    """The wall-clock phases of one run of a cell's body (`Matrix.stopwatch`), each named by the step that ended
+    it, on CLOCK_MONOTONIC, the clock perf_probe.c reads too; beside them what the run's own programs said they
+    spent (`probe`: a round trip's measured round trips, a publisher's putting, a subscriber's window). A run lost
+    part way has its last phase hold the rest of it."""
+
+    def __init__(self, paced: float = 0.0, clock=time.monotonic_ns):
+        self.clock = clock
+        self.paced = paced
+        self.marks = [("start", clock())]
+        self.said: dict[str, float] = {}
+
+    def mark(self, name: str) -> None:
+        """The phase `name` ended now."""
+        self.marks.append((name, self.clock()))
+
+    def probe(self, **seconds: float) -> None:
+        """What the run's programs said they spent, in seconds."""
+        self.said.update(seconds)
+
+    def record(self) -> dict:
+        """The run's phases in seconds (`<name>_s`), its whole (`total_s`), what its programs said and its
+        offered rate when it was paced."""
+        out = {f"{name}_s": (t1 - t0) / 1e9 for (_, t0), (name, t1) in zip(self.marks, self.marks[1:])}
+        out["total_s"] = (self.marks[-1][1] - self.marks[0][1]) / 1e9
+        out.update({f"probe_{name}": value for name, value in self.said.items()})
+        if self.paced:
+            out["paced"] = self.paced
+        return out
+
+
 class Matrix:
     def __init__(self, args: argparse.Namespace, run: pathlib.Path, absent: dict[tuple[str, str], str]):
         self.args = args
@@ -1866,6 +1906,14 @@ class Matrix:
         self.absent = absent
         self.cpus = sorted(set(cpu_list(args.client_cpus)) | set(cpu_list(args.server_cpus)))
         self.serial = 0
+        # The runs of the cell being measured, each one's phases (`cell` writes them as its `timing`).
+        self.runs: list[Phases] = []
+
+    def stopwatch(self, paced: float = 0.0) -> Phases:
+        """The phases of a run of the cell being measured, kept for its `timing`."""
+        watch = Phases(paced)
+        self.runs.append(watch)
+        return watch
 
     def start(self, binary: str, role: str, argv: list[str], side: str, tag: str) -> Process:
         cpus = self.args.client_cpus if side == "client" else self.args.server_cpus
@@ -1922,27 +1970,32 @@ class Matrix:
                     + (args.pings // 10 + 1) * args.timeout_ms / 1e3 + 30)
 
         def body():
+            watch = self.stopwatch()
             server, client, bound = self.place(transport)
             pong = self.start(binary, "pong", ["-m", "peer", *server, *flags], "server", tag)
             ping = None
             try:
                 self.await_server(pong, "pong", bound)
+                watch.mark("ready")
                 ping = self.start(binary, "ping", ["-m", "peer", *client, "-s", str(size), "-n", str(args.pings),
                                                    "-w", str(args.warmup_ms), "-o", str(args.timeout_ms), *flags],
                                   "client", tag)
                 done = ping.reap(deadline)
+                watch.mark("client")
                 ping.stop()
                 pong.reap(5.0)
             finally:
                 if ping is not None:
                     ping.stop()
                 pong.stop()
+                watch.mark("teardown")
             if not done:
                 raise Lost(f"ping did not finish in {deadline:.0f} s")
             got = fields(ping.text(), "ping", PING_KEYS)
             if got is None:
                 raise Lost(f"ping gave no result; it said: {last_words(ping.text())}; pong said: "
                            f"{last_words(pong.text())}")
+            watch.probe(measured_s=int(got["round_trips"]) * int(got["mean_ns"]) / 1e9)
             figures = rtt_figures(got, fields(pong.text(), "pong", PONG_KEYS), usage_of(ping), usage_of(pong))
             return figures, [ping, pong]
 
@@ -1958,6 +2011,7 @@ class Matrix:
         pub_s = math.ceil(args.warmup_ms / 1e3 + args.window_s) + PUB_TAIL_S
 
         def body():
+            watch = self.stopwatch(rate)
             server, client, bound = self.place(transport)
             sub = self.start(binary, "sub", ["-m", "peer", *server, "-w", str(args.warmup_ms),
                                              "-t", str(args.window_s)], "server", tag)
@@ -1965,18 +2019,23 @@ class Matrix:
             ended = False
             try:
                 self.await_server(sub, "sub", bound)
+                watch.mark("ready")
                 pub = self.start(binary, "pub", ["-m", "peer", *client, "-s", str(size), "-t", str(pub_s), *paced,
                                                  *flags], "client", tag)
                 # The publisher keeps its session after its result, so what it sent is not cut off by its close
                 # while the subscriber still reads it; both are stopped once the subscriber said what reached it.
                 if await_line(pub, "pub", PUB_KEYS, pub_s + READY_S + 30) is not None:
+                    watch.mark("client")
                     await_line(sub, "sub", SUB_MARK_KEYS, DRAIN_S if transport in STREAM_TRANSPORTS else MARK_WAIT_S)
+                    watch.mark("mark")
                 else:
                     ended = pub.reap(0)
+                    watch.mark("client")
             finally:
                 if pub is not None:
                     pub.stop()
                 sub.stop()
+                watch.mark("teardown")
             put = fields(pub.text(), "pub", PUB_KEYS)
             got = fields(sub.text(), "sub", SUB_KEYS)
             if put is None:
@@ -1984,6 +2043,8 @@ class Matrix:
                            else "pub did not finish in time")
             if got is None:
                 raise Lost(f"sub gave no window; it said: {last_words(sub.text())}")
+            watch.probe(putting_s=(int(put["end_ns"]) - int(put["start_ns"])) / 1e9,
+                        window_s=int(got["window_ns"]) / 1e9)
 
             def note() -> str:
                 return stall_note(put, fields(sub.text(), "sub", SUB_END_KEYS))
@@ -2048,6 +2109,8 @@ class Matrix:
             cell.update(status="not-applicable", why=self.absent[(arm, transport)], figures={})
             return cell
         tag = f"r{rep}-{arm}-{transport}-{'b' if batching else 'n'}-{workload}-{size}"
+        self.runs = []
+        started = time.monotonic_ns()
         try:
             if workload == "rtt":
                 figures, foreign = self.rtt(binary, transport, batching, size, tag)
@@ -2059,6 +2122,10 @@ class Matrix:
             cell.update(status="lost", why=str(why), figures={}, disturbed=True)
         except Lost as why:
             cell.update(status="lost", why=str(why), figures={})
+        # Where the cell's wall-clock time went (`phases`): each run's phases, and the cell's whole, which holds
+        # as well the waits between the runs a disturbed host makes it run again.
+        cell["timing"] = {"wall_s": (time.monotonic_ns() - started) / 1e9,
+                          "runs": [watch.record() for watch in self.runs]}
         return cell
 
 
@@ -3496,6 +3563,167 @@ def cmd_windows_counts(path: pathlib.Path) -> int:
     return 0
 
 
+#: The columns of `phases`, in the order a cell spends them: the server side started until its socket is listed;
+#: the client side's own start, session open and close (what of its run its programs did not say they spent);
+#: the warm-up and the measured part its programs said (a round trip's measured round trips, a subscriber's
+#: window); a publisher's putting past the window (PUB_TAIL_S); the wait for the subscriber's mark; the stop of
+#: both sides; the runs after the first (a disturbed host's, a reference's search for its no-drop rate); and what
+#: lies between the runs (the wait after a disturbed one, the reads of the pinned CPUs).
+PHASE_COLUMNS = ("ready", "open", "warmup", "window", "tail", "mark", "teardown", "again", "between")
+
+
+def cell_phases(cell: dict, warmup_s: float) -> dict[str, float]:
+    """Where one cell's wall-clock seconds went, by PHASE_COLUMNS, read from its `timing` (`Matrix.cell`). The
+    first run's client side is split by what its programs said; a run whose programs said nothing has all of its
+    client side in `open`. Refused when the cell carries no timing."""
+    timing = cell.get("timing")
+    if not isinstance(timing, dict) or not isinstance(timing.get("runs"), list) or "wall_s" not in timing:
+        raise Refused("a cell carries no timing: the run was made before its runner recorded where a cell's time goes")
+    runs = timing["runs"]
+    out = dict.fromkeys(PHASE_COLUMNS, 0.0)
+    if runs:
+        first = runs[0]
+        client = first.get("client_s", 0.0)
+        out["ready"] = first.get("ready_s", 0.0)
+        out["mark"] = first.get("mark_s", 0.0)
+        out["teardown"] = first.get("teardown_s", 0.0)
+        if "probe_measured_s" in first:
+            out["warmup"] = warmup_s
+            out["window"] = first["probe_measured_s"]
+            out["open"] = max(0.0, client - warmup_s - out["window"])
+        elif "probe_putting_s" in first:
+            putting = first["probe_putting_s"]
+            out["warmup"] = warmup_s
+            out["window"] = first.get("probe_window_s", 0.0)
+            out["tail"] = max(0.0, putting - warmup_s - out["window"])
+            out["open"] = max(0.0, client - putting)
+        else:
+            out["open"] = client
+        out["again"] = sum(run.get("total_s", 0.0) for run in runs[1:])
+    out["between"] = max(0.0, timing["wall_s"] - sum(run.get("total_s", 0.0) for run in runs))
+    return out
+
+
+def phase_table(doc: dict) -> dict[str, dict[str, float]]:
+    """The seconds of each PHASE_COLUMNS, summed over the cells of each transport, workload and batching of a
+    run's perf.json, with `cells` their count and `wall` their whole, and the same over the run (`all`). A cell
+    that was not applicable spent nothing and is left out."""
+    cells = doc.get("cells") if isinstance(doc, dict) else None
+    record = doc.get("record") if isinstance(doc, dict) else None
+    if not isinstance(cells, list) or not isinstance(record, dict):
+        raise Refused("no run: a perf.json holds its record and its cells")
+    warmup_s = record.get("warmup_ms", 0) / 1e3
+    table: dict[str, dict[str, float]] = {}
+    for cell in cells:
+        if cell.get("status") == "not-applicable":
+            continue
+        group = f"{cell['transport']}/{cell['workload']}/{'on' if cell['batching'] else 'off'}"
+        spent = cell_phases(cell, warmup_s)
+        for name in (group, "all"):
+            row = table.setdefault(name, {"cells": 0, "wall": 0.0, **dict.fromkeys(PHASE_COLUMNS, 0.0)})
+            row["cells"] += 1
+            row["wall"] += cell["timing"]["wall_s"]
+            for column in PHASE_COLUMNS:
+                row[column] += spent[column]
+    if not table:
+        raise Refused("the run holds no cell that ran")
+    return table
+
+
+def cmd_phases(path: pathlib.Path) -> int:
+    """Where the wall-clock time of the run at `path` went, printed by transport, workload and batching."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        table = phase_table(doc)
+    except (OSError, ValueError, KeyError, TypeError, Refused) as why:
+        print(f"perf-matrix: phases refused: {why}", file=sys.stderr, flush=True)
+        return 2
+    print(f"{'cells':<22}{'n':>5}{'wall s':>9}" + "".join(f"{c:>10}" for c in PHASE_COLUMNS) + f"{'s a cell':>10}")
+    for name in sorted(table, key=lambda n: (n == "all", n)):
+        row = table[name]
+        print(f"{name:<22}{row['cells']:>5}{row['wall']:>9.0f}" + "".join(f"{row[c]:>10.1f}" for c in PHASE_COLUMNS)
+              + f"{row['wall'] / row['cells']:>10.2f}")
+    whole = table["all"]
+    wall = max(whole["wall"], 1e-9)
+    print(f"{'share of the wall':<36}" + "".join(f"{100 * whole[c] / wall:>9.1f}%" for c in PHASE_COLUMNS))
+    record = doc["record"]
+    span = ""
+    try:
+        started = time.mktime(time.strptime(record["started"], "%Y-%m-%dT%H:%M:%SZ"))
+        finished = time.mktime(time.strptime(record["finished"], "%Y-%m-%dT%H:%M:%SZ"))
+        span = f"; the run took {finished - started:.0f} s from its start to its end"
+    except (KeyError, TypeError, ValueError):
+        pass
+    print(f"perf-matrix: {whole['cells']} cell(s), {whole['wall']:.0f} s in them{span}; {path}", flush=True)
+    return 0
+
+
+#: What two runs read against each other by `lengths` may differ in: a cell's length alone. Everything else a
+#: verdict could move with is held equal: the tree, the host and its pinning, the cells and the repetitions.
+LENGTH_KEYS = ("warmup_ms", "window_s", "pings")
+LENGTH_HELD = ("tree", "tree_dirty", "host", "client_cpus", "server_cpus", "sizes", "reps", "timeout_ms", "engine",
+               "stdlib", "preset", "platform")
+
+
+def length_rows(long_doc: dict, short_doc: dict) -> list[dict]:
+    """Each row of W over P either run has, read at both lengths: its state, and where both have a ratio, its
+    verdict and its interval at each; `moved` when the shorter run's verdict, or its state, is not the longer
+    one's. Refused unless the two runs differ in a cell's length alone (LENGTH_KEYS, LENGTH_HELD) and the
+    second is the shorter in at least one of them and longer in none."""
+    records = [doc.get("record") if isinstance(doc, dict) else None for doc in (long_doc, short_doc)]
+    if not all(isinstance(record, dict) for record in records):
+        raise Refused("no run: a perf.json holds its record and its cells")
+    long_record, short_record = records
+    differ = [key for key in LENGTH_HELD if long_record.get(key) != short_record.get(key)]
+    if differ:
+        raise Refused(f"the two runs differ in {', '.join(differ)}, not in a cell's length alone")
+    lengths = [(long_record.get(key), short_record.get(key)) for key in LENGTH_KEYS]
+    if not all(isinstance(a, int) and isinstance(b, int) for a, b in lengths) \
+            or any(b > a for a, b in lengths) or all(a == b for a, b in lengths):
+        said = ", ".join(f"{key} {a} and {b}" for key, (a, b) in zip(LENGTH_KEYS, lengths))
+        raise Refused(f"the second run is not the shorter: {said}")
+    long_read, short_read = readings(long_doc.get("cells") or [], "P"), readings(short_doc.get("cells") or [], "P")
+    rows = []
+    for key in sorted(set(long_read) | set(short_read), key=key_order):
+        at = [long_read.get(key), short_read.get(key)]
+        states = [reading.state if reading is not None else "absent" for reading in at]
+        row = {"key": key, "long_state": states[0], "short_state": states[1]}
+        if states == ["ratio", "ratio"]:
+            row.update(long=(at[0].verdict, at[0].point, at[0].lo, at[0].hi),
+                       short=(at[1].verdict, at[1].point, at[1].lo, at[1].hi), moved=at[0].verdict != at[1].verdict)
+        else:
+            row["moved"] = states[0] != states[1]
+        rows.append(row)
+    return rows
+
+
+def cmd_lengths(long_path: pathlib.Path, short_path: pathlib.Path) -> int:
+    """The rows of two runs of the same cells at two lengths, each verdict at both, and the rows whose verdict the
+    shorter length moved: exit 0 when none moved, 1 when one did, 2 when an input was refused."""
+    try:
+        rows = length_rows(json.loads(long_path.read_text(encoding="utf-8")),
+                           json.loads(short_path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, KeyError, TypeError, Refused) as why:
+        print(f"perf-matrix: lengths refused: {why}", file=sys.stderr, flush=True)
+        return 2
+    widths: list[tuple[float, float]] = []
+    for row in rows:
+        mark = "MOVED " if row["moved"] else ""
+        if "long" in row:
+            (lv, lp, llo, lhi), (sv, sp, slo, shi) = row["long"], row["short"]
+            print(f"  {mark}{row['key']}: long {lv} {lp:.3f} [{llo:.3f}, {lhi:.3f}], "
+                  f"short {sv} {sp:.3f} [{slo:.3f}, {shi:.3f}]")
+            if lp > 0 and sp > 0:
+                widths.append(((lhi - llo) / lp, (shi - slo) / sp))
+        else:
+            print(f"  {mark}{row['key']}: long {row['long_state']}, short {row['short_state']}")
+    moved = sum(row["moved"] for row in rows)
+    width = (f"; the interval's width over its point, median {statistics.median(w for w, _ in widths):.3f} long and "
+             f"{statistics.median(w for _, w in widths):.3f} short" if widths else "")
+    print(f"perf-matrix: {moved} of {len(rows)} row(s) moved by the shorter length{width}", flush=True)
+    return 1 if moved else 0
+
+
 # -- the selftest -------------------------------------------------------------------------------------------
 
 def started_peak_rss() -> tuple[Usage, int, int]:
@@ -4817,6 +5045,86 @@ def cmd_selftest() -> int:
     import wz_config
     expect("every engine a bench builds on is one a table names",
            set(wz_config.PICO_ENGINES) <= set(ENGINES))
+    # Where a cell's time goes: each run's phases by the step that ended them, split by what its programs said.
+    ticks = iter([0, 1_000_000_000, 4_000_000_000, 4_500_000_000])
+    watch = Phases(250.0, clock=lambda: next(ticks))
+    watch.mark("ready")
+    watch.mark("client")
+    watch.probe(measured_s=0.6)
+    watch.mark("teardown")
+    expect("a run's phases are the spans between its marks, named by the step that ended each",
+           watch.record() == {"ready_s": 1.0, "client_s": 3.0, "teardown_s": 0.5, "total_s": 4.5,
+                              "probe_measured_s": 0.6, "paced": 250.0})
+    rtt_timed = {"transport": "tcp", "workload": "rtt", "batching": False, "status": "measured",
+                 "timing": {"wall_s": 6.0, "runs": [{"ready_s": 0.5, "client_s": 4.0, "teardown_s": 0.5,
+                                                     "total_s": 5.0, "probe_measured_s": 0.6}]}}
+    rtt_spent = cell_phases(rtt_timed, 3.0)
+    expect("a round trip's client side is its open and close, its warm-up and its measured round trips",
+           all(abs(rtt_spent[k] - v) < 1e-9 for k, v in {"ready": 0.5, "open": 0.4, "warmup": 3.0, "window": 0.6,
+                                                           "tail": 0.0, "mark": 0.0, "teardown": 0.5, "again": 0.0,
+                                                           "between": 1.0}.items())
+           and abs(sum(rtt_spent.values()) - 6.0) < 1e-9)
+    thr_timed = {"transport": "multicast", "workload": "thr", "batching": True, "status": "measured",
+                 "timing": {"wall_s": 30.0, "runs": [
+                     {"ready_s": 0.2, "client_s": 11.5, "mark_s": 0.3, "teardown_s": 0.5, "total_s": 12.5,
+                      "probe_putting_s": 11.0, "probe_window_s": 5.0},
+                     {"ready_s": 0.2, "client_s": 11.3, "teardown_s": 0.5, "total_s": 12.0, "paced": 100.0}]}}
+    thr_spent = cell_phases(thr_timed, 3.0)
+    expect("a throughput cell's putting is its warm-up, its window and its tail; a second run is again",
+           all(abs(thr_spent[k] - v) < 1e-9 for k, v in {"ready": 0.2, "open": 0.5, "warmup": 3.0, "window": 5.0,
+                                                           "tail": 3.0, "mark": 0.3, "teardown": 0.5, "again": 12.0,
+                                                           "between": 5.5}.items())
+           and abs(sum(thr_spent.values()) - 30.0) < 1e-9)
+    lost_timed = dict(rtt_timed, status="lost", timing={"wall_s": 2.0, "runs": [{"ready_s": 0.5, "client_s": 1.0,
+                                                                                 "total_s": 1.5}]})
+    expect("a run whose programs said nothing has its whole client side in open",
+           cell_phases(lost_timed, 3.0)["open"] == 1.0 and cell_phases(lost_timed, 3.0)["warmup"] == 0.0)
+    na_cell = {"transport": "udp", "workload": "rtt", "batching": False, "status": "not-applicable"}
+    phased = phase_table({"record": {"warmup_ms": 3000}, "cells": [rtt_timed, thr_timed, lost_timed, na_cell]})
+    expect("the phases are summed by transport, workload and batching and over the run, without a cell that did "
+           "not run",
+           set(phased) == {"tcp/rtt/off", "multicast/thr/on", "all"} and phased["tcp/rtt/off"]["cells"] == 2
+           and phased["all"]["cells"] == 3 and abs(phased["all"]["wall"] - 38.0) < 1e-9
+           and abs(phased["all"]["window"] - 5.6) < 1e-9)
+    expect("a run without timing, or with no cell that ran, is refused",
+           refused_call(lambda: phase_table({"record": {}, "cells": [{k: v for k, v in rtt_timed.items()
+                                                                      if k != "timing"}]}))
+           and refused_call(lambda: phase_table({"record": {}, "cells": [na_cell]}))
+           and refused_call(lambda: phase_table({"cells": []})))
+    runner = inspect.getsource(Matrix)
+    expect("the runner marks each phase of both workloads and writes each cell's timing",
+           all(f'watch.mark("{name}")' in runner for name in ("ready", "client", "mark", "teardown"))
+           and 'cell["timing"] = ' in runner and "watch.probe(measured_s=" in runner
+           and "watch.probe(putting_s=" in runner)
+    # Two lengths of the same cells: a row is moved when the shorter run's verdict is not the longer one's.
+    long_record = {"tree": "t", "tree_dirty": False, "host": "h", "client_cpus": "4-7", "server_cpus": "8-11",
+                   "sizes": "8", "reps": 3, "timeout_ms": 100, "engine": "coop", "stdlib": "std", "preset": None,
+                   "platform": "linux", "warmup_ms": 3000, "window_s": 5, "pings": 20000}
+    short_record = dict(long_record, warmup_ms=1000, window_s=2)
+    won = ([gcell("W", r, dict(thr), workload="thr") for r in (1, 2, 3)]
+           + [gcell("P", r, dict(slow), workload="thr") for r in (1, 2, 3)])
+    level = ([gcell("W", r, dict(slow), workload="thr") for r in (1, 2, 3)]
+             + [gcell("P", r, dict(slow), workload="thr") for r in (1, 2, 3)])
+    kept = length_rows({"record": long_record, "cells": won}, {"record": short_record, "cells": won})
+    expect("a shorter run that reads every verdict alike moves none",
+           kept and not any(row["moved"] for row in kept)
+           and all(row["long"][0] == row["short"][0] == "WIN" for row in kept))
+    moved = length_rows({"record": long_record, "cells": won}, {"record": short_record, "cells": level})
+    expect("a shorter run whose verdict is another moves its rows",
+           moved and all(row["moved"] and row["short"][0] == "TIE" for row in moved))
+    gone = length_rows({"record": long_record, "cells": won},
+                       {"record": short_record, "cells": won[:1] + won[3:]})
+    expect("a row the shorter run cannot read any more is moved",
+           gone and all(row["moved"] and row["short_state"] == "too-few" for row in gone))
+    expect("two runs that differ in more than a cell's length, or whose second is not the shorter, are refused",
+           refused_call(lambda: length_rows({"record": long_record, "cells": won},
+                                            {"record": dict(short_record, tree="u"), "cells": won}))
+           and refused_call(lambda: length_rows({"record": long_record, "cells": won},
+                                                {"record": dict(short_record, server_cpus="6-9"), "cells": won}))
+           and refused_call(lambda: length_rows({"record": long_record, "cells": won},
+                                                {"record": long_record, "cells": won}))
+           and refused_call(lambda: length_rows({"record": long_record, "cells": won},
+                                                {"record": dict(short_record, pings=40000), "cells": won})))
     print(f"  perf-matrix selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
@@ -4846,6 +5154,10 @@ def main(argv: list[str]) -> int:
         return cmd_external_record(pathlib.Path(argv[2]), argv[3] if len(argv) == 4 else "")
     if len(argv) in (5, 7) and argv[1] == "windows-plan":
         return cmd_windows_plan(*(pathlib.Path(word) for word in argv[2:]))
+    if len(argv) == 4 and argv[1] == "lengths":
+        return cmd_lengths(pathlib.Path(argv[2]), pathlib.Path(argv[3]))
+    if len(argv) == 3 and argv[1] == "phases":
+        return cmd_phases(pathlib.Path(argv[2]))
     if len(argv) == 3 and argv[1] == "windows-counts":
         return cmd_windows_counts(pathlib.Path(argv[2]))
     if len(argv) == 3 and argv[1] == "pico-sys-include":

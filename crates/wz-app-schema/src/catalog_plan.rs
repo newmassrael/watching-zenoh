@@ -77,7 +77,7 @@ pub enum RefusalKind {
     DeadlineOutOfRange,
     /// A supervised message that states no period.
     SupervisionWithoutPeriod,
-    /// A replay depth of 0 or above the build's `REPLAY_DEPTH_MAX`.
+    /// A replay depth of 0 or above the catalog's `CATALOG_REPLAY_DEPTH_MAX`.
     ReplayDepthOutOfRange,
     /// More messages than the `MESSAGE_CATALOG_ENTRIES` it is read under.
     TooManyMessages,
@@ -91,16 +91,16 @@ pub enum RefusalKind {
     SenderNotPublisher,
     /// A sender node or identity stated twice for one message.
     DuplicateSender,
-    /// More senders than the build's `E2E_SENDER_SLOTS`.
+    /// More senders than the `E2E_SENDER_SLOTS` it is read under.
     TooManySenders,
     /// An instance key and senders on one message.
     InstanceKeyWithSenders,
     /// A field of an instance key, or a value of one field, stated twice.
     DuplicateInstanceKey,
-    /// An instance key of more fields than the build's `INSTANCE_KEY_FIELDS`.
+    /// An instance key of more fields than the `INSTANCE_KEY_FIELDS` it is read under.
     TooManyKeyFields,
-    /// An instance key whose lists of values make more instances than the build's
-    /// `INSTANCES_PER_MESSAGE`.
+    /// An instance key whose lists of values make more instances than the
+    /// `INSTANCES_PER_MESSAGE` it is read under.
     TooManyInstances,
     /// An e2e profile the profile reader refuses.
     E2eProfileInvalid,
@@ -1060,7 +1060,7 @@ impl CatalogPlan {
                 at,
                 sentence![
                     items.len(),
-                    " senders, and the build's E2E_SENDER_SLOTS is ",
+                    " senders, and the E2E_SENDER_SLOTS it is read under is ",
                     limits.sender_slots
                 ],
             ));
@@ -1179,8 +1179,8 @@ fn read_supervision(value: &Json5Value, at: &Pointer<'_>) -> Result<Supervision,
     Ok(Supervision { factor, awaited })
 }
 
-/// The instance key at `at`, within the build's `INSTANCE_KEY_FIELDS` and
-/// `INSTANCES_PER_MESSAGE` as `limits` states them: the bounds a keyer of the message is made
+/// The instance key at `at`, within the `INSTANCE_KEY_FIELDS` and `INSTANCES_PER_MESSAGE` the
+/// catalog is read under, as `limits` states them: the bounds a keyer of the message is made
 /// under, so a catalog cannot declare an instance key its nodes would refuse to key by.
 fn read_instance_key(
     value: &Json5Value,
@@ -1201,7 +1201,7 @@ fn read_instance_key(
             at,
             sentence![
                 items.len(),
-                " fields, and the build's INSTANCE_KEY_FIELDS is ",
+                " fields, and the INSTANCE_KEY_FIELDS it is read under is ",
                 limits.key_fields
             ],
         ));
@@ -1262,8 +1262,8 @@ fn read_instance_key(
             RefusalKind::TooManyInstances,
             at,
             sentence![
-                "the lists of values make more instances than the build's \
-                 INSTANCES_PER_MESSAGE, ",
+                "the lists of values make more instances than the \
+                 INSTANCES_PER_MESSAGE it is read under, ",
                 limits.instances
             ],
         ));

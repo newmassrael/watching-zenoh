@@ -1242,7 +1242,7 @@ pub const SNAPSHOT_HISTOGRAM_BUCKETS: LimitBinding = LimitBinding {
     storage: Storage::Both,
     scope: &[Scope::Runtime, Scope::Session],
     binding_heap: Some(Binding::Open),
-    binding_fixed: Some(Binding::Build),
+    binding_fixed: Some(Binding::Open),
     wire: Wire::Visible,
 };
 
@@ -1288,9 +1288,9 @@ pub const SERIALIZE_QUOTA_BYTES: LimitBinding = LimitBinding {
     driven: None,
     range: Some((0, 4294967295)),
     storage: Storage::Quota,
-    scope: &[Scope::Message],
+    scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Open),
-    binding_fixed: None,
+    binding_fixed: Some(Binding::Open),
     wire: Wire::None,
 };
 
@@ -1302,7 +1302,7 @@ pub const EVENT_RING_SLOTS: LimitBinding = LimitBinding {
     storage: Storage::Both,
     scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Open),
-    binding_fixed: Some(Binding::Build),
+    binding_fixed: Some(Binding::Open),
     wire: Wire::None,
 };
 
@@ -1347,10 +1347,10 @@ pub const CLOCK_SOURCES: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
     driven: Some(Driven::Local),
     range: None,
-    storage: Storage::Quota,
+    storage: Storage::Both,
     scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Open),
-    binding_fixed: None,
+    binding_fixed: Some(Binding::Open),
     wire: Wire::None,
 };
 
@@ -1360,7 +1360,7 @@ pub const E2E_SENDER_SLOTS: LimitBinding = LimitBinding {
     driven: Some(Driven::Remote),
     range: None,
     storage: Storage::Both,
-    scope: &[Scope::Entity],
+    scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Open),
     binding_fixed: Some(Binding::Build),
     wire: Wire::None,
@@ -1390,13 +1390,25 @@ pub const MESSAGE_CATALOG_ENTRIES: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::CATALOG_REPLAY_DEPTH_MAX`] is bound.
+pub const CATALOG_REPLAY_DEPTH_MAX: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Quota,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Open),
+    wire: Wire::None,
+};
+
 /// Where [`super::INSTANCE_KEY_FIELDS`] is bound.
 pub const INSTANCE_KEY_FIELDS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
     driven: Some(Driven::Local),
     range: None,
     storage: Storage::Both,
-    scope: &[Scope::Entity],
+    scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Open),
     binding_fixed: Some(Binding::Build),
     wire: Wire::None,
@@ -1408,7 +1420,7 @@ pub const INSTANCES_PER_MESSAGE: LimitBinding = LimitBinding {
     driven: Some(Driven::Local),
     range: None,
     storage: Storage::Both,
-    scope: &[Scope::Entity],
+    scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Open),
     binding_fixed: Some(Binding::Build),
     wire: Wire::None,

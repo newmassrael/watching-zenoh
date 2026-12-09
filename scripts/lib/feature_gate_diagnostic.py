@@ -266,6 +266,12 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # public site is COMPOUND -- which the census re-derives, so the
             # marker cannot rot into a permission slip.
             "codec-keep-alive",
+            # `e2e-sender-demux` and `instance-key` hold the process's rows of a receiving judge's
+            # slots and of a keyer's fields and instances: fields of `ProcessRows` and
+            # `ProcessStatement`, whose readers (`ProcessRows::e2e_sender_slots` and its two
+            # siblings) are in every build.
+            "e2e-sender-demux",
+            "instance-key",
             # `link-dial-walk` gates the link machine's Dialing, Handshaking and Held states and
             # their transitions (`sources/session/unicast_link.scxml`): variants and match arms
             # of the generated module, none an item with a path of its own.
@@ -1101,6 +1107,15 @@ DEFERRED: dict[str, dict[str, str]] = {
         "face-departures": (
             "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
             "with no `module::name` path to import"
+        ),
+        # `serialize-quota` holds a serializer to the quota its process's runtime states. What it
+        # gates in public under a simple cfg is METHODS (`serde_format::Quota::new`,
+        # `Quota::held_to`), the variant `QuotaExceeded::Past` and the rows' fields
+        # (`ProcessRows::serialize_quota_bytes`): every path stays, as `Quota` and its error are
+        # in every build.
+        "serialize-quota": (
+            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
+            "a variant or a field, with no `module::name` path to import"
         ),
         "initial-sn-compact": (
             "@defer cfg-not-twin -- the only path it gates has a `cfg(not(...))` "

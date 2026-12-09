@@ -471,7 +471,7 @@ ENDPOINT_SHAPES = {
     "dial":{"keys": {"locator": _key("locator")}},
     "listen": {"keys": {"locator": _key("locator"), "accepts": _int(1, "max_accepts")}},
     "multicast": {"keys": {"locator": _key("locator"), "members": _int(1, "max_members"),
-                           # Upstream's `ttl` (`UDP_MULTICAST_TTL`): set only when stated, as
+                           # Upstream's `ttl` endpoint key of a UDP group: set only when stated, as
                            # zenoh sets it, so a group that states none sends with the kernel's.
                            "ttl": _int(1, 255, required=False)}},
     "peer": {"keys": {"locator": _key("locator"), "zid": _key("zid")}},

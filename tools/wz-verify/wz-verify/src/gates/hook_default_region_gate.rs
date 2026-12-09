@@ -109,7 +109,7 @@ const REQUIRED: &[Required] = &[
                   digest of that unit at both ends)",
         why: "a unit red on main is a row of deploy/red-lanes.json, and a landing that moves it \
               would land on a red no run has judged since; this refuses a landing to main that \
-              moves a red unit with no commit saying \x60Repays: <unit>\x60, or that claims a \
+              moves a red unit with no commit whose Repays trailer names the unit, or that claims a \
               repay of a unit that is not red",
         judges: true,
     },
@@ -119,8 +119,8 @@ const REQUIRED: &[Required] = &[
                   no build",
         why: "the job ceilings of deploy/size_ledger.json are a ratchet the postsubmit sheriff \
               lowers to each reading of the API twin, and a landing that raised one would open \
-              room no reading judged; this refuses a landing to main that raises a ceiling no \x60Size-Move\x60, \
-              \x60Size-Profile\x60 or \x60Size-Rebase\x60 trailer of its commits accounts for",
+              room no reading judged; this refuses a landing to main that raises a ceiling no \
+              Size-Move, Size-Profile or Size-Rebase trailer of its commits accounts for",
         judges: true,
     },
     Required {
@@ -203,7 +203,7 @@ const DEFERRED: &[Deferred] = &[
         needle: "scripts/lib/guarded_count_gate.py",
         why: "it predicts, from a per-clone cache, the verdicts of count guards that are lines \
               of the lanes owning them, and every lane runs on hosted CI \
-              (\x60unwired_lane_lint.py\x60), so no lane of its own is owed (owner decision \
+              (the unwired-lane lint holds that), so no lane of its own is owed (owner decision \
               2026-12-05: local verification within minutes)",
         lane: None,
         runs: "",
