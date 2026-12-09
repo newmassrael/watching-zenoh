@@ -337,7 +337,7 @@ impl<
         #[cfg(feature = "listen")]
         let mut asleep = false;
         #[cfg(feature = "listen")]
-        for listening in self.listeners.iter_mut() {
+        for listening in self.ports.iter_mut().filter_map(PortRow::held_mut) {
             // A port refused gives nothing to wait on: its time to be listened on again is the
             // session's due.
             if matches!(listening.state, PortState::Refused | PortState::Again(_)) {
@@ -475,7 +475,7 @@ impl<
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let _ = faces;
         #[cfg(feature = "listen")]
-        for listening in self.listeners.iter_mut() {
+        for listening in self.ports.iter_mut().filter_map(PortRow::held_mut) {
             if listening
                 .on
                 .is_some_and(|port| found.iter().any(|ready| ready.on == port))

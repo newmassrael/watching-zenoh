@@ -96,6 +96,21 @@ owner's decision, which this note does not take. One row is a seam defect inside
   table of the listening path (none in the client, which reads 0 B of it) names `OnUse` whatever
   the policy; which one is not yet found. The step finds it, makes its policy the build's
   (`StatePolicy` or `RowPolicy`), and holds the build without `tables-on-use` to no on-use column.
+- **A1, read.** The table was the supervisor's ports (`LinkSupervisor`'s listeners and the ports
+  kept apart to listen on again), `OnUse` whatever the policy. Made the transport's policy and
+  lent by the open, the on-use column read 0 B in the peer, and the image +154 B: the lent rows'
+  own shells came in its place (`retain_rows_at` 206, `remove_row_at` 118, `retain_erased` and
+  `remove_erased` 39) beside the open's lend of two tables (`port_tables` 184, `assemble`
+  +164), against `listen_row` -165, `session_turn` -252 and the column's own bodies -87.
+  The cause is the shape, not the policy: a port is looked for by its row and taken out by a
+  retain, a port with no listener kept in a second table. zenoh-pico holds its one listened
+  locator in place (`vendor/zenoh-pico/src/net/session.c` @
+  `z_result_t _z_open_locators_peer(_z_session_rc_t *zn, _z_string_t *listen_locator,`).
+- **A1'.** One table of the ports' rows (`ListenRows`), a row for each port the configuration
+  lists at the port's place in the list (`PortRow`: free, the port, or kept apart to listen on
+  again): a port is reached by its row, let go of by freeing it, and never moved, so no retain,
+  remove or find is compiled for it, and the open lends one table, not two. Measured against
+  `99eaca8f46` (A1's base); reverted with A1 if the peer image does not fall.
 
 ## 3. Where the work both do is larger (P), by its structure
 

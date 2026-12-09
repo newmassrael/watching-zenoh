@@ -2834,12 +2834,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
     }
 
-    /// Lay out the tables of the ports the session listens on where the arena lends them, a row of
-    /// each table of `row_bytes` for each port the plan counts
-    /// (`wz_runtime_coop::faces::PortTables`): each holds its port for the session's life. A plan
-    /// that counts no port lays none out. Laid out once, at the open, the plan not settled.
+    /// Lay out the rows of the ports the session listens on where the arena lends them, a row of
+    /// `row_bytes` for each port the plan counts (`wz_runtime_coop::faces::ListenRows`): each
+    /// holds its port for the session's life. A plan that counts no port lays none out. Laid out once, at the open, the plan not settled.
     #[cfg(all(feature = "listen", not(wz_on_use)))]
-    pub(crate) const fn lay_port_rows(&mut self, row_bytes: [usize; 2]) {
+    pub(crate) const fn lay_port_rows(&mut self, row_bytes: usize) {
         let (_, listens) = self.transport.endpoint_rows;
         if listens > 0 {
             let bytes = self.sized(wz_runtime_coop::faces::lent_port_bytes(listens, row_bytes));

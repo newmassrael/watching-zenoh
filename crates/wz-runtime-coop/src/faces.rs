@@ -2632,15 +2632,13 @@ pub enum HandshakeEnd {
     NoAnswerInTime,
 }
 
-/// A port the session listens on, its row in the session's list of ports to listen on, and the row
-/// of the endpoint its links are stated for, when the session states one. A build without
-/// `listen` opens no port, so it holds none of them.
+/// A port the session listens on, and the row of the endpoint its links are stated for, when the
+/// session states one. Its row in the list the session listens on is its place among the ports'
+/// rows ([`PortRow`]), so a port that breaks leaves its row to it and a link it takes is named by
+/// that row. A build without `listen` opens no port, so it holds none of them.
 #[cfg(feature = "listen")]
 struct Listening<T> {
     listener: T,
-    /// Its row in the list the session was opened with, which a port that breaks leaves to it: a
-    /// link it takes is named by that row and not by its place among the ports open now.
-    row: usize,
     endpoint: Option<usize>,
     /// What the port gave the last read's wait to wait on, when the port is asked for a
     /// connection only once a wait found it ready (`LinkListener::asked_when_ready`); `None` for
@@ -2690,106 +2688,94 @@ impl<T> Listening<T> {
     }
 }
 
-/// A port the open could not listen on, listened on again at `at_us` on the session's clock and at
-/// `pace` from then on, as zenoh binds a listener that need not hold its open back
-/// (`zenoh/src/net/runtime/orchestrator.rs` @ `self.spawn_add_listener(endpoint, retry_config).await`).
-#[cfg(feature = "listen-in-background")]
-#[derive(Clone, Copy)]
-struct Unbound {
-    row: usize,
-    pace: RetryPace,
-    at_us: u64,
-}
-
-/// The rows a session's ports are kept in ([`LinkSupervisor::init_at`]), a row for each port the
-/// configuration lists, and where the open listens again behind it (`listen-in-background`), a row
-/// for each such port to listen on again: of the storage `P` of the session's own state, as its
-/// endpoints' texts are ([`EndpointTexts`]). Rows the open lent ([`Lent`], [`Self::lent`]),
-/// laid out with its plan, so a port the session listens on takes nothing of the allocator; or,
-/// where the session's tables take their memory on use ([`OnUse`]), rows of the allocator counted
-/// to the ports it lists and taken at the first ([`Self::counted`]). `Default` is a table of no
-/// row lent, or one counted to the build's bound, [`ENDPOINT_TEXT_ROWS`].
+/// The row of a port the configuration lists, at the port's own place in the list the session
+/// listens on: no port is looked for by its row, moved up when one before it goes, or kept in a
+/// second table while it has no listener. A session holds one place for each port it lists, as
+/// zenoh-pico's peer holds its one listened locator (`vendor/zenoh-pico/src/net/session.c` @
+/// `z_result_t _z_open_locators_peer(_z_session_rc_t *zn, _z_string_t *listen_locator,`).
 #[cfg(feature = "listen")]
-pub struct PortTables<T, P: Storage = OnUse> {
-    listeners: BoundedVec<Listening<T>, ENDPOINT_TEXT_ROWS, P>,
+enum PortRow<T> {
+    /// No port yet, or none any more.
+    Free,
+    /// The port, listening or on its way to.
+    Held(Listening<T>),
+    /// A port the open could not listen on, listened on again at `at_us` on the session's clock
+    /// and at `pace` from then on, as zenoh binds a listener that need not hold its open back
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `self.spawn_add_listener(endpoint, retry_config).await`).
     #[cfg(feature = "listen-in-background")]
-    unbound: BoundedVec<Unbound, ENDPOINT_TEXT_ROWS, P>,
+    Apart { pace: RetryPace, at_us: u64 },
 }
 
 #[cfg(feature = "listen")]
-impl<T, P: Storage> Default for PortTables<T, P> {
+impl<T> PortRow<T> {
+    /// The port the row holds.
+    fn held(&self) -> Option<&Listening<T>> {
+        match self {
+            Self::Held(listening) => Some(listening),
+            _ => None,
+        }
+    }
+
+    /// The port the row holds, to change.
+    fn held_mut(&mut self) -> Option<&mut Listening<T>> {
+        match self {
+            Self::Held(listening) => Some(listening),
+            _ => None,
+        }
+    }
+}
+
+/// The rows a session's ports are kept in ([`LinkSupervisor::init_at`]), one for each port the
+/// configuration lists, at its place in the list ([`PortRow`]): of the storage `P` of the
+/// session's own state, as its endpoints' texts are ([`EndpointTexts`]). Rows the open lent
+/// ([`Lent`], [`Self::lent`]), laid out with its plan, so a port the session listens on takes
+/// nothing of the allocator; or, where the session's tables take their memory on use ([`OnUse`]),
+/// rows of the allocator counted to the ports it lists and taken at the first
+/// ([`Self::counted`]). `Default` is a table of no row lent, or one counted to the build's bound,
+/// [`ENDPOINT_TEXT_ROWS`].
+#[cfg(feature = "listen")]
+pub struct ListenRows<T, P: Storage = OnUse>(BoundedVec<PortRow<T>, ENDPOINT_TEXT_ROWS, P>);
+
+#[cfg(feature = "listen")]
+impl<T, P: Storage> Default for ListenRows<T, P> {
     fn default() -> Self {
-        Self {
-            listeners: BoundedVec::default(),
-            #[cfg(feature = "listen-in-background")]
-            unbound: BoundedVec::default(),
-        }
+        Self(BoundedVec::default())
     }
 }
 
 #[cfg(feature = "listen")]
-impl<T> PortTables<T, OnUse> {
-    /// The rows of `rows` ports, taken of the allocator at the first port kept in either table.
+impl<T> ListenRows<T, OnUse> {
+    /// The rows of `rows` ports, taken of the allocator at the first port kept.
     pub const fn counted(rows: usize) -> Self {
-        Self {
-            listeners: BoundedVec::counted(rows),
-            #[cfg(feature = "listen-in-background")]
-            unbound: BoundedVec::counted(rows),
-        }
+        Self(BoundedVec::counted(rows))
     }
 }
 
-/// The bytes the tables of `rows` ports whose rows of each table take `row_bytes` take in an
-/// arena, as [`PortTables::lent`] lends them: a span of each table, none for a row of no bytes.
-/// What a plan that knows the rows' bytes and not their type lays out. `None` past the address
-/// space.
+/// The bytes the rows of `rows` ports, each of `row_bytes`, take in an arena, as
+/// [`ListenRows::lent`] lends them: what a plan that knows a row's bytes and not its type lays
+/// out. `None` past the address space.
 #[cfg(feature = "listen")]
-pub const fn lent_port_bytes(rows: usize, row_bytes: [usize; 2]) -> Option<usize> {
-    let [listening, unbound] = row_bytes;
-    let listening = match Arena::stride_bytes(rows, listening) {
-        Some(bytes) => bytes,
-        None => return None,
-    };
-    if unbound == 0 {
-        return Some(listening);
-    }
-    match Arena::stride_bytes(rows, unbound) {
-        Some(bytes) => listening.checked_add(bytes),
-        None => None,
-    }
+pub const fn lent_port_bytes(rows: usize, row_bytes: usize) -> Option<usize> {
+    Arena::stride_bytes(rows, row_bytes)
 }
 
-/// The bytes of a row of the ports to listen on again (`listen-in-background`); none in a build
-/// that listens on none again.
-#[cfg(feature = "listen-in-background")]
-const UNBOUND_ROW_BYTES: usize = core::mem::size_of::<Unbound>();
-#[cfg(all(feature = "listen", not(feature = "listen-in-background")))]
-const UNBOUND_ROW_BYTES: usize = 0;
-
 #[cfg(feature = "listen")]
-impl<T> PortTables<T, Lent> {
-    /// The bytes of one port's row of each table, in the order [`Self::lent`] lends them: what
-    /// a plan lays a table of out for each port, a table of rows of no bytes laid out as none.
-    pub const ROW_BYTES: [usize; 2] = [core::mem::size_of::<Listening<T>>(), UNBOUND_ROW_BYTES];
+impl<T> ListenRows<T, Lent> {
+    /// The bytes of one port's row: what a plan lays out for each port.
+    pub const ROW_BYTES: usize = core::mem::size_of::<PortRow<T>>();
 
-    /// The bytes the tables of `rows` ports take in an arena ([`lent_port_bytes`] of
+    /// The bytes the rows of `rows` ports take in an arena ([`lent_port_bytes`] of
     /// [`Self::ROW_BYTES`]). `None` past the address space.
     pub const fn lent_bytes(rows: usize) -> Option<usize> {
         lent_port_bytes(rows, Self::ROW_BYTES)
     }
 
-    /// The tables of `rows` ports, lent by `arena` as [`Self::lent_bytes`] counts them, the
-    /// listening ports' first: refused past what the arena has left.
+    /// The rows of `rows` ports, lent by `arena` as [`Self::lent_bytes`] counts them: refused
+    /// past what the arena has left.
     pub fn lent(arena: &mut Arena, rows: usize) -> Result<Self, LendRefused> {
         let mut lend = TableLender::new(arena);
-        let listeners = lend.table(rows);
-        #[cfg(feature = "listen-in-background")]
-        let unbound = lend.table(rows);
-        lend.finish().map(|()| Self {
-            listeners,
-            #[cfg(feature = "listen-in-background")]
-            unbound,
-        })
+        let ports = lend.table(rows);
+        lend.finish().map(|()| Self(ports))
     }
 }
 
@@ -2824,7 +2810,7 @@ pub enum Accepted<P: SharedPump<N>, N: CountKind = OneTask> {
     /// stack had nothing left to take one with, or the ports are held
     /// (`LinkSupervisor::hold_ports`).
     Idle,
-    /// The port is broken for good, and let go of.
+    /// The port is broken for good, and let go of: its row is free.
     Broken,
     /// The port's open, under way when it was kept, was refused: it never listened. It is kept,
     /// asked for nothing, until the session listens on it again
@@ -3290,9 +3276,9 @@ where
 pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask, S: Storage = OnUse> {
     links: L,
     /// The ports the session listens on, one row for each endpoint the configuration lists, of
-    /// the storage `S` of the session's own state ([`PortTables`]): never grown.
+    /// the storage `S` of the session's own state ([`ListenRows`]): never grown.
     #[cfg(feature = "listen")]
-    listeners: BoundedVec<Listening<L::Listener>, ENDPOINT_TEXT_ROWS, S>,
+    ports: BoundedVec<PortRow<L::Listener>, ENDPOINT_TEXT_ROWS, S>,
     /// Whether the ports are held ([`Self::hold_ports`]): no connection is taken off them and no
     /// wait names them, so a connection that arrives meanwhile waits on its port.
     #[cfg(feature = "listen")]
@@ -3303,10 +3289,6 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask, S: Stor
     /// takes it, so a build with none holds no waker.
     #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     port_waker: Option<core::task::Waker>,
-    /// The ports the open could not listen on and listens on again behind it, each with no
-    /// listener until one opens ([`Self::listen_again_at`]).
-    #[cfg(feature = "listen-in-background")]
-    unbound: BoundedVec<Unbound, ENDPOINT_TEXT_ROWS, S>,
     next_face: FaceId,
     /// How often a face or a port was reached to be changed, or a port came to be asked: what a
     /// session that moved its links on compares, to move them again only once one may have
@@ -3358,8 +3340,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// [`ENDPOINT_TEXT_ROWS`]. A supervisor that listens already keeps its rows.
     #[cfg(feature = "listen")]
     pub fn count_ports(&mut self, rows: usize) {
-        if self.listeners.is_empty() {
-            self.listeners = BoundedVec::counted(rows);
+        if !self.listens() {
+            self.ports = BoundedVec::counted(rows);
         }
     }
 }
@@ -3380,22 +3362,20 @@ impl<
         Self::over(
             links,
             #[cfg(feature = "listen")]
-            PortTables::default(),
+            ListenRows::default(),
         )
     }
 
     /// The supervisor of [`Self::new`], its ports kept in `ports`.
-    fn over(links: L, #[cfg(feature = "listen")] ports: PortTables<L::Listener, S>) -> Self {
+    fn over(links: L, #[cfg(feature = "listen")] ports: ListenRows<L::Listener, S>) -> Self {
         Self {
             links,
             #[cfg(feature = "listen")]
-            listeners: ports.listeners,
+            ports: ports.0,
             #[cfg(feature = "listen")]
             ports_held: false,
             #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
             port_waker: None,
-            #[cfg(feature = "listen-in-background")]
-            unbound: ports.unbound,
             next_face: 1,
             moves: 0,
             generation: 0,
@@ -3423,7 +3403,7 @@ impl<
     pub unsafe fn init_at(
         place: *mut Self,
         links: L,
-        #[cfg(feature = "listen")] ports: PortTables<L::Listener, S>,
+        #[cfg(feature = "listen")] ports: ListenRows<L::Listener, S>,
     ) {
         // SAFETY: the caller's contract: the place is aligned and valid for writes of a whole
         // supervisor, written once.
@@ -3568,16 +3548,14 @@ impl<
     pub fn ports_to_ask(&self) -> bool {
         #[cfg(feature = "listen")]
         {
-            self.listeners
-                .iter()
-                .any(|listening| match listening.state {
-                    PortState::Listening => {
-                        !self.ports_held
-                            && ((listening.on.is_none() && !listening.asleep()) || listening.ready)
-                    }
-                    PortState::UnderWay | PortState::Refused => true,
-                    PortState::Again(_) => false,
-                })
+            self.held_ports().any(|listening| match listening.state {
+                PortState::Listening => {
+                    !self.ports_held
+                        && ((listening.on.is_none() && !listening.asleep()) || listening.ready)
+                }
+                PortState::UnderWay | PortState::Refused => true,
+                PortState::Again(_) => false,
+            })
         }
         #[cfg(not(feature = "listen"))]
         {
@@ -3672,8 +3650,8 @@ impl<
     /// Listen on `at`, read from `text`, the port in `row` of the list the session listens on,
     /// whose links are stated for the endpoint in row `endpoint` of the session's texts when the
     /// session states one. The stack is handed the text (`SessionLinks::open_listener_for`).
-    /// [`LinkOpenError::Exhausted`], the stack not asked, when every row the ports were given
-    /// ([`PortTables`]) holds one, or the allocator has no room for the rows.
+    /// [`LinkOpenError::Exhausted`], the stack not asked, when `row` is past the rows the ports
+    /// were given ([`ListenRows`]), or the allocator has no room for the rows.
     #[cfg(feature = "listen")]
     pub fn listen(
         &mut self,
@@ -3707,11 +3685,29 @@ impl<
         self.keep_listener(listener, row, endpoint)
     }
 
-    /// Whether the port in `row` has a row to be kept in: the row it already holds where it is
-    /// listened on again, or a new one of the rows the ports were given ([`PortTables`]).
+    /// Whether the port in `row` has its row of the rows the ports were given ([`ListenRows`]).
     #[cfg(feature = "listen")]
     fn room_for_port(&mut self, row: usize) -> bool {
-        self.listeners.iter().any(|listening| listening.row == row) || self.listeners.make_room()
+        self.port_row(row).is_some()
+    }
+
+    /// The row of the port in `row`, the rows before it made free where the table holds none of
+    /// them yet: `None` past the rows the ports were given.
+    #[cfg(feature = "listen")]
+    fn port_row(&mut self, row: usize) -> Option<&mut PortRow<L::Listener>> {
+        while self.ports.len() <= row {
+            if !self.ports.make_room() {
+                return None;
+            }
+            let _ = self.ports.push(PortRow::Free);
+        }
+        self.ports.get_mut(row)
+    }
+
+    /// The ports the session holds, in the order of their rows.
+    #[cfg(feature = "listen")]
+    fn held_ports(&self) -> impl Iterator<Item = &Listening<L::Listener>> + '_ {
+        self.ports.iter().filter_map(PortRow::held)
     }
 
     /// Keep `listener`, the port in `row`, its links stated for the endpoint in row `endpoint`.
@@ -3729,23 +3725,14 @@ impl<
         if let Some(waker) = &self.port_waker {
             listener.wake_on_progress(waker);
         }
-        #[cfg(feature = "listen-in-background")]
-        let behind = self.take_unbound(row);
         let state = match listener.opening() {
             PortOpen::Listening => PortState::Listening,
             PortOpen::UnderWay | PortOpen::Refused(_) => PortState::UnderWay,
         };
-        // A port first listened on behind the open keeps the pace its refusals left until it
-        // listens, as a port listened on again in its row does.
-        #[cfg(feature = "listen-in-background")]
-        let pace = behind.filter(|_| state != PortState::Listening);
-        #[cfg(not(feature = "listen-in-background"))]
-        let pace = None;
-        if let Some(again) = self
-            .listeners
-            .iter_mut()
-            .find(|listening| listening.row == row)
-        {
+        let Some(slot) = self.port_row(row) else {
+            return Err(LinkOpenError::Exhausted);
+        };
+        if let PortRow::Held(again) = slot {
             again.listener = listener;
             again.endpoint = endpoint;
             again.on = None;
@@ -3757,19 +3744,26 @@ impl<
             }
             return Ok(());
         }
-        self.listeners
-            .push(Listening {
-                listener,
-                row,
-                endpoint,
-                on: None,
-                ready: false,
-                #[cfg(any(feature = "quic", feature = "serial"))]
-                asleep: false,
-                state,
-                pace,
-            })
-            .map_err(|_| LinkOpenError::Exhausted)
+        // A port first listened on behind the open keeps the pace its refusals left until it
+        // listens, as a port listened on again in its row does.
+        #[cfg(feature = "listen-in-background")]
+        let pace = match *slot {
+            PortRow::Apart { pace, .. } if state != PortState::Listening => Some(pace),
+            _ => None,
+        };
+        #[cfg(not(feature = "listen-in-background"))]
+        let pace = None;
+        *slot = PortRow::Held(Listening {
+            listener,
+            endpoint,
+            on: None,
+            ready: false,
+            #[cfg(any(feature = "quic", feature = "serial"))]
+            asleep: false,
+            state,
+            pace,
+        });
+        Ok(())
     }
 
     /// Have every port the session listens on, and each it listens on from now on, wake `waker`
@@ -3784,24 +3778,11 @@ impl<
         self.links.wake_on_progress(&waker);
         #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
         {
-            for listening in self.listeners.iter() {
+            for listening in self.held_ports() {
                 listening.listener.wake_on_progress(&waker);
             }
             self.port_waker = Some(waker);
         }
-    }
-
-    /// Let go of the port in `row` the open could not listen on, kept apart
-    /// ([`Self::listen_again_at`]), and answer the pace its refusals left.
-    #[cfg(feature = "listen-in-background")]
-    fn take_unbound(&mut self, row: usize) -> Option<RetryPace> {
-        let pace = self
-            .unbound
-            .iter()
-            .find(|unbound| unbound.row == row)
-            .map(|unbound| unbound.pace);
-        self.unbound.retain(|unbound| unbound.row != row);
-        pace
     }
 
     /// Whether the port `listening` listens: one kept listening, or one under way its stack has
@@ -3820,7 +3801,7 @@ impl<
     pub fn ports_listening(&self) -> bool {
         #[cfg(feature = "listen")]
         {
-            self.listeners.iter().any(Self::port_listens)
+            self.held_ports().any(Self::port_listens)
         }
         #[cfg(not(feature = "listen"))]
         {
@@ -3832,14 +3813,12 @@ impl<
     /// session listened on it until it listens; `None` for a port refused for the first time.
     #[cfg(feature = "listen")]
     pub fn port_pace(&self, row: usize) -> Option<RetryPace> {
-        #[cfg(feature = "listen-in-background")]
-        if let Some(unbound) = self.unbound.iter().find(|unbound| unbound.row == row) {
-            return Some(unbound.pace);
+        match self.ports.get(row)? {
+            PortRow::Held(listening) => listening.pace,
+            #[cfg(feature = "listen-in-background")]
+            PortRow::Apart { pace, .. } => Some(*pace),
+            PortRow::Free => None,
         }
-        self.listeners
-            .iter()
-            .find(|listening| listening.row == row)
-            .and_then(|listening| listening.pace)
     }
 
     /// Listen on the port in `row`, whose open was refused, again at `at_us`, on the session's
@@ -3847,13 +3826,9 @@ impl<
     /// for it once its time came ([`Self::port_due_again`]).
     #[cfg(feature = "listen")]
     pub fn listen_again_at(&mut self, row: usize, pace: RetryPace, at_us: u64) {
-        let Some(listening) = self
-            .listeners
-            .iter_mut()
-            .find(|listening| listening.row == row)
-        else {
+        let Some(PortRow::Held(listening)) = self.ports.get_mut(row) else {
             #[cfg(feature = "listen-in-background")]
-            self.keep_unbound(Unbound { row, pace, at_us });
+            self.keep_apart(row, pace, at_us);
             return;
         };
         listening.state = PortState::Again(at_us);
@@ -3864,19 +3839,14 @@ impl<
         self.moves = self.moves.wrapping_add(1);
     }
 
-    /// Keep `again`, a port that never listened and so has no listener to hold its row, apart
-    /// from the ports that did, in its row's place where it is kept already. With no room left
-    /// it is not kept, and the session goes on without it, as with a retry that is over.
+    /// Keep the port in `row`, which never listened and so has no listener to hold its row, apart
+    /// in its row, listened on again at `at_us` and at `pace` from then on. Past the rows the
+    /// ports were given it is not kept, and the session goes on without it, as with a retry that
+    /// is over.
     #[cfg(feature = "listen-in-background")]
-    fn keep_unbound(&mut self, again: Unbound) {
-        if let Some(unbound) = self
-            .unbound
-            .iter_mut()
-            .find(|unbound| unbound.row == again.row)
-        {
-            *unbound = again;
-        } else if self.unbound.make_room() {
-            let _ = self.unbound.push(again);
+    fn keep_apart(&mut self, row: usize, pace: RetryPace, at_us: u64) {
+        if let Some(slot) = self.port_row(row) {
+            *slot = PortRow::Apart { pace, at_us };
         }
         self.moves = self.moves.wrapping_add(1);
     }
@@ -3885,25 +3855,18 @@ impl<
     #[cfg(feature = "listen")]
     pub fn let_go_port(&mut self, row: usize) {
         self.moved();
-        #[cfg(feature = "listen-in-background")]
-        self.unbound.retain(|unbound| unbound.row != row);
-        self.listeners.retain(|listening| listening.row != row);
+        if let Some(slot) = self.ports.get_mut(row) {
+            *slot = PortRow::Free;
+        }
     }
 
     /// The row of a port whose time to be listened on again came by `now_us`, on the session's
     /// clock.
     #[cfg(feature = "listen")]
     pub fn port_due_again(&self, now_us: u64) -> Option<usize> {
-        #[cfg(feature = "listen-in-background")]
-        if let Some(unbound) = self.unbound.iter().find(|unbound| unbound.at_us <= now_us) {
-            return Some(unbound.row);
-        }
-        self.listeners
+        self.ports
             .iter()
-            .find_map(|listening| match listening.state {
-                PortState::Again(at_us) if at_us <= now_us => Some(listening.row),
-                _ => None,
-            })
+            .position(|port| Self::again_us(port).is_some_and(|at_us| at_us <= now_us))
     }
 
     /// When the first port to be listened on again is, on the session's clock.
@@ -3911,28 +3874,30 @@ impl<
     #[cfg(feature = "listen")]
     #[inline(never)]
     pub fn ports_again_us(&self) -> Option<u64> {
-        let listened = self
-            .listeners
-            .iter()
-            .filter_map(|listening| match listening.state {
-                PortState::Again(at_us) => Some(at_us),
-                _ => None,
-            });
-        #[cfg(feature = "listen-in-background")]
-        let listened = listened.chain(self.unbound.iter().map(|unbound| unbound.at_us));
-        listened.min()
+        self.ports.iter().filter_map(Self::again_us).min()
+    }
+
+    /// When the port a row holds is to be listened on again, on the session's clock: none for a
+    /// free row, or a port that listens or is under way.
+    #[cfg(feature = "listen")]
+    fn again_us(port: &PortRow<L::Listener>) -> Option<u64> {
+        match port {
+            PortRow::Held(Listening {
+                state: PortState::Again(at_us),
+                ..
+            }) => Some(*at_us),
+            #[cfg(feature = "listen-in-background")]
+            PortRow::Apart { at_us, .. } => Some(*at_us),
+            _ => None,
+        }
     }
 
     /// Whether the session holds any port, listening, under way, or to be listened on again:
     /// never in a build without `listen`.
     pub fn listens(&self) -> bool {
-        #[cfg(feature = "listen-in-background")]
-        if !self.unbound.is_empty() {
-            return true;
-        }
         #[cfg(feature = "listen")]
         {
-            !self.listeners.is_empty()
+            self.ports.iter().any(|port| !matches!(port, PortRow::Free))
         }
         #[cfg(not(feature = "listen"))]
         {
@@ -3944,8 +3909,7 @@ impl<
     /// the stack chose where 0 was asked for.
     #[cfg(feature = "listen")]
     pub fn listening(&self) -> impl Iterator<Item = Locator> + '_ {
-        self.listeners
-            .iter()
+        self.held_ports()
             .filter(|listening| Self::port_listens(listening))
             .map(|listening| listening.listener.local())
     }
@@ -3963,7 +3927,7 @@ impl<
     /// otherwise be sent round again for.
     #[cfg(feature = "listen")]
     pub fn hold_ports(&mut self, held: bool) {
-        if self.listeners.is_empty() {
+        if self.held_ports().next().is_none() {
             return;
         }
         if self.ports_held != held {
@@ -3972,14 +3936,17 @@ impl<
         }
     }
 
-    /// Take a connection off the port at `at`: `None` past the last port, and `Idle` for a port
-    /// that listens while the ports are held ([`Self::hold_ports`]). A port broken for good, or
-    /// whose open under way was refused, is let go of, so the port after it is then at `at`. A
-    /// port whose open is still under way is asked for no connection; its open is looked at
-    /// held or not, so a refusal is answered while the handshakes run.
+    /// Take a connection off the port in row `at`: `None` past the ports' rows, and `Idle` for a
+    /// row that holds no port, or one kept to be listened on again, and for a port that listens
+    /// while the ports are held ([`Self::hold_ports`]). A port broken for good is let go of, its
+    /// row left free. A port whose open is still under way is asked for no connection; its open
+    /// is looked at held or not, so a refusal is answered while the handshakes run.
     #[cfg(feature = "listen")]
     pub fn accept_at(&mut self, at: usize) -> Option<Accepted<L::Pump, N>> {
-        let listening = self.listeners.get_mut(at)?;
+        let slot = self.ports.get_mut(at)?;
+        let PortRow::Held(listening) = &mut *slot else {
+            return Some(Accepted::Idle);
+        };
         match listening.state {
             PortState::Listening => {}
             PortState::UnderWay => match listening.listener.opening() {
@@ -3992,7 +3959,7 @@ impl<
                     listening.state = PortState::Refused;
                     listening.on = None;
                     listening.sleep(false);
-                    return Some(Accepted::Refused(listening.row, why));
+                    return Some(Accepted::Refused(at, why));
                 }
             },
             PortState::Refused | PortState::Again(_) => return Some(Accepted::Idle),
@@ -4019,11 +3986,9 @@ impl<
             self.moves = self.moves.wrapping_add(1);
         }
         Some(match accepted {
-            Ok(Some(opened)) => Accepted::Link(
-                opened,
-                listening.endpoint.map(DialEndpoint::Port),
-                listening.row,
-            ),
+            Ok(Some(opened)) => {
+                Accepted::Link(opened, listening.endpoint.map(DialEndpoint::Port), at)
+            }
             Ok(None) => {
                 listening.ready = false;
                 Accepted::Idle
@@ -4031,7 +3996,7 @@ impl<
             // The connection still waits on the port, which the next step asks again.
             Err(LinkOpenError::Exhausted) => Accepted::Idle,
             Err(_) => {
-                self.listeners.remove(at);
+                *slot = PortRow::Free;
                 Accepted::Broken
             }
         })
@@ -4619,9 +4584,7 @@ impl<
             }
         }
         #[cfg(feature = "listen")]
-        self.listeners.clear();
-        #[cfg(feature = "listen-in-background")]
-        self.unbound.clear();
+        self.ports.clear();
     }
 
     /// End the session's links: every port it listens on is let go of first, as zenoh's close
@@ -4649,9 +4612,7 @@ impl<
         self.regenerated();
         self.moved();
         #[cfg(feature = "listen")]
-        self.listeners.clear();
-        #[cfg(feature = "listen-in-background")]
-        self.unbound.clear();
+        self.ports.clear();
         for (_, place) in faces.placed_mut() {
             let PlaceMut {
                 face,
@@ -11590,10 +11551,10 @@ mod tests {
     }
 
     /// The ports' rows a session's open lends are the arena's, as many as it lent and of the bytes
-    /// its plan lays out for them (`PortTables::lent_bytes`): a port past them is refused, the
+    /// its plan lays out for them (`ListenRows::lent_bytes`): a port past them is refused, the
     /// stack not asked, and the ports listened on stay; an arena short of those bytes refuses the
     /// lend. CONTROL: each port the rows hold is listened on. Turned red by tables lent other than
-    /// as the plan counts them (`PortTables::lent`, `lent_port_bytes`), or a supervisor of lent
+    /// as the plan counts them (`ListenRows::lent`, `lent_port_bytes`), or a supervisor of lent
     /// rows that keeps a port past them.
     #[cfg(feature = "listen")]
     #[test]
@@ -11603,7 +11564,7 @@ mod tests {
         #[repr(C, align(16))]
         struct Memory([u8; 1024]);
 
-        let bytes = PortTables::<Empty, Lent>::lent_bytes(2).expect("two rows' bytes");
+        let bytes = ListenRows::<Empty, Lent>::lent_bytes(2).expect("two rows' bytes");
         assert!(
             bytes > 0 && bytes <= 1024,
             "CONTROL: the rows fit the memory"
@@ -11615,7 +11576,7 @@ mod tests {
             // nothing else, and outlives the arena and the supervisor, dropped at this block's end.
             let mut arena = unsafe { Arena::over(NonNull::from(&mut memory).cast::<u8>(), 1024) };
             let ports =
-                PortTables::<Empty, Lent>::lent(&mut arena, 2).expect("the memory holds them");
+                ListenRows::<Empty, Lent>::lent(&mut arena, 2).expect("the memory holds them");
             assert_eq!(
                 arena.high_water(),
                 bytes,
@@ -11644,7 +11605,7 @@ mod tests {
         // of the rows.
         let mut short = unsafe { Arena::over(NonNull::from(&mut memory).cast::<u8>(), bytes - 1) };
         assert!(
-            PortTables::<Empty, Lent>::lent(&mut short, 2).is_err(),
+            ListenRows::<Empty, Lent>::lent(&mut short, 2).is_err(),
             "an arena short of the rows refuses them"
         );
     }
@@ -11813,7 +11774,10 @@ mod tests {
         assert!(faces.listens(), "kept until the session decides");
         assert!(!faces.links.ports_listening());
         faces.links.let_go_port(0);
-        assert!(faces.accept_at(0).is_none(), "the port is let go of");
+        assert!(
+            matches!(faces.accept_at(0), Some(Accepted::Idle)),
+            "the port is let go of, its row free"
+        );
         assert!(!faces.listens());
         assert_eq!(asked.get(), 0);
 
@@ -12373,7 +12337,7 @@ mod tests {
                 place.as_mut_ptr(),
                 Net,
                 #[cfg(feature = "listen")]
-                PortTables::counted(1),
+                ListenRows::counted(1),
             )
         };
         // SAFETY: written whole above, and read in place.
