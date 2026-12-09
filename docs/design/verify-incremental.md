@@ -1,7 +1,10 @@
 # Incremental verification: every action keyed by what it reads, one lane landed as one item
 
 Status: design, 2026-12-10, branch `verifyinc-1209`. Owner ruling: "ignore cost, the most
-long-term correct, textbook, ultimate structure" for the slow landing of a batch. Section 9 is the
+long-term correct, textbook, ultimate structure" for the slow landing of a batch. No lane runs
+before a landing (owner, 2026-12-05 and 2026-12-10): hosted CI judges every push to main, and
+`verify-once.sh` runs again only a red lane that run named, on its repair; every run this note
+speeds up is such a run. Section 9 is the
 order of the work; section 8 is the boundary with bx and where these keys move when bx keeps them.
 
 ## 1. The defect, measured
@@ -16,8 +19,8 @@ Two other causes of the wall time were bx's, not this tree's, and are named so t
 after this work is not read as theirs:
 
 - **The class of the work.** `verify-once.sh` ran its bx calls as `interactive` work (bx's default,
-  weight 2 in the fleet's fair queue, bx RFC 0046, 4), although its receipts are what a landing is
-  judged by. It now exports `BX_CLASS=land` (weight 4) once its plan is made, and a plan or a check a
+  weight 2 in the fleet's fair queue, bx RFC 0046, 4), although the landings behind a red wait on
+  its run. It now exports `BX_CLASS=land` (weight 4) once its plan is made, and a plan or a check a
   person only reads runs no bx and sets no class (section 9, step 7).
 - **A batch asked back.** When a machine asked a batch back for a higher-ranked run (bx RFC 0090,
   4.6), the batch's unstarted units went straight back into the queue and the yielded batch still
@@ -229,16 +232,16 @@ tree's to prove (section 13), which bx's recorded reads will then make unnecessa
     failed is not held out of this run's lanes.
 12. The key checked against what the build read (section 13). Red first: a source that includes a
     file through `env!` keeps its key when the file changes, and the check names that file.
-13. `land.sh --verify` (section 12). Red first: `gate_ledger.land_verify_problems` refuses a
-    submission before the verification, a verification before the merge, and a red that nothing
-    refuses on, and is held against `land.sh` itself.
-14. The rule of `CLAUDE.md` and `docs/agent-reference.md`: a lane lands as one item, and the cost of
-    verification is shared by the input-keyed receipts (owner, 2026-12-10). Committed last, with
-    the flow it describes.
+13. (Withdrawn, section 12.) `land.sh --verify`, a run of verify-once before the submission, was
+    built and reverted: no lane runs before a landing.
+14. The rule of `CLAUDE.md` and `docs/agent-reference.md`: a lane lands as one item, no lane runs
+    before `land.sh`, and the cost of verification is shared by the input-keyed receipts (owner,
+    2026-12-10). Landed on its own, ahead of this branch.
 
 ## 10. Measurement (run by the coordinator, through bx)
 
-On a lane branch with one shape made to fail and then repaired in one crate:
+On demand, as measurements and not as a landing step, on a lane branch with one shape made to
+fail and then repaired in one crate:
 
     bash scripts/preflight-shapes.sh --plan                 # before: every shape; after: the counts
     bash scripts/verify-once.sh                              # red at the shape step; receipts kept
@@ -246,7 +249,6 @@ On a lane branch with one shape made to fail and then repaired in one crate:
     # repair in one crate, commit
     bash scripts/preflight-shapes.sh --plan                  # shapes to compile, shapes inherited
     bash scripts/verify-once.sh --only-red                   # the shape step's seconds (lap "shapes")
-    bash scripts/land.sh --verify                            # one item: merge, verify, submit
 
 A shape printed `UNSOUND` is a key to repair before any figure is read (section 13).
 
@@ -275,19 +277,17 @@ The batch of section 1 was made by hand: thirteen lanes merged on `int-*` and la
 The queue (section 7) can return only what it is given, so one red returned thirteen lanes. The rule
 is now the owner's of 2026-12-10: a lane lands as an item of its own, and the cost a batch was made to
 share (owner, 2026-10-09: one verification for many items) is shared by the input-keyed receipts
-instead: a lane or a shape whose key holds a pass is run by nobody again, whichever item reaches it.
-
+instead: a lane or a shape whose key holds a pass is run by nobody again, whichever run reaches it.
 This is the rule change `docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md`
 section 3.5 left to the owner at its stage M4; that stage's unit bounds (`land_unit.toml`) and
 `land.sh --split` are not made here.
 
-`bash scripts/land.sh --verify` is the flow when a lane is judged before it lands (the coordinator's
-run of verify-once just before a landing, owner 2026-12-04). It merges origin/main into the lane branch (a merge,
-never a rebase), runs `bash scripts/verify-once.sh` on the merge, and submits the merge only when
-that ends 0 (exit 5 otherwise, nothing submitted). The queue then lands it by its prefixes. Without
-`--verify` land.sh is what it was and runs no lane (RFC 0001 stage M3, the post-merge run judges
-it), so a landing that does not verify first (a ledger round, an item already verified) is unchanged. `gate_ledger.land_verify_problems` holds the order of those steps
-against the script's text.
+`bash scripts/land.sh` already submits a branch as one item, and it runs no lane: no lane runs
+before a landing (owner, 2026-12-05 and 2026-12-10; RFC 0001 stage M3). Hosted CI judges the lanes on
+every push to main, a red there is a round with an owner, and `verify-once.sh --only-red` runs that
+red lane again on its repair. A first form of this section added `land.sh --verify`, which merged
+origin/main and ran verify-once before the submission; it is reverted, since it put back the very
+step the owner removed.
 
 ## 13. The key checked against what the build read
 

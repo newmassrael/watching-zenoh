@@ -593,8 +593,9 @@ def line_verdict(root: Path, lane_id: str, head: str) -> dict | None:
     return None
 
 
-#: The class `scripts/verify-once.sh` runs bx as: its receipts are what a landing is judged by, so
-#: they wait in the fleet's fair queue as landing work (bx RFC 0046, 4), not as a person's.
+#: The class `scripts/verify-once.sh` runs bx as: it runs again a red lane main carries, on its
+#: repair, and the landings behind that red wait on it, so it waits in the fleet's fair queue as
+#: landing work (bx RFC 0046, 4), not as a person's. It is no step of a landing.
 LAND_CLASS_LINE = "export BX_CLASS=land"
 _PLAN_EXIT = re.compile(r"^if \[\[ \$plan_only -eq 1 \|\| \$check_only -eq 1 \]\]; then$")
 _BX_CALL = re.compile(r'^\s*(?:\S+=\S*\s+)*(?:"\$bx_bin"|bash scripts/preflight-shapes\.sh(?! --plan))\s')

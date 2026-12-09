@@ -247,9 +247,10 @@ if [[ $plan_only -eq 1 || $check_only -eq 1 ]]; then
     echo "verify-once: lanes are still to run (above); run \`bash scripts/verify-once.sh\`" >&2
     exit 1
 fi
-# The receipts written below are what a landing is judged by, so each bx call from here waits in
-# the fleet's fair queue as landing work (bx RFC 0046, 4), the shapes' call too, which inherits
-# it. A plan or a check, above, runs no bx and is charged nothing.
+# What runs below is a red main carries, run again on its repair, and the landings behind it
+# wait on it, so each bx call from here waits in the fleet's fair queue as landing work (bx RFC
+# 0046, 4), the shapes' call too, which inherits it. A plan or a check, above, runs no bx and is
+# charged nothing.
 export BX_CLASS=land
 
 bx_bin="$(command -v bx || true)"
