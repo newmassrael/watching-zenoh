@@ -965,6 +965,21 @@
 "wz-capi-coop:engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table:05532f95" = "wz-capi-coop|hook|engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table|"
 "wz-capi-coop:engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table:05532f95 group" = ""
 "wz-capi-coop:engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table:05532f95 grow-with-peers" = ""
+
+# The issue's notes with the links numbered (`link-sets`): a face noted by its link's slot.
+"wz-capi-coop:engine::link_report:::303df9f3" = "wz-capi-coop|hook|engine::link_report::|"
+"wz-capi-coop:engine::link_report:::303df9f3 link-report" = ""
+"wz-capi-coop:engine::link_report:::303df9f3 link-sets" = ""
+
+# A get's report of its sends on the cooperative engine (`link-report`): the issue's notes and
+# settles (`engine::link_report::`), in the build with `listen`, `query` and `queryable`, which
+# number a port's faces and walk a get's legs; the get, listen-host and link-set legs of the
+# report share it.
+"wz-capi-coop:engine::link_report:::c26276dc" = "wz-capi-coop|hook|engine::link_report::|"
+"wz-capi-coop:engine::link_report:::c26276dc link-report" = ""
+"wz-capi-coop:engine::link_report:::c26276dc listen" = ""
+"wz-capi-coop:engine::link_report:::c26276dc query" = ""
+"wz-capi-coop:engine::link_report:::c26276dc queryable" = ""
 "wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0" = "wz-capi-coop|hook|engine::link_sets::publish_refusals::|"
 "wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0 admission-retry" = ""
 "wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0 listen" = ""
@@ -976,6 +991,14 @@
 "wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0" = "wz-capi-coop|hook|engine::link_sets::publish_refusals::|"
 "wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0 atomic-tx" = ""
 "wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0 listen" = ""
+
+# A report of the links asked where the build reports them (`link-report` with `listen`,
+# `query` and `queryable`, the build of the issue's notes).
+"wz-capi-coop:engine::link_sets::query_target_refusals::a_report_of_the_links_is_asked_where_the_build_reports_them:c26276dc" = "wz-capi-coop|hook|engine::link_sets::query_target_refusals::a_report_of_the_links_is_asked_where_the_build_reports_them|"
+"wz-capi-coop:engine::link_sets::query_target_refusals::a_report_of_the_links_is_asked_where_the_build_reports_them:c26276dc link-report" = ""
+"wz-capi-coop:engine::link_sets::query_target_refusals::a_report_of_the_links_is_asked_where_the_build_reports_them:c26276dc listen" = ""
+"wz-capi-coop:engine::link_sets::query_target_refusals::a_report_of_the_links_is_asked_where_the_build_reports_them:c26276dc query" = ""
+"wz-capi-coop:engine::link_sets::query_target_refusals::a_report_of_the_links_is_asked_where_the_build_reports_them:c26276dc queryable" = ""
 "wz-capi-coop:engine::link_sets::target_tests:::d050a176" = "wz-capi-coop|hook|engine::link_sets::target_tests::|"
 "wz-capi-coop:engine::link_sets::target_tests:::d050a176 publish-target" = ""
 
@@ -1455,6 +1478,14 @@
 "wz-capi-coop:tests::filter_scope:::da050f60 queryable" = ""
 "wz-capi-coop:tests::filter_scope:::da050f60 shared-key-ids" = ""
 
+# A get's report on a dialled session's one face (`link-report` with `listen`, `query` and
+# `queryable`, the build of the issue's notes).
+"wz-capi-coop:tests::get::a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room:c26276dc" = "wz-capi-coop|hook|tests::get::a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room|"
+"wz-capi-coop:tests::get::a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room:c26276dc link-report" = ""
+"wz-capi-coop:tests::get::a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room:c26276dc listen" = ""
+"wz-capi-coop:tests::get::a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room:c26276dc query" = ""
+"wz-capi-coop:tests::get::a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room:c26276dc queryable" = ""
+
 # A get addressed to one node (`get-to-peer`): the get asked in the listener's simulated world
 # (`tests::get_target::`, with `local-queryable` so the test of the session's own queryable is
 # built), the reach of an addressed get (`engine::filter_scope::query_tests::`), and the
@@ -1799,6 +1830,14 @@
 "wz-capi-coop:tests::listen_host:::c7670c96 tx-fragment-credit" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 tx-held-wait" = ""
 
+# A get's report of a refused write and a taken one (`link-report` with `listen`, `query` and
+# `queryable`, the build of the issue's notes).
+"wz-capi-coop:tests::listen_host::a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it:c26276dc" = "wz-capi-coop|hook|tests::listen_host::a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it|"
+"wz-capi-coop:tests::listen_host::a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it:c26276dc link-report" = ""
+"wz-capi-coop:tests::listen_host::a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it:c26276dc listen" = ""
+"wz-capi-coop:tests::listen_host::a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it:c26276dc query" = ""
+"wz-capi-coop:tests::listen_host::a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it:c26276dc queryable" = ""
+
 # The same team in the one-lock form, which keeps the read correct and steps no face in
 # parallel: two peers' callbacks in turn, both heard.
 "wz-capi-coop:tests::listen_host::in_the_one_lock_form_a_read_team_hands_two_peers_callbacks_out_in_turn:7319437c" = "wz-capi-coop|hook|tests::listen_host::in_the_one_lock_form_a_read_team_hands_two_peers_callbacks_out_in_turn|"
@@ -1999,6 +2038,12 @@
 "wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010" = "wz-capi-coop|hook|tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other|"
 "wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010 resource-snapshot" = ""
 "wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010 router" = ""
+
+# A routing session's get refuses a report of its links by name (`link-report` with `router`).
+"wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55" = "wz-capi-coop|hook|tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links|"
+"wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 link-report" = ""
+"wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 query" = ""
+"wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 router" = ""
 
 # A node's own gossip (`gossip`): the peers its router's link-state names, dialled as its
 # autoconnect admits, and its ports named in the lists it sends.
@@ -3283,6 +3328,15 @@
 "wz-capi-pico:get_end:::a774c1f4" = "wz-capi-pico|hook|get_end::|"
 "wz-capi-pico:get_end:::a774c1f4 get-options" = ""
 
+# The same build for `zext_get`'s options with the report: a report the door cannot fill
+# refuses the get, and the report lies last where the earlier struct ended (`get_end::`).
+"wz-capi-pico:get_end:::db5e7839" = "wz-capi-pico|hook|get_end::|"
+"wz-capi-pico:get_end:::db5e7839 app-transport" = ""
+"wz-capi-pico:get_end:::db5e7839 config-drive" = ""
+"wz-capi-pico:get_end:::db5e7839 connectivity" = ""
+"wz-capi-pico:get_end:::db5e7839 link-report" = ""
+"wz-capi-pico:get_end:::db5e7839 session-step" = ""
+
 # A peer's gossip on the cooperative engine (`gossip`): the policy the open resolves for the
 # session's role (`gossip::tests::`) from the `scouting/gossip` keys of the config's document,
 # which only the document door reads (`config_policy::tests::gossip::`).
@@ -3357,6 +3411,17 @@
 "wz-capi-pico:link_reads:::381637ad keyexpr-on-links" = ""
 "wz-capi-pico:link_reads:::381637ad link-set-reads" = ""
 "wz-capi-pico:link_reads:::381637ad matching-links" = ""
+
+# The C door of a get's report (`link-report`): the program's entries filled, refused and
+# counted (`link_report::tests::`), and a get the dialling session of the simulated world asks
+# through `zext_get` reporting the link it went out on (`link_report::world_tests::`), whose
+# world needs `app-transport`, `config-drive`, `connectivity` and `session-step`.
+"wz-capi-pico:link_report:::db5e7839" = "wz-capi-pico|hook|link_report::|"
+"wz-capi-pico:link_report:::db5e7839 app-transport" = ""
+"wz-capi-pico:link_report:::db5e7839 config-drive" = ""
+"wz-capi-pico:link_report:::db5e7839 connectivity" = ""
+"wz-capi-pico:link_report:::db5e7839 link-report" = ""
+"wz-capi-pico:link_report:::db5e7839 session-step" = ""
 
 # An entity, a get or a put limited to a set of the session's links
 # (`zext_link_set_from_slots`, the `links` of a door's options): the module's unit tests, its
@@ -5448,6 +5513,11 @@
 "wz-session-core:link_peer:::59875b29" = "wz-session-core|hook|link_peer::|"
 "wz-session-core:link_peer:::59875b29 link-peer" = ""
 
+# What became of each send of a get, link by link (`link-report`): the report's trait reached as
+# an engine holds it. Off by default, as upstream reports no link apart.
+"wz-session-core:link_report:::434cc4d3" = "wz-session-core|hook|link_report::|"
+"wz-session-core:link_report:::434cc4d3 link-report" = ""
+
 # What one link is opened with apart from the session's (`link-settings`): its statements
 # (`link_settings::`) and the origin the Open announces in place of the derived one
 # (`session_actions::bundle_tests::facts_lock::`); and the frames a link did not write, counted
@@ -5660,6 +5730,10 @@
 "wz-session-core:query_options:::9a04c9b0 query-consolidation" = ""
 "wz-session-core:query_options:::9a04c9b0 query-target" = ""
 "wz-session-core:query_options:::9a04c9b0 query-timeout" = ""
+
+# Options that state a report for the call and keep none past it (`link-report`).
+"wz-session-core:query_options::tests::a_link_report_is_stated_for_the_call_and_never_kept_past_it:434cc4d3" = "wz-session-core|hook|query_options::tests::a_link_report_is_stated_for_the_call_and_never_kept_past_it|"
+"wz-session-core:query_options::tests::a_link_report_is_stated_for_the_call_and_never_kept_past_it:434cc4d3 link-report" = ""
 
 # The constant that form is chosen by, in the same environment: no snapshot of it selects
 # `on`, and `ReplayPacing::REACHABLE` says so (`replay_pacing::`).

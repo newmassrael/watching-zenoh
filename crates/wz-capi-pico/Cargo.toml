@@ -1253,6 +1253,16 @@ get-to-peer = ["query", "wz-capi-coop?/get-to-peer"]
 # `get-options`: the `ended` member of `zext_get`'s options and `zext_liveliness_get`, a get whose
 # program is told how it ended.
 get-options = ["unstable-api", "query"]
+# `link-report`: the `report` member of `zext_get`'s options, what became of each send of a get,
+# link by link, in an array the program owns. Its entries hold the `ZEXT_SEND_*` values of the
+# write doors' report, so it implies their family with the get's end; the cooperative engine notes
+# each send as it decides it with its `link-report`, selected here.
+link-report = [
+    "get-options",
+    "publication-options",
+    "wz-session-core/link-report",
+    "wz-capi-coop?/link-report",
+]
 # `callbacks-refused`: `zext_callbacks_get_refused`, how many callbacks the library did not run
 # because the threads inside callbacks filled its table.
 callbacks-refused = []
@@ -1503,6 +1513,7 @@ pinning-lock = [
     "get-to-peer",
     "callbacks-refused",
     "get-options",
+    "link-report",
     "testing-doors",
     "transmit-hold",
     "open-declared",

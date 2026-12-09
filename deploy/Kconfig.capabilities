@@ -444,6 +444,15 @@ config WZ_CAP_GET_OPTIONS
 	  A get told how it ended (the ended member of zext_get's options, and zext_liveliness_get, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_LINK_REPORT
+	bool "link-report"
+	default n
+	select WZ_CAP_GET_OPTIONS
+	select WZ_CAP_PUBLICATION_OPTIONS
+	help
+	  What became of each send of a get, link by link, in an array the program owns (the report member of zext_get's options, zext_link_report_t, wz-own).
+	  Exported by: pico.
+
 config WZ_CAP_CALLBACKS_REFUSED
 	bool "callbacks-refused"
 	default n
