@@ -128,6 +128,20 @@ impl<const WORDS: usize> FaceSlots<WORDS> {
         self.every
     }
 
+    /// The highest place the set names by its words, `None` where it names none: what a walk of
+    /// its places in order stops at. A set of every face ([`Self::is_every`]) names no place past
+    /// its words.
+    pub fn last(&self) -> Option<usize> {
+        let held = self.held();
+        let (at, word) = held
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, word)| **word != 0)?;
+        at.checked_mul(u64::BITS as usize)?
+            .checked_add(word.ilog2() as usize)
+    }
+
     /// Whether the face that took place `at` at the table's mark `since` is one of the set: its
     /// place is in the set and it held it when the set was read. The one reading of a set, which
     /// a face's own send state makes as the session's table of rooms does.
@@ -696,6 +710,32 @@ mod tests {
         assert!(every.is_every(), "CONTROL: a place past the words");
         let back = FaceSlots::of_words(every.as_of(), every.is_every(), every.to_words());
         assert!(back.is_every() && back.contains(1000));
+    }
+
+    /// The highest place a set names is read from its words, across words and from a set read
+    /// back from them; a set that names none has none. Turned red by a bit counted from the wrong
+    /// end of its word, or a word past the first not walked.
+    #[test]
+    fn a_sets_last_place_is_its_highest() {
+        let mut set = FaceSlots::<WORDS>::none(0);
+        assert_eq!(set.last(), None, "an empty set has no last place");
+        set.insert(0);
+        assert_eq!(set.last(), Some(0));
+        set.insert(5);
+        set.insert(3);
+        assert_eq!(set.last(), Some(5), "the highest, not the last inserted");
+        set.insert(64 + 2);
+        assert_eq!(set.last(), Some(66), "a place of the second word");
+        let back = FaceSlots::of_words(set.as_of(), set.is_every(), set.to_words());
+        assert_eq!(back.last(), Some(66), "read back from its words");
+        let mut low = FaceSlots::<WORDS>::none(0);
+        low.insert(64 + 1);
+        let back = FaceSlots::of_words(0, false, low.to_words());
+        assert_eq!(
+            back.last(),
+            Some(65),
+            "CONTROL: an empty first word is passed"
+        );
     }
 
     /// The same where the table takes its memory on use: its rows and its places its own, two of
