@@ -351,7 +351,9 @@ pub mod drive_mode;
 #[cfg(feature = "session-step")]
 pub mod session_step;
 // The simulated world of the unit tests: sessions over a transport the program supplies, driven by
-// the application and stepped from the test's thread.
+// the application and stepped from the test's thread. A build without `peer` has no listener for
+// its turns to step a session to: its tests open a session alone and read the open's refusal.
+#[cfg_attr(not(feature = "peer"), allow(dead_code))]
 #[cfg(all(
     test,
     feature = "app-transport",
