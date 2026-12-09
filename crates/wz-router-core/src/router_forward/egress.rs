@@ -256,7 +256,7 @@ impl HeldBody {
     fn cost(&self) -> usize {
         match self {
             Self::Message(msg) => message_cost(msg),
-            Self::Shared(share) => entry_cost(share.encoded.payload_len()),
+            Self::Shared(share) => entry_cost(share.payload),
         }
     }
 
@@ -284,15 +284,19 @@ impl HeldBody {
 pub(super) struct HeldShare {
     encoded: Arc<EncodedPush>,
     head: Option<PushHead>,
+    /// The payload bytes of the Put, read when it was held, which it costs as a message would.
+    payload: usize,
 }
 
 impl HeldShare {
-    /// `spliced`, the Push as the destination is sent it, kept over `encoded`, the counted copy of
-    /// the bytes it was spliced from.
-    fn of(encoded: Arc<EncodedPush>, spliced: SplicedPush<'_>) -> Self {
+    /// `spliced`, the Push as the destination is sent it, kept over `counted`, the counted copy
+    /// of the bytes it was spliced from and the payload bytes of its Put
+    /// ([`SharedCarrier::counted`]).
+    fn of((encoded, payload): (Arc<EncodedPush>, usize), spliced: SplicedPush<'_>) -> Self {
         Self {
             head: spliced.own_head(),
             encoded,
+            payload,
         }
     }
 

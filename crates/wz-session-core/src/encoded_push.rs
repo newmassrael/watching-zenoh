@@ -44,6 +44,9 @@ const FLAG_PUSH_M: u8 = 0x40;
 const FLAG_PUSH_Z: u8 = 0x80;
 /// The `T` flag of a Put's header: a timestamp follows it.
 const FLAG_PUT_T: u8 = 0x20;
+/// The bits of a body's header that name its message, and the Put's name among them.
+const BODY_ID_MASK: u8 = 0x1F;
+const BODY_ID_PUT: u8 = 0x01;
 
 /// What a router rewrites of a Push it relays: the key form it is sent under, the routing source
 /// it names and the hop budget it carries. Every other byte of it is sent as it came, but the
@@ -124,8 +127,6 @@ pub struct RelayPush<'a> {
     timestamp: Option<TimestampHint>,
     keyexpr: &'a str,
     qos: QosLevel,
-    /// The payload bytes of a Put, none of another body ([`RoutedPush::payload_len`]).
-    payload_len: usize,
     #[cfg(feature = "transport-shm")]
     shared_memory: bool,
     #[cfg(feature = "transport-stats")]
@@ -245,7 +246,6 @@ impl<'a> RelayPush<'a> {
             timestamp,
             keyexpr,
             qos: received.qos(),
-            payload_len: received.payload_len(),
             #[cfg(feature = "transport-shm")]
             shared_memory: received.carries_shared_memory(),
             #[cfg(feature = "transport-stats")]
@@ -268,6 +268,18 @@ impl<'a> RelayPush<'a> {
     /// The QoS the Push is sent with, which decides whether a send of it may be dropped.
     pub fn qos(&self) -> QosLevel {
         self.qos
+    }
+
+    /// The payload bytes of the Put relayed, none of another body ([`RoutedPush::payload_len`]):
+    /// what a destination that holds the Push counts it at, as it counts a message of its own.
+    /// Read where the received Push lies when asked, so a fan-out no destination holds reads none.
+    pub fn payload_len(&self) -> usize {
+        match self.received {
+            Received::Lent { tail, chain_len } => {
+                lent_payload_len(tail.get(chain_len..).unwrap_or_default())
+            }
+            Received::Held(push) => RoutedPush::Held(push).payload_len(),
+        }
     }
 
     /// Whether the Push's payload may be held in shared memory, which a session maps for its own
@@ -342,7 +354,6 @@ impl<'a> RelayPush<'a> {
             bytes,
             tail_at,
             qos: self.qos,
-            payload_len: self.payload_len,
             #[cfg(feature = "session-extshm")]
             shared_memory: self.shared_memory,
             #[cfg(feature = "transport-stats")]
@@ -639,6 +650,16 @@ fn chain_entries(chain: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
+/// The payload bytes of `body`, the body of a Push the receive lent, read as the receive read it
+/// ([`crate::put_payload::view_payload_len`]): none of a body that is no Put, or does not read.
+fn lent_payload_len(body: &[u8]) -> usize {
+    if body.first().map(|header| header & BODY_ID_MASK) != Some(BODY_ID_PUT) {
+        return 0;
+    }
+    wz_codecs::msg_put::MsgPutView::decode(&mut SceCursor::new(body))
+        .map_or(0, |put| crate::put_payload::view_payload_len(&put))
+}
+
 /// The bytes of the timestamp a Put's `body` carries after its header, none when its `T` flag is
 /// clear. A timestamp the bytes do not hold whole is the codec's refusal of them.
 #[cfg(feature = "pubsub-timestamp")]
@@ -716,7 +737,6 @@ pub struct EncodedPush {
     bytes: Vec<u8>,
     tail_at: usize,
     qos: QosLevel,
-    payload_len: usize,
     #[cfg(feature = "session-extshm")]
     shared_memory: bool,
     #[cfg(feature = "transport-stats")]
@@ -774,12 +794,6 @@ impl EncodedPush {
     /// The Push's QoS, whose congestion control decides whether a send may be dropped.
     pub fn qos(&self) -> QosLevel {
         self.qos
-    }
-
-    /// The payload bytes of the Put these bytes encode, none of another body: what a destination
-    /// that holds the Push counts it at, as it counts a message of its own.
-    pub fn payload_len(&self) -> usize {
-        self.payload_len
     }
 
     /// Whether the Push's payload is held in shared memory, which a session maps for its own peer
@@ -1115,7 +1129,8 @@ mod tests {
                 }
                 _ => 0,
             };
-            assert_eq!(encoded.payload_len(), payload, "{case}");
+            let relay = RelayPush::leaf(&received, keyexpr).expect("a literal key");
+            assert_eq!(relay.payload_len(), payload, "{case}");
         }
     }
 
@@ -1225,6 +1240,7 @@ mod tests {
                 "{case}: read back"
             );
             assert_eq!(lent.timestamp(), held.timestamp(), "{case}");
+            assert_eq!(lent.payload_len(), held.payload_len(), "{case}: payload");
             assert!(
                 lent.as_received().is_none(),
                 "{case}: no held message to lend"

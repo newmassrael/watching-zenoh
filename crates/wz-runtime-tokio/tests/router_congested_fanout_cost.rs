@@ -371,8 +371,8 @@ fn measure(case: &str, subscribers: usize, n: usize) -> Option<Cycle> {
 /// later ones do not (it asks the link to tell it of room). Measured on a build host with
 /// `routing-router-hat` alone.
 const BUDGET: [(&str, usize, usize, usize, usize, usize); 2] = [
-    ("block_k1", 1, 255, 11_808, 64, 2_048),
-    ("block_k16", 16, 255, 17_856, 64, 8_192),
+    ("block_k1", 1, 255, 11_296, 64, 2_048),
+    ("block_k16", 16, 255, 17_344, 64, 8_192),
 ];
 
 /// Puts per cycle. The figures are exact, not means.
