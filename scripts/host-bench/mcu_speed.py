@@ -25,10 +25,12 @@ deploy/pico_perf_ceiling_mcu.json.
         queue (scripts/lib/zephyr_patch_queue.py --describe), kept in the record as `zephyr`; --zephyr-modules
         names the file of the workspace modules the images were built with, one path a line, kept as
         `zephyr_modules` with the digest that compares two runs' sets.
+        --offer-rate is OFFER_RATE (1000) unless stated, and TRACED_OFFER_RATE (20) in a traced run.
         --trace has QEMU log each cell into <stem>.qemu-trace for scripts/host-bench/mcu_profile.py:
         exec every block it ran (where the window's instructions go, function by function), alloc the
         registers at each entry of the kernel heap's doors (where the heap goes). Logging changes how
-        fast the guest runs against the host's real time, so a traced run is read, never gated.
+        fast the guest runs against the host's real time, so a traced run is read, never gated, and a
+        traced cell whose guest's network refused a frame is invalid (traced_cell_error).
     mcu_speed.py --gate RESULT [--table TABLE] [--images DIR]
         the gate over a run's mcu-speed.json: every cell of W over P held to its row of TABLE (by default the
         committed deploy/pico_perf_ceiling_mcu.json). The images' static RAM is the run's record of it, or
@@ -161,6 +163,12 @@ FRAG_SIZE = 3072
 HOLD = "hold"
 #: How a run may have QEMU log its cells (--trace): not at all, or a mode of mcu_profile.py.
 TRACE_MODES = ("", "exec", "alloc")
+#: The samples a second the pacer offers when a run states none: the matrix's, and a traced run's. The
+#: pacer keeps the host's real time and a traced guest runs many times slower against it, so at the
+#: matrix's rate (and at 200) the emulated card dropped frames by the thousand in every traced cell
+#: and two of four windows got no sample; at 20 none was dropped.
+OFFER_RATE = 1000
+TRACED_OFFER_RATE = 20
 #: The guest's clock advances 2^ICOUNT_SHIFT ns per instruction. At 0 the emulated core is faster than the
 #: host emulates it, so a busy guest's clock runs behind the host's and no lease the guest holds expires
 #: early; and the busy nanoseconds are the instructions themselves.
@@ -666,6 +674,28 @@ def qemu_argv(plan: Plan, image: pathlib.Path, args: list[str], capture: pathlib
 WIRE_OVERHEAD = 64
 
 
+def offer_rate_of(given: int, trace: str) -> int:
+    """The rate a run offers: the one it states, else its mode's (OFFER_RATE, TRACED_OFFER_RATE)."""
+    if given:
+        return given
+    return TRACED_OFFER_RATE if trace else OFFER_RATE
+
+
+def traced_cell_error(trace: str, net: dict[str, int] | None) -> str | None:
+    """Why a traced cell measured the emulator and not the stacks: its guest's network refused
+    frames, so the window holds that stack's work over frames that never reached the session, or it
+    printed no network line to tell. None for a cell that was not traced, or whose network took
+    every frame."""
+    if not trace:
+        return None
+    if net is None:
+        return "the traced cell printed no network line, so a window over refused frames is not ruled out"
+    if net["processing_error"]:
+        return (f"the guest's network refused {net['processing_error']} frame(s) while QEMU logged the cell: "
+                "its window holds that work and not the session's (offer a lower rate)")
+    return None
+
+
 def offered_rate(plan: Plan, size: int) -> int:
     """The samples a second the pacer offers at `size`: --offer-rate, held to --offer-bytes of the
     guest's link a second. The emulated card (QEMU's LAN9118 behind its user network) takes frames
@@ -793,6 +823,9 @@ def run_cell(plan: Plan, image: pathlib.Path, workload: str, size: int, stem: pa
         raise Lost(f"{problem}{network_note(refused, net)}", layers)
     if refused:
         raise Invalid(f"the emulator measured itself{network_note(refused, net)}", layers)
+    traced_error = traced_cell_error(plan.trace, net)
+    if traced_error:
+        raise Invalid(traced_error, layers)
     try:
         figures = cell_figures(workload, console_text, probe_text, plan.shift)
     except Lost as why:
@@ -1105,11 +1138,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         except (OSError, ValueError) as why:
             print(f"mcu-speed: refused: {images / (name + '.elf')}: {why}", file=sys.stderr)
             return 2
-    if args.offer_rate < 1 or args.offer_bytes < 1:
-        print("mcu-speed: refused: --offer-rate and --offer-bytes are at least one a second", file=sys.stderr)
-        return 2
     if args.trace not in TRACE_MODES:
         print(f"mcu-speed: refused: --trace is exec or alloc, not {args.trace}", file=sys.stderr)
+        return 2
+    offer_rate = offer_rate_of(args.offer_rate, args.trace)
+    if offer_rate < 1 or args.offer_bytes < 1:
+        print("mcu-speed: refused: --offer-rate and --offer-bytes are at least one a second", file=sys.stderr)
         return 2
     for tool in (args.peer, args.pacer, args.zenohd):
         if not os.access(tool, os.X_OK):
@@ -1119,7 +1153,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     run = pathlib.Path(args.run)
     run.mkdir(parents=True, exist_ok=True)
     udp, tcp = free_port(socket.SOCK_DGRAM), free_port(socket.SOCK_STREAM)
-    plan = Plan(qemu=args.qemu, board=board, peer=args.peer, pacer=args.pacer, offer_rate=args.offer_rate,
+    plan = Plan(qemu=args.qemu, board=board, peer=args.peer, pacer=args.pacer, offer_rate=offer_rate,
                 offer_bytes=args.offer_bytes,
                 endpoint=f"tcp/127.0.0.1:{tcp}",
                 locator=f"udp/{GUEST_HOST}:{udp}", shift=ICOUNT_SHIFT, puts=args.puts, window_ms=args.window_ms,
@@ -1133,7 +1167,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "qemu": first_line([args.qemu, "--version"]), "zenohd": first_line([args.zenohd, "--version"]),
         "host": socket.gethostname(), "sizes": sizes, "threads": threads, "workloads": workloads,
         "reps": args.reps, "puts": args.puts, "window_ms": args.window_ms, "warmup_ms": args.warmup_ms,
-        "offer_rate": args.offer_rate, "offer_bytes": args.offer_bytes, "router_log": args.router_log,
+        "offer_rate": offer_rate, "offer_bytes": args.offer_bytes, "router_log": args.router_log,
         "round_trips": args.round_trips, "warmup_round_trips": args.warmup_round_trips,
         "timeout_ms": args.timeout_ms, "trace": args.trace, "start": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "zephyr": args.zephyr_tree,
@@ -2119,7 +2153,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--puts", type=int, default=2000)
     parser.add_argument("--window-ms", type=int, default=2000)
     parser.add_argument("--warmup-ms", type=int, default=500)
-    parser.add_argument("--offer-rate", type=int, default=1000)
+    parser.add_argument("--offer-rate", type=int, default=0)
     parser.add_argument("--offer-bytes", type=int, default=128000)
     parser.add_argument("--router-log", default=ROUTER_LOG_DEFAULT)
     parser.add_argument("--round-trips", type=int, default=500)

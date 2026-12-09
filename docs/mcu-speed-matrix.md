@@ -266,7 +266,11 @@ instructions per operation by owner (zenoh-pico, the kernel, the network stack, 
 function; `compare` sets arm W's beside arm P's. A run with `-- --trace alloc` logs the registers at
 each entry of the kernel heap's doors, and `mcu_profile.py allocs` gives each allocation with the
 program's step it was made in, the place it was asked from and its bytes. Logging slows the guest
-against the host's real time, so the gate refuses a traced run: it is read, never held. The tool's
+against the host's real time, so the gate refuses a traced run: it is read, never held. The pacer keeps
+the host's time, so a traced run is offered 20 samples a second unless it states a rate, and a traced
+cell whose guest's network refused a frame (its NET line's `processing_error`) is invalid and
+refused by the reader: its window would hold the stack's work over frames that never reached the
+session. The tool's
 header says what each figure is and is not.
 
 **The image's lines.** `MCU-SPEED BOOT` (arm, threading arm), `MCU-SPEED STAGE stage=open` after the open and

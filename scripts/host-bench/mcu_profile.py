@@ -232,6 +232,10 @@ def operations(console: str, workload: str) -> tuple[int, float]:
     result = mcu_speed.result_of(console, workload)
     if result is None:
         raise Refused(f"the console has no RESULT line of workload {workload}")
+    net = mcu_speed.net_of(console)
+    if net is not None and net["processing_error"]:
+        raise Refused(f"the guest's network refused {net['processing_error']} frame(s) in the cell, so its "
+                      "window holds that work: run it at a lower rate")
     ops = result[PER_OP[workload]]
     if ops <= 0:
         raise Refused(f"the window did no operation ({PER_OP[workload]}=0)")
@@ -634,7 +638,8 @@ def selftest() -> int:
 
     image_symbols = [
         (0x2001, 0x20, "_RNvCsX_7wz_heap10take_block"),
-        (0x2101, 0x40, "_RNvXs1_CsY_17wz_runtime_zephyrNtB5_15ZephyrAllocatorNtNtNtCsZ_4core5alloc6global11GlobalAlloc5alloc"),
+        (0x2101, 0x40, "_RNvXs1_CsY_17wz_runtime_zephyrNtB5_15ZephyrAllocator"
+                       "NtNtNtCsZ_4core5alloc6global11GlobalAlloc5alloc"),
         (0x2201, 0x40, "k_malloc"),
         (0x2301, 0x20, "k_free"),
         (0x2401, 0x20, "z_open"),
