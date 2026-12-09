@@ -23856,9 +23856,12 @@ layer_z_zenohd_interop() {
     # mutation that renders the document flat, with the first failing on the
     # VALUE assertion while zenohd started perfectly -- which is the whole
     # reason the assertion is there.
+    # The doors are `config-verdict`'s, off in the crate's default as in zenoh-c's own
+    # build, so the leg names it: without it the file compiles to nothing and the
+    # leg lists no test.
     wz_test_args wz-capi-c config_verdict_zenohd_interop
     _runci_leg config-verdict-zenohd-interop -- _runci_guarded_test "Z config_verdict_zenohd_interop" env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+        --features config-verdict "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     # R2948 (F) — a wz-capi-c session RE-DIALS a lost link to a real zenohd. One
     # leg: two client sessions (subscriber, publisher) through a zenohd that is
     # killed and restarted on the same port; a put arrives before AND after,
