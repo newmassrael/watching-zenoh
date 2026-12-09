@@ -1866,6 +1866,9 @@ pub enum KeyWireFormRefused {
     NoDictionary,
     /// The form of one endpoint is stated twice.
     LinkStatedTwice,
+    /// `liveliness-interest-keyexprs` is `omit`, and the session or one of its endpoints does not
+    /// name keys by the dictionary (`shared`), or the build has none.
+    KeyexprsOmitted,
 }
 
 impl From<TransportRefusal> for OpenError {
@@ -1950,15 +1953,13 @@ impl OpenKeyIds {
         policy: &SessionPolicy,
         limits: &SessionLimits,
     ) -> Result<LinkKeyForms, OpenError> {
-        let forms = self
-            .at_open
-            .forms(policy.key_wire_form())
-            .map_err(|refused| {
-                OpenError::KeyWireForm(match refused {
-                    KeyIdsRefused::DuplicateLink { .. } => KeyWireFormRefused::LinkStatedTwice,
-                    _ => KeyWireFormRefused::NoDictionary,
-                })
-            })?;
+        let forms = self.at_open.forms_under(policy).map_err(|refused| {
+            OpenError::KeyWireForm(match refused {
+                KeyIdsRefused::DuplicateLink { .. } => KeyWireFormRefused::LinkStatedTwice,
+                KeyIdsRefused::KeyexprsOmittedUnshared => KeyWireFormRefused::KeyexprsOmitted,
+                _ => KeyWireFormRefused::NoDictionary,
+            })
+        })?;
         if let Err(KeyIdsRefused::TooMany { stated, limit }) = self.at_open.check_limits(limits) {
             return Err(OpenError::KeyIdsOverLimit { stated, limit });
         }
@@ -1973,15 +1974,19 @@ impl OpenKeyIds {
     }
 
     /// Whether a session may open under `policy`'s key-wire form: only `declared`, which names a
-    /// key as upstream does, in a build that has no other. A comparison the open makes in line,
-    /// and nothing at all where the build's domain of the policy is that one value.
+    /// key as upstream does, in a build that has no other, and so only with the key expressions a
+    /// liveliness interest asks for (`liveliness-interest-keyexprs` = `ask`). Comparisons the open
+    /// makes in line, and nothing at all where the build's domain of each policy is that one value.
     #[cfg(not(feature = "shared-key-ids"))]
     #[inline(always)]
     fn admit(&self, policy: &SessionPolicy) -> Result<(), OpenError> {
-        match policy.key_wire_form() {
-            KeyWireForm::Declared => Ok(()),
-            _ => Err(OpenError::KeyWireForm(KeyWireFormRefused::NotInBuild)),
+        if policy.key_wire_form() != KeyWireForm::Declared {
+            return Err(OpenError::KeyWireForm(KeyWireFormRefused::NotInBuild));
         }
+        if !policy.liveliness_interest_keyexprs().admitted(false) {
+            return Err(OpenError::KeyWireForm(KeyWireFormRefused::KeyexprsOmitted));
+        }
+        Ok(())
     }
 }
 
@@ -18083,15 +18088,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Err(FanoutError::ExceedsCapacity);
             };
             // A session whose transport is its group has no link to offer the put to: the put is
-            // the group's one write.
+            // the group's one write, made as the form makes every put's write to its group: under
+            // the session's lock where the faces share it, and where they share its send lock,
+            // under that lock alone once the session's is let go of (`Self::fan_out_after_take`).
             #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
             if !core.0.engine.config.groups.is_empty() {
+                #[cfg(not(wz_send_lock))]
                 return self.put_on_group_rows_held(
                     &core.0,
                     Self::group_put(put, leg.send),
                     leg.reach,
                     None,
                 );
+                #[cfg(wz_send_lock)]
+                {
+                    let groups = core.0.groups_reached(leg.reach);
+                    let mut core = core;
+                    let send = core.send.take();
+                    debug_assert!(send.is_some(), "a put's take holds the session's send lock");
+                    drop(core);
+                    let sent =
+                        self.put_on_group_rows_after_take(Self::group_put(put, leg.send), groups);
+                    drop(send);
+                    return sent;
+                }
             }
             #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
             if again.is_none() {

@@ -4862,6 +4862,33 @@
         "C1tw W2 and W3, then pay the real growth.",
         "m2b2 at or under main; one WZ_JOBS knob; P1 growth repaid."
       ]
+    },
+    "Round 5012": {
+      "decision_summary": "- Land batch 31; repays a build red: a retried group put held its rows.\n- The send-lock form writes a group put after take, like a plain put.\n- A leg builds the publication options with retry form.\n- A filter verdict walk writes each place with one store.\n- Placed channels bound their held payload bytes.\n- Liveliness interest and reply-err-key policies land.\n- Every peer link ends its initial push with a Final.",
+      "changes_bullets": [
+        "grouprows-fix at f69a744539.",
+        "u-repay at 1965e1c28b.",
+        "chanbytes at 00dd9b0526.",
+        "livkx-dfinal at 91caa0a3a6."
+      ],
+      "verification_bullets": [
+        "Build red seen on main with the failing form; check and clippy 0 after.",
+        "Each item: its named tests, red seen first for a defect, crate clippy.",
+        "Size verdict: the verdict walk shrinks nostd, api and pdef.",
+        "Merged tree: the coordinator's pre-land static gate set, no red.",
+        "Not run locally: 32-bit layout, Windows; hosted CI."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "P1 declare_row growth: repay after the parent explain.",
+        "Handle generations: table of holder slots, pool row N.",
+        "No-panic pico indirect 101 over 82: SCE pin, region drop.",
+        "One WZ_JOBS knob; reference parity S, R token, B and C.",
+        "Core defect: an interest answer sends no current state."
+      ]
     }
   },
   "inventory_entries": {

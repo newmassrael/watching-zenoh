@@ -22,6 +22,8 @@ use sce_forge_runtime::codec::{CodecError, Maybe};
 use wz_codecs::interest::InterestHeaderCOrF;
 use wz_codecs::wire_const;
 
+use crate::policy::LivelinessInterestKeyexprs;
+
 #[cfg(feature = "alloc")]
 use crate::transport_profile::owned::InterestOwned;
 #[cfg(feature = "alloc")]
@@ -91,11 +93,31 @@ pub fn build_interest_liveliness_subscriber(
     keyexpr_mapping_id: crate::wire_id::ExprId,
     keyexpr_suffix: Option<&str>,
 ) -> Result<InterestOwned, CodecError> {
+    build_interest_liveliness_subscriber_asking(
+        interest_id,
+        history,
+        LivelinessInterestKeyexprs::Ask,
+        keyexpr_mapping_id,
+        keyexpr_suffix,
+    )
+}
+
+/// [`build_interest_liveliness_subscriber`] asking for the kinds `keyexprs` names
+/// ([`liveliness_interest_kinds`]): what a session sends under its `liveliness-interest-keyexprs`.
+#[cfg(feature = "alloc")]
+pub fn build_interest_liveliness_subscriber_asking(
+    interest_id: u64,
+    history: bool,
+    keyexprs: LivelinessInterestKeyexprs,
+    keyexpr_mapping_id: crate::wire_id::ExprId,
+    keyexpr_suffix: Option<&str>,
+) -> Result<InterestOwned, CodecError> {
     // A liveliness subscriber always sets FUTURE (the subscription stays
     // live for subsequent peer declarations); CURRENT mirrors the
     // `history` replay request.
     let mut interest = build_liveliness_token_interest(
         interest_id,
+        keyexprs,
         /*current=*/ history,
         /*future=*/ true,
         Some((keyexpr_mapping_id, keyexpr_suffix)),
@@ -136,12 +158,41 @@ pub fn build_interest_liveliness_get(
     keyexpr_mapping_id: crate::wire_id::ExprId,
     keyexpr_suffix: Option<&str>,
 ) -> Result<InterestOwned, CodecError> {
+    build_interest_liveliness_get_asking(
+        interest_id,
+        LivelinessInterestKeyexprs::Ask,
+        keyexpr_mapping_id,
+        keyexpr_suffix,
+    )
+}
+
+/// [`build_interest_liveliness_get`] asking for the kinds `keyexprs` names
+/// ([`liveliness_interest_kinds`]): what a session sends under its `liveliness-interest-keyexprs`.
+#[cfg(feature = "alloc")]
+pub fn build_interest_liveliness_get_asking(
+    interest_id: u64,
+    keyexprs: LivelinessInterestKeyexprs,
+    keyexpr_mapping_id: crate::wire_id::ExprId,
+    keyexpr_suffix: Option<&str>,
+) -> Result<InterestOwned, CodecError> {
     build_liveliness_token_interest(
         interest_id,
+        keyexprs,
         /*current=*/ true,
         /*future=*/ false,
         Some((keyexpr_mapping_id, keyexpr_suffix)),
     )
+}
+
+/// The kinds the Interest of a liveliness subscriber or get asks for under `keyexprs`: the
+/// tokens, and under `ask` the key expressions too, as both originals ask (`K` and `T`).
+/// Under `omit` the peer is not asked to declare an id for a key before it names a token by it,
+/// which a session whose links all name keys by the shared dictionary has no use for.
+pub fn liveliness_interest_kinds(keyexprs: LivelinessInterestKeyexprs) -> InterestKinds {
+    match keyexprs {
+        LivelinessInterestKeyexprs::Ask => InterestKinds::KEYEXPRS | InterestKinds::TOKENS,
+        LivelinessInterestKeyexprs::Omit => InterestKinds::TOKENS,
+    }
 }
 
 /// R2316 — the ROUTER-plane copy of a downstream client's CURRENT token
@@ -533,18 +584,25 @@ fn build_interest_composed(
     Ok(interest)
 }
 
-/// The liveliness-token arm of [`build_restricted_interest`] — kinds fixed
-/// to [`InterestKinds::TOKENS`]. Kept as a named wrapper because the two
+/// The liveliness-token Interest, asking for the kinds `keyexprs` names
+/// ([`liveliness_interest_kinds`]). Kept as a named wrapper because the two
 /// public liveliness builders differ only in C / F and share this kind
-/// choice; inlining it would restate `TOKENS` at both.
+/// choice; inlining it would restate the choice at both.
 #[cfg(feature = "alloc")]
 fn build_liveliness_token_interest(
     interest_id: u64,
+    keyexprs: LivelinessInterestKeyexprs,
     current: bool,
     future: bool,
     keyexpr: Option<(crate::wire_id::ExprId, Option<&str>)>,
 ) -> Result<InterestOwned, CodecError> {
-    build_restricted_interest(interest_id, InterestKinds::TOKENS, current, future, keyexpr)
+    build_interest_of_kinds(
+        interest_id,
+        liveliness_interest_kinds(keyexprs),
+        current,
+        future,
+        keyexpr,
+    )
 }
 
 /// Build an `Interest` asking the peer for its SUBSCRIBER declarations
@@ -942,6 +1000,70 @@ mod tests {
             "FUTURE (F) bit MUST be clear — a get is one-shot, not an ongoing subscription",
         );
         assert_eq!(get.header & 0x20, 0x20, "CURRENT (C) bit must be set");
+    }
+
+    /// `liveliness-interest-keyexprs`: `ask` writes the bytes the two originals write, and
+    /// `omit` the same bytes but for `K` in the body header, on the get and on the subscriber.
+    #[cfg(feature = "codec-declare")]
+    #[test]
+    fn a_liveliness_interest_under_omit_asks_for_the_tokens_alone() {
+        assert_eq!(
+            liveliness_interest_kinds(LivelinessInterestKeyexprs::Ask).bits(),
+            0x09
+        );
+        assert_eq!(
+            liveliness_interest_kinds(LivelinessInterestKeyexprs::Omit).bits(),
+            0x08
+        );
+        let key = Some("liveliness/dev");
+        let get_ask =
+            build_interest_liveliness_get_asking(7, LivelinessInterestKeyexprs::Ask, 0, key)
+                .unwrap()
+                .wire();
+        assert_eq!(
+            get_ask,
+            build_interest_liveliness_get(7, 0, key).unwrap().wire()
+        );
+        let get_omit =
+            build_interest_liveliness_get_asking(7, LivelinessInterestKeyexprs::Omit, 0, key)
+                .unwrap()
+                .wire();
+        // outer `MID | C`, id 7, then the body header: `TO | R | N | M` with `K` clear.
+        assert_eq!(get_omit.get(..3), Some(&[0x39u8, 0x07, 0x78][..]));
+        assert_eq!(get_omit.get(3..), get_ask.get(3..));
+        assert_eq!(get_omit.len(), get_ask.len());
+        for history in [false, true] {
+            let ask = build_interest_liveliness_subscriber_asking(
+                9,
+                history,
+                LivelinessInterestKeyexprs::Ask,
+                0,
+                key,
+            )
+            .unwrap()
+            .wire();
+            assert_eq!(
+                ask,
+                build_interest_liveliness_subscriber(9, history, 0, key)
+                    .unwrap()
+                    .wire()
+            );
+            let omit = build_interest_liveliness_subscriber_asking(
+                9,
+                history,
+                LivelinessInterestKeyexprs::Omit,
+                0,
+                key,
+            )
+            .unwrap()
+            .wire();
+            // The body header is the third byte: the outer header and the id 9 come first.
+            assert_eq!(ask.get(2), Some(&0x79));
+            assert_eq!(omit.get(2), Some(&0x78));
+            assert_eq!(omit.get(..2), ask.get(..2));
+            assert_eq!(omit.get(3..), ask.get(3..));
+            assert!(omit.ends_with(&QOS_EXT_TAIL), "{omit:02x?}");
+        }
     }
 
     /// R2316 — the ROUTER-plane builder stamps `ext_qos` in BOTH propagated

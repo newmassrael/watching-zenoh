@@ -244,7 +244,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
  * held, ZEXT_CHANNEL_FULL_REFUSE refuses the newest without copying it and
  * ZEXT_CHANNEL_FULL_DROP_OLDEST drops the oldest held; a copy refused for want
  * of room (on the cooperative engine, a full object pool or payload block)
- * leaves the channel as it was. Each is counted (zext_channel_counts_t). Its
+ * leaves the channel as it was. With max_bytes set, an element whose payload
+ * would take the payload bytes held past it is handled as a full channel's,
+ * the ring dropping its oldest until the newest fits, and one whose payload
+ * alone is past it is refused by either policy; a program that wants a worker
+ * per link makes a channel per link and routes by zext_sample_get_link_peer. Each is counted (zext_channel_counts_t). Its
  * drop closes the channel; once the handle is dropped it keeps nothing.
  *
  * THE RECEIVES null out, then move the oldest element into it: Z_OK. With
@@ -268,29 +272,33 @@ typedef uint8_t zext_channel_full_t;
                                                        held dropped for it */
 
 /* Read under SIZED STRUCTS, and written by zext_channel_options_default:
- * zero it and set struct_size before asking for the defaults. 24 bytes on a
- * 64-bit target, 16 on a 32-bit one. */
+ * zero it and set struct_size before asking for the defaults. 32 bytes on a
+ * 64-bit target, 20 on a 32-bit one; one sized before max_bytes has no bound
+ * in bytes. */
 typedef struct zext_channel_options_t {
   size_t struct_size;       /* sizeof this struct, set by the program */
   size_t capacity;          /* elements held at once, at least 1; 256 */
   zext_channel_full_t full; /* ZEXT_CHANNEL_FULL_REFUSE */
   uint8_t reserved[7];      /* zero */
+  size_t max_bytes;         /* payload bytes held at once; 0, no bound */
 } zext_channel_options_t;
 
 /* Written by get_counts under SIZED STRUCTS. struct_size is followed by size_t
  * members, so the first uint64_t lies on 8 bytes on every target and no
- * reserved_size is held. */
+ * reserved_size is held. One sized before held_bytes is written as before. */
 typedef struct zext_channel_counts_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   size_t capacity;
   size_t held;        /* elements held now */
   size_t most_held;   /* the most held at once */
   uint64_t taken;     /* elements the callback put in */
-  uint64_t refused;   /* refused for want of a free place */
+  uint64_t refused;   /* refused for want of a place or of max_bytes */
   uint64_t dropped;   /* held ones dropped for a newer */
   uint64_t not_kept;  /* lost because their copy found no room */
   bool closed;        /* the callback has been dropped */
   uint8_t reserved[7]; /* zero */
+  size_t held_bytes;   /* payload bytes held now */
+  size_t most_held_bytes; /* the most payload bytes held at once */
 } zext_channel_counts_t;
 
 /* The handles of the channels of each element kind. */
@@ -323,10 +331,10 @@ typedef struct zext_moved_channel_reply_t {
 } zext_moved_channel_reply_t;
 
 #if defined(ZEXT_FEATURE_PLACED_CHANNELS) && ZEXT_FEATURE_PLACED_CHANNELS == 1
-/* Fill options with the defaults: 256 places, refusing when full. Written no
- * further than its struct_size, which is kept; nothing for NULL or a
- * struct_size short of the struct. Requires: the placed-channels
- * capability. */
+/* Fill options with the defaults: 256 places, refusing when full, no bound
+ * in bytes. Written no further than its struct_size, which is kept; nothing
+ * for NULL or a struct_size short of the members before max_bytes.
+ * Requires: the placed-channels capability. */
 ZEXT_API void ZEXT_CALL
 zext_channel_options_default(zext_channel_options_t *options);
 

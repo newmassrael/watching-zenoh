@@ -2759,6 +2759,85 @@ config WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ALLOWS_AGAIN
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_REPLY_ERR_KEY
+	prompt "reply-err-key"
+	default WZ_POLICY_REPLY_ERR_KEY_EMPTY
+	help
+	  Which key the Response that carries an Err names. `query-key` is zenoh's: the
+	  key of the query it answers. `empty`, as zenoh-pico does, names no key: id 0
+	  and no text. Neither original reads the key of an Err it receives, which goes
+	  to its query by the request id, so `empty` saves the key's bytes on every
+	  Err and changes nothing a querier reads.
+	  Upstream: Writes the query's key into the Response that carries an Err
+	  (`zenoh/src/api/builders/reply.rs` @
+	  `suffix: std::borrow::Cow::Owned(self.query.key_expr().as_str().to_owned()),`).
+
+config WZ_POLICY_REPLY_ERR_KEY_QUERY_KEY
+	bool "query-key"
+
+config WZ_POLICY_REPLY_ERR_KEY_EMPTY
+	bool "empty"
+
+endchoice
+
+config WZ_POLICY_REPLY_ERR_KEY_ALLOWS_QUERY_KEY
+	bool "reply-err-key allows query-key" if !WZ_POLICY_REPLY_ERR_KEY_QUERY_KEY
+	default y
+	help
+	  Whether `query-key` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_REPLY_ERR_KEY_ALLOWS_EMPTY
+	bool "reply-err-key allows empty" if !WZ_POLICY_REPLY_ERR_KEY_EMPTY
+	default y
+	help
+	  Whether `empty` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS
+	prompt "liveliness-interest-keyexprs"
+	default WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ASK
+	help
+	  What the Interest of a liveliness subscriber and of a liveliness get asks the
+	  peer for besides its tokens. `ask` is upstream's, and zenoh-pico's: the
+	  peer's key expression declarations too, so the peer may declare an id for a
+	  key before it names a token by it. `omit` asks for the tokens alone, for a
+	  deployment whose nodes name keys by the key-id dictionary they all hold, where
+	  the peer needs no declaration to shorten a key. A session opened with `omit`
+	  is refused unless its `key-wire-form` and the value stated for each of its
+	  endpoints are all `shared`, and a build without the shared-key-ids capability
+	  and a router node refuse `omit` always.
+	  Upstream: Asks the peer for its key expression declarations with its tokens in
+	  the Interest of a liveliness subscriber and of a liveliness get
+	  (`zenoh/src/api/session.rs` @
+	  `options: InterestOptions::KEYEXPRS + InterestOptions::TOKENS,`).
+
+config WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ASK
+	bool "ask"
+
+config WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_OMIT
+	bool "omit"
+
+endchoice
+
+config WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ALLOWS_ASK
+	bool "liveliness-interest-keyexprs allows ask" if !WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ASK
+	default y
+	help
+	  Whether `ask` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ALLOWS_OMIT
+	bool "liveliness-interest-keyexprs allows omit" if !WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_OMIT
+	default y
+	help
+	  Whether `omit` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_DECLARED_KEY_ANNOUNCE
 	prompt "declared-key-announce"
 	default WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_DECLARE
