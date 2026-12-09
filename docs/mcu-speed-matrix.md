@@ -339,13 +339,26 @@ buffer of that length rounded up to a whole word less the sequence, 1,516 bytes 
 the allocator caps a packet of no family at the interface's MTU and the Ethernet header, 1,514 bytes
 (subsys/net/ip/net_pkt.c, `pkt_buffer_length`), so the driver's last write of the frame fails and it
 discards the frame without a count. Any frame of 1,513 or 1,514 bytes is lost so, on the emulator as on a
-board with this card, and the first IPv4 fragment of every datagram past the MTU is one.
+board with this card, and the first IPv4 fragment of every datagram past the MTU is one. Upstream's main does not have a fix
+(read at 584f5160ebfc); patch 0001 of deploy/zephyr-patches reads the frame into a packet of its own
+length and the sequence past it, so with the queue applied the cells receive their samples, and a tree
+without it (the run records which, as `zephyr`) loses them all, every run.
 
 **The receiving cells: a burst the guest's Ethernet layer never recovered from.** One cell of the
 twenty-four lost its window: the guest's IPv4 layer took 78 frames of 3,351 and its Ethernet layer
 discarded the rest (`guest_l2_dropped` 3,267). Its publisher had fallen 123 slots behind on the host and
 put what it owed at once, so the guest was handed a burst at the start of the window; no other receiving
-cell shows a discard. Why the stack's Ethernet layer discards every frame after it is not attributed yet.
+cell shows a discard. Two defects make that burst permanent. The driver drops a frame it cannot take a
+packet for (the receive pool runs out in the burst) by the card's fast-forward of its receive FIFO,
+`smsc_discard_pkt`, which the datasheet allows only over four or more DWORDs; and QEMU's model of the card
+(hw/net/lan9118.c, the `RX_FFWD` write of `RX_DP_CTRL`) advances the FIFO's head by the frame but never
+lowers its count of used words nor clears the frame's remaining size, so after the first fast-forward
+every later frame is read from the wrong word. The Ethernet layer then finds no type it knows in what it
+reads and drops it (`processing_error`), to the end of the cell. Patch 0002 discards a frame by reading
+its words out, which the card does in any size, so no fast-forward is issued; the model's defect stays
+QEMU's (a report is drafted in docs/zephyr-upstream-drafts.md) and no longer has a caller. What remains
+real time is the publisher's offered load: a host that runs it late still hands the guest a burst, which
+the guest now drops in part, counted, and recovers from.
 
 **What the layers leave.** In the receiving cells the frames on the wire are fewer than the samples, since
 the router batches samples into one frame; the samples are compared with the publisher's count. The router

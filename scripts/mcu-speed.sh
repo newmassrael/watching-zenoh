@@ -196,6 +196,11 @@ if ((build)); then
     # The physical path: Zephyr writes linker snippets relative to the tree, and a path through a link
     # resolves them wrong (the reason is written at _qz_toolchain in scripts/run-ci.sh).
     zephyr_base="$(cd "$zephyr_base" && pwd -P)"
+    # What the images are built from, against the pin and its patch queue (deploy/zephyr-patches): a
+    # run records it, so a cell lost to a defect the queue fixes is read as a tree without the fix.
+    python3 "$ROOT/scripts/lib/zephyr_patch_queue.py" --describe "$zephyr_base" >"$images/zephyr-tree" \
+        || refuse "the Zephyr tree at $zephyr_base cannot be described against the pin"
+    echo "mcu-speed: zephyr $(cat "$images/zephyr-tree")"
     ((images_only)) || build_peer
     for arm in "${build_arms[@]}"; do
         for threads in st mt; do
@@ -210,7 +215,7 @@ fi
 
 run="$out/runs/$(date -u +%Y%m%dT%H%M%S)"
 args=(run --images "$images" --peer "$peer" --pacer "$pacer" --zenohd "$zenohd" --run "$run" --board "$board"
-    --reps "$reps" --sizes "$sizes")
+    --reps "$reps" --sizes "$sizes" --zephyr-tree "$(cat "$images/zephyr-tree" 2>/dev/null || echo "not recorded")")
 [[ -n "$machine" ]] && args+=(--qemu-machine "$machine")
 if ! python3 "$ROOT/scripts/host-bench/mcu_speed.py" "${args[@]}" ${extra[@]+"${extra[@]}"}; then
     refuse "the run did not finish (above)"
