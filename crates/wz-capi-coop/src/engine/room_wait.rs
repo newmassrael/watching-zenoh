@@ -340,6 +340,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// chain for, as `keeps_chain` answers (`SessionLinkActions::keeps_chain_for`): the link
     /// writes nothing else until that send comes back, so a send ahead of it in the line waits on
     /// its chain, and it would wait on that send in turn until one of the two spent its wait.
+    /// What the reader owes a face's link stands first in its line (`Self::owed_first`): a send
+    /// that waits takes the room only once those answers left, since the reader asks the link once
+    /// a pass and a send that waits beside it would take each room the link makes.
     #[inline(always)]
     pub(super) fn passes_over(
         &self,
@@ -349,9 +352,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         #[cfg(wz_behind_waiters)]
         {
-            let behind = self.rooms.behind(at, again.map(|again| &again.line))
-                && !self.reads_here()
-                && !keeps_chain();
+            let ahead = self.rooms.behind(at, again.map(|again| &again.line));
+            let behind = (ahead || self.owed_first(at)) && !self.reads_here() && !keeps_chain();
             #[cfg(test)]
             if behind {
                 self.takes
@@ -365,6 +367,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = (at, again, keeps_chain);
             false
         }
+    }
+
+    /// Whether the session's reader owes the link of the face at place `at` answers it had no room
+    /// for (`Self::face_owes`): a reply it held and a Final left in its query's row, which no send
+    /// that waits for room goes before (`Self::passes_over`). Its read of that link stops until
+    /// they left, so a peer that waits on that read for room of its own would otherwise wait on
+    /// the sends of this side's program, and a get there for its Final, for as long as they keep
+    /// the link full.
+    #[cfg(wz_finals_kept)]
+    fn owed_first(&self, at: usize) -> bool {
+        self.face_owes(at)
+    }
+
+    /// A build that keeps no answer for its link's room sends each as it is made.
+    #[cfg(all(wz_behind_waiters, not(wz_finals_kept)))]
+    fn owed_first(&self, _at: usize) -> bool {
+        false
     }
 
     /// [`Self::passes_over`] of a send standing in the faces' lines as `again` says, the face's
