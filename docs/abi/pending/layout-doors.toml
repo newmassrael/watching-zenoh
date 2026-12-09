@@ -1,13 +1,14 @@
 summary = '''
 The layout report (`wz_capi_c_layout`, `wz_capi_c_layout_name`) is exported by a build with
-`layout-doors`, off by default, and no longer by every build: zenoh-c has no such doors, and the
-tools that hold this library's types to upstream's read it out of a build that turns it on.
+`layout-doors`, off by default, and no longer by every build: a library built with no feature
+named lacks both doors.
 '''
-change = "meaning"
+change = "break"
 family = "capi-c"
 reason = '''
-A program reads a type's size from the header at compile time, as zenoh-c's does; the report is
-for the gates, and the default library carried its table and walk (about 1.5 KB of code in the
-client build) for none of its programs. The doors' signatures and answers are unchanged.
+Extension doors with no counterpart in upstream zenoh-c, moved behind the default-off
+`layout-doors`: a program reads a type's size from zenoh_opaque.h at compile time, and the report
+is for the gates that hold this library's types to upstream's, which build with it on. The doors'
+signatures and answers are unchanged.
 '''
-approved_by = "the coordinator, 2026-12-09: wz-own doors zenoh-c lacks go behind a switch"
+approved_by = "the coordinator, 2026-12-09: the default export set loses them, a break"
