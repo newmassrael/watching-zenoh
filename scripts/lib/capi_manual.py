@@ -20,6 +20,10 @@ keyed by, so a manual kept elsewhere reads them at the commit it pins.
   comment: one above its block (the declarations with no blank line between them), one after it
   on its line, or, for the owned, loaned and moved types of a handle and its loan, move and drop
   functions, the comment of its owned type;
+- no comment of a shipped header and no help of a limit or a policy says a word of the core's own
+  design (shipped_names.DESIGN_WORDS): a rule's id, after 'rule' or bare as a heading of the
+  conventions names it (CONVENTIONS), a round or an item of its debt register, 'door' for a
+  function, a path of its design documents;
 - the register reads;
 - the export holds to its committed schema, and the schema to its version: its digest is the one
   'deploy/capi-reference-versions.json' recorded for that version, and every version recorded at
@@ -31,23 +35,24 @@ A manual is its maker's, given as a directory ('--manual DIR'): its 'manual.toml
 pages, one Markdown file a page and a language under 'en/' and 'ko/', the Korean of the reference
 under 'ko/reference/' (a catalog a header, '<page>.toml', whose entries are keyed by the declaration
 and carry the hash of the English they translate), and its assets ('style.css', 'manual.js'). The
-reference pages are made from the facts above. '--build' renders one HTML file that opens with no
-network: a table of contents, a search, a light and a dark theme, and English and Korean behind one
-switch (English by default).
+reference pages are made from the facts above, all but the revision history: a manual carries none
+(owner, 2026-12-09), so what a revision says reaches the export alone. The maker renders the manual
+it ships with a renderer of its own, from the export.
 
 '--check --manual DIR' judges the English of that manual: every 'zext_*' and 'ZEXT_*' a page names
 is in the headers, and every 'z_*', 'zp_*' and 'Z_*' in zenoh-pico's headers
 ('vendor/zenoh-pico/include'); a name ending in '*' is a prefix that must name something;
 'manual.toml' lists every page there is and no page that is not; every link reaches a page and a
-heading of it, every picture is there, every arm passage is closed.
+heading of it, every picture is there, every arm passage is closed; and the manual renders, in each
+threading arm, as one HTML file that opens with no network (a table of contents, a search, a light
+and a dark theme, English and Korean behind one switch).
 
 '--check-translations --manual DIR' is the judgement of a release candidate: every page has its
 Korean, made from the English as it is now (the hash of the English page its first comment states),
 with the headings of the English and names and links that hold; every comment of the reference has
 its catalog entry made from the comment as it is now, and no entry translates what is gone. A page
 or an entry that is missing or stale is shown in the Korean manual as the English with a mark that
-its translation is pending, so a build never waits on a translation; 'pico_windows_package.py
---release' refuses a package whose manual shows any such mark ('pending_marks').
+its translation is pending, so a manual never waits on a translation.
 
 '--extra DIR' adds the pages of another directory of the same shape (its 'manual.toml', 'en/',
 'ko/', 'img/'), each of its sections in a slot the manual's 'manual.toml' declares, in the order of
@@ -59,13 +64,12 @@ the file holds those names, so the renaming leaves every link working.
   python3 scripts/lib/capi_manual.py --export OUT.json
   python3 scripts/lib/capi_manual.py --check --manual DIR [--extra DIR]...
   python3 scripts/lib/capi_manual.py --check-translations --manual DIR [--extra DIR]...
-  python3 scripts/lib/capi_manual.py --build OUT.html --arm multi|single --manual DIR [--extra DIR]...
   python3 scripts/lib/capi_manual.py --source-hash PAGE --manual DIR [--extra DIR]...
   python3 scripts/lib/capi_manual.py --translation-skeleton PAGE --manual DIR
   python3 scripts/lib/capi_manual.py --selftest
 
-Exit codes: 0 the facts or the manual hold (or were written); 1 findings, one a line, and '--build'
-and '--export' write nothing; 2 usage, or a source the judgement needs and cannot read (zenoh-pico's
+Exit codes: 0 the facts or the manual hold (or were written); 1 findings, one a line, and '--export'
+writes nothing; 2 usage, or a source the judgement needs and cannot read (zenoh-pico's
 headers in a clone whose submodules were not checked out, for a manual): not a pass.
 """
 
@@ -88,6 +92,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wz_config import read_decl_toml  # noqa: E402
 import abi_register  # noqa: E402  (the register's reader, and what a revision says to a reader)
+import shipped_names  # noqa: E402  (the words of the core's design no shipped text says)
 
 ROOT = Path(__file__).resolve().parents[2]
 # The export of the reference facts (`--export`): its schema, whose `$id` names its version, and the
@@ -113,8 +118,9 @@ LANGS = ("en", "ko")
 ARMS = {"multi": "multi-threaded", "single": "single-threaded"}
 ASSETS = ("style.css", "manual.js")
 PAGE_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
-# The ids the generated pages take; a page of a directory may not take one.
-GENERATED = ("capabilities", "revisions")
+# The ids the generated pages take; a page of a directory may not take one. The revisions of the
+# register are no page: a manual carries no revision history.
+GENERATED = ("capabilities",)
 REF_PREFIX = "ref-"
 SOURCE_MARK = re.compile(r"<!--\s*source-sha256:\s*([0-9a-f]{64})\s*-->")
 ARM_MARK = re.compile(r"^<!-- arm: (multi-threaded|single-threaded|end) -->$")
@@ -139,12 +145,10 @@ UI = {
            "capability": "Capability", "switch": "zenoh-pico switch", "family": "handle family of",
            "pointer": "the pointer type of",
            "copy": "Copy", "copied": "Copied", "theme": "Light or dark", "other_lang": "한국어",
-           "capabilities": "Capabilities", "revisions": "Revision history", "revision": "Revision",
-           "major": "major", "id": "Id", "name": "Name", "macro": "Macro", "decls": "Declarations",
+           "capabilities": "Capabilities", "id": "Id", "name": "Name", "macro": "Macro", "decls": "Declarations",
            "retired": "retired at revision", "no_results": "No results",
            "cap_lead": "Every capability of the library by its stable id, with the declarations a "
                        "build without it leaves out.",
-           "rev_lead": "Each revision of the library's ABI, newest first, with what it changed.",
            "ref_lead": "The declarations of this header, with their comments."},
     "ko": {"search": "검색", "contents": "목차", "on_this_page": "이 페이지의 내용",
            "prev": "이전", "next": "다음", "pending": "번역 대기",
@@ -152,26 +156,16 @@ UI = {
            "capability": "기능", "switch": "zenoh-pico 스위치", "family": "다음 핸들 묶음에 속합니다:",
            "pointer": "다음 함수의 포인터 형식입니다:",
            "copy": "복사", "copied": "복사됨", "theme": "밝게 또는 어둡게", "other_lang": "English",
-           "capabilities": "기능 목록", "revisions": "리비전 이력", "revision": "리비전",
-           "major": "메이저", "id": "ID", "name": "이름", "macro": "매크로", "decls": "선언",
+           "capabilities": "기능 목록", "id": "ID", "name": "이름", "macro": "매크로", "decls": "선언",
            "retired": "폐기된 리비전", "no_results": "결과가 없습니다",
            "cap_lead": "라이브러리의 모든 기능을 고정 ID 순으로 보여 줍니다. 각 기능이 빠진 빌드에서 "
                        "선언되지 않는 항목도 함께 표시합니다.",
-           "rev_lead": "라이브러리 ABI 의 리비전을 최신 순으로 보여 주고, 각 리비전에서 바뀐 내용을 설명합니다.",
            "ref_lead": "이 헤더의 선언과 그 설명입니다."},
 }
 
 
 class Refusal(Exception):
     """The judgement cannot be made: a usage error or a source it cannot read (exit 2)."""
-
-
-class Findings(Exception):
-    """The manual does not hold; '--build' writes nothing."""
-
-    def __init__(self, findings: list[str]):
-        super().__init__(f"{len(findings)} finding(s)")
-        self.findings = findings
 
 
 def sha256(text: str) -> str:
@@ -565,6 +559,38 @@ def documentation_findings(headers: list[Header], rel: str) -> list[str]:
     return out
 
 
+# The document the rules' ids are the headings of ('### E2. ...'): an id a comment names bare, with
+# no 'rule' before it ('the L2 forms'), is read against them (`shipped_names.design_words`).
+CONVENTIONS = Path("docs/design/zext-conventions.md")
+RULE_HEADING = re.compile(r"^### ([A-Z][0-9]+[a-z]?)\. ", re.M)
+C_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+CONFIG_ROWS = (("limits", "limit"), ("policies", "policy"))
+
+
+def rule_ids(root: Path) -> tuple[str, ...]:
+    """The ids of the rules `CONVENTIONS` states, none where it is not in the tree."""
+    path = root / CONVENTIONS
+    return tuple(RULE_HEADING.findall(path.read_text(encoding="utf-8"))) if path.is_file() else ()
+
+
+def vocabulary_findings(headers: list[Header], config: dict, rel: str, ids: tuple[str, ...] = ()) -> list[str]:
+    """Each word of the core's design (`shipped_names.design_words`), and each rule id of `ids` named
+    bare, in a comment of a shipped header or in the help of a limit or a policy of the declaration:
+    the texts a package's headers and a manual carry to a program's author."""
+    out = []
+    for header in headers:
+        text = header.path.read_text(encoding="utf-8")
+        for comment in C_COMMENT.finditer(text):
+            first = text.count("\n", 0, comment.start())
+            for line, word, why in shipped_names.design_words(comment.group(0), ids):
+                out.append(f"{rel}/{header.shown}:{first + line}: says {word!r}, {why}")
+    for key, noun in CONFIG_ROWS:
+        for row in config.get(key, []):
+            for _, word, why in shipped_names.design_words(str(row.get("help", "")), ids):
+                out.append(f"deploy/wz-config.toml: the help of {noun} {row.get('id')} says {word!r}, {why}")
+    return out
+
+
 def covered(name: str, documented: set) -> bool:
     """Whether a name has its comment: its own, its handle family's (the owned type's), or, for
     the pointer type of a door (zext_pfn_X_t), the door's."""
@@ -623,7 +649,6 @@ class Manual:
     pages: dict
     headers: list
     capabilities: list
-    revisions: list
     catalogs: dict
     catalog_files: dict
     public: dict
@@ -823,12 +848,7 @@ def load(root: Path, directory: Path, extras: list[Path] | tuple = ()) -> Manual
     known.update(public)
     for path in sorted((root / EXAMPLES).glob("*.[ch]")) if (root / EXAMPLES).is_dir() else []:
         known.update(re.findall(r"\b(?:zext|ZEXT)_[A-Za-z0-9_]*", path.read_text(encoding="utf-8")))
-    capabilities: list[dict] = []
-    revisions: list[dict] = []
-    if register is not None:
-        capabilities = register["rows"]
-        revisions = [dict(row, summary=abi_register.shown_summary(register, row["revision"]))
-                     for row in register["revisions"]]
+    capabilities: list[dict] = [] if register is None else register["rows"]
     pages: dict[str, Source] = {}
     for section in sections:
         if section.generate:
@@ -859,8 +879,8 @@ def load(root: Path, directory: Path, extras: list[Path] | tuple = ()) -> Manual
     catalogs: dict[str, dict] = {}
     catalog_files: dict[str, str] = {}
     reference = directory / "ko" / "reference"
-    for page in [h.page for h in headers] + ["revisions"]:
-        name = page[len(REF_PREFIX):] if page.startswith(REF_PREFIX) else page
+    for page in [h.page for h in headers]:
+        name = page[len(REF_PREFIX):]
         path = reference / f"{name}.toml"
         shown = f"{shown_dir(root, directory)}/ko/reference/{name}.toml"
         catalog_files[page] = shown
@@ -877,7 +897,7 @@ def load(root: Path, directory: Path, extras: list[Path] | tuple = ()) -> Manual
         else:
             findings.append(f"{shown_dir(root, directory)}/{asset}: missing")
             assets[asset] = ""
-    return Manual(root, title, sections, pages, headers, capabilities, revisions, catalogs, catalog_files,
+    return Manual(root, title, sections, pages, headers, capabilities, catalogs, catalog_files,
                   public, sorted(known), pico, assets, findings, directory)
 
 
@@ -1301,7 +1321,6 @@ def reference_anchors(manual: Manual) -> dict[str, set]:
                 names.add(section_anchor(unit.uid))
         out[header.page] = names
     out["capabilities"] = {f"cap-{row.get('name')}" for row in manual.capabilities}
-    out["revisions"] = {f"revision-{row.get('revision')}" for row in manual.revisions}
     return out
 
 
@@ -1374,14 +1393,6 @@ def has_prose(unit: Unit) -> bool:
     return bool(unit.doc.strip() or (unit.kind == "section" and unit.title.strip()))
 
 
-def revision_units(manual: Manual) -> list[Unit]:
-    out = []
-    for row in manual.revisions:
-        summary = str(row.get("summary", "")).strip("\n")
-        out.append(Unit("revision", f"revision-{row.get('revision')}", 0, doc=summary))
-    return out
-
-
 def catalog_findings(manual: Manual, page: str, units: list[Unit], shown_of: str) -> list[str]:
     out = []
     catalog = manual.catalogs.get(page, {})
@@ -1426,7 +1437,6 @@ def translation_findings(manual: Manual) -> list[str]:
                 out.append(f"{shown_dir(manual.root, directory)}/ko/{path.name}: translates no page")
     for header in manual.headers:
         out += catalog_findings(manual, header.page, header.units, f"{INCLUDE.as_posix()}/{header.shown}")
-    out += catalog_findings(manual, "revisions", revision_units(manual), REGISTER.as_posix())
     reference = manual.directory / "ko" / "reference"
     known_files = set(manual.catalog_files.values())
     for path in sorted(reference.glob("*.toml")) if reference.is_dir() else []:
@@ -1490,7 +1500,7 @@ def badges(manual: Manual, guard: list[str], lang: str) -> str:
 
 
 # How a page or an entry shown as its English instead of its Korean opens its mark (`pending_mark`):
-# what a release reads off a package's manual (`pending_marks`). Every other `<` of a page is its
+# what a reader of a built manual counts (`pending_marks`). Every other `<` of a page is its
 # markup or escaped text, so nothing else of the manual writes it.
 PENDING_OPEN = '<span class="pending">'
 
@@ -1586,23 +1596,6 @@ def render_capabilities(manual: Manual, lang: str) -> str:
             f'<th>{ui["decls"]}</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
 
 
-def render_revisions(manual: Manual, lang: str) -> tuple[str, list]:
-    parts, heads = [], []
-    md = Markdown(lang, "revisions", REGISTER.as_posix(), manual.public, None)
-    for unit, row in sorted(zip(revision_units(manual), manual.revisions),
-                            key=lambda pair: -(pair[1].get("revision") or 0)):
-        _, text, pending = reference_text(manual, "revisions", unit, lang)
-        title = f'{UI[lang]["revision"]} {row.get("revision")}'
-        heads.append((2, unit.uid, title))
-        parts.append(heading(2, lang, "revisions", unit.uid, html.escape(title)))
-        parts.append(f'<p class="meta">{UI[lang]["major"]} {row.get("major")}</p>')
-        paras = [md.inline(" ".join(l.strip() for l in p.split("\n")), 0)
-                 for p in re.split(r"\n\s*\n", text) if p.strip()]
-        parts.append(f'<div class="prose">{pending_mark(lang) if pending else ""}'
-                     + "".join(f"<p>{p}</p>" for p in paras) + "</div>")
-    return "".join(parts), heads
-
-
 def toc(lang: str, page: str, heads: list) -> str:
     if not heads:
         return ""
@@ -1662,11 +1655,8 @@ def render_site(manual: Manual, arm: str) -> str:
             elif pid in headers:
                 body, heads = render_reference(manual, headers[pid], lang)
                 summary = ui["ref_lead"]
-            elif pid == "capabilities":
-                body, heads, summary = render_capabilities(manual, lang), [], ui["cap_lead"]
             else:
-                body, heads = render_revisions(manual, lang)
-                summary = ui["rev_lead"]
+                body, heads, summary = render_capabilities(manual, lang), [], ui["cap_lead"]
             pager = []
             if k > 0:
                 pager.append(f'<a class="prev" href="#{order[k - 1]}"><span>{ui["prev"]}</span>'
@@ -1715,22 +1705,9 @@ def json_text(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True).replace("</", "<\\/")
 
 
-def build_html(arm: str, directory: Path, extras: list | tuple = (), root: Path = ROOT) -> str:
-    """The manual in `directory` of the threading arm 'arm' ('multi' or 'single') as one HTML file,
-    in the core's default names. Findings of '--check' refuse it (Findings); a source it cannot
-    read, Refusal."""
-    if arm not in ARMS:
-        raise Refusal(f"--arm is one of {', '.join(ARMS)}, not {arm!r}")
-    manual = load(root, directory, extras)
-    findings = english_findings(manual)
-    if findings:
-        raise Findings(findings)
-    return render_site(manual, arm)
-
-
 def write_atomically(path: Path, text: str) -> None:
     if path.is_dir():
-        raise Refusal(f"{path} is a directory; --build writes one file")
+        raise Refusal(f"{path} is a directory; --export writes one file")
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(prefix=".manual-", dir=str(path.parent))
     try:
@@ -1745,13 +1722,10 @@ def write_atomically(path: Path, text: str) -> None:
 
 def skeleton(manual: Manual, page: str) -> str:
     """The catalog entries a page of the reference still needs, with the English to translate."""
-    if page == "revisions":
-        units = revision_units(manual)
-    else:
-        header = next((h for h in manual.headers if h.page == page), None)
-        if header is None:
-            raise Refusal(f"{page} is no page of the reference ({', '.join(h.page for h in manual.headers)}, revisions)")
-        units = header.units
+    header = next((h for h in manual.headers if h.page == page), None)
+    if header is None:
+        raise Refusal(f"{page} is no page of the reference ({', '.join(h.page for h in manual.headers)})")
+    units = header.units
     catalog = manual.catalogs.get(page, {})
     out = []
     for unit in units:
@@ -1828,6 +1802,8 @@ def export_document(root: Path) -> tuple[dict, list[str]]:
     as the catalogs are (`catalog_findings`)."""
     headers, register, findings = reference_facts(root)
     findings += documentation_findings(headers, INCLUDE.as_posix())
+    config = config_facts(root)
+    findings += vocabulary_findings(headers, config, INCLUDE.as_posix(), rule_ids(root))
     revisions = [] if register is None else [
         dict(row, summary=abi_register.shown_summary(register, row["revision"])) for row in register["revisions"]]
     last = revisions[-1] if revisions else {}
@@ -1845,7 +1821,7 @@ def export_document(root: Path) -> tuple[dict, list[str]]:
         "revisions": [{"revision": row["revision"], "major": row["major"],
                        "summary": str(row["summary"]).strip("\n"),
                        "hash": short_hash(str(row["summary"]).strip("\n"))} for row in revisions],
-        "config": config_facts(root),
+        "config": config,
         "catalog": {"path": CATALOG_SCHEMA.as_posix(), "hash": short_hash(catalog_text),
                     "schema": json.loads(catalog_text)},
     }
@@ -1971,17 +1947,16 @@ def reference_check(root: Path, base_versions: str | None) -> tuple[dict, list[s
 # ---------------------------------------------------------------------------
 
 USAGE = ("usage: capi_manual.py --check [--manual DIR [--extra DIR]...] | --export OUT | "
-         "--check-translations --manual DIR | --build OUT --arm multi|single --manual DIR | "
+         "--check-translations --manual DIR | "
          "--source-hash PAGE --manual DIR | --translation-skeleton PAGE --manual DIR | --selftest; "
          "--extra DIR... goes with --manual")
 # The modes that read a manual, which --manual names: the reference facts alone are this tree's.
-NEEDS_MANUAL = ("--check-translations", "--build", "--source-hash", "--translation-skeleton")
+NEEDS_MANUAL = ("--check-translations", "--source-hash", "--translation-skeleton")
 
 
-def parse_args(argv: list[str]) -> tuple[str, str | None, str | None, Path | None, list[Path]]:
+def parse_args(argv: list[str]) -> tuple[str, str | None, Path | None, list[Path]]:
     mode: str | None = None
     value: str | None = None
-    arm: str | None = None
     manual: Path | None = None
     extras: list[Path] = []
     i = 0
@@ -1993,15 +1968,11 @@ def parse_args(argv: list[str]) -> tuple[str, str | None, str | None, Path | Non
             mode = word
             i += 1
             continue
-        if word in ("--build", "--export", "--source-hash", "--translation-skeleton", "--arm", "--extra", "--manual"):
+        if word in ("--export", "--source-hash", "--translation-skeleton", "--extra", "--manual"):
             if i + 1 >= len(argv):
                 raise Refusal(f"{word} takes a value. {USAGE}")
             given = argv[i + 1]
-            if word == "--arm":
-                if arm is not None:
-                    raise Refusal("--arm is given once")
-                arm = given
-            elif word == "--manual":
+            if word == "--manual":
                 if manual is not None:
                     raise Refusal("--manual is given once")
                 manual = Path(given)
@@ -2016,10 +1987,6 @@ def parse_args(argv: list[str]) -> tuple[str, str | None, str | None, Path | Non
         raise Refusal(f"{word} is no option. {USAGE}")
     if mode is None:
         raise Refusal(USAGE)
-    if (mode == "--build") != (arm is not None):
-        raise Refusal("--arm goes with --build, and --build with --arm")
-    if arm is not None and arm not in ARMS:
-        raise Refusal(f"--arm is one of {', '.join(ARMS)}, not {arm!r}")
     if mode in NEEDS_MANUAL and manual is None:
         raise Refusal(f"{mode} reads a manual: name its directory with --manual DIR")
     if manual is not None and mode in ("--selftest", "--export"):
@@ -2028,7 +1995,7 @@ def parse_args(argv: list[str]) -> tuple[str, str | None, str | None, Path | Non
         raise Refusal("--extra adds to a manual: name it with --manual DIR")
     if extras and mode == "--translation-skeleton":
         raise Refusal(f"--extra does not go with {mode}")
-    return mode, value, arm, manual, extras
+    return mode, value, manual, extras
 
 
 def report(findings: list[str], out) -> int:
@@ -2045,7 +2012,7 @@ def run(argv: list[str], root: Path = ROOT, out=None, err=None, *,
     out = out or sys.stdout
     err = err or sys.stderr
     try:
-        mode, value, arm, directory, extras = parse_args(argv)
+        mode, value, directory, extras = parse_args(argv)
         if mode == "--selftest":
             return selftest()
         if mode in ("--check", "--export") and directory is None:
@@ -2081,13 +2048,6 @@ def run(argv: list[str], root: Path = ROOT, out=None, err=None, *,
             print(f"capi_manual: every page and every comment has its Korean ({len(manual.order)} pages)",
                   file=out)
             return 0
-        if mode == "--build":
-            findings = english_findings(manual)
-            if findings:
-                return report(findings, out)
-            write_atomically(Path(value), render_site(manual, arm))
-            print(f"capi_manual: wrote {value} ({arm}-threaded arm)", file=out)
-            return 0
         if mode == "--source-hash":
             src = manual.pages.get(value)
             if src is None or src.en is None:
@@ -2119,9 +2079,9 @@ FIXTURE_A = """/*
 extern "C" {
 #endif
 
-/* ================================================ the doors
+/* ================================================ the functions
  *
- * What the doors of this section do. */
+ * What the functions of this section do. */
 
 /* How a thing is driven. */
 typedef uint8_t zext_drive_t;
@@ -2148,7 +2108,7 @@ typedef struct zext_loaned_thing_t { void *_handle; } zext_loaned_thing_t;
 
 ZEXT_API void ZEXT_CALL zext_thing_drop(zext_owned_thing_t *this_);
 
-/* ================================================ pointer types of the doors */
+/* ================================================ pointer types of the functions */
 
 typedef void (ZEXT_CALL *zext_pfn_thing_drop_t)(zext_owned_thing_t *this_);
 typedef void (ZEXT_CALL *zext_pfn_internal_thing_null_t)(zext_owned_thing_t *this_);
@@ -2176,7 +2136,7 @@ inline void zext_loan(int x) { (void)x; }
 FIXTURE_ZEXT = """/*
  * SPDX-License-Identifier: X
  *
- * zext.h -- the fixture's doors.
+ * zext.h -- the fixture's functions.
  */
 
 #ifndef INCLUDE_ZEXT_H
@@ -2278,17 +2238,14 @@ def translate_fixture(root: Path) -> None:
         english_text = (manual / "en" / f"{pid}.md").read_text(encoding="utf-8")
         put(manual / "ko" / f"{pid}.md", f"<!-- source-sha256: {sha256(english_text)} -->\n{text}")
     loaded = load(root, manual)
-    for page in [h.page for h in loaded.headers] + ["revisions"]:
-        units = (revision_units(loaded) if page == "revisions"
-                 else next(h for h in loaded.headers if h.page == page).units)
-        rows = []
-        for unit in units:
+    for header in loaded.headers:
+        page, rows = header.page, []
+        for unit in header.units:
             if has_prose(unit):
                 rows.append(f'[[entry]]\nid = "{unit.uid}"\nsource = "{unit.source}"\n'
                             + (f"title = '''제목 {unit.uid}'''\n" if unit.kind == "section" else "")
                             + f"text = '''\n번역 {unit.uid}\n'''\n")
-        name = page[len(REF_PREFIX):] if page.startswith(REF_PREFIX) else page
-        put(manual / "ko" / "reference" / f"{name}.toml", "\n".join(rows))
+        put(manual / "ko" / "reference" / f"{page[len(REF_PREFIX):]}.toml", "\n".join(rows))
 
 
 def selftest() -> int:
@@ -2327,7 +2284,7 @@ def selftest() -> int:
         kinds = [(u.kind, u.uid) for u in header.units]
         expect("a header reads as its intro, sections, notes and blocks, the C++ arm and internal "
                "declarations left out",
-               ("intro", "intro") in kinds and ("section", "section:the-doors") in kinds
+               ("intro", "intro") in kinds and ("section", "section:the-functions") in kinds
                and ("decls", "zext_drive_t") in kinds and ("decls", "zext_thing_open") in kinds
                and any(k == "note" for k, _ in kinds) and "zext_loan" not in manual.public
                and "zext_internal_thing_check" not in manual.public, kinds)
@@ -2351,10 +2308,12 @@ def selftest() -> int:
         expect("the reference links a name to its declaration and shows its capability and family",
                'href="#ref-a/zext_thing_open"' in multi and "#capabilities/cap-thing" in multi
                and "handle family of" in multi and 'id="en--capabilities--cap-thing"' in multi)
-        expect("the revision history is newest first",
-               multi.index('id="en--revisions--revision-2"') < multi.index('id="en--revisions--revision-1"'))
-        expect("a revision says what its correction says, not its filed words",
-               "The second, as corrected." in multi and "The second.<" not in multi)
+        for arm, site in (("multi", multi), ("single", single)):
+            expect(f"the {arm}-threaded manual carries no revision history: no page of it, and neither "
+                   "what a revision filed nor what its correction says",
+                   'data-page="revisions"' not in site and "#revisions" not in site
+                   and "The first revision, with" not in site and "The second." not in site
+                   and "The second, as corrected." not in site)
         for name in (EXT_HEADER, "zext_pico", "wz_capi_pico"):
             attributes = re.findall(r'\s[a-z-]+="([^"]*)"', multi)
             scripts = re.findall(r"<script>(.*?)</script>", multi, re.S)
@@ -2436,6 +2395,11 @@ def selftest() -> int:
                "of a site counts as one",
                pending_marks(stale_site) == whole + 1 and pending_marks(site) == whole + 1,
                (whole, pending_marks(stale_site), pending_marks(site)))
+        found = findings_with(book / "ko" / "reference" / "revisions.toml",
+                              '[[entry]]\nid = "revision-1"\nsource = "0000000000000000"\ntext = \'\'\'x\'\'\'\n',
+                              korean_too=True)
+        expect("a catalog of the revision history translates no page",
+               has(found, "ko/reference/revisions.toml", "translates no page"), found)
         catalog = book / "ko" / "reference" / "a.toml"
         found = findings_with(catalog, catalog.read_text(encoding="utf-8")
                               + '\n[[entry]]\nid = "zext_gone"\nsource = "0000000000000000"\ntext = \'\'\'x\'\'\'\n',
@@ -2482,23 +2446,18 @@ def selftest() -> int:
         with_book = ["--manual", str(book)]
         try:
             expect("--check of the clean fixture's manual exits 0", run(["--check"] + with_book, root, sink, sink, base_versions=no_base) == 0)
-            expect("--build writes the file",
-                   run(["--build", str(out_path), "--arm", "multi"] + with_book, root, sink, sink, base_versions=no_base) == 0
-                   and out_path.is_file())
-            out_path.unlink()
-            put(index, FIXTURE_INDEX + "\n" + BT + "zext_nothing" + BT + "\n")
-            expect("--build of a broken manual exits 1 and writes nothing",
-                   run(["--build", str(out_path), "--arm", "multi"] + with_book, root, sink, sink, base_versions=no_base) == 1
+            expect("--build is no option: the maker renders the manual it ships, and nothing is written",
+                   run(["--build", str(out_path), "--arm", "multi"] + with_book, root, sink, sink, base_versions=no_base) == 2
                    and not out_path.exists())
+            put(index, FIXTURE_INDEX + "\n" + BT + "zext_nothing" + BT + "\n")
             expect("--check of it exits 1", run(["--check"] + with_book, root, sink, sink, base_versions=no_base) == 1)
             expect("--check with no manual judges the reference alone, which a broken page does not move",
                    run(["--check"], root, sink, sink, base_versions=no_base) == 0)
             put(index, FIXTURE_INDEX)
-            for argv in (["--build", str(out_path)] + with_book, ["--check", "--arm", "multi"], ["--frob"], [],
-                         ["--build", str(out_path), "--arm", "both"] + with_book,
+            for argv in (["--check", "--arm", "multi"], ["--frob"], [],
                          ["--check", "--extra", str(root / "none")],
                          ["--check", "--manual", str(root / "none")],
-                         ["--build", str(out_path), "--arm", "multi"], ["--check-translations"],
+                         ["--check-translations"],
                          ["--export", str(root / "x.json")] + with_book):
                 expect(f"{argv} is a usage error (2)", run(argv, root, sink, sink, base_versions=no_base) == 2)
             exported = root / "out" / "reference.json"
@@ -2560,6 +2519,46 @@ def selftest() -> int:
             expect("no zenoh-pico header is exit 2 for a manual, not a pass",
                    run(["--check"] + with_book, root, sink, sink, base_versions=no_base) == 2)
             expect("the reference is judged without zenoh-pico's headers", run(["--check"], root, sink, sink, base_versions=no_base) == 0)
+
+            def reference_with(path: Path, text: str) -> list[str]:
+                before = path.read_text(encoding="utf-8")
+                put(path, text)
+                try:
+                    return reference_check(root, None)[1]
+                finally:
+                    put(path, before)
+
+            expect("the clean fixture's reference says no word of the core's design",
+                   not any("says" in f for f in reference_check(root, None)[1]), reference_check(root, None)[1])
+            put(root / CONVENTIONS, "# Conventions\n\n### L2. Every handle has the full set of forms\n")
+            found = reference_with(a_path, FIXTURE_A.replace("/* A handle, opaque.", "/* A handle (the L2 forms), opaque."))
+            expect("the ids are the headings of the conventions in the tree, read bare in a shipped comment",
+                   rule_ids(root) == ("L2",) and has(found, "zext/a.h:", "says 'L2'", "named bare"), found)
+            (root / CONVENTIONS).unlink()
+            found = reference_with(a_path, FIXTURE_A.replace("/* A handle, opaque.", "/* A handle (rule L2), opaque."))
+            line = FIXTURE_A.split("\n").index("/* A handle, opaque.") + 1
+            expect("a rule's id in a shipped comment is a finding at its line, and --check exits 1",
+                   has(found, f"zext/a.h:{line}: says 'rule L2'") and len(found) == 1, found)
+            put(a_path, FIXTURE_A.replace("/* A handle, opaque.", "/* A handle (rule L2), opaque."))
+            expect("--check exits 1 on such a comment", run(["--check"], root, sink, sink, base_versions=no_base) == 1)
+            put(a_path, FIXTURE_A)
+            found = reference_with(a_path, FIXTURE_A.replace("void *_handle; /* opaque */",
+                                                             "void *_handle; /* the door's own */"))
+            expect("'door' in a member's comment is a finding", has(found, "zext/a.h:", "says 'door'"), found)
+            found = reference_with(root / INCLUDE / SPI_HEADER,
+                                   FIXTURE_SPI.replace("/* The version of the interface. */",
+                                                       "/* The version of the interface (docs/design/x.md). */"))
+            expect("every shipped header is read, zext_spi.h too", has(found, "zext_spi.h:", "docs/design/"), found)
+            found = reference_with(a_path, FIXTURE_A.replace("/* How a thing is driven. */",
+                                                             "/* How a thing is driven, with switch-doors. */"))
+            expect("a capability whose name spells the word is no finding", found == [], found)
+            decl = root / "deploy" / "wz-config.toml"
+            found = reference_with(decl, FIXTURE_DECL.replace("The most of a.", "The most of a door."))
+            expect("'door' in the help of a limit is a finding naming the limit",
+                   has(found, "the help of limit MAX_A says 'door'"), found)
+            found = reference_with(decl, FIXTURE_DECL.replace("Whether b.", "Whether b, as rule N1 asks."))
+            expect("a rule's id in the help of a policy is a finding naming the policy",
+                   has(found, "the help of policy b says 'rule N1'"), found)
         finally:
             sink.close()
 

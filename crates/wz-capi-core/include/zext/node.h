@@ -140,7 +140,7 @@ typedef z_result_t ZEXT_CALL zext_clock_read_fn(uint64_t *secs,
 
 /* One event of the log, as zext_event_read writes it into a struct whose
  * struct_size the program set (zext.h, SIZED STRUCTS). 32 bytes on every
- * target: struct_size takes 8 on each (rule V3a). Since revision 11. */
+ * target: struct_size takes 8 on each. Since revision 11. */
 typedef struct zext_event_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -212,7 +212,7 @@ typedef struct zext_supervision_expiry_t {
  * set to its bytes, every field zeroed, and the source writes no byte past
  * struct_size: a field is only ever added at the end, so a source compiled
  * before it leaves it unanswered. 32 bytes on every target: struct_size
- * takes 8 on each (rule V3a). Since revision 11. */
+ * takes 8 on each. Since revision 11. */
 typedef struct zext_resource_reading_t {
   size_t struct_size; /* set by the library; see above */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -304,7 +304,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_clock_report(zext_clock_event_t event);
  * first object reserves (z_config_default, or any other first object), its
  * slots as many as the runtime limits stated before it say
  * (EVENT_RING_SLOTS, at most the build's). zext_object_pool_release gives
- * the block back and the ring with it. A door before the first object
+ * the block back and the ring with it. A function before the first object
  * answers ZEXT_ERR_PROCESS_NOT_OPEN, and one after the release, until a
  * next first object opens a new ring, ZEXT_ERR_PROCESS_RELEASED: nothing
  * is written or read, and a cursor does not move. Since revision
@@ -373,9 +373,9 @@ ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
  *     the program's transport;
  *   - at the return of z_open, z_close and z_scout, on the calling thread.
  * A delivery hands on the records the ring held when it began; a record
- * written from inside write is handed on by the next. write may call any door
- * but the two below, which answer ZEXT_ERR_LOG_REENTERED there; a step of the
- * session it is delivering for answers ZEXT_ERR_STEP_REENTERED. */
+ * written from inside write is handed on by the next. write may call any
+ * function but the two below, which answer ZEXT_ERR_LOG_REENTERED there; a
+ * step of the session it is delivering for answers ZEXT_ERR_STEP_REENTERED. */
 #if defined(ZEXT_FEATURE_LOG_SINK) && ZEXT_FEATURE_LOG_SINK == 1
 /* Set the sink, or none with NULL; its members are copied. The sink it
  * replaces is handed nothing more, and its drop runs once before this
@@ -580,10 +580,10 @@ ZEXT_API bool ZEXT_CALL
 zext_internal_time_base_check(const zext_owned_time_base_t *this_);
 #endif /* ZEXT_FEATURE_TIME_BASE */
 
-/* ================================================ door types
+/* ================================================ function types
  *
- * The type of each door above, for a program that looks the door up in a
- * library it loads itself (GetProcAddress, dlsym): declared in every build,
+ * The type of each function above, for a program that looks the function up in
+ * a library it loads itself (GetProcAddress, dlsym): declared in every build,
  * as a type is. Since revision 11. */
 typedef z_result_t (ZEXT_CALL *zext_pfn_clock_source_register_t)(
     uint32_t *out_handle, zext_clock_read_fn *read, void *context);

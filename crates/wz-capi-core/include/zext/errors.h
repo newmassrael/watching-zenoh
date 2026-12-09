@@ -2,22 +2,22 @@
  * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * zext/errors.h -- the result codes the doors answer, by name.
+ * zext/errors.h -- the result codes the functions answer, by name.
  *
- * A door answers a z_result_t: Z_OK (0), a positive code where its text says
- * so (zenoh-pico's Z_CHANNEL_DISCONNECTED, Z_CHANNEL_NODATA), or a negative
- * one. Every code a door can answer has a public name (rule E1):
+ * A function answers a z_result_t: Z_OK (0), a positive code where its text
+ * says so (zenoh-pico's Z_CHANNEL_DISCONNECTED, Z_CHANNEL_NODATA), or a
+ * negative one. Every code a function can answer has a public name:
  * zenoh-pico's own (Z_OK, Z_EINVAL,
- * Z_ETIMEDOUT, Z_ERR_CANCELLED, ...) or one of this table. The text of a door
- * names codes only by those names.
+ * Z_ETIMEDOUT, Z_ERR_CANCELLED, ...) or one of this table. The text of a
+ * function names codes only by those names.
  *
- * An argument a door cannot use is Z_EINVAL (-75), zenoh-pico's code for it,
- * whatever the door (rule E2): a value out of its range, text it cannot read,
+ * An argument a function cannot use is Z_EINVAL (-75), zenoh-pico's code for
+ * it, whatever the function: a value out of its range, text it cannot read,
  * an identifier that names nothing the library gave or declares, an object in
  * a state the call cannot take.
  *
- * The table is one and holds under every build (rule E3): a code a door of
- * one build answers is named in every build, since a door that forwards to
+ * The table is one and holds under every build: a code a function of one
+ * build answers is named in every build, since a function that forwards to
  * another answers what that one does.
  *
  * Part of zext.h, whose opening comment states the rules every declaration
@@ -31,7 +31,7 @@
 
 /* The codes of zenoh-pico (zenoh-pico/utils/result.h) that this library
  * answers and that zenoh-pico names only as reserved enumerators (_Z_ERR_*),
- * each with zenoh-pico's value. A door that forwards to an upstream call
+ * each with zenoh-pico's value. A function that forwards to an upstream call
  * answers what that call answers, so every such code the library answers has
  * its name here. Z_OK, Z_CHANNEL_DISCONNECTED, Z_CHANNEL_NODATA, Z_EINVAL,
  * Z_ETIMEDOUT and Z_ERR_CANCELLED are zenoh-pico's public names and are used
@@ -79,12 +79,12 @@
  * -128 to -65 (the _z_res_t of zenoh-pico/utils/result.h), and -8 to -1 are
  * its key expression canon statuses (zp_keyexpr_canon_status_t of
  * zenoh-pico/api/constants.h), which z_keyexpr_is_canon and the canonizing
- * doors answer as a z_result_t. Each domain holds a band of eight; a new code
- * takes the next free value of its domain's band, and a new domain the next
- * free band:
+ * functions answer as a z_result_t. Each domain holds a band of eight; a new
+ * code takes the next free value of its domain's band, and a new domain the
+ * next free band:
  *
  *     -1 to  -8   zenoh-pico's key expression canon statuses; never a code here
- *     -9 to -16   what any door answers
+ *     -9 to -16   what any function answers
  *    -17 to -24   a session's open, scout, drive and step (session.h, config.h)
  *    -25 to -32   the program's transport (transport.h)
  *    -33 to -40   a closed key set (routing.h)
@@ -93,7 +93,7 @@
  *    -57 to -64   the process's instruments (node.h)
  */
 
-/* ---- -9 to -16: what any door answers ---------------------------------- */
+/* ---- -9 to -16: what any function answers ------------------------------ */
 
 #define ZEXT_ERR_POLICY_OFF (-9)   /* the build's policy does not allow what
                                       the call states; nothing was sent */
@@ -160,7 +160,7 @@
 
 /* ---- -41 to -48: a catalog message's payload ---------------------------- */
 
-/* The doors of a catalog message's payload (payload.h). */
+/* The functions of a catalog message's payload (payload.h). */
 #define ZEXT_ERR_PAYLOAD_PATH (-41)   /* the path names no field the payload
                                          addresses */
 #define ZEXT_ERR_PAYLOAD_TYPE (-42)   /* a value of another type than the
@@ -176,14 +176,14 @@
 
 /* ---- -49 to -56: the library's log -------------------------------------- */
 
-/* The doors of the library's log (node.h). */
+/* The functions of the library's log (node.h). */
 #define ZEXT_ERR_LOG_REENTERED (-49) /* called from inside the program's sink,
                                         its write or its drop: nothing
                                         changed */
 
 /* ---- -57 to -64: the process's instruments ------------------------------ */
 
-/* The doors of the event log and of the clock registry (node.h), which the
+/* The functions of the event log and of the clock registry (node.h), which the
  * process's first object opens over the block it reserves, and
  * zext_object_pool_release lets go with it. */
 #define ZEXT_ERR_PROCESS_NOT_OPEN (-57) /* no first object has opened them:

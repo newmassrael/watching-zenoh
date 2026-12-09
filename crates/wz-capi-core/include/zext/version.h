@@ -6,7 +6,7 @@
  * revision, the layout of the structs a program allocates, its engine and
  * the capabilities it was built with; and the build's conformance digest. The
  * interface between the library's core and a library of the additional
- * features is in zext_spi.h, which a program does not include (rule H3).
+ * features is in zext_spi.h, which a program does not include.
  *
  * Part of zext.h, whose opening comment states the rules every declaration
  * here follows; a program includes zext.h after zenoh-pico.h.
@@ -29,23 +29,23 @@ extern "C" {
 
 /* ================================================ constants
  *
- * THE VERSION (rules V1, V2 and V5). A program sees two numbers of this
+ * THE VERSION. A program sees two numbers of this
  * library and no other.
  *
  * ZEXT_ABI_MAJOR names the library's file where its package gives no
  * product version: <name>-1.dll on Windows, the SONAME lib<name>.so.1
  * elsewhere; a Windows package that gives one names the DLL by it instead
  * (<name>-<major>.dll, before 1.0 <name>-0_<minor>.dll), and this major
- * stays the check of compatibility. It moves only when a door or a struct
- * changes in a way a program built against the previous major cannot
- * survive, and a library of a new major is a new file, which can be
- * installed beside the old one. Within one major the doors a build of a
- * capability exports never shrink: a door, once exported, stays exported by
- * every later revision's build of that capability.
+ * stays the check of compatibility. It moves only when a function or a
+ * struct changes in a way a program built against the previous major
+ * cannot survive, and a library of a new major is a new file, which can be
+ * installed beside the old one. Within one major the functions a build of
+ * a capability exports never shrink: a function, once exported, stays
+ * exported by every later revision's build of that capability.
  *
  * ZEXT_ABI_REVISION is one integer that moves with every addition to the
  * zext surface and every change of it, and never moves back; it does not
- * restart when the major moves. A door, a member or a constant says the
+ * restart when the major moves. A function, a member or a constant says the
  * revision it arrived in ("since revision N"),
  * so a program that needs it tests one number: #if ZEXT_ABI_REVISION >= N at
  * compile time, info.revision >= N at run time.
@@ -119,7 +119,7 @@ typedef uint32_t zext_engine_t;
 #define ZEXT_ENGINE_COOPERATIVE ((zext_engine_t)1)
 #define ZEXT_ENGINE_TOKIO ((zext_engine_t)2)
 
-/* THE CAPABILITIES (rule D1). Each capability of the library has a stable
+/* THE CAPABILITIES. Each capability of the library has a stable
  * id, declared in every build whatever the build has: an id is a
  * constant and costs nothing in the library. An id is never reused and never
  * renumbered; a new capability takes the next number. 0 is no capability.
@@ -150,7 +150,7 @@ typedef struct zext_version_info_t {
     zext_engine_t engine;
 } zext_version_info_t;
 
-/* ================================================ doors */
+/* ================================================ functions */
 
 /* Which library the program runs on, written into out, whose struct_size the
  * program has set (zext.h, SIZED STRUCTS). Exported by every build of the
@@ -169,11 +169,12 @@ typedef struct zext_version_info_t {
  *     }
  *
  * The header says what the program was compiled against and only this call
- * says what it runs on: a library of an older revision may lack a door or a
- * member the header declares, and a library of another arm lays the program's
- * structs out otherwise, which turns the first sized call into a crash rather
- * than an error. A library of a later revision than the header answers every
- * door and member the header declares, as the header declares it.
+ * says what it runs on: a library of an older revision may lack a function or
+ * a member the header declares, and a library of another arm lays the
+ * program's structs out otherwise, which turns the first sized call into a
+ * crash rather than an error. A library of a later revision than the header
+ * answers every function and member the header declares, as the header
+ * declares it.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL out; Z_EINVAL for a struct_size short of
  * the struct, nothing written. */
@@ -181,11 +182,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_version_info(zext_version_info_t *out);
 
 /* Whether the library was built with the capability cap (a ZEXT_CAP_*). An
  * id this library does not know, 0 among them, answers false. A program that
- * a library of several builds may run under asks before it calls a door of a
- * capability, where a program that links one known build names the
+ * a library of several builds may run under asks before it calls a function of
+ * a capability, where a program that links one known build names the
  * capability's ZEXT_FEATURE_* macro at compile time instead. In a build with
  * the capability-query capability (off in the MCU presets, on in the host
- * profiles that carry the extension doors). Since revision 11. */
+ * profiles that carry the extension functions). Since revision 11. */
 #if defined(ZEXT_FEATURE_CAPABILITY_QUERY) && ZEXT_FEATURE_CAPABILITY_QUERY == 1
 ZEXT_API bool ZEXT_CALL zext_capability_present(zext_capability_t cap);
 #endif
@@ -203,8 +204,8 @@ ZEXT_API bool ZEXT_CALL zext_capability_present(zext_capability_t cap);
 ZEXT_API const char *ZEXT_CALL zext_conformance_digest(void);
 #endif
 
-/* The type of each door above, for a program that looks the door up in a
- * library it loads itself (GetProcAddress, dlsym): declared in every build,
+/* The type of each function above, for a program that looks the function up in
+ * a library it loads itself (GetProcAddress, dlsym): declared in every build,
  * as a type is. Since revision 11. */
 typedef z_result_t (ZEXT_CALL *zext_pfn_version_info_t)(zext_version_info_t *out);
 typedef bool (ZEXT_CALL *zext_pfn_capability_present_t)(zext_capability_t cap);

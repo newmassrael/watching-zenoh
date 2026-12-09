@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * R2300 (open-debt item 631) — WZ'S OWN DOORS IN libwz_capi_c.
+ * WZ'S OWN FUNCTIONS IN libwz_capi_c.
  *
  * WHAT IS AND IS NOT IN THIS FILE, because the library has two surfaces
  * and only one of them is here:
@@ -14,30 +14,29 @@
  *     avoid. Include zenoh.h for those, and include it BEFORE this file
  *     — the declarations below use its types.
  *
- *   - The doors below are wz's OWN. They have no upstream counterpart
- *     and no upstream header can declare them. Upstream zenoh-c has
- *     sixteen config functions at the pinned checkout and not one of
- *     them validates anything, which is why the four verdict doors
- *     carry the wz_capi_c_ prefix rather than a zc_ one: a zc_ spelling
- *     would promise a name a caller could port back to zenoh-c, and
- *     there is nothing there to port to.
+ *   - The functions below are wz's OWN. They have no upstream
+ *     counterpart and no upstream header can declare them. Upstream
+ *     zenoh-c has sixteen config functions at the pinned checkout and
+ *     not one of them validates anything, which is why the four verdict
+ *     functions carry the wz_capi_c_ prefix rather than a zc_ one: a
+ *     zc_ spelling would promise a name a caller could port back to
+ *     zenoh-c, and there is nothing there to port to.
  *
  * EVERY wz_capi_c_ SYMBOL THE LIBRARY EXPORTS IS DECLARED HERE. That is
- * a checked property, not an intention — `capi_c_wz_door_header.py`
- * derives the exported set from the sources and reds on a door this
- * file does not declare, and on a declaration here that names no door.
- * A partial header would leave "is this one declared?" as a question a
- * consumer has to answer by reading Rust, which is the position item
- * 631 found them in.
+ * a checked property, not an intention: the library's own checks derive
+ * the exported set from its sources and refuse a function this file
+ * does not declare, and a declaration here that names no function. A
+ * partial header would leave "is this one declared?" as a question a
+ * program's author could answer only by reading the library's sources.
  *
  * MEMORY RULE: every const char* returned below is 'static and owned by
  * this library. Do NOT free one. The z_owned_string_t out-parameters
  * are the ordinary zenoh-c ownership: you own them, release them with
  * z_string_drop, and they hold a gravestone on any error return.
  *
- * THREADS: every door here is safe to call from any thread. They read
- * immutable tables or borrow a config the caller is responsible for not
- * mutating concurrently.
+ * THREADS: every function here is safe to call from any thread. They
+ * read immutable tables or borrow a config the caller is responsible
+ * for not mutating concurrently.
  */
 
 #ifndef WZ_CAPI_C_H
@@ -56,7 +55,7 @@ extern "C" {
 #endif
 
 /* ------------------------------------------------------------------ *
- * THE REVISION OF THIS DOOR SET (R2301, open-debt item 634).
+ * THE REVISION OF THIS FUNCTION SET.
  *
  * WHAT THIS NUMBER IS ABOUT, which is narrower than the library: it
  * moves when the set of wz_capi_c_* symbols changes, or when the
@@ -72,30 +71,29 @@ extern "C" {
  *
  *     if (wz_capi_c_abi_version() != WZ_CAPI_C_ABI_REVISION) { ... }
  *
- * Starts at 1: this door set had no revision before R2301, so there is
+ * Starts at 1: this function set had no revision before, so there is
  * no earlier number to be compatible with.
  *
  * ⚠ THIS PAIR IS NOT A FEATURE PROBE, and the check above is the wrong
- * shape for "does this library have door X". A consumer asked exactly
- * that (R2799), reasonably, because nothing here said otherwise.
+ * shape for "does this library have function X".
  *
- * To test for ONE door, RESOLVE THE SYMBOL -- dlsym, or a weak
+ * To test for ONE function, RESOLVE THE SYMBOL -- dlsym, or a weak
  * reference -- and branch on that. It observes the artifact; a number
  * only DECLARES something about it, and the two come apart:
  *
- *   - `== N` refuses a later library that still has the door, because
- *     the revision moves on any symbol-set change;
+ *   - `== N` refuses a later library that still has the function,
+ *     because the revision moves on any symbol-set change;
  *   - `>= N` is not a guarantee either, since a REMOVAL is an ABI event
  *     too and leaves the number above N;
  *   - neither actually asks the question.
  *
- * Use the revision to EXPLAIN an absence, not to predict a presence:
- * on a failed lookup, report the number so the message reads "library
- * reports revision 1; that door arrives at 2" instead of a bare missing
- * symbol. Resolve wz_capi_c_abi_version itself before calling it on
- * that path -- a library old enough to lack a door may predate the
- * version door as well, and a probe that crashes while diagnosing is
- * worse than the gap it was diagnosing.
+ * Use the revision to EXPLAIN an absence, not to predict a presence: on
+ * a failed lookup, report the number so the message reads "library
+ * reports revision 1; that function arrives at 2" instead of a bare
+ * missing symbol. Resolve wz_capi_c_abi_version itself before calling
+ * it on that path -- a library old enough to lack a function may
+ * predate the version function as well, and a probe that crashes while
+ * diagnosing is worse than the gap it was diagnosing.
  *
  * `capi_c_abi_pin.py` is what keeps it honest, and it is the worked
  * example of the paragraph above: it reads the symbol SET out of the
@@ -105,8 +103,8 @@ extern "C" {
  *
  * The number is generated into wz_capi_c_revision.h from the register
  * of this library's ABI (docs/abi/capi-c/register.toml), which holds
- * each revision with what it changed and each door with the revision
- * that brought it; the landing of each change numbers it.
+ * each revision with what it changed and each function with the
+ * revision that brought it; the landing of each change numbers it.
  * ------------------------------------------------------------------ */
 
 #include "wz_capi_c_revision.h"
@@ -130,12 +128,12 @@ const char *wz_capi_c_layout_name(size_t index);
 /* ------------------------------------------------------------------ *
  * The honoured config keys — which keys wz's JSON5 reader applies.
  *
- * TWO DOORS, AND THE FIRST IS NOT A COMPLETE ANSWER. The list below is
- * the exactly-named FINITE part of the surface. The honoured set itself
- * is INFINITE: `plugins/storage_manager/storages/<name>/key_expr` is
- * honoured for every <name> an operator writes, and no list holds every
- * name. Walking the list therefore yields `plugins` and nothing beneath
- * it.
+ * TWO FUNCTIONS, AND THE FIRST IS NOT A COMPLETE ANSWER. The list below
+ * is the exactly-named FINITE part of the surface. The honoured set
+ * itself is INFINITE:
+ * `plugins/storage_manager/storages/<name>/key_expr` is honoured for
+ * every <name> an operator writes, and no list holds every name.
+ * Walking the list therefore yields `plugins` and nothing beneath it.
  *
  * To classify a key — which is what a tool reading somebody's config
  * document is doing — ASK wz_capi_c_config_disposition. Use the list
@@ -187,9 +185,10 @@ const char *wz_capi_c_config_honoured(size_t index);
  *
  * `path` is NUL-terminated and uses `/` SEPARATORS --
  * "transport/unicast/max_sessions", not a dotted or JSON-pointer
- * spelling. Nothing is normalised on the way in: a separator this door
- * silently accepted would make a misspelling look like a key, which is
- * the one thing WZ_CAPI_C_CONFIG_UNKNOWN exists to keep visible.
+ * spelling. Nothing is normalised on the way in: a separator this
+ * function silently accepted would make a misspelling look like a key,
+ * which is the one thing WZ_CAPI_C_CONFIG_UNKNOWN exists to keep
+ * visible.
  *
  * Z_OK, or Z_ENULL for a null argument and Z_EPARSE for a path that is
  * not UTF-8. `*out` is set to WZ_CAPI_C_CONFIG_UNKNOWN before anything
@@ -198,14 +197,14 @@ const char *wz_capi_c_config_honoured(size_t index);
 z_result_t wz_capi_c_config_disposition(const char *path, int32_t *out);
 
 /* ------------------------------------------------------------------ *
- * Emitting and judging a config (R2300, open-debt item 631).
+ * Emitting and judging a config.
  *
  * All four read the z_owned_config_t you already built with
  * zc_config_from_file / zc_config_insert_json5 / z_config_default.
  * There is no second config type to keep in step.
  *
- * In builds with the `config-verdict` feature, which is off by
- * default, as zenoh-c has no such doors: these doors, the rows doors
+ * In builds with the `config-verdict` feature, which is off by default,
+ * as zenoh-c has no such functions: these functions, the rows functions
  * and wz_capi_c_config_device_requires below. A build without it
  * exports none of them.
  * ------------------------------------------------------------------ */
@@ -220,9 +219,9 @@ z_result_t wz_capi_c_config_disposition(const char *path, int32_t *out);
  * file for zenohd wants this one; a caller echoing its own
  * configuration wants that one.
  *
- * (Both nest. R2303 corrected the older claim that the two differed by
- * SPELLING: upstream's zc_config_to_string emits a nested document and
- * refuses a flat one, so wz's flat emit was a defect, not a variant.)
+ * (Both nest: upstream's zc_config_to_string emits a nested document
+ * and refuses a flat one, so a flat emit would be a defect, not a
+ * variant.)
  *
  * If you write the result to a file for `zenohd -c`, THE FILE MUST HAVE
  * A .json5, .json OR .yaml EXTENSION. zenoh dispatches its config
@@ -261,8 +260,8 @@ z_result_t wz_capi_c_config_validate(const z_loaned_config_t *config,
  *
  * A caller standing a wz node up from a config wants this; a caller
  * writing a config for a stock zenohd wants the other. The two are
- * separate doors rather than one door with a flag because the question
- * differs, not a parameter.
+ * separate functions rather than one function with a flag because the
+ * question differs, not a parameter.
  *
  * Use wz_capi_c_config_link_scheme to find out what this build does
  * carry. */
@@ -303,7 +302,7 @@ z_result_t wz_capi_c_config_device_requires(const z_loaned_config_t *config,
  *
  * This reads the set as CLOSED: "nobody listens on it" means nobody
  * HERE. For a set that attaches to a zenoh node you do not own, use the
- * door below — a closed reading of a fragment reports every outward
+ * function below — a closed reading of a fragment reports every outward
  * dial as dangling. */
 z_result_t wz_capi_c_config_validate_topology(const z_loaned_config_t *const *configs,
                                               size_t count,
@@ -323,7 +322,7 @@ z_result_t wz_capi_c_config_validate_topology(const z_loaned_config_t *const *co
  *   - a declaration the set ALREADY answers is ExternalShadowsListener,
  *     and one that does not parse is MalformedExternalListener.
  *
- * With `external_count` zero this is exactly the closed door above.
+ * With `external_count` zero this is exactly the closed reading above.
  * A non-UTF-8 declaration is Z_EPARSE naming its index, rather than
  * being decoded lossily: an endpoint is matched by STRING, and a
  * replacement character would compare unequal to what you meant while
@@ -338,15 +337,15 @@ z_result_t wz_capi_c_config_validate_topology_with_external(
 /* ------------------------------------------------------------------ *
  * The config verdict as ROWS. Revision 4.
  *
- * The verdict doors above answer in lines, `<VariantName>: <message>`,
- * and a line is for a person. A caller that attaches each reason to the
- * config field it is about would have to parse the message to find the
- * key, and the message is prose that may be reworded in any release.
- * These doors answer in a TABLE instead, read a column at a time from
- * one owned handle.
+ * The verdict functions above answer in lines,
+ * `<VariantName>: <message>`, and a line is for a person. A caller that attaches each
+ * reason to the config field it is about would have to parse the
+ * message to find the key, and the message is prose that may be
+ * reworded in any release. These functions answer in a TABLE instead,
+ * read a column at a time from one owned handle.
  *
  * A verdict is a list of FINDINGS, one per defect (the count of lines
- * the string doors would have written), and a finding can point at
+ * the string functions would have written), and a finding can point at
  * several places: Unreachable at the three keys that could have given a
  * node a peer, a listen collision at every node claiming the address.
  * So the table is FLAT: one ROW per (finding, place), the finding's own
@@ -357,8 +356,8 @@ z_result_t wz_capi_c_config_validate_topology_with_external(
  * a row only when the finding has one, and their readers say so: they
  * return false, with an EMPTY view, when it has none.
  *
- *   variant   the stable name, the same one the string doors put before
- *             the colon. Branch on this.
+ *   variant   the stable name, the same one the string functions put
+ *             before the colon. Branch on this.
  *   message   the prose. Show this.
  *   node      the node, under the name YOU gave it, else its `id`, else
  *             node[<index>]. Absent for a config judged on its own and
@@ -370,22 +369,23 @@ z_result_t wz_capi_c_config_validate_topology_with_external(
  *   endpoint  the endpoint the defect is about, as given.
  *
  * A REFUSAL IS A ROW. A config that cannot be READ returns the code its
- * string door returns (Z_EPARSE for a config the reader refuses, Z_ENULL
- * for none) AND the reason as rows, with the key at fault in the key
- * column when the refusal is about one. The set door reports EVERY
- * refusal in the call, not the first; the code is the first's, and no
- * verdict is produced while anything is refused. A refusal is named as
- * a defect is: OutOfRange, UnknownMode, NestConflict and the rest of the
- * reader's own for a config; NoConfig, NoExternal, ExternalNotUtf8,
- * NameNotUtf8 (Z_EPARSE) and NameEmpty (Z_EINVAL) for an argument.
+ * string function returns (Z_EPARSE for a config the reader refuses,
+ * Z_ENULL for none) AND the reason as rows, with the key at fault in
+ * the key column when the refusal is about one. The set function
+ * reports EVERY refusal in the call, not the first; the code is the
+ * first's, and no verdict is produced while anything is refused. A
+ * refusal is named as a defect is: OutOfRange, UnknownMode,
+ * NestConflict and the rest of the reader's own for a config; NoConfig,
+ * NoExternal, ExternalNotUtf8, NameNotUtf8 (Z_EPARSE) and NameEmpty
+ * (Z_EINVAL) for an argument.
  *
  * MEMORY. The verdict is yours and is freed by
  * wz_capi_c_config_verdict_drop. It is written on EVERY path that can
  * write one, the refusing paths included, and holds a gravestone where
- * the door could not read its arguments at all (Z_ENULL for a NULL array
- * with a non-zero count). A NULL `out` is the one case with nowhere to
- * write. A z_view_string_t read from a verdict borrows from it and is
- * valid until it is dropped; nothing is copied to you.
+ * the function could not read its arguments at all (Z_ENULL for a NULL
+ * array with a non-zero count). A NULL `out` is the one case with
+ * nowhere to write. A z_view_string_t read from a verdict borrows from
+ * it and is valid until it is dropped; nothing is copied to you.
  * ------------------------------------------------------------------ */
 
 /* Owned / loaned / moved. One pointer each: wz's own types, with no
@@ -397,7 +397,7 @@ typedef struct wz_capi_c_moved_config_verdict_t {
 } wz_capi_c_moved_config_verdict_t;
 
 /* wz_capi_c_config_validate, in rows. A config that cannot be read
- * returns the code that door returns and ONE refusal row. */
+ * returns the code that function returns and ONE refusal row. */
 z_result_t wz_capi_c_config_validate_rows(const z_loaned_config_t *config,
                                           wz_capi_c_owned_config_verdict_t *out);
 
@@ -415,7 +415,7 @@ z_result_t wz_capi_c_config_validate_for_build_rows(
  * node to its default name. A name is a label and not an identity: two
  * nodes given one name are still two nodes. `external` is NULL or an
  * array of `external_count` NUL-terminated UTF-8 endpoints, as for the
- * door above; zero of them is the closed reading. */
+ * function above; zero of them is the closed reading. */
 z_result_t wz_capi_c_config_validate_topology_rows(
     const z_loaned_config_t *const *configs,
     const char *const *names,
@@ -469,7 +469,7 @@ bool wz_capi_c_internal_config_verdict_check(
  * What a config's access control decides (revision 20).
  *
  * In builds with `config-verdict` and `interceptors`, both ON by
- * default. A build without either exports no such door.
+ * default. A build without either exports no such function.
  *
  * WHAT IT ANSWERS. For each message you describe, whether the
  * access_control of `config` lets it through, which rule decided, and
@@ -569,11 +569,11 @@ bool wz_capi_c_internal_config_verdict_check(
  *                empty, and needs lists every member that had several
  *                values to try. State more of the sender to narrow it.
  *
- * REFUSALS ARE THE VERDICT'S ROWS. `out_refusals` is the owned verdict of
- * the rows doors above, read with the same accessors and freed with
- * wz_capi_c_config_verdict_drop. On Z_OK it holds no rows. Otherwise the
- * door returns the FIRST refusal's code, writes an empty `out_answers`,
- * and reports EVERY refusal in the call as a row:
+ * REFUSALS ARE THE VERDICT'S ROWS. `out_refusals` is the owned verdict
+ * of the rows functions above, read with the same accessors and freed
+ * with wz_capi_c_config_verdict_drop. On Z_OK it holds no rows.
+ * Otherwise the function returns the FIRST refusal's code, writes an
+ * empty `out_answers`, and reports EVERY refusal in the call as a row:
  *
  *   - a config that cannot be read: the code and the row
  *     wz_capi_c_config_validate_rows gives for it;
@@ -654,15 +654,15 @@ const char *wz_capi_c_config_zenoh_link_scheme(size_t index);
  *  - The values text must NOT state the counter field; a text that does
  *    is refused, because there is no rule for which would win.
  *
- * REFUSALS ARE DOCUMENTS. As for every document door in the dissect
+ * REFUSALS ARE DOCUMENTS. As for every document function in the dissect
  * library, a text this library was handed and refused is a successful
  * diagnosis: wz_capi_c_e2e_sender_wrap returns Z_OK and writes the
  * e2e_wrap document, with "ok":false, the reason and the place. The
- * return value says whether the call was well formed; the document
- * says whether a frame was built, and its "frame" is the frame as
- * lowercase hex. The constructor is the exception: a sender that does
- * not exist cannot be handed back, so a profile that is not one is
- * Z_EPARSE with the same kind of document in `refusal`.
+ * return value says whether the call was well formed; the document says
+ * whether a frame was built, and its "frame" is the frame as lowercase
+ * hex. The constructor is the exception: a sender that does not exist
+ * cannot be handed back, so a profile that is not one is Z_EPARSE with
+ * the same kind of document in `refusal`.
  *
  * The profile and the values text are those of wz_dissect_e2e_wrap,
  * described in wz_dissect.h, with one difference: the sender writes the
@@ -727,8 +727,9 @@ bool wz_capi_c_internal_e2e_sender_check(
  * The sender of a declared segment profile (revision 14).
  *
  * In builds with the `segment-sender` feature, which is OFF by default
- * (zenoh-c has no such doors): a participant that sends to a deployment
- * which splits its large messages builds the library with it on.
+ * (zenoh-c has no such functions): a participant that sends to a
+ * deployment which splits its large messages builds the library with it
+ * on.
  *
  * WHAT IT IS FOR. Some deployments cut a message larger than they put in
  * one sample into pieces, each an ordinary sample on the message's own
@@ -881,11 +882,11 @@ z_result_t wz_capi_c_session_max_message_bytes(const z_loaned_session_t *session
                                                size_t *out);
 
 /* ------------------------------------------------------------------ *
- * Group membership: zenoh-ext's Group / Member / GroupEvent (R2932).
- * Revision 3. Present only where Z_FEATURE_UNSTABLE_API is, as every
- * ze_ door is: upstream marks zenoh-ext's group unstable; and only in
- * a build with the `group` feature, which is off by default, as
- * zenoh-c has no group surface.
+ * Group membership: zenoh-ext's Group / Member / GroupEvent. Revision
+ * 3. Present only where Z_FEATURE_UNSTABLE_API is, as every ze_
+ * function is: upstream marks zenoh-ext's group unstable; and only in a
+ * build with the `group` feature, which is off by default, as zenoh-c
+ * has no group surface.
  *
  * WHY wz_capi_c_ AND NOT ze_. Upstream zenoh-c has NO group surface
  * at the pinned checkout, so there is no ze_ name to be a drop-in
@@ -913,20 +914,20 @@ z_result_t wz_capi_c_session_max_message_bytes(const z_loaned_session_t *session
  * unpacks events with `match`, so those names apply the rule to a
  * FIELD rather than to a method upstream has.
  *
- * ONE C SESSION, ONE GROUP. A wz session reaches its peers through
- * one link each; the group you join is joined over every one of
- * them and over the session itself, and what these doors report is
- * the union: a member reached through two links is ONE member, and
- * JOIN / LEAVE / LEASE_EXPIRED fire when it enters or leaves the
- * union. A member only a lost link could see is reported
- * LEASE_EXPIRED when that link goes, not one lease later as upstream
- * would. Other groups joined on the same session see each other.
+ * ONE C SESSION, ONE GROUP. A wz session reaches its peers through one
+ * link each; the group you join is joined over every one of them and
+ * over the session itself, and what these functions report is the
+ * union: a member reached through two links is ONE member, and JOIN /
+ * LEAVE / LEASE_EXPIRED fire when it enters or leaves the union. A
+ * member only a lost link could see is reported LEASE_EXPIRED when that
+ * link goes, not one lease later as upstream would. Other groups joined
+ * on the same session see each other.
  *
  * STRINGS. A z_view_string_t written here borrows from the object it
  * was read from and is valid while that object is.
  *
  * THREADS. The event closure runs on a library thread, never on the
- * thread that called a door, and never twice at once for one group.
+ * thread that called a function, and never twice at once for one group.
  * From inside it you may read the view, the size, the leader and any
  * member; wz_capi_c_group_subscribe answers Z_EBUSY_MUTEX there, and
  * wz_capi_c_group_wait_for_view_size answers at once rather than
@@ -1102,17 +1103,17 @@ bool wz_capi_c_internal_group_check(const wz_capi_c_owned_group_t *this_);
  *
  * Four instruments zenoh-c has not, each a feature of the library that
  * is OFF in a build made as the reference is: a library built without
- * one does not export its doors, and a program that calls one it was
- * not built with fails to link, which is the report it is owed. They
- * are the node's own (one clock registry, one event log, one
+ * one does not export its functions, and a program that calls one it
+ * was not built with fails to link, which is the report it is owed.
+ * They are the node's own (one clock registry, one event log, one
  * supervisor, one resource sampler for the process), and the zenoh-pico
- * ABI's zext_* doors drive the same four, so a program that moves
+ * ABI's zext_* functions drive the same four, so a program that moves
  * between the two ABIs finds the same behaviour under another prefix.
  *
  * The library holds no thread and no timer for any of them: the
  * program calls `check` and `poll` on its own cadence.
  *
- * Codes. Z_EINVAL for a value the door does not take, Z_ENULL for a
+ * Codes. Z_EINVAL for a value the function does not take, Z_ENULL for a
  * null pointer it needs, Z_EGENERIC for a refusal with no more to say
  * (a snapshot not yet taken, a checkpoint that cannot be stopped while
  * its hook runs), and WZ_CAPI_C_E_FULL for a bounded thing with no room
@@ -1213,7 +1214,7 @@ typedef struct wz_capi_c_event_t {
 } wz_capi_c_event_t;
 
 /* The log is the process's instruments', as the clock registry is, which
- * the program's first config opens. A door before it answers
+ * the program's first config opens. A call before it answers
  * WZ_CAPI_C_E_NOT_OPEN; one after the pico ABI of the same process gave its
  * block back (zext_object_pool_release), until a next config opens them
  * again, WZ_CAPI_C_E_RELEASED. Nothing is written or read, and a cursor does
@@ -1251,9 +1252,10 @@ uint32_t wz_capi_c_event_dropped(void);
  * comparison survives.
  *
  * The hook runs on the thread that called check, with no lock of the
- * library held, so it may call any of these doors; stop on the
+ * library held, so it may call any of these functions; stop on the
  * checkpoint whose hook is running is refused until the hook returns.
- * The expiry is written to the event log first, in a build that has it. */
+ * The expiry is written to the event log first, in a build that has it.
+ */
 
 typedef void (*wz_capi_c_supervision_hook_fn)(void *context, uint8_t checkpoint);
 
@@ -1349,7 +1351,7 @@ const char *wz_capi_c_conformance_digest(void);
 
 /* A NODE'S LIFECYCLE VERBS FROM A CLIENT (revision 10): the key a verb is
  * asked by, and the answer read back. In builds with the `lifecycle-doors`
- * feature, which is OFF by default (zenoh-c has no such doors): a client that
+ * feature, which is OFF by default (zenoh-c has no such functions): a client that
  * asks a node's verbs builds the library with it on. Both are pure calls over the caller's
  * memory, with no session and no allocation, and both are the library's one
  * copy: the key is the one a declared node's querier stated with the same
@@ -1469,7 +1471,7 @@ z_result_t wz_capi_c_lifecycle_read(const uint8_t *bytes, size_t len,
  * them, the key must be the certificate's own and its owner's alone, and the
  * zid is the one a peer computes from the certificate. In builds with the
  * `identity-make` feature, on unix. The feature is OFF by default (the
- * certificate writer it links is large for a door called once): a program
+ * certificate writer it links is large for a function called once): a program
  * that makes its identity builds the library with it on. */
 
 /* The bytes the zid's text takes: at most 32 hex digits and its NUL. */
@@ -1512,10 +1514,10 @@ z_result_t wz_capi_c_identity_make(const char *certificate,
  *   - the one node a get or a querier is addressed to: `target`.
  *
  * They are not fields of the z_* option structs, whose layout is
- * upstream's, so each is made through a door that takes what its z_*
- * twin takes and one more argument, a pointer to the statements. NULL
- * and a struct filled by its _default function state nothing, and a
- * call that states nothing is the call the z_* function makes.
+ * upstream's, so each is made through a function that takes what its
+ * z_* twin takes and one more argument, a pointer to the statements.
+ * NULL and a struct filled by its _default function state nothing, and
+ * a call that states nothing is the call the z_* function makes.
  *
  * EACH STATEMENT IS A POLICY OF THE SESSION MODEL, OFF IN A BUILD MADE
  * AS UPSTREAM IS (entity-link-restriction, publisher-admission-retry,
@@ -1726,17 +1728,17 @@ z_result_t wz_capi_c_liveliness_get_ext(const z_loaned_session_t *session,
  * Revision 19: A TIME BASE THE PROGRAM SUPPLIES.
  *
  * In builds with the `time-base` feature, which is OFF by default
- * (zenoh-c has no such doors).
+ * (zenoh-c has no such functions).
  *
  * The clock the timers of a session run on, in place of the system's
  * monotonic clock: a program that runs its sessions on a time of its
  * own (a network simulator's, paused, or faster or slower than the wall
  * clock) hands the library a read of that time, and a session opened
- * from a config given it times its lease, its keep-alive, its handshake,
- * its opens and its other deadlines by it. A deadline then passes when
- * the program's time passes it, however long the wall clock has run.
- * The pico ABI's zext_time_base_* doors are the same time base under
- * that ABI's names.
+ * from a config given it times its lease, its keep-alive, its
+ * handshake, its opens and its other deadlines by it. A deadline then
+ * passes when the program's time passes it, however long the wall clock
+ * has run. The pico ABI's zext_time_base_* functions are the same time
+ * base under that ABI's names.
  *
  * THE READ. now_ns(context) answers the program's time in nanoseconds
  * since an epoch of its choosing. It is called from whichever thread
@@ -1807,11 +1809,11 @@ bool wz_capi_c_internal_time_base_check(
  * DRIVE AND ITS STEP.
  *
  * In builds with the `app-transport`, `config-drive` and `session-step`
- * features, each OFF by default (zenoh-c has no such doors), on the
+ * features, each OFF by default (zenoh-c has no such functions), on the
  * cooperative engine (`os-host`) alone: a build of any of them with
  * `engine-tokio` is refused by name. The pico ABI's zext_transport_*,
- * zext_config_set_drive and zext_session_step are the same doors under
- * that ABI's names, with the same numbers.
+ * zext_config_set_drive and zext_session_step are the same functions
+ * under that ABI's names, with the same numbers.
  *
  * THE TRANSPORT. A program with a network stack of its own gives the
  * session that stack in place of the system's sockets: the session calls
@@ -1850,8 +1852,8 @@ bool wz_capi_c_internal_time_base_check(
  * later revision appends lies past the size of a program built before it.
  * ------------------------------------------------------------------ */
 
-/* The codes of these doors, outside zenoh-c's Z_E* range as this ABI's
- * other own codes are. */
+/* The codes of these functions, outside zenoh-c's Z_E* range as this
+ * ABI's other own codes are. */
 /* A capability the build or the transport does not carry. */
 #define WZ_CAPI_C_E_UNSUPPORTED (-105)
 /* A link the transport does not hold. */

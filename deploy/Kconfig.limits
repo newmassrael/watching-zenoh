@@ -1282,7 +1282,7 @@ config WZ_LIMIT_INSTANCES_PER_MESSAGE
 	  How many instances one message's instance key may tell apart, when the
 	  instance-key capability is on: the product of the lengths of the lists of
 	  values its key fields may take. Each instance is a stream of the end-to-end
-	  doors and a last value, so this bounds the state kept per message. A
+	  functions and a last value, so this bounds the state kept per message. A
 	  description whose lists make more is refused. At least 1. A run-time document
 	  may only lower the build's value.
 

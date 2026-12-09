@@ -5,10 +5,10 @@
 family and written into the files that state them by this program alone.
 
 Design: docs/design/abi-revision-at-landing.md. The revision, the major and the rows of a family
-(the id of each pico capability, the revision each wz-capi-c door arrived at) are facts of the order
-in which changes reach main, which only the landing queue knows, so a lane never writes one. A lane
-declares its change in a pending record; the landing numbers it into its family's register; every
-file that states a number is generated from the register.
+(the id of each pico capability, the revision each wz-capi-c function arrived at) are facts of the
+order in which changes reach main, which only the landing queue knows, so a lane never writes one.
+A lane declares its change in a pending record; the landing numbers it into its family's register;
+every file that states a number is generated from the register.
 
     abi_register.py generate     write the generated files from the registers and the pending
                                  records, each record numbered as a landing on this tree would
@@ -36,12 +36,13 @@ directories its token may stand in.
              catalog is the [[capability]] rows of deploy/wz-config.toml whose abis hold "pico".
              Generated: zext/revision.h, revision_generated.rs and capabilities_generated.rs. Its
              baselines are written at filing by capi_abi_baseline_gate.py --write.
-  capi-c     docs/abi/capi-c/register.toml. Rows: [[symbol]], each a wz_capi_c_* door with the
-             revision that brought it. The catalog is the doors crates/wz-capi-c/include/wz_capi_c.h
-             declares with the prefix its include guard names (capi_c_wz_door_header.declared);
-             that the built library exports exactly these is capi_c_abi_pin.py's, a lane's, which
-             reads the library with nm and asks its revision. Generated: wz_capi_c_revision.h and
-             crates/wz-capi-c/src/revision_generated.rs. It has no baselines.
+  capi-c     docs/abi/capi-c/register.toml. Rows: [[symbol]], each a wz_capi_c_* function with the
+             revision that brought it. The catalog is the functions
+             crates/wz-capi-c/include/wz_capi_c.h declares with the prefix its include guard names
+             (capi_c_wz_door_header.declared); that the built library exports exactly these is
+             capi_c_abi_pin.py's, a lane's, which reads the library with nm and asks its revision.
+             Generated: wz_capi_c_revision.h and crates/wz-capi-c/src/revision_generated.rs. It
+             has no baselines.
 
 The other C libraries keep their own pins (section 11 of the design says why): wz-capi-dissect
 (capi_abi_pin.py) and wz-capi-replay (capi_replay_abi_pin.py), whose tables a port in
@@ -73,13 +74,13 @@ docs/abi/<family>/register.toml, in the one form render_register writes:
     since = <n>                          optional: the revision that gave the id
     retired = <n>                        optional: the revision that retired it
 
-    [[symbol]]                           capi-c: one row a door ever exported, in the order
-    name = "<door>"                      of their since
+    [[symbol]]                           capi-c: one row a function ever exported, in the order
+    name = "<function>"                  of their since
     since = <n>                          the revision that brought it
     retired = <n>                        optional: the revision that took it out
 
 The current revision and major are the last row's. A retired row stays, so an id is never given
-again and a door's history is kept.
+again and a function's history is kept.
 
 ## A pending record
 
@@ -100,8 +101,8 @@ The kinds of change, which capi_abi_baseline_gate.py holds to what the pico head
 section Declared changes):
   addition  new names only: a function, a type, a macro, an enumerator of an open enum, a member
             appended to a sized struct, or a row it gives;
-  meaning   what a door or a value does changes as its documentation states it, and no signature,
-            value or layout changes;
+  meaning   what a function or a value does changes as its documentation states it, and no
+            signature, value or layout changes;
   break     a signature, a value or a layout changes, or a row is retired.
   correction  nothing of the ABI changes: the words a filed revision says to a reader are wrong
             (section Corrections); it takes no adds, retires or release.
@@ -116,8 +117,8 @@ All the records of one family on one tree make one revision of that family, its 
 release records the current major as released; then a break moves the major by one when the
 current major is released, so two breaks of an unreleased major leave it. Each added capability
 takes the largest id ever given + 1, records in name order and ids in the order a record lists
-them; each added door is a row since the new revision, in the same order. A retired row is marked
-with the new revision.
+them; each added function is a row since the new revision, in the same order. A retired row is
+marked with the new revision.
 
 ## Filing
 
@@ -154,13 +155,15 @@ For each family:
    follow the base's last ones, and the released majors start with the base's.
 
    The merge base's corrections are the first rows of the register's, as its revisions are;
-8. for each family a package ships (SHIPPED_ABI_FAMILIES of pico_windows_package.py), what every
-   revision says to a reader, its pending records numbered and corrections applied, holds no name
-   of the core by the package's own judge of a shipped text (shipped_core_names). A translation of
-   that history is the manual's, which the package's maker keeps: it is keyed by the hash of what each
-   revision says (capi_manual.py --export), and nothing of it is filed here.
+   What a revision says reaches no package: a manual carries no revision history (owner,
+   2026-12-09), and capi_manual.py --export hands it to the manual's maker as data, keyed by the
+   hash of what each revision says. So the words are not judged as a shipped text is.
 
 7. (--landed) main holds no pending record: a filing deletes the ones it numbers.
+8. the texts of the family a package ships that this tree writes (wz_capi_c.h and
+   wz_capi_c_revision.h for capi-c) say no word of the core's design (shipped_names.DESIGN_WORDS):
+   a rule's id, a round or an item of its debt register, 'door' for a function, a path of its
+   design documents.
 
 The index, a commit and the merge base are read with git by --check and --landed alone; the
 selftest reads its fixtures, and runs git only on the repository its landing arms make.
@@ -180,7 +183,8 @@ from typing import Callable
 # The repository's reader of TOML for the floor interpreter, as round_descriptor.py reads it.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wz_config import read_decl_toml  # noqa: E402
-import capi_c_wz_door_header  # noqa: E402  the reader of wz_capi_c.h's declared doors
+import capi_c_wz_door_header  # noqa: E402  the reader of wz_capi_c.h's declared functions
+import shipped_names  # noqa: E402  the words of the core's design no shipped text says
 
 ROOT = Path(__file__).resolve().parents[2]
 PENDING = Path("docs/abi/pending")
@@ -231,16 +235,16 @@ PICO_HEAD = (
 )
 C_HEAD = (
     "# The numbers of wz-capi-c's own C ABI: each revision with its major and what it changed, and\n"
-    "# each wz_capi_c_* door with the revision that brought it. Written by the landing of each\n"
-    "# change (scripts/lib/abi_register.py), never by hand; the revision the library and its header\n"
-    "# state is generated from it (docs/design/abi-revision-at-landing.md).\n"
+    "# each wz_capi_c_* function with the revision that brought it. Written by the landing of\n"
+    "# each change (scripts/lib/abi_register.py), never by hand; the revision the library and its\n"
+    "# header state is generated from it (docs/design/abi-revision-at-landing.md).\n"
     "#\n"
-    "# The doors are the functions crates/wz-capi-c/include/wz_capi_c.h declares with the prefix\n"
+    "# The rows are the functions crates/wz-capi-c/include/wz_capi_c.h declares with the prefix\n"
     "# its include guard names (capi_c_wz_door_header.declared), read with no compiler. That the\n"
     "# built library exports exactly these, in every profile, and answers this revision from\n"
     "# wz_capi_c_abi_version is held by scripts/lib/capi_c_abi_pin.py, which reads the library\n"
-    "# with nm and loads it. The z_* / zc_* / ze_* doors are upstream zenoh-c's contract and have\n"
-    "# no row; a change of what one does, as wz_capi_c.h states it, is a revision of meaning.\n"
+    "# with nm and loads it. The z_* / zc_* / ze_* functions are upstream zenoh-c's contract and\n"
+    "# have no row; a change of what one does, as wz_capi_c.h states it, is a revision of meaning.\n"
 )
 
 
@@ -264,7 +268,7 @@ class Family:
 
     name: str
     register: Path
-    # "capability": rows numbered by an id; "symbol": rows named by an exported door.
+    # "capability": rows numbered by an id; "symbol": rows named by an exported function.
     rows: str
     head: str
     catalog: Path
@@ -276,6 +280,10 @@ class Family:
     token_dirs: tuple[Path, ...]
     # The directory capi_abi_baseline_gate.py --write writes at filing, or None.
     baselines: Path | None
+    # The texts of the family a package ships that this tree writes, held to the words of the
+    # core's design (shipped_names.design_words): the pico family's are capi_manual.py's and the
+    # packager's to read, with the rest of the package they ship in.
+    texts: tuple[Path, ...] = ()
 
     @property
     def numbered(self) -> bool:
@@ -446,15 +454,15 @@ def catalog_pico(text: str, where: str = str(CATALOG)) -> list[str]:
 
 
 def catalog_capi_c(text: str, where: str = str(C_HEADER)) -> list[str]:
-    """The wz-own doors wz_capi_c.h declares, by the prefix its include guard names, sorted."""
+    """The wz-own functions wz_capi_c.h declares, by the prefix its include guard names, sorted."""
     try:
         prefix = capi_c_wz_door_header.prefix_of(text, where)
     except capi_c_wz_door_header.Fatal as err:
         raise Refusal(str(err)) from err
-    doors = sorted(capi_c_wz_door_header.declared(text, prefix))
-    if not doors:
-        raise Refusal(f"{where}: declares no {prefix}* door, so the reader has stopped reading it")
-    return doors
+    functions = sorted(capi_c_wz_door_header.declared(text, prefix))
+    if not functions:
+        raise Refusal(f"{where}: declares no {prefix}* function, so the reader has stopped reading it")
+    return functions
 
 
 def read_record(text: str, name: str, trees: dict[str, dict]) -> dict:
@@ -680,7 +688,7 @@ def render_c_header(register: dict) -> str:
         " * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial",
         " * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael",
         " *",
-        " * wz_capi_c_revision.h -- the revision of this library's wz-own door set,",
+        " * wz_capi_c_revision.h -- the revision of this library's wz-own function set,",
         " * whose meaning wz_capi_c.h states.",
         " *",
         " * GENERATED from the register of the ABI; do not edit. The landing of",
@@ -721,11 +729,11 @@ PICO = Family(
     baselines=BASELINES)
 CAPI_C = Family(
     name="capi-c", register=C_REGISTER, rows="symbol", head=C_HEAD, catalog=C_HEADER,
-    read_catalog=catalog_capi_c, catalog_noun="door wz_capi_c.h declares", row_re=C_DOOR_RE,
+    read_catalog=catalog_capi_c, catalog_noun="function wz_capi_c.h declares", row_re=C_DOOR_RE,
     render=lambda register: {C_REVISION_H: render_c_header(register),
                              C_REVISION_RS: render_c_revision_rs(register)},
     token_dirs=(Path("crates/wz-capi-c/include"), Path("crates/wz-capi-c/src")),
-    baselines=None)
+    baselines=None, texts=(C_HEADER, C_REVISION_H))
 FAMILIES = (PICO, CAPI_C)
 BY_NAME = {family.name: family for family in FAMILIES}
 
@@ -814,28 +822,6 @@ def growth_findings(base: dict, now: dict, family: Family | None = None) -> list
     return out
 
 
-def shipped_judge() -> tuple[tuple[str, ...], Callable[[str], list[str]]]:
-    """The families a package ships the revision history of and the judge of a text it ships, both
-    the package script's (`SHIPPED_ABI_FAMILIES`, `shipped_core_names`): one list and one rule
-    for the package and this check. Imported here alone, as only --check reads them."""
-    import pico_windows_package
-
-    return pico_windows_package.SHIPPED_ABI_FAMILIES, pico_windows_package.shipped_core_names
-
-
-def core_name_findings(register: dict, family: Family, judge: Callable[[str], list[str]]) -> list[str]:
-    """The revisions of 'register' whose words to a reader (`shown_summary`) hold a name of the
-    core by 'judge': the register of a family a package ships, its pending records numbered."""
-    out = []
-    for row in register["revisions"]:
-        names = judge(shown_summary(register, row["revision"]))
-        if names:
-            out.append(f"{family.register}: revision {row['revision']} says {', '.join(map(repr, names))} to "
-                       "a reader, a name of the core no package ships: a pending record of change = "
-                       '"correction" corrects a filed one, and a pending one is written without it')
-    return out
-
-
 def _trees(read, families: tuple[Family, ...] = FAMILIES) -> dict[str, dict]:
     """Each family's register text, register and catalog by its name, read with 'read'."""
     trees = {}
@@ -872,13 +858,10 @@ def corrected_register(root: Path, family: Family | None = None) -> dict:
 
 
 def check(read, names: list[str], tokens: dict[str, list[str]], bases: dict[str, str | None],
-          families: tuple[Family, ...] = FAMILIES,
-          shipped: tuple[tuple[str, ...], Callable[[str], list[str]]] | None = None) -> list[str]:
+          families: tuple[Family, ...] = FAMILIES) -> list[str]:
     """The findings of a tree (section Check), read with 'read', whose pending records are 'names';
     'tokens' are the files of each family that hold the token and 'bases' the merge base's register
-    of each family, by its name; 'shipped' the families a package ships and the judge of its texts
-    (`shipped_judge` when None)."""
-    shipped_families, judge = shipped if shipped is not None else shipped_judge()
+    of each family, by its name."""
     try:
         trees = _trees(read, families)
         records = pending_records(read, names, trees)
@@ -910,8 +893,6 @@ def check(read, names: list[str], tokens: dict[str, list[str]], bases: dict[str,
         if not [record for record in mine if record["change"] != CORRECTION]:
             findings += [f"{path}: holds {TOKEN} and no pending record of {family.name} numbers it"
                          for path in tokens.get(family.name, [])]
-        if family.name in shipped_families:
-            findings += core_name_findings(assign(register, mine, family), family, judge)
         base_text = bases.get(family.name)
         if base_text is not None:
             try:
@@ -919,7 +900,20 @@ def check(read, names: list[str], tokens: dict[str, list[str]], bases: dict[str,
                                             register, family)
             except Refusal as err:
                 findings.append(str(err))
+        findings += text_findings(read, family)
     return findings
+
+
+def text_findings(read, family: Family) -> list[str]:
+    """Each word of the core's design in a text of 'family' a package ships (Family.texts, check
+    8), read with 'read', by its line; a text that is not there is the catalog's or the generated
+    files' finding."""
+    out = []
+    for path in family.texts:
+        text = read(path)
+        out += [f"{path.as_posix()}:{line}: {shipped_names.DESIGN_WORD_KIND}: {word!r}, {why}"
+                for line, word, why in shipped_names.design_words(text or "")]
+    return out
 
 
 def generate(root: Path, families: tuple[Family, ...] = FAMILIES) -> list[str]:
@@ -1275,6 +1269,10 @@ def selftest() -> int:
         "/* No capability id has been retired. */\n" in none_retired[REVISION_H]
         and "retired_capabilities! {}\n" in none_retired[CAPABILITIES_RS]
         and "= &[1];\n" in none_retired[REVISION_RS])
+    told = dict(base, revisions=[dict(row, summary="Said to a reader of revision {}.\n".format(row["revision"]))
+                                 for row in base["revisions"]])
+    arm("generate: no generated file carries what a revision says, which no package ships",
+        not any("Said to a reader" in content for content in generated(told).values()), generated(told))
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1520,9 +1518,6 @@ def correction_arms(arm, base: dict, text: str) -> None:
     arm("correction: a filed correction rewritten is refused",
         any("never changes" in f for f in growth_findings(fixed, rewritten)), growth_findings(fixed, rewritten))
 
-    def judge(words: str) -> list[str]:
-        return ["core"] if "core" in words else []
-
     named = dict(base, revisions=[dict(base["revisions"][0], summary="The core's doors.\n"), base["revisions"][1]])
     named_text = render_register(named)
     catalog_text = CATALOG_FIXTURE.replace('id = "delta"\nabis = ["pico"]', 'id = "delta"\nabis = []') \
@@ -1542,15 +1537,13 @@ def correction_arms(arm, base: dict, text: str) -> None:
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / path).write_text(content, encoding="utf-8")
 
-        def findings(shipped: tuple[str, ...] = (PICO.name,)) -> list[str]:
-            return check(read_fs(root), pending_fs(root), {PICO.name: tokens_fs(root)}, {}, (PICO,),
-                         (shipped, judge))
+        def findings() -> list[str]:
+            return check(read_fs(root), pending_fs(root), {PICO.name: tokens_fs(root)}, {}, (PICO,))
 
         lay(named_text)
         found = findings()
-        arm("correction: check refuses a shipped family's revision that names the core to a reader",
-            len(found) == 1 and "revision 1 says 'core'" in found[0], found)
-        arm("correction: a family no package ships is not judged", findings(()) == [], findings(()))
+        arm("correction: what a revision says is no shipped text, so naming the core is no finding",
+            found == [], found)
         lay(named_text, ("fix", fix()))
         arm("correction: a pending correction of it passes", findings() == [], findings())
         told = corrected_register(root)
@@ -1562,8 +1555,7 @@ def correction_arms(arm, base: dict, text: str) -> None:
         lay(text, ("lane", record_text(adds=["delta"]).replace("What it does.", "Adds the core's door.")),
             catalog=CATALOG_FIXTURE.replace('id = "epsilon"\nabis = ["pico", "c"]', 'id = "epsilon"\nabis = ["c"]'))
         found = findings()
-        arm("correction: a pending record whose words name the core is refused before it is filed",
-            len(found) == 1 and "revision 3 says 'core'" in found[0], found)
+        arm("correction: a pending record whose words name the core is no finding either", found == [], found)
 
         lay(named_text, ("fix", fix()), token=True)
         held = generated(base)
@@ -1577,10 +1569,6 @@ def correction_arms(arm, base: dict, text: str) -> None:
             and TOKEN in (root / "crates/wz-capi-pico/src/door.rs").read_text(encoding="utf-8"), rows)
         found = growth_findings(named, filed)
         arm("file: the filed correction is growth of the register before it", found == [], found)
-    real_families, real_judge = shipped_judge()
-    arm("correction: the families judged and the judge are the package script's",
-        PICO.name in real_families and real_judge("with wz's doors") == ["wz"]
-        and real_judge("the library's own doors") == [])
 
 
 def landing_arms(arm, base: dict, text: str) -> None:
@@ -1655,8 +1643,8 @@ def fixture_c_register() -> dict:
 
 
 def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
-    """The capi-c family: rows named by doors, its catalog read from a header, and a tree that holds
-    both families, checked, generated and filed together."""
+    """The capi-c family: rows named by functions, its catalog read from a header, and a tree that
+    holds both families, checked, generated and filed together."""
 
     def refused(call, needle: str) -> tuple[bool, str]:
         try:
@@ -1670,7 +1658,7 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
     arm("capi-c: the register reads back as it is written", read_register(text, CAPI_C) == base, text)
     arm("capi-c: a written register is written again byte for byte",
         render_register(read_register(text, CAPI_C), CAPI_C) == text)
-    arm("capi-c: the register's head names the header its doors are read from",
+    arm("capi-c: the register's head names the header its functions are read from",
         text.startswith(C_HEAD) and "wz_capi_c.h" in C_HEAD and "nm" in C_HEAD)
     register_refusals = [
         ("a row with an id", text.replace('name = "wz_capi_c_layout"', 'id = 3\nname = "wz_capi_c_layout"'),
@@ -1679,7 +1667,7 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
         ("a row before one it follows",
          text.replace('name = "wz_capi_c_abi_version"\nsince = 1', 'name = "wz_capi_c_abi_version"\nsince = 2'),
          "in the order the revisions gave them"),
-        ("a name that is no door", text.replace('"wz_capi_c_layout"', '"z_put"'), "each symbol has one row"),
+        ("a name that is no function", text.replace('"wz_capi_c_layout"', '"z_put"'), "each symbol has one row"),
         ("the pico family's name", text.replace('family = "capi-c"', 'family = "capi-pico"'), "not 'capi-c'"),
         ("a capability row", text + '\n[[capability]]\nid = 1\nname = "alpha"\n', "unknown key(s) capability"),
     ]
@@ -1688,11 +1676,11 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
         arm(f"capi-c: register: {name} is refused", ok, detail)
 
     catalog = catalog_capi_c(C_HEADER_FIXTURE)
-    arm("capi-c: the catalog is the doors the header declares, a mention in prose not among them",
+    arm("capi-c: the catalog is the functions the header declares, a mention in prose not among them",
         catalog == ["wz_capi_c_abi_version", "wz_capi_c_layout"], catalog)
     for name, bad, needle in [
         ("a header with no guard", "size_t wz_capi_c_layout(void);\n", "guard"),
-        ("a header declaring no door", "#ifndef WZ_CAPI_C_H\n#endif\n", "declares no wz_capi_c_* door"),
+        ("a header declaring no function", "#ifndef WZ_CAPI_C_H\n#endif\n", "declares no wz_capi_c_* function"),
     ]:
         ok, detail = refused(lambda bad=bad: catalog_capi_c(bad), needle)
         arm(f"capi-c: catalog: {name} is refused", ok, detail)
@@ -1706,12 +1694,12 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
 
     record_refusals = [
         ("a family of no register", record_text(family="capi-x"), "family 'capi-x'; it is one of capi-c, capi-pico"),
-        ("a door the header lacks", c_record(adds=["wz_capi_c_absent"]), "does not hold as a door"),
-        ("a door the register holds", c_record(adds=["wz_capi_c_layout"]), "holds since revision 2"),
-        ("a name that is no door", c_record(adds=["alpha"]), "must be names of the capi-c catalog"),
-        ("a retire of a door never held", c_record("break", reason="why", approved_by="the coordinator",
+        ("a function the header lacks", c_record(adds=["wz_capi_c_absent"]), "does not hold as a function"),
+        ("a function the register holds", c_record(adds=["wz_capi_c_layout"]), "holds since revision 2"),
+        ("a name that is no function", c_record(adds=["alpha"]), "must be names of the capi-c catalog"),
+        ("a retire of a function never held", c_record("break", reason="why", approved_by="the coordinator",
                                                    retires=["wz_capi_c_new"]), "never held"),
-        ("a retire of a retired door", c_record("break", reason="why", approved_by="the coordinator",
+        ("a retire of a retired function", c_record("break", reason="why", approved_by="the coordinator",
                                                 retires=["wz_capi_c_old"]), "revision 2 retired"),
         ("a meaning with no approval", c_record("meaning", reason="why"), "names who approved it"),
         ("a meaning with no reason", c_record("meaning", approved_by="the owner"), "names its reason"),
@@ -1724,14 +1712,14 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
     arm("capi-c: a record that names no family is the pico family's", plain["family"] == PICO.name, plain)
     ok, detail = refused(lambda: pending_records(lambda path: c_record(adds=["wz_capi_c_new"]), ["a", "b"], trees),
                          "adds by two records")
-    arm("capi-c: one door added by two records is refused", ok, detail)
+    arm("capi-c: one function added by two records is refused", ok, detail)
     same = pending_records(lambda path: record_text(adds=["delta"]) if path.stem == "a"
                            else c_record(adds=["wz_capi_c_new"]), ["a", "b"], trees)
     arm("capi-c: records of two families are read together", [r["family"] for r in same] == ["capi-pico", "capi-c"],
         same)
 
     added = assign(base, [read_record(c_record(adds=["wz_capi_c_new"]), "n", trees)], CAPI_C)
-    arm("capi-c: an added door is a row since the new revision, with no id",
+    arm("capi-c: an added function is a row since the new revision, with no id",
         added["revisions"][-1]["revision"] == 3 and added["rows"][-1]
         == {"id": None, "name": "wz_capi_c_new", "since": 3, "retired": None}, added)
     meant = assign(base, [read_record(c_record("meaning", reason="Answers in place.", approved_by="the owner"),
@@ -1803,11 +1791,21 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
         arm("capi-c: check: its generated file edited by hand is refused",
             any("crates/wz-capi-c/src/revision_generated.rs" in f for f in findings()), findings())
         lay(header=with_new)
-        arm("capi-c: check: a door the header declares and no row holds is refused",
-            any(f.startswith("wz_capi_c_new: a door wz_capi_c.h declares that no row") for f in findings()),
+        arm("capi-c: check: a function the header declares and no row holds is refused",
+            any(f.startswith("wz_capi_c_new: a function wz_capi_c.h declares that no row") for f in findings()),
             findings())
+        lay(header=C_HEADER_FIXTURE.replace("#endif", "/* Each door of the library (R2300). */\n#endif"))
+        found = findings()
+        line = C_HEADER_FIXTURE.split("\n").index("#endif") + 1
+        arm("capi-c: check: a word of the core's design in the header is refused at its line",
+            found == [f"{C_HEADER.as_posix()}:{line}: {shipped_names.DESIGN_WORD_KIND}: 'R2300', "
+                      "a round of the core's record; say what it decided",
+                      f"{C_HEADER.as_posix()}:{line}: {shipped_names.DESIGN_WORD_KIND}: 'door', "
+                      "the core's word for a function; say function"], found)
+        arm("capi-c: check: the generated header is read too, and the pico family's texts are not this "
+            "program's", CAPI_C.texts == (C_HEADER, C_REVISION_H) and PICO.texts == ())
         lay(header=C_HEADER_FIXTURE.replace("size_t wz_capi_c_layout(size_t *out, size_t cap);\n", ""))
-        arm("capi-c: check: a door the header lost is refused",
+        arm("capi-c: check: a function the header lost is refused",
             any(f.startswith("wz_capi_c_layout: held by the register") for f in findings()), findings())
         lay(("lane", c_record(adds=["wz_capi_c_new"])), header=with_new)
         arm("capi-c: check: a pending record adds it, and the generated files may stay as committed",
@@ -1839,7 +1837,7 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
         arm("capi-c: file: one revision a family, the baselines written once, for the pico family",
             [(name, row["revision"], row["records"]) for name, row in rows]
             == [("capi-pico", 3, ["pico-lane"]), ("capi-c", 4, ["c-lane", "c-meaning"])] and reasons == [None], rows)
-        arm("capi-c: file: the door is a row since the revision, and the meaning is on its line",
+        arm("capi-c: file: the function is a row since the revision, and the meaning is on its line",
             c_filed["rows"][-1] == {"id": None, "name": "wz_capi_c_new", "since": 4, "retired": None}
             and "A change of meaning, approved by the owner: why\n" in c_filed["revisions"][-1]["summary"],
             c_filed["revisions"][-1])
@@ -1859,7 +1857,7 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
         try:
             file_tree(root, broken, (PICO, CAPI_C, Family(
                 name="capi-x", register=Path("docs/abi/capi-x/register.toml"), rows="symbol", head="",
-                catalog=C_HEADER, read_catalog=catalog_capi_c, catalog_noun="door", row_re=C_DOOR_RE,
+                catalog=C_HEADER, read_catalog=catalog_capi_c, catalog_noun="function", row_re=C_DOOR_RE,
                 render=lambda register: {}, token_dirs=(), baselines=None)))
             gone = False
         except Refusal:

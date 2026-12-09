@@ -59,7 +59,7 @@ extern "C" {
  * reference document is about 51 KB. Since revision 29. */
 #define ZEXT_CONFIG_FILE_MOST_BYTES 1048576
 
-/* ================================================ doors */
+/* ================================================ functions */
 
 /* What an open of this config would ask of the operating system, as ONE
  * JSON object with the keys of the target-build manifest:
@@ -86,7 +86,7 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * code. The open composes them, lowest first: the build defaults, the
  * profile (zext_config_set_profile's, else the document's), the document's
  * zext/policies, then zext_config_set_policy's statements. The first two
- * doors require the config-policy capability (on in a build that names
+ * functions require the config-policy capability (on in a build that names
  * nothing, off in the zenoh-pico preset, whose sessions run under the
  * build's policies and limits), zext_config_apply_document the
  * config-document capability (it links a JSON5 reader); a build whose
@@ -111,19 +111,19 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * too, where before every one was stepped over: its mode, the endpoints and
  * timeouts of connect and listen, its scouting and its timestamping are
  * written to the zenoh-pico keys that spell them, as zp_config_insert writes
- * them, so a key holds the last value either door wrote to it. Each locator
- * of connect/endpoints is a value of Z_CONFIG_CONNECT_KEY in place of those
- * the key held, dialled in the order the list names them; listen/endpoints
- * names one. A member zenoh has and a zenoh-pico session has no counterpart
- * of is stepped over. A name zenoh's config does not have, a value of a form
- * it does not take (null for an object such as connect or scouting among
- * them), a member stated twice, mode "router", more than one locator of
- * listen/endpoints, an id or a namespace other than null and a scouting
- * interface other than "auto" answer ZEXT_ERR_CONFIG_INVALID_VALUE, values
- * the config's keys have no room for ZEXT_ERR_CONFIG_FAILED_INSERT, and the
- * config is left as it was. In a build with the shared-key-ids capability the
- * member's zext/key-ids states the key ids every node shares (dictionary, a
- * list of { id, key }, and links, a list of { locator, form }), under what
+ * them, so a key holds the last value either function wrote to it. Each
+ * locator of connect/endpoints is a value of Z_CONFIG_CONNECT_KEY in place of
+ * those the key held, dialled in the order the list names them;
+ * listen/endpoints names one. A member zenoh has and a zenoh-pico session has
+ * no counterpart of is stepped over. A name zenoh's config does not have, a
+ * value of a form it does not take (null for an object such as connect or
+ * scouting among them), a member stated twice, mode "router", more than one
+ * locator of listen/endpoints, an id or a namespace other than null and a
+ * scouting interface other than "auto" answer ZEXT_ERR_CONFIG_INVALID_VALUE,
+ * values the config's keys have no room for ZEXT_ERR_CONFIG_FAILED_INSERT, and
+ * the config is left as it was. In a build with the shared-key-ids capability
+ * the member's zext/key-ids states the key ids every node shares (dictionary,
+ * a list of { id, key }, and links, a list of { locator, form }), under what
  * zext_config_set_key_ids and zext_config_set_key_wire_form state; a build
  * without it refuses zext/key-ids, and a refused part of it refuses the
  * document, as a refused policy does. The member's zext/limits states the
@@ -155,7 +155,7 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * the session's protection (zext/e2e.h); a build without it refuses the
  * member, and so does a runtime document.
  * ZEXT_ERR_CONFIG_INVALID_VALUE: a member of zext/e2e of a refused form, a
- * catalog the catalog door refuses, a node it does not name.
+ * catalog the catalog function refuses, a node it does not name.
  * ZEXT_ERR_UNSUPPORTED: a catalog of a shape this form does not take yet (an
  * instance key, a segment profile, senders named for a message the node
  * receives in a build without e2e-sender-demux, a protection with no frame
@@ -244,10 +244,10 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_runtime_limits_apply_document(const char *json5);
 #endif
 
-/* ================================================ door types
+/* ================================================ function types
  *
- * The type of each door above, for a program that looks the door up in a
- * library it loads itself (GetProcAddress, dlsym): declared in every build,
+ * The type of each function above, for a program that looks the function up in
+ * a library it loads itself (GetProcAddress, dlsym): declared in every build,
  * as a type is. Since revision 11. */
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_get_device_requires_t)(
     const z_loaned_config_t *config, z_owned_string_t *out_requirement);
