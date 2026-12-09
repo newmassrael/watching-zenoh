@@ -167,6 +167,10 @@ engine-coop = [
     # starts it whatever the features: the engine's own space answers it, under what the
     # configuration states at each query, and the session applies the writes under its `config`.
     "wz-capi-coop/admin-space",
+    # The counts of each link and group, which the admin space's metrics leg writes from the
+    # registry of the session's transports, as upstream's default build counts them (its
+    # `stats`) and the tokio engine's node writes them (`adminspace-metrics`).
+    "wz-capi-coop/transport-stats",
     # A listen locator the open does not require is tried once and the open goes on, and a peer's
     # connect endpoints it does not reach are dialled again behind it, as upstream's peer connects
     # in the background (`zenoh/src/net/runtime/orchestrator.rs` @
