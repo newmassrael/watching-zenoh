@@ -238,11 +238,12 @@ impl ReplyOut for QueryReplies<'_> {
 
     fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError> {
         // An Err's encoding names the id itself, not the packed word.
-        let encoding = encoding_of_parts(
-            parts
-                .encoding
-                .map(|(id, schema)| ((id << 1) | u32::from(schema.is_some()), schema)),
-        );
+        let encoding = encoding_of_parts(parts.encoding.map(|(id, schema)| {
+            (
+                (id << 1) | u32::from(schema.is_some()),
+                schema.map(RunRef::of),
+            )
+        }));
         self.query
             .reply_err(parts.payload)
             .encoding(encoding)
@@ -313,13 +314,13 @@ pub(crate) fn encoding_hint_of(encoding: &Encoding) -> Option<EncodingHint> {
 
 /// The encoding its packed id and schema say; none, or an id wider than an encoding's, is the
 /// default one.
-fn encoding_of_parts<'a>(parts: Option<(u32, Option<impl Into<RunRef<'a>>>)>) -> Encoding {
+fn encoding_of_parts(parts: Option<(u32, Option<RunRef<'_>>)>) -> Encoding {
     parts
         .and_then(|(packed_id, schema)| {
             let id = u16::try_from(packed_id >> 1).ok()?;
             let schema = schema
                 .filter(|_| packed_id & 1 == 1)
-                .map(|schema| zenoh_buffers::ZSlice::from(schema.into().to_vec()));
+                .map(|schema| zenoh_buffers::ZSlice::from(schema.to_vec()));
             Some(zenoh_protocol::core::Encoding { id, schema })
         })
         .map(Encoding::from)
