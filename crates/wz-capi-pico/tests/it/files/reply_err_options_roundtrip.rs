@@ -44,8 +44,8 @@ use wz_capi_pico::{
 use wz_host_test_support::free_port;
 
 /// What one error reply carried: its encoding rendered as the string a C
-/// program reads with `z_encoding_to_string` (None when it carried none), and
-/// the length of its payload.
+/// program reads with `z_encoding_to_string` (None for a NULL encoding, which
+/// the accessor never answers), and the length of its payload.
 type Seen = (Option<String>, usize);
 
 struct ReplyCtx {
@@ -267,9 +267,9 @@ fn the_encoding_of_an_error_reply_crosses_the_wire_and_null_options_leave_it_abs
         );
         assert_eq!(
             got[1],
-            (None, "bust!!".len()),
-            "an error replied with NULL options carries none: ARM 1 measured the \
-             option and not something the runtime stamps on every error"
+            (Some(String::from("zenoh/bytes")), "bust!!".len()),
+            "an error replied with NULL options carries none, read as the default: ARM 1 \
+             measured the option and not something the runtime stamps on every error"
         );
         assert_eq!(
             got[2],

@@ -469,12 +469,13 @@ impl SampleMarshal {
         }
     }
 
-    /// The loaned view of the sample's encoding, null when it carried none.
+    /// The loaned view of the sample's encoding; the default encoding's when it carried none, as
+    /// zenoh-pico's sample holds the null encoding by value then and lends its address.
     // Out of line: its door and `Self::bind_views` share this one body of the view's write.
     #[inline(never)]
     fn encoding_view(&self) -> *const crate::encoding::z_loaned_encoding_t {
         let Some((packed_id, schema)) = self.parts().encoding else {
-            return core::ptr::null();
+            return crate::encoding::z_encoding_loan_default();
         };
         // SAFETY: the schema's bytes outlive this marshal, and the views written are its own.
         unsafe {
@@ -1029,7 +1030,8 @@ pub unsafe extern "C" fn z_sample_attachment(
 ///
 /// A sample that carried none reports the DEFAULT encoding rather than NULL:
 /// pico's `_z_sample_t.encoding` is a value, never a pointer, so its accessor
-/// cannot return NULL and a program does not check for one.
+/// cannot return NULL and a program does not check for one
+/// (`vendor/zenoh-pico/src/api/api.c` @ `z_sample_encoding(const z_loaned_sample_t *sample) { return &sample->encoding; }`).
 #[no_mangle]
 pub unsafe extern "C" fn z_sample_encoding(
     sample: *const z_loaned_sample_t,
@@ -6797,7 +6799,8 @@ mod tests {
     /// `z_sample_encoding` hands out points inside the marshal, so the sample's encoding took no
     /// allocation of its own, and it reads what the view carried, where the view holds it. A
     /// sample kept past its callback holds a schema of its own, which reads the same once the
-    /// marshal it was copied from is gone; a sample that carried none hands out none.
+    /// marshal it was copied from is gone; a sample that carried none hands out the default
+    /// encoding, never NULL.
     #[test]
     fn a_samples_encoding_is_held_in_its_marshal() {
         let view = EncodedView { schema: b"utf8" };
@@ -6847,7 +6850,11 @@ mod tests {
         let none = unsafe { SampleMarshal::lent(&plain, true) };
         // SAFETY: a sample this crate marshalled.
         let carried = unsafe { z_sample_encoding(none.as_loaned()) };
-        assert!(carried.is_null(), "no encoding carried, none handed out");
+        assert_eq!(
+            carried,
+            crate::encoding::z_encoding_loan_default(),
+            "no encoding carried, the default handed out"
+        );
     }
 
     unsafe extern "C" fn never_called(_: *const z_loaned_sample_t, _: *mut c_void) {}
