@@ -153,6 +153,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -505,9 +506,12 @@ def receipts(root: Path, lane_id: str, digest: str) -> list[dict]:
     return _sound_receipts(digest_dir(root, lane_id, digest), digest, "lane_id", lane_id)
 
 
-def _sound_receipts(here: Path, digest: str, field: str, owner: str) -> list[dict]:
+def _sound_receipts(here: Path, digest: str, field: str, owner: str,
+                    kin: Callable[[object], bool] | None = None) -> list[dict]:
     """The receipts of one key's directory whose bytes hash to their name and that name the key's
-    digest and owner (`field` of the record equal to `owner`), oldest first."""
+    digest and owner (`field` of the record equal to `owner`), oldest first. A sound record whose
+    `field` `kin` accepts is another owner's that shares the directory (another part of a parted
+    lane) and is left out without a word."""
     if not here.is_dir():
         return []
     out = []
@@ -524,6 +528,9 @@ def _sound_receipts(here: Path, digest: str, field: str, owner: str) -> list[dic
             and record.get(field) == owner
         )
         if not sound:
+            if (kin is not None and isinstance(record, dict) and hashlib.sha256(data).hexdigest() == path.stem
+                    and record.get("digest") == digest and kin(record.get(field))):
+                continue
             print(f"gate-ledger: ignored receipt {path}: its bytes, digest or owner are not its key",
                   file=sys.stderr)
             continue
@@ -576,7 +583,8 @@ def line_verdict(root: Path, lane_id: str, head: str) -> dict | None:
         return None
     found: list[dict] = []
     for directory in sorted(p for p in here.glob("*/*") if p.is_dir()):
-        found += [r for r in _sound_receipts(directory, directory.name, "lane_id", lane_id)
+        found += [r for r in _sound_receipts(directory, directory.name, "lane_id", lane_id,
+                                             kin=lambda other: isinstance(other, str) and split_id(other)[0] == lane)
                   if r.get("verdict") in ("pass", "fail") and isinstance(r.get("commit"), str)]
     found.sort(key=lambda r: (int(r.get("recorded_ns") or 0), str(r.get("ended"))))
     for rec in reversed(found):
@@ -1510,6 +1518,16 @@ def selftest() -> int:
         got = {r.id: r.state for r in make_plan(root, red_lanes_, "only-red", line_base, repaired).rows}
         # Red when a fail on a branch the head does not contain is read as this line's.
         expect("a fail on another line is not this line's", "N" not in got, str(got))
+        write_receipt(root, {"schema": SCHEMA, "lane_id": "Q:1", "digest": "cd" * 32, "verdict": "fail",
+                             "commit": repaired, "recorded_ns": recorded_ns()})
+        said_err = io.StringIO()
+        with contextlib.redirect_stderr(said_err):
+            other_part, own_part = line_verdict(root, "Q:2", repaired), line_verdict(root, "Q:1", repaired)
+        # Red when a part of a parted lane takes another part's verdict, or reads it as a broken
+        # receipt: the parts share their lane's directory.
+        expect("a part's line verdict is its own, and a sibling part's receipt is no warning",
+               other_part is None and own_part is not None and own_part["lane_id"] == "Q:1"
+               and said_err.getvalue() == "", str((other_part, said_err.getvalue())))
 
         # The store of build shapes (docs/design/verify-incremental.md, 5).
         shape_digest = "ab" * 32
