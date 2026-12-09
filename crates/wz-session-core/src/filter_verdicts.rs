@@ -91,29 +91,22 @@ fn generation_of(filter: WriteFilterHandle) -> u32 {
 /// making it of the row's handle and the row, and `0` at each place that holds none: one walk,
 /// each word stored with release, so a reader that reads a word with acquire reads what was
 /// written before it.
+// One pass over the places and one store a place, whose word is the row's where the next row
+// stands there and `0` where none does: the rows come in slot order, so the next of them is the
+// only one that can stand at the place the pass is at. The walk is what every hold that moved a
+// verdict's inputs runs, so it carries one store and one loop, not one for each kind of place.
 fn publish_rows<'r, Key: KeyBacking + 'r>(
     words: &[AtomicU32; FILTER_ROWS],
     rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
     mut write: impl FnMut(WriteFilterHandle, &WriteFilterRow<Key>) -> u32,
 ) {
-    let store = |at: usize, word: u32| {
-        if let Some(at) = words.get(at) {
-            at.store(word, Ordering::Release);
-        }
-    };
-    // One pass over the places in order, with no range of words cut out per row: the walk is
-    // what every hold that moved a verdict's inputs runs.
-    let mut next = 0usize;
-    for (filter, row) in rows {
-        let place = filter.place();
-        for at in next..place.min(FILTER_ROWS) {
-            store(at, 0);
-        }
-        store(place, write(filter, row));
-        next = place.saturating_add(1);
-    }
-    for at in next..FILTER_ROWS {
-        store(at, 0);
+    let mut rows = rows.into_iter().peekable();
+    for (at, word) in words.iter().enumerate() {
+        let value = match rows.next_if(|(filter, _)| filter.place() == at) {
+            Some((filter, row)) => write(filter, row),
+            None => 0,
+        };
+        word.store(value, Ordering::Release);
     }
 }
 
