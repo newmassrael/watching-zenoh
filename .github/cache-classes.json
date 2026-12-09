@@ -363,6 +363,7 @@
       "kind": "actions-cache",
       "prefixes": ["lane-verdicts-"],
       "owners": ["lane-verdicts.yml:record"],
+      "readers": ["ci.yml:plan", "mutation.yml:plan", "nightly.yml:plan", "platform.yml:plan"],
       "budget_mb": 5,
       "measured_mb": 0.1,
       "measured_on": "2026-12-09",
