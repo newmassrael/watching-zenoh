@@ -212,8 +212,36 @@ proposed derive nothing, and are recorded here so they are not proposed again.
   The frame of each body on the chain is read before and after (`stack_frame_gate.py`'s chain), and
   the step is kept only if main's STAGE mark at the open goes down.
 - **S2. The reader's mark** (3,256 B against 1,420 in the multi-threaded arm) is the receive path's
-  chain, the same bodies section 4 hands to the receive design; read with the chain under the read
-  task's entry once S1 is in.
+  chain. Read frame by frame from the W image after S1 (`push`, `stmdb`, `vpush` and `sub sp`
+  of each body on the chain under the read task's entry, a Push of 8 B handed to one subscriber):
+
+  | body | W frame | P body | P frame |
+  |---|---:|---|---:|
+  | the read task, `pump`, `face_pass`, `row_turn` | 48 + 136 + 8 + 168 | `_zp_unicast_read_task_fn` | 112 |
+  | the link's session, `receive`, `dispatch_datagram` | 128 + 120 + 240 | `_z_unicast_process_messages` | 176 |
+  | `walk_lent`, `walk_records` | 152 + 56 | `_z_unicast_handle_transport_message` | 272 |
+  | `lend_next`, `lend_slot`, the walk's closure, `record` | 544 + 28 + 44 + 80 | `_z_handle_network_message` | 40 |
+  | `hand_lent_push_held`, `pin_and_call` | 568 + 112 | `_z_trigger_push` | 80 |
+  | `call_pinned`, `InCallback::run` | 600 + 28 | `_z_trigger_subscriptions_impl` | 408 |
+  | sum | 3,060 | | 1,088 |
+
+  The sums match the marks (3,176 to 3,400 and 1,076 to 1,420 with the program's callback). Three
+  bodies hold 1,712 B, and each is one body for every kind it hands, so its frame holds the
+  largest kind's locals whatever kind it hands:
+  - `lend_next` lays each kind's view in one place of its frame (its own comment says so): the
+    disassembly writes a Request's view up to 512 B, a Push's up to 280 B, a Declare's to 56 B.
+  - `hand_lent_push_held` holds the owned projection (`Option<Sample>`, made only for a Push the
+    lent form does not represent), the key row and the room beside the lent sample.
+  - `call_pinned` is the one hand-out of samples, tokens, queries and verdicts, each arm's call
+    inlined (`run_queryable`'s query, `tell_token`).
+  zenoh-pico decodes into one union too (`_z_network_message_t`, in
+  `_z_unicast_handle_transport_message`'s 272 B), but hands a Push through `_z_trigger_push`, whose
+  frame is a Push's alone (`vendor/zenoh-pico/src/session/push.c` @ `if (push->_body._is_put) {`).
+  The target: a body on the receive chain holds the locals of the kind it hands and no other: each
+  kind's read and hand-out out of line in its own body, the shared walk (`lend_slot`, the pin, the
+  calls' loop) generic over the kind, and the rare form (the owned projection) in a body of its
+  own that the lent path does not enter. The sizes each step moves are read with
+  `-Zprint-type-sizes` of the W image before the step is written.
 
 ## 6. Steps, each one commit, each measured against section 1's base
 
@@ -221,7 +249,9 @@ proposed derive nothing, and are recorded here so they are not proposed again.
 |---|---|---|---|
 | S1 | the open's parts made where they stay, not in its frame | the STAGE line's `main_stack` at the open, `stack_bytes` | not lower |
 | M1 | an ignored test of `wz-capi-coop` that prints the session arena's rows under arm W's limits, so the about 7,000 B of section 2's last table are read row by row | the test's output | |
-| S2 | after S1: the reader's chain in the multi-threaded arm, read frame by frame | `stack_bytes` of the mt cells | not lower |
+| S2a | `lend_next`: each kind's view in its own out-of-line body | `stack_bytes` of the sub cells, the reader's mark | not lower |
+| S2b | `hand_lent_push_held`: the owned projection in a body the lent path does not enter | the same | not lower |
+| S2c | `call_pinned`: each kind's hand in its own body, the calls' loop shared | the same | not lower |
 | H4 | the lookup's place laid only for a shape whose dial role looks its node up; a scouting pico build lays that shape as a region of its own | `heap_peak_bytes`, the images' text | heap not lower, or text grown past the heap given back |
 | H5 | the pool of chain buffers sized by what its claimants hold at once | `heap_peak_bytes` | not lower |
 
