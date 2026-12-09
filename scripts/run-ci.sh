@@ -20601,9 +20601,46 @@ layer_s_pico_stability() {
     # thread that closed a cycle go on, and stopping it is what this lane is for.
     local -x WZ_LOCK_ORDER=panic
     echo "Layer S: seed ${WZ_STABILITY_SEED} (WZ_STABILITY_SEED=${WZ_STABILITY_SEED} runs this mix again)"
+    _s_valgrind_required() {
+        echo "  Layer S FAIL: valgrind is not on PATH, and WZ_S_REQUIRE is set" >&2
+        return 1
+    }
+    # The executable the leg above built, as cargo names it in its `executable` field: an absolute
+    # path wherever the artifact root puts the target directory, so no prefix is guessed here.
+    _s_valgrind_sessions() {
+        local bin
+        wz_test_args wz-capi-pico stability
+        if ! bin="$(cd crates && cargo test -p wz-capi-pico --features "$features" \
+            "${WZ_TEST_TARGET[@]}" --no-run --message-format=json 2>/dev/null \
+            | python3 -c 'import json, sys
+found = []
+for line in sys.stdin:
+    if not line.startswith("{"):
+        continue
+    msg = json.loads(line)
+    target = msg.get("target") or {}
+    if (msg.get("reason") == "compiler-artifact" and msg.get("executable")
+            and target.get("name") == "stability" and "test" in target.get("kind", [])):
+        found.append(msg["executable"])
+if len(found) != 1:
+    sys.exit(f"cargo named {len(found)} stress executable(s), not one")
+print(found[0])')" || [[ -z "$bin" ]]; then
+            echo "  Layer S FAIL: cargo named no single stress executable for the valgrind leg" >&2
+            return 1
+        fi
+        if ! _runci_guarded_test "Layer S (the sequential sessions under valgrind)" \
+            env WZ_STABILITY_CYCLES="${WZ_STABILITY_VALGRIND_CYCLES:-16}" WZ_STABILITY_TIME_SCALE=20 \
+            valgrind --error-exitcode=97 --leak-check=full --errors-for-leak-kinds=definite \
+            --show-leak-kinds=definite "$bin" --ignored --nocapture --test-threads=1 --exact \
+            sessions_opened_and_closed_in_sequence_leave_no_allocation_behind; then
+            echo "  Layer S FAIL: the sequential run under valgrind failed (97 is memcheck's own exit)" >&2
+            return 1
+        fi
+    }
+    _runci_legs_open S || return 1
     wz_test_args wz-capi-pico stability
-    _runci_guarded_test S cargo test -p wz-capi-pico --features "$features" \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 || return 1
+    _runci_leg stability -- _runci_guarded_test S cargo test -p wz-capi-pico --features "$features" \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
 
     # The memory leg (`tests/allocation_faults.rs`, an executable of its own for its allocator): for
     # z_open, the three declarations, z_put and z_get, a run with no failure counts the allocations
@@ -20615,10 +20652,10 @@ layer_s_pico_stability() {
     # build that takes its memory at open is held to a named error at every point and to traffic
     # that allocates nothing. One test at a time: each sweep runs its own processes in parallel.
     wz_test_args wz-capi-pico allocation_faults
-    _runci_guarded_test "S allocation faults, cooperative engine" \
+    _runci_leg allocation-faults -- _runci_guarded_test "S allocation faults, cooperative engine" \
         cargo test -p wz-capi-pico --no-default-features \
         --features os-host,app-transport,peer,query,queryable,multi-thread \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
 
     # The link legs (`crates/wz-integration-tests/tests/it/files/pico_link_qos_on_wz_capi.rs`): one
     # C probe compiled against the real zenoh-pico and against the drop-in, two processes of one
@@ -20633,63 +20670,34 @@ layer_s_pico_stability() {
     # directory; the build script makes the real library and its headers. One test at a time, since
     # the timing of a stall is what is measured and the group legs join groups of their own. The
     # default build, in the directory the legs read.
-    pico_build_default || return 1
-    bash scripts/build-zenoh-pico-cli.sh || return 1
+    _runci_leg pico-library -- pico_build_default
+    _runci_leg pico-cli -- bash scripts/build-zenoh-pico-cli.sh
     wz_test_args wz-integration-tests pico_link_qos_on_wz_capi
-    _runci_guarded_test "S link qos against the real zenoh-pico" \
+    _runci_leg link-qos --after pico-library,pico-cli -- _runci_guarded_test "S link qos against the real zenoh-pico" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
-        -- --ignored --nocapture --test-threads=1 || return 1
+        -- --ignored --nocapture --test-threads=1
 
     # The link policy measurement (`pico_link_policy_effects.rs`, docs/link-policy-effects.md) once,
     # on the library the legs above built and on the real zenoh-pico: the control's scenario S0 in
     # both modes, so the harness that scripts/measure-link-policies.sh drives keeps working. It
     # holds the control only; the table is the script's.
     wz_test_args wz-integration-tests pico_link_policy_effects
-    _runci_guarded_test "S link policy measurement, the control and the default build" \
+    _runci_leg link-policy --after pico-library -- _runci_guarded_test "S link policy measurement, the control and the default build" \
         env WZ_LINK_POLICY_CDYLIB="$(pico_library_dir default)/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so" \
         WZ_LINK_POLICY_CONTROL=1 WZ_LINK_POLICY_ROW=R0 WZ_LINK_POLICY_REPEATS=1 \
         WZ_LINK_POLICY_SCENARIOS=S0 \
-        cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 \
-        || return 1
+        cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
 
     if ! command -v valgrind >/dev/null 2>&1; then
         if (( s_required )); then
-            echo "  Layer S FAIL: valgrind is not on PATH, and WZ_S_REQUIRE is set" >&2
-            return 1
+            _runci_leg valgrind -- _s_valgrind_required
+        else
+            echo "  Layer S: valgrind is not on PATH, so the leak checker's leg is NOT-MEASURED (WZ_S_REQUIRE=1 makes that a failure)"
         fi
-        echo "  Layer S: valgrind is not on PATH, so the leak checker's leg is NOT-MEASURED (WZ_S_REQUIRE=1 makes that a failure)"
-        return 0
+    else
+        _runci_leg valgrind -- _s_valgrind_sessions
     fi
-    # The executable the leg above built, as cargo names it in its `executable` field: an absolute
-    # path wherever the artifact root puts the target directory, so no prefix is guessed here.
-    local bin
-    wz_test_args wz-capi-pico stability
-    if ! bin="$(cd crates && cargo test -p wz-capi-pico --features "$features" \
-        "${WZ_TEST_TARGET[@]}" --no-run --message-format=json 2>/dev/null \
-        | python3 -c 'import json, sys
-found = []
-for line in sys.stdin:
-    if not line.startswith("{"):
-        continue
-    msg = json.loads(line)
-    target = msg.get("target") or {}
-    if (msg.get("reason") == "compiler-artifact" and msg.get("executable")
-            and target.get("name") == "stability" and "test" in target.get("kind", [])):
-        found.append(msg["executable"])
-if len(found) != 1:
-    sys.exit(f"cargo named {len(found)} stress executable(s), not one")
-print(found[0])')" || [[ -z "$bin" ]]; then
-        echo "  Layer S FAIL: cargo named no single stress executable for the valgrind leg" >&2
-        return 1
-    fi
-    if ! _runci_guarded_test "Layer S (the sequential sessions under valgrind)" \
-        env WZ_STABILITY_CYCLES="${WZ_STABILITY_VALGRIND_CYCLES:-16}" WZ_STABILITY_TIME_SCALE=20 \
-        valgrind --error-exitcode=97 --leak-check=full --errors-for-leak-kinds=definite \
-        --show-leak-kinds=definite "$bin" --ignored --nocapture --test-threads=1 --exact \
-        sessions_opened_and_closed_in_sequence_leave_no_allocation_behind; then
-        echo "  Layer S FAIL: the sequential run under valgrind failed (97 is memcheck's own exit)" >&2
-        return 1
-    fi
+    _runci_legs_close
 }
 
 # ─── Layer M — active-scouting multicast loopback e2e ──────────────
