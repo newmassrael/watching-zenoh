@@ -361,6 +361,22 @@ datagrams happened to come apart in time. Upstream's main does the same (read at
 0003 queues a reassembled datagram at the head of its traffic class's RX queue, the place of the
 fragment that completed it.
 
+**The fragmenting cells with the three patches.** One run of the default matrix at three repetitions,
+the pin with the queue of three patches:
+
+| cell (3,072 B) | P measured | W measured | samples a second, both arms | W/P instructions per sample |
+|---|---|---|---|---|
+| st frag-rel | 3 of 3 | 3 of 3 | about 42 | 1.13 |
+| st frag-be | 2 of 3 | 3 of 3 | about 42 | 1.13 |
+| mt frag-rel | 3 of 3 | 3 of 3 | about 42 | 1.19 |
+| mt frag-be | 3 of 3 | 3 of 3 | about 42 | 1.14 |
+
+Every split datagram the pacer sent reached the subscriber (`guest_udp_recv` = `wire_in_datagrams`,
+`guest_link_lost` 0). The one repetition not measured is the emulator's: its network could not hand the
+guest's card two frames (`card_refused` 2), and the guest dropped nothing; it is no repetition of either
+arm, and its rows are not judged on two. On the pin without the queue the same cells lose every sample,
+every run.
+
 **The receiving cells: a burst the guest's Ethernet layer never recovered from.** One cell of the
 twenty-four lost its window: the guest's IPv4 layer took 78 frames of 3,351 and its Ethernet layer
 discarded the rest (`guest_l2_dropped` 3,267). Its publisher had fallen 123 slots behind on the host and
