@@ -251,7 +251,11 @@ zenoh-pico's whole query plane in the twin is 26,405 B: `_z_trigger_queryables` 
     is the coordinator's after AX-2a'-3 is read.
   - Estimate -3,000 to -5,000 B of the 8,342 (whole bodies at R2, before `KeptRequests` existed):
     one writer for four and one store layout for two. It is read again on the reader-stops lane's
-    tip, whose bodies R2 does not hold, before any code.
+    tip, whose bodies R2 does not hold, before any code. R2 read the plan form; R3, the send-lock
+    form main builds for the twin today, holds none of `engine::owed`: its cfg is set only beside
+    the plans (`crates/wz-capi-coop/build.rs` @ `println!("cargo:rustc-cfg=wz_finals_kept");`),
+    and the twin's Finals a link had no room for are the 860 B of section 4.5 (b). Whether AX-2a'
+    has bytes in the twin at all is that tip's reading.
 - **Three forms of each query message.** A Request and a Response are written by a lent layout
   writer (`RequestWriter`, `ResponseWriter`), read by `network_message`'s readers, read again by
   the codec's views (`QueryView`, `ReplyView`, `QueryExtEntryView`) and projected in place
@@ -305,6 +309,108 @@ S3-1's one put record (`s3-1-one-put-record.md`) the decision is the keep's entr
 once `nrt-size-head` and S3-1 land. It replaces A3 and SP1 to SP3 of `api-one-body-per-job.md`,
 which read the plan form main no longer builds for the twin.
 
+### 4.5 The query plane by line (R3): the plane's cost, what zenoh-pico lacks, the forms
+
+R3's query bodies are chosen by their lines, each row placed by its file and function at
+`a65c97f3d8`: a body is the plane's when its query lines are a quarter of it or more. That gives
+180 bodies of 67,835 B the peer's lines of the same commit do not name, and `Session::get_on`
+(8,963 B, the walk of a get's legs, whose lines are `ask_legs` and so carry no query word). Two
+sets leave: the group members' Interest answers (`DirectSink::answer_member`,
+`GroupNotes::write_answer` and `answer_owed`, `MemberAsk::owed`, `Session::answer_owed`,
+2,626 B), which replay declarations and are A6's and MC's; and 3,413 B of link bodies the peer
+holds under other type parameters (`StreamFlow::write_owed`, `DirectFace::take_dial_answer`).
+70,759 B remain. zenoh-pico's query plane in the same image is 29,681 B, of which 5,458 B declare
+queryables, a job wz does in the turn bodies' declaration arms (AX-1a's A1 lines); the plane
+against the plane is 70,759 against 24,223 B. zenoh-pico's peer image already holds 9,918 B of
+it (every query message's encoder and decoder, `_z_handle_request`, the local paths' stubs), so
+the gap of the increment (section 3.1) is larger than the gap of the plane.
+
+| part | wz | zenoh-pico | added | wz, largest | zenoh-pico, largest |
+|---|---:|---:|---:|---|---|
+| the messages' forms | 16,094 | 6,878 (all in its peer image) | +9,216 | `RequestWriter::write_layout` 4,434, `ResponseWriter` 2,787, `read_response` 2,354, `QueryExtEntryView` 1,792, `read_request` 1,414 | `_z_query_encode` 777, `_z_response_encode` 770, `_z_request_encode` 626, `_z_n_msg_make_reply_ok_put` 512, `_z_n_msg_make_query` 469 |
+| the asker: the call, the legs, the replies, the end | 33,563 | 10,495 | +23,068 | `get_on` 8,963, `get_family` 3,590, `hold_leg` 3,109, `DirectSink::response` 2,883, `hand_ended_gets` 2,273, `retire_gets_by` 1,940, `admit_to` 1,656, `HeldReply` 1,598 | `_z_query` 1,186, `_z_trigger_query_reply_partial_inner` 741, `z_querier_get_with_parameters_substr` 652, `_z_session_deliver_reply_locally` 640, `_z_pending_query_register_cancellation` 454 |
+| the answerer: a query in | 10,468 | 4,569 | +5,899 | `call_pinned` 4,086 (163 in the peer), `DirectSink::request` 2,298, `z_owned_query_t::keep_copy` 1,394, `RowCall::keep` 825, the Final's holds 756 | `_z_trigger_queryables` 2,508, `_z_handle_request` 612, `z_query_take_from_loaned` 430, `_z_query_clear` 262 |
+| the answerer: a reply out | 10,634 | 2,281 | +8,353 | `QueryMarshal::reply` 1,247, `query::send_reply` 1,199, `QueryResponder` 1,051, `Session::answer` 849, `reply_row` 791, `stage_reply` 736, `send_reply_parts` 701, the group's sinks 2,794 | `_z_send_reply` 566, `z_query_reply` 315, `z_query_reply_del` 291, `_z_query_reply_sample` 283, `z_query_reply_err` 251 |
+| the plane | 70,759 | 24,223 | +46,536 | | |
+
+**(a) The plane's cost, which zenoh-pico pays too: 24,223 B of wz's.** Each part has its
+counterpart, and so do the rules wz keeps in them: the consolidation's hold
+(`vendor/zenoh-pico/src/session/query.c` @ `pen_qry->_pending_replies = _z_pending_reply_slist_push(`),
+the Final a query sends when its last handle goes (`vendor/zenoh-pico/src/net/query.c` @
+`if (!_Z_RC_IS_NULL(&q->_zn) && _z_query_send_reply_final(q) != _Z_RES_OK) {`), the refusal of
+an unknown mandatory extension (`vendor/zenoh-pico/src/protocol/codec/ext.c` @
+`z_result_t _z_msg_ext_skip_non_mandatory(_z_msg_ext_t *extension, void *ctx) {`), a
+querier's gets ended with it (`vendor/zenoh-pico/src/session/query.c` @
+`void _z_unregister_pending_queries_from_querier(`), the cancellation, the timeout, `_anyke`
+and the time selector's consolidation. wz's querier (its declare, release and getters, 958 B) is
+under zenoh-pico's (1,298 B).
+
+**(b) What zenoh-pico does not do: 3,359 B.** None is the preset's contract; each is a rule wz
+keeps beyond it, and none is large.
+
+- A get's legs by face (`get_legs.rs`'s lines 1,434 B; `forget_face_legs`, `answer_leg_of`,
+  `unsent_leg` 910 B): a face that leaves ends its legs, and the get ends when no face owes it a
+  Final. zenoh-pico counts the Finals it waits for
+  (`vendor/zenoh-pico/src/net/primitives.c` @ `pq->_remaining_finals = (uint32_t)remaining_finals;`,
+  `vendor/zenoh-pico/src/session/query.c` @ `if (pen_qry->_remaining_finals > 0) {`), and a
+  get whose peer left waits for its timeout.
+- The Finals a link had no room for (`owe_query_final`, `owe_final`, `owe_placing`,
+  `join_owed`, `note_owed`, 860 B): the reader that never waits (`reader-stops-for-room.md` 5),
+  where zenoh-pico's reply blocks (`vendor/zenoh-pico/src/net/primitives.c` @
+  `z_result_t _z_send_reply(`). AX-2a''s, see its estimate in section 4.2.
+- A get limited to some links or addressed to one node (the reach of `ask_legs`), 155 B.
+
+**(c) The forms: 43,177 B, the same work written more than once.**
+
+1. *The messages*, +9,216 B. A Request and a Response are laid out twice where they are written
+   (the codec's table and `lent_layout`'s pushes, 2,636 B of lines in these bodies, beside the
+   generated envelope writers, 736 B), read by `network_message` beside the codec's views, their
+   extension chain read once to view it and again to keep it (`QueryExtEntryView::read` and
+   `keep_in`, 1,792 B), and projected in place (`query::in_place`, `reply::in_place`, 1,859 B
+   of lines). zenoh-pico writes and reads each once
+   (`vendor/zenoh-pico/src/protocol/codec/network.c` @ `z_result_t _z_request_encode(`,
+   `z_result_t _z_request_decode(`, `z_result_t _z_response_encode(`,
+   `z_result_t _z_response_decode(`). AX-2b's (section 4.2), with codecone-k3a.
+2. *A query as an object*, +5,899 B. A query is read in place, made the core's record, made the
+   door's marshal again in the call of its queryable (`call_pinned`'s growth, 3,923 B), and copied
+   once more when kept (`keep_copy`, `RowCall::keep`), where zenoh-pico's one `_z_query_t` is
+   lent to the callback and moved by a take (`vendor/zenoh-pico/src/session/queryable.c` @
+   `z_result_t _z_trigger_queryables(`). A2's record hand and `d3-one-call-path.md` 2.6's door
+   (the door's copies were 7,203 B in D3's reading).
+3. *The get's life in several holders*, +20,388 B. The row made and its legs written (`get_on`,
+   `hold_leg`, 12,072 B), its replies admitted, held and handed out after the lock (`admit_to`,
+   `HeldReply`, `hand_ended_gets`, `make_get_call`, 6,280 B), its cancel walk
+   (`retire_gets_by`, 1,940 B) and its reply as an object (`DirectSink::response`,
+   `marshal_reply`, `keep_copy` and the getters, 4,723 B, against zenoh-pico's 4,061 B of
+   `_z_trigger_*` and `_z_reply_*`), where zenoh-pico keeps one pending query that `_z_query`
+   fills and its last Final ends (`vendor/zenoh-pico/src/session/query.c` @
+   `z_result_t _z_trigger_query_reply_final(_z_session_t *zn, _z_zint_t id) {`). The largest
+   excess of the plane, and A4 and H3's (U6's get row, -13,500 to -21,500 B there), with D3 2.5
+   for the reply's door copy.
+4. *A reply's way out*, +7,674 B. Eight calls from the door to the link (`z_query_reply`,
+   `query::send_reply`, `QueryMarshal::reply`, `RowCall::answer`, `reply_row`,
+   `stage_reply`, `QueryResponder::stage`, `send_reply_parts`), the Final a path of its own
+   (`Session::answer`), and three sinks for one write, each with its copy of the bound check
+   (`ReplyParts::with_err_key` inlined twice, 465 B): a link's
+   (`SessionLinkActions::send_reply_parts`), a group's (`MulticastReplySink`) and the group's
+   stage (`StageReplies::offer`). zenoh-pico's reply is `_z_send_reply` to `_z_send_n_msg`,
+   whose transport is the link's or the group's (`vendor/zenoh-pico/src/transport/common/tx.c` @
+   `z_result_t _z_send_n_msg(`). The door's half (`send_reply`, `QueryMarshal::reply`,
+   `QueryResponder`, `RowCall::answer`, 3,869 B) is D3 2.6's, which removes the
+   `&mut dyn ReplyOut` object and the door's copy. The core's half (`reply_row`, `stage_reply`,
+   `Session::answer`, `send_reply_parts`, 3,292 B, and the group's sinks, 2,794 B) has no
+   owner:
+
+**AX-2c**: one reply writer in the session core. A reply is written by one body from its query's
+row to the place its link or group names; the group's stage is a place of that writer, not a sink
+of its own, so `MulticastReplySink`, `StageReplies::offer` and the reply arm of
+`SessionLinkActions::send_reply_parts` are one writer with the bound check once, and the Final
+leaves by the same writer after its query's replies. Steps, each measured against one base and
+reverted if it does not shrink: AX-2c-1 the three sinks one writer over a place; AX-2c-2
+`reply_row`, `stage_reply` and `Session::answer` one call from the row. Estimate -2,000 to
+-3,500 B of the 6,086. It is begun after D3 2.6 lands, whose reply door becomes this writer's one
+caller, and its Final is the one AX-2a''s log orders, so the two are read together.
+
 ## 5. The overlap map
 
 | step | bodies | lanes with unlanded work on them (2026-12-10) | waits on |
@@ -313,13 +419,15 @@ which read the plan form main no longer builds for the twin.
 | AX-1b | the same | E2 and E2x (one read turn), A1 (`declare_row`, L3P E1 and E2), A5 (`assemble`, U1 R1); branches hostcpu-1209, opcost-1209, nrt-size (engine and direct), demand-1209 (replay, group), this lane's B1 and S1-4 | AX-1a, E2 |
 | AX-2a' | `engine::owed`, `engine::parked`, `RowSend::refused`, the `Unsent` Final | nr-tests-1209b, nrt-read-on, nrt-size-head (owed, parked, kept), redc1cc-1209 and opcost-1209 (engine) | those three nr lanes landed, then a reading of their tip |
 | AX-2b | `lent_request`, `lent_response`, `network_message`, `query::in_place`, `reply::in_place` | codecone-k3a (one layout for every message), m2b2-1209 (lent_response, network_message, the reply's marshal), handlegen2-1209 (get and query doors) | codecone-k3a and m2b2-1209 landed |
-| (A4, H3) | `get_on`, `hand_ended_gets`, `retire_gets_by` | U6 | as `api-one-body-per-job.md` states |
+| (A4, H3) | `get_on`, `hold_leg`, `hand_ended_gets`, `retire_gets_by`, `admit_to`, `HeldReply` (section 4.5 (c) 3) | U6 | as `api-one-body-per-job.md` states |
+| (A2, D3 2.5 and 2.6) | `DirectSink::request` and `response`, `call_pinned`, the doors' `keep_copy`, `QueryMarshal`, `QueryResponder` (section 4.5 (c) 2 and 4) | D3, handlegen2-1209 (get and query doors) | as `d3-one-call-path.md` states |
+| AX-2c | `reply_row`, `stage_reply`, `Session::answer`, `SessionLinkActions::send_reply_parts`, `MulticastReplySink`, `StageReplies` | D3 (its reply door), the AX-2a' lanes (the Final's order) | D3 2.6 landed |
 | (MC, S-D, D2) | the group's open, walk, look and send | mcumem-s2-1209 (group), demand-1209 (group), nr-c1bzr2-1209 and winscout-1209 (the POSIX group socket) | as those notes state |
 | AX-4 | `fan_out_unheld`'s after-take legs (`legs_after_take`, `fan_out_after_take`, `waiting_on`), the send lock's keep (`kept.rs`) | nrt-size-head (the keep's one body), opcost-1209 (send place, put), S3-1 of this lane | nrt-size-head and S3-1 landed |
 | (AV) | the advanced plane | m2b2-1209 (AV-1) | `arch-api-adv.md` |
 | (system, +11.3 KB) | the host locks | D6, AD-4, O1 | as those notes state |
 
-AX-1a is read. Of the rest, AX-2a', AX-2b and AX-4 each wait on a lane named above; none is begun before it lands.
+AX-1a is read. Of the rest, AX-2a', AX-2b, AX-2c and AX-4 each wait on a lane named above; none is begun before it lands.
 
 ## 6. What this note does not claim
 
@@ -329,4 +437,9 @@ AX-1a is read. Of the rest, AX-2a', AX-2b and AX-4 each wait on a lane named abo
 - The planes of section 3 are placed by names. A plane's arm inlined into a shared body is
   `common` there; AX-1a's lines placed those of the eight turn bodies (section 4.1), and the rest of
   `common` is still an upper bound.
-- The estimates of AX-2a' and AX-2b are from the bodies named, not from a build.
+- The estimates of AX-2a', AX-2b and AX-2c are from the bodies named, not from a build.
+- Section 4.5 chooses wz's bodies by their lines (a quarter of a body or more on the query's) and
+  zenoh-pico's by name; a body under a quarter stays outside although it holds query lines (the
+  turn bodies', placed by AX-1a). Its (a) is zenoh-pico's bytes whole, so a job wz writes in fewer
+  bytes (the querier) is netted inside (c), and (c)'s parts are upper bounds of what a step can
+  take.
