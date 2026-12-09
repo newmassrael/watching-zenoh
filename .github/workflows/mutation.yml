@@ -8,8 +8,9 @@
 # wait on; Layer C0 holds the table itself on every push.
 #
 # The scopes are read from the table by the first job, the plan (scripts/lib/lane_verdicts.py), which
-# writes the matrix of the scopes whose passes it does not reuse; a scope added there is run here the
-# next night with no edit of this file. A red night is a debt item of its own (a missed mutant is a test
+# writes the matrix of the scopes whose passes it does not reuse. A scope added there is named in the
+# plan job's `matrices` fallback here too (lane_verdicts.py --check holds the two equal), so a plan
+# that cannot be made still runs every scope. A red night is a debt item of its own (a missed mutant is a test
 # to write, a lower kill rate a test that stopped noticing), not a red of the push it ran after.
 #
 # No cargo cache: cargo-mutants builds each scope in a copy of the workspace with its own target
@@ -67,10 +68,11 @@ jobs:
     env:
       WZ_JUDGED_SHA: ${{ inputs.sha || github.sha }}
     outputs:
-      # A plan step that wrote no outputs (a planner that did not start) runs every job.
+      # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
+      # row of each matrix; a plan job that did not pass runs every job by each job's guard.
       jobs: ${{ steps.plan.outputs.jobs || '["mutants"]' }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
-      matrices: ${{ steps.plan.outputs.matrices || '{}' }}
+      matrices: ${{ steps.plan.outputs.matrices || '{"mutants":["session-core-sequence","session-core-establishment","session-core-liveness","codecs-hand-written","capi-pico-doors"]}' }}
     steps:
       # The runner is this job's alone, so every pool of the tools takes each of its CPUs
       # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
@@ -114,9 +116,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WZ_RUN_INPUTS: ${{ toJSON(inputs) }}
-        # Its exit is read, not raised: a planner that cannot start (an argument, an import, its
-        # syntax) leaves the outputs to their fallback above, and failing this job would skip every
-        # job that needs it. scripts/lib/lane_verdicts.py --check holds the call to the parser.
+        # Its exit is read, not raised: a planner that did not plan (an argument, an import, its
+        # syntax) has the outputs it may have written emptied, so the outputs above fall back to
+        # every job and every row, and keeps a plan saying so for the record of the run's unjudged
+        # jobs (lane_verdicts.py --unjudged). lane_verdicts.py --check holds the call to the
+        # parser and this fallback.
         run: |
           rc=0
           python3 scripts/lib/lane_verdicts.py --plan --workflow mutation.yml --out lane-verdicts-plan \
@@ -126,6 +130,14 @@ jobs:
           if [ "$rc" != 0 ]; then
             echo "::error title=lane reuse plan::the planner exited $rc before it planned: every job runs"
             echo "lane-verdicts: the planner exited $rc before it planned: every job runs" >> "$GITHUB_STEP_SUMMARY"
+            printf 'jobs=\nreuse=\nmatrices=\n' >> "$GITHUB_OUTPUT"
+            mkdir -p lane-verdicts-plan
+            jq -n --arg workflow mutation.yml --arg run "$GITHUB_RUN_ID" --arg commit "$WZ_JUDGED_SHA" \
+              --arg event "$GITHUB_EVENT_NAME" --argjson inputs "${WZ_RUN_INPUTS:-null}" \
+              --arg failed "the planner exited $rc" \
+              '{schema: "wz-hosted-lane-plan-unmade/1", workflow: $workflow, run: $run, commit: $commit,
+                context: {event: $event, inputs: ($inputs // {})}, failed: $failed, jobs: null, units: []}' \
+              > lane-verdicts-plan/lane-plan.json
           fi
 
       - name: Keep the table of this commit's lanes
@@ -136,6 +148,7 @@ jobs:
           key: lane-table-${{ steps.table.outputs.key }}
 
       - name: Keep the plan for the record
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: lane-plan
@@ -144,7 +157,7 @@ jobs:
 
   mutants:
     name: mutants ${{ matrix.scope }}
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'mutants') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'mutants')) }}
     needs: plan
     runs-on: ubuntu-22.04
     # A scope is cut so that it ends well inside this; its first measured night says how long

@@ -117,7 +117,8 @@ jobs:
     env:
       WZ_JUDGED_SHA: ${{ inputs.sha || github.sha }}
     outputs:
-      # A plan step that wrote no outputs (a planner that did not start) runs every job.
+      # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
+      # row of each matrix; a plan job that did not pass runs every job by each job's guard.
       jobs: ${{ steps.plan.outputs.jobs || '["capi","capi-coop","capi-examples","interop","leg","package-windows","package-windows-pinned-library","package-windows-preset","package-windows-preset-udp","package-windows-single-thread","pico-upstream-windows","pico-upstream-windows-single-thread"]' }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
@@ -164,9 +165,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WZ_RUN_INPUTS: ${{ toJSON(inputs) }}
-        # Its exit is read, not raised: a planner that cannot start (an argument, an import, its
-        # syntax) leaves the outputs to their fallback above, and failing this job would skip every
-        # job that needs it. scripts/lib/lane_verdicts.py --check holds the call to the parser.
+        # Its exit is read, not raised: a planner that did not plan (an argument, an import, its
+        # syntax) has the outputs it may have written emptied, so the outputs above fall back to
+        # every job and every row, and keeps a plan saying so for the record of the run's unjudged
+        # jobs (lane_verdicts.py --unjudged). lane_verdicts.py --check holds the call to the
+        # parser and this fallback.
         run: |
           rc=0
           python3 scripts/lib/lane_verdicts.py --plan --workflow platform.yml --out lane-verdicts-plan \
@@ -176,6 +179,14 @@ jobs:
           if [ "$rc" != 0 ]; then
             echo "::error title=lane reuse plan::the planner exited $rc before it planned: every job runs"
             echo "lane-verdicts: the planner exited $rc before it planned: every job runs" >> "$GITHUB_STEP_SUMMARY"
+            printf 'jobs=\nreuse=\nmatrices=\n' >> "$GITHUB_OUTPUT"
+            mkdir -p lane-verdicts-plan
+            jq -n --arg workflow platform.yml --arg run "$GITHUB_RUN_ID" --arg commit "$WZ_JUDGED_SHA" \
+              --arg event "$GITHUB_EVENT_NAME" --argjson inputs "${WZ_RUN_INPUTS:-null}" \
+              --arg failed "the planner exited $rc" \
+              '{schema: "wz-hosted-lane-plan-unmade/1", workflow: $workflow, run: $run, commit: $commit,
+                context: {event: $event, inputs: ($inputs // {})}, failed: $failed, jobs: null, units: []}' \
+              > lane-verdicts-plan/lane-plan.json
           fi
 
       - name: Keep the table of this commit's lanes
@@ -186,6 +197,7 @@ jobs:
           key: lane-table-${{ steps.table.outputs.key }}
 
       - name: Keep the plan for the record
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: lane-plan
@@ -195,7 +207,7 @@ jobs:
   leg:
     name: leg (${{ matrix.os }})
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'leg') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'leg')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -420,7 +432,7 @@ jobs:
   interop:
     name: interop (${{ matrix.os }})
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'interop') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'interop')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -663,7 +675,7 @@ jobs:
   capi:
     name: C ABI (${{ matrix.os }})
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'capi') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -1015,7 +1027,7 @@ jobs:
   capi-coop:
     name: C ABI cooperative engine (${{ matrix.os }})
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'capi-coop') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi-coop')) }}
     runs-on: ${{ matrix.os }}
     # The sum of its steps' bounds, since each step runs after a red one before it.
     timeout-minutes: 210
@@ -1352,7 +1364,7 @@ jobs:
   capi-examples:
     name: C ABI examples (${{ matrix.os }})
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'capi-examples') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi-examples')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -1654,7 +1666,7 @@ jobs:
     needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'package-windows') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1820,7 +1832,7 @@ jobs:
     needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-single-thread') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-single-thread')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1900,7 +1912,7 @@ jobs:
     needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-preset') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-preset')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
       # The runner is this job's alone, so every pool of the tools takes each of its CPUs
       # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
@@ -1948,7 +1960,7 @@ jobs:
     needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-preset-udp') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-preset-udp')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
       # The runner is this job's alone, so every pool of the tools takes each of its CPUs
       # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
@@ -2003,7 +2015,7 @@ jobs:
     needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-pinned-library') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-pinned-library')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
       # The runner is this job's alone, so every pool of the tools takes each of its CPUs
       # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
@@ -2082,7 +2094,7 @@ jobs:
     # (the sanitizer, the size ceiling), fails that job with this width's package made and tested,
     # and a skip here would hide these programs behind it. Where no package was uploaded the
     # download below fails.
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-windows') && (!cancelled() && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-windows')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
@@ -2139,7 +2151,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 150
     continue-on-error: true
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-windows-single-thread') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-windows-single-thread')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
