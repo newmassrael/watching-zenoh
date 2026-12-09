@@ -3231,9 +3231,10 @@ layer_c0_test_discipline() {
     # toolchain SCE pins read, and the admission by digest and the unpacking over literals. The
     # checker's own selftest needs those tools and runs in Layer FM, after the judge installs them.
     _runci_leg formal_tools.selftest -- python3 scripts/lib/formal_tools.py --selftest
-    # The pins of the Java runtime and TLC a build machine's store keeps (`[tools.jre]` and
-    # `[tools.tlc]` of bx.toml), copied to scripts/formal-tools.json: each is the toolchain's entry.
-    _runci_leg formal_tools --after formal_tools.selftest -- python3 scripts/lib/formal_tools.py --check
+    # The pins this repository copies from vendor/sce for the tools of bx.toml that read them (the
+    # Java runtime, TLC, the Arm GNU Toolchain): each copy holds its source's values.
+    _runci_leg sce_pin_copies.selftest -- python3 scripts/lib/sce_pin_copies.py --selftest
+    _runci_leg sce_pin_copies --after sce_pin_copies.selftest -- python3 scripts/lib/sce_pin_copies.py --check
     # R3449 -- the resource budget (a committed figure per image): each image whose worst chain
     # the stack gate commits has a row of figures the kit measured, the row copies that chain, and a
     # measured peak lies under it. No hardware here; `--measure` is the kit lane's.
