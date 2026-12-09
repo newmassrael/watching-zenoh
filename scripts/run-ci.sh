@@ -3214,14 +3214,7 @@ layer_c0_test_discipline() {
     # The ceiling of the kit images under zenoh-pico's (docs/upstream-parity.md D8): the pairs read off
     # the matrix, the stack reader and the rule, over synthetic outputs. The ELF half is Layer Qzk's.
     _runci_leg pico_ceiling_gate.selftest -- python3 scripts/lib/pico_ceiling_gate.py --selftest
-    # The gate of the pico ABI performance matrix (docs/pico-perf-matrix.md section 5, upstream-parity D10):
-    # its reading and its rules over synthetic runs, and the committed tables of W over P (of Linux, of each Windows width)
-    # held to the rows of the default matrix, so a cell cannot join or leave either unseen. The runs it judges are a quiet host's
-    # (`scripts/pico-compare.sh perf` judges each of its own); no hosted runner pins two sides of four CPUs.
-    _runci_leg perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --selftest
-    _runci_leg perf_matrix.table --after perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --check-table deploy/pico_perf_ceiling.json
-    _runci_leg perf_matrix.table_windows --after perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --check-table deploy/pico_perf_ceiling_windows.json
-    _runci_leg perf_matrix.table_windows_x86 --after perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --check-table deploy/pico_perf_ceiling_windows_x86.json
+    # The gate of the pico ABI performance matrix is Layer C0pm's, which a landing that moves it runs.
     # The launcher the parity runs read a program's peak resident set through (fork_rss.c), built with cc
     # and read from a runner that holds 200 MiB: the figure is the program's own, whether it ended or was
     # stopped, a launcher killed hard leaves no program, and a program started without it has no figure.
@@ -5475,6 +5468,26 @@ layer_c0s_test_lane_discipline() {
     _runci_leg lane_feature_membership_gate --after lane_feature_membership_gate.selftest -- bash scripts/wz-verify.sh lane_feature_membership_gate
     _runci_leg nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --selftest
     _runci_leg nondefault_feature_legs_gate --after nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --check
+    _runci_legs_close
+}
+
+# ─── Layer C0pm — the gate of the pico ABI performance matrix ───────
+#
+# The gate of docs/pico-perf-matrix.md section 5 (upstream-parity D10): its reading and its rules over
+# synthetic runs, and the committed tables of W over P (of Linux, of each Windows width) held to the rows
+# of the default matrix, so a cell cannot join or leave either unseen. The runs it judges are a quiet
+# host's (`scripts/pico-compare.sh perf` judges each of its own); no hosted runner pins two sides of four
+# CPUs. A lane of its own rather than legs of C0 because C0 is postsubmit: as legs there, a landing that
+# changed perf_matrix.py was judged by nothing before it landed, and a selftest that could not run (a call
+# of its own `expect` with an argument it did not take) reached main. As a presubmit lane it is judged in
+# the fleet for every branch that moves what it reads. It reads the pinned Kconfig interpreter through
+# the build configuration's readers, as C0 does, so its job provisions kconfiglib.
+layer_c0pm_perf_matrix_gate() {
+    _runci_legs_open C0pm || return 1
+    _runci_leg perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --selftest
+    _runci_leg perf_matrix.table --after perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --check-table deploy/pico_perf_ceiling.json
+    _runci_leg perf_matrix.table_windows --after perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --check-table deploy/pico_perf_ceiling_windows.json
+    _runci_leg perf_matrix.table_windows_x86 --after perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --check-table deploy/pico_perf_ceiling_windows_x86.json
     _runci_legs_close
 }
 
@@ -28670,6 +28683,7 @@ run_layer C0e layer_c0e_inventory_tag_reader || overall=1
 run_layer C0f layer_c0f_lane_demo_feature_restore || overall=1
 run_layer C0g layer_c0g_apt_ceiling || overall=1
 run_layer C0s layer_c0s_test_lane_discipline || overall=1
+run_layer C0pm layer_c0pm_perf_matrix_gate || overall=1
 run_layer C1 layer_c1_cargo_test || overall=1
 run_layer C1cap layer_c1cap_capture_shard || overall=1
 run_layer C1b layer_c1b_cargo_test_alloc || overall=1
