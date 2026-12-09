@@ -126,7 +126,7 @@ pub struct Ratchet {
 /// What the script holds today. Lowered with every lane that leaves either count; never raised.
 pub const RATCHET: Ratchet = Ratchet {
     stop_lanes: 105,
-    fail_fast: 84,
+    fail_fast: 73,
 };
 
 /// A numbered line.
@@ -420,14 +420,14 @@ fn cargo_subcommand(words: &[String]) -> Option<(&str, &[String])> {
 }
 
 /// Whether a `cargo test` whose words after `test` are `args` can run more than one test binary
-/// and carries no `--no-fail-fast` to run the rest after one fails.
+/// and carries no `--no-fail-fast` to run the rest after one fails. One with `--no-run` runs none.
 fn stops_at_first_binary(args: &[String]) -> bool {
     let (mut targets, mut packages, mut no_fail_fast) = (0, 0, false);
     let mut i = 0;
     while let Some(word) = args.get(i) {
         match word.as_str() {
             "--" => break,
-            "--no-fail-fast" => no_fail_fast = true,
+            "--no-fail-fast" | "--no-run" => no_fail_fast = true,
             "--workspace" | "--all" | "--tests" | "--bins" | "--examples" | "--benches"
             | "--all-targets" => targets += 2,
             "--lib" | "--doc" => targets += 1,
@@ -1062,6 +1062,11 @@ fn arms() -> Vec<Arm> {
             None,
         ),
         arm(
+            "a build with --no-run runs no test binary",
+            in_b("cargo test --workspace --no-run"),
+            None,
+        ),
+        arm(
             "one package and one test target is one binary",
             in_b("(cd crates && cargo +stable test -p x --test y -- --exact z) || true"),
             None,
@@ -1245,7 +1250,7 @@ mod tests {
     #[test]
     fn every_selftest_arm_behaves_as_claimed() {
         let all = arms();
-        assert_eq!(all.len(), 46);
+        assert_eq!(all.len(), 47);
         for arm in &all {
             let (ok, findings) = behaves(arm);
             assert!(ok, "{}: {findings:?}", arm.label);
@@ -1254,7 +1259,7 @@ mod tests {
         assert_eq!(report.code, 0);
         assert!(report
             .stdout
-            .ends_with("runci-leg-ledger selftest: 46/46 arm(s) behaved as claimed\n"));
+            .ends_with("runci-leg-ledger selftest: 47/47 arm(s) behaved as claimed\n"));
         assert!(report.stdout.starts_with(
             "  ok   a clean ledger lane and a one-gate stopper pass\n  ok   the open names"
         ));

@@ -7573,7 +7573,7 @@ layer_c1cap_capture_shard() {
     }
     _c1cap_tests() {
         _runci_guarded_test "C1cap wz-capture at Layer C1's features" \
-            cargo test -p wz-capture --features "$feats" --quiet
+            cargo test --no-fail-fast -p wz-capture --features "$feats" --quiet
     }
 
     # The one test behind wz-capture's `message-payload`, which Layer C1's selection does not
@@ -15988,7 +15988,8 @@ layer_c1cj_replay_c_abi() {
         (cd crates && cargo clippy -p wz-capi-replay --all-targets --quiet -- -D warnings)
     }
     _c1cj_tests() {
-        _runci_guarded_test "C1cj wz-capi-replay" cargo test -p wz-capi-replay --quiet || return 1
+        _runci_guarded_test "C1cj wz-capi-replay" \
+            cargo test --no-fail-fast -p wz-capi-replay --quiet || return 1
     }
     # The cdylib the C side links. `--release` on purpose: it is the artifact a
     # consumer ships against.
@@ -16092,7 +16093,8 @@ layer_c1bo_dissect_c_abi() {
         (cd crates && cargo clippy -p wz-capi-dissect --all-targets --quiet -- -D warnings)
     }
     _c1bo_tests() {
-        _runci_guarded_test "C1bo wz-capi-dissect" cargo test -p wz-capi-dissect --quiet || return 1
+        _runci_guarded_test "C1bo wz-capi-dissect" \
+            cargo test --no-fail-fast -p wz-capi-dissect --quiet || return 1
     }
     # The cdylib the C side links. `--release` on purpose: it is the artifact a
     # consumer ships against, and a debug-only link would not exercise the
@@ -16960,7 +16962,7 @@ layer_c1bn_passive_dissection_features() {
     # behind one more `#[cfg]` still leaves a green suite behind it.
     _c1bn_capture_list() {
         local listing name
-        listing="$(cd crates && cargo test -p wz-capture -- --list 2>/dev/null)" \
+        listing="$(cd crates && cargo test --no-fail-fast -p wz-capture -- --list 2>/dev/null)" \
             || { echo "  C1bn FAIL: the wz-capture --list did not run"; return 1; }
         for name in \
             agg::tests::a_reassembled_record_declines_the_offset_it_never_had \
@@ -16992,7 +16994,8 @@ layer_c1bn_passive_dissection_features() {
         cargo test -p wz-capture --features dissect fields_json --quiet
     _c1bn_dissect_list() {
         local listing name
-        listing="$(cd crates && cargo test -p wz-capture --features dissect -- --list \
+        listing="$(cd crates && cargo test --no-fail-fast -p wz-capture --features dissect \
+            -- --list \
             2>/dev/null)" \
             || { echo "  C1bn FAIL: the dissect --list did not run"; return 1; }
         for name in \
@@ -17043,7 +17046,8 @@ layer_c1bn_passive_dissection_features() {
     # case arrived, in this same lane.
     _c1bn_session_core_dissect_list() {
         local listing name
-        listing="$(cd crates && cargo test -p wz-session-core --features dissect-serde \
+        listing="$(cd crates && cargo test --no-fail-fast -p wz-session-core \
+            --features dissect-serde \
             dissect:: -- --list 2>/dev/null)" \
             || { echo "  C1bn FAIL: the dissect --list did not run"; return 1; }
         for name in \
@@ -17073,14 +17077,14 @@ layer_c1bn_passive_dissection_features() {
     # walker to that method's own body is wz-auth's (`tests/dissect_usrpwd.rs`) and runs below.
     _c1bn_auth_union() {
         local listing name
-        listing="$(cd crates && cargo test -p wz-session-core \
+        listing="$(cd crates && cargo test --no-fail-fast -p wz-session-core \
             --features dissect,session-extauth,transport-multilink dissect:: -- --list 2>&1)" \
             || { echo "$listing"; return 1; }
         name=dissect::tests::the_auth_walker_agrees_with_this_trees_own_mux
         grep -qF "$name: test" <<<"$listing" || {
             echo "  C1bn FAIL: $name is absent from the auth-union dissect build"
             echo "$listing"; return 1; }
-        _runci_guarded_test "C1bn auth-union dissect" cargo test -p wz-session-core \
+        _runci_guarded_test "C1bn auth-union dissect" cargo test --no-fail-fast -p wz-session-core \
             --features dissect,session-extauth,transport-multilink dissect:: --quiet
     }
     _runci_leg auth-union -- _c1bn_auth_union
@@ -17101,7 +17105,7 @@ layer_c1bn_passive_dissection_features() {
     # test is pinned BY NAME rather than left to the count.
     _c1bn_multicast_union() {
         local listing gate_name
-        listing="$(cd crates && cargo test -p wz-session-core \
+        listing="$(cd crates && cargo test --no-fail-fast -p wz-session-core \
             --features dissect,session-multicast,codec-join,transport-qos dissect:: -- --list 2>&1)" \
             || { echo "$listing"; return 1; }
         # ONE name, so no loop: shellcheck's SC2043 refuses a `for` over a single
@@ -17112,7 +17116,8 @@ layer_c1bn_passive_dissection_features() {
         grep -qF "$gate_name: test" <<<"$listing" || {
             echo "  C1bn FAIL: $gate_name is absent from the multicast-union dissect build"
             echo "$listing"; return 1; }
-        _runci_guarded_test "C1bn multicast-union dissect" cargo test -p wz-session-core \
+        _runci_guarded_test "C1bn multicast-union dissect" \
+            cargo test --no-fail-fast -p wz-session-core \
             --features dissect,session-multicast,codec-join,transport-qos dissect:: --quiet
     }
     _runci_leg multicast-union -- _c1bn_multicast_union
@@ -18882,7 +18887,7 @@ layer_e_ap_demo_round_trip() {
         # libtest names each test it runs only when it is not quiet, so the sweep is not.
         local coop_legs out coop_ran
         coop_legs="$(python3 scripts/lib/layer_e_oracle_scope_gate.py --selected coop_engine)" || return 1
-        out="$( (cd crates && cargo test -p wz-integration-tests -- --ignored \
+        out="$( (cd crates && cargo test --no-fail-fast -p wz-integration-tests -- --ignored \
             --skip wz_e2e_ --skip multicast --skip zenohd --skip wz_router --skip wz_peer \
             --skip wz_storage_host --skip zenoh_ext --skip inert --skip apfull \
             --skip wz_plugin --skip capi_c --skip analyzer --skip zenoh_zget \
