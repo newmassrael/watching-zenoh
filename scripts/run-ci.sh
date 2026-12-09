@@ -4706,6 +4706,10 @@ layer_c0_test_discipline() {
     # area: its symbol readers, its classification rules and its ratchet on synthetic input, and the
     # committed ledger held to its own rules.
     _runci_leg size_ledger_gate.selftest -- python3 scripts/lib/size_ledger_gate.py --selftest
+    # The form share of a library's text, read off a ledger log (docs/design/c01-size-path.md
+    # section 9): its generic identity, its listing reader, its copies and its cells on synthetic
+    # input, with the areas of the ledger above.
+    _runci_leg size_form_share.selftest -- python3 scripts/lib/size_form_share.py --selftest
     # The inline copies gate (docs/c-abi-migration/base-sessions.md section 6), which reads the
     # same cases by inlined function: its family names, its copy reader on a synthetic
     # .debug_info, its closure rule, threshold and ratchet on synthetic frames, and the committed

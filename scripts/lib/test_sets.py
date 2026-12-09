@@ -90,7 +90,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import math
-import os
 import pathlib
 import re
 import shlex
@@ -783,16 +782,28 @@ def worktree_texts(root: pathlib.Path) -> dict[str, str]:
     return {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8", errors="replace")
             for p in paths if p.is_file()}
 
-def index_texts(root: pathlib.Path, env: dict[str, str] | None = None) -> dict[str, str]:
+def index_texts(root: pathlib.Path) -> dict[str, str]:
     """The checked files as the index of the repository at `root` holds them: what a commit
     carries, read in one `git cat-file --batch`. In a hook the inherited GIT_INDEX_FILE names the
     index being committed (`git commit -- <paths>` builds one of its own)."""
-    listed = subprocess.run(["git", "ls-files", "-z", "--cached"], cwd=root, check=True, env=env,
+    listed = subprocess.run(["git", "ls-files", "-z", "--cached"], cwd=root, check=True,
                             stdout=subprocess.PIPE).stdout.decode("utf-8", "replace").split("\0")
-    wanted = [p for p in listed if p and any(rx.match(p) for rx in _CHECKED)]
-    blob = subprocess.run(["git", "cat-file", "--batch"], cwd=root, check=True, env=env,
+    wanted = checked_paths(listed)
+    blob = subprocess.run(["git", "cat-file", "--batch"], cwd=root, check=True,
                           input="".join(f":{p}\n" for p in wanted).encode(),
                           stdout=subprocess.PIPE).stdout
+    return batch_texts(wanted, blob)
+
+
+def checked_paths(listed: list[str]) -> list[str]:
+    """The paths of a listing that are checked files, in its order."""
+    return [p for p in listed if p and any(rx.match(p) for rx in _CHECKED)]
+
+
+def batch_texts(wanted: list[str], blob: bytes) -> dict[str, str]:
+    """The texts `git cat-file --batch` printed for `wanted`, one entry each in their order, by
+    path: a header `<object> <type> <size>` and that many bytes, or a `<name> missing` line, which
+    has no text."""
     out, at = {}, 0
     for path in wanted:
         end = blob.index(b"\n", at)
@@ -1193,18 +1204,18 @@ def selftest() -> int:
                == ["scripts/x.sh:1: a libtest summary is matched for a number of passed tests; run "
                    "the command through _runci_guarded_test, which judges the names it lists"],
                check(root, worktree_texts(root)))
-        # A hook's GIT_DIR and GIT_INDEX_FILE would aim these at the repository being committed.
-        alone = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        git = ["git", "-C", str(root)]
-        subprocess.run(git + ["init", "-q"], check=True, env=alone)
-        subprocess.run(git + ["add", "-A"], check=True, env=alone)
-        (root / "scripts" / "late.sh").write_text("    grep -q 'test result: ok. 3 passed' log\n")
-        staged = index_texts(root, alone)
-        expect("the index's texts are what is staged, not what the checkout has since",
-               "scripts/late.sh" not in staged
-               and staged == {k: v for k, v in worktree_texts(root).items() if k != "scripts/late.sh"},
-               sorted(staged))
-        (root / "scripts" / "late.sh").unlink()
+        listed = ["", "scripts/run-ci.sh", "README.md", "scripts/lib/x/y.sh", "deploy/test-sets/C1a.txt",
+                  ".githooks/pre-push"]
+        expect("the checked paths of an index listing are its checked files, in its order",
+               checked_paths(listed) == ["scripts/run-ci.sh", "deploy/test-sets/C1a.txt", ".githooks/pre-push"],
+               checked_paths(listed))
+        first, second = "é\nwide\n".encode(), b"two\n"
+        batch = (b"1a blob " + str(len(first)).encode() + b"\n" + first + b"\n"
+                 + b":gone.sh missing\n"
+                 + b"2b blob " + str(len(second)).encode() + b"\n" + second + b"\n")
+        staged = batch_texts(["a.sh", "gone.sh", "b.sh"], batch)
+        expect("a batch's texts are read by their sizes in bytes, and a missing path has none",
+               staged == {"a.sh": "é\nwide\n", "b.sh": "two\n"}, staged)
         expect("a timing row whose key has no tier or holds a space, or whose value is not a stamp "
                "and seconds, is refused",
                len(found) == 3 and "'h/a key'" in found[0] and "'h/m'" in found[1]
