@@ -441,6 +441,23 @@ mod tests {
         (socket, accepted)
     }
 
+    /// A stream names the TCP connection it is by its own address's family, and reads no MSS:
+    /// Zephyr's sockets answer no `TCP_MAXSEG`, so a session's rule reads it as zenoh reads a
+    /// connection whose platform it asks none of. Turned red by a stream that answers no
+    /// connection, or one that reports an MSS its stack never gave.
+    #[test]
+    fn a_stream_names_its_connection_with_no_mss_read() {
+        use wz_session_core::session_init_params::{TcpConnection, TcpMss};
+        let (socket, _peer) = pair();
+        assert_eq!(
+            socket.tcp_connection(),
+            Some(TcpConnection {
+                v6: false,
+                mss: TcpMss::Unread,
+            })
+        );
+    }
+
     /// A write takes what the stack has room for and returns: against a peer that reads nothing
     /// the stack fills, a write then takes nothing and says so, and a wait for room runs its time.
     /// Once the peer reads, the wait finds room and a write takes bytes again. Turned red by a

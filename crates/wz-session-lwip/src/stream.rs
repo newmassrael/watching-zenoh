@@ -487,6 +487,28 @@ mod tests {
         ));
     }
 
+    /// A stream names the TCP connection it is: an IPv4 one, the port's lwIP having no IPv6, and
+    /// the MSS lwIP holds for it, read as a session's MTU rule reads a socket's. Both ends are this
+    /// stack, whose port keeps lwIP's default MSS of 536 bytes and sends no timestamps, so that is
+    /// the MSS each end agrees. Turned red by a stream that answers no connection, or one that
+    /// answers the port's MSS without asking lwIP for the connection's.
+    #[test]
+    fn a_stream_names_its_connection_with_the_mss_lwip_holds() {
+        use wz_session_core::session_init_params::{TcpConnection, TcpMss};
+        let (_gate, link) = lwip_test_link();
+        server(47_302);
+        let stream = dial(&link)
+            .dial(SocketAddr::from(([127, 0, 0, 1], 47_302)))
+            .expect("dial");
+        assert_eq!(
+            stream.tcp_connection(),
+            Some(TcpConnection {
+                v6: false,
+                mss: TcpMss::Read(536),
+            })
+        );
+    }
+
     #[test]
     fn a_dial_yields_a_stream_that_writes_waits_and_reads_like_a_socket() {
         let (_gate, link) = lwip_test_link();
