@@ -364,6 +364,38 @@ The structure that takes them, in steps that each land at a net decrease or at n
 
 Not P5's: `open_links` and `place_link_session` (A5, S1), and the tokio factory (T7).
 
+### 4f. P2 and P1 as landed, and L3 E1's rest under one ruling (2026-12-09)
+
+Read on main after both landed, before the bytes of either were read.
+
+- **P2** landed as `ca92585465`, the three steps of 4d whole: the filter's word carries the
+  put's way, `put_on_links` answers the put before any take, and the per-put epoch is gone.
+- **P1** landed as `1254e6cc66`: an entity order carries the row's ask
+  (`wz-capi-port/src/declare_request.rs`), and `CoopEngine::declare_row` makes it in one call
+  with no match by kind. The two port methods `declare_entity_on_wire` and
+  `declare_entity_on_link_set` stay two, closed here: both of the cooperative engine's are thin
+  forwards to one `declare_on` (`wz-capi-coop/src/engine.rs` @
+  `self.declare_on(keyexpr, wire, Naming::Given { retraction }, links, order)`), so one method
+  deletes no byte and would rewrite about 200 callers, most of them tests.
+- **L3 E1's rest.** The coordinator ruled on 2026-12-09 that the write filters keep a table of
+  their own: a filter's row keeps columns no entity row reads (its Interest's name, its counts
+  and listeners, its facts, schema, verdict and plain way), so one table would size every entity
+  row as a filter's and change what a `FilterId` names. Under that ruling the second match
+  in `declare_entity_on` (`session_tables.rs` @ `EntityAsk::WriteFilter {`) is the line between
+  the two tables and stays, though 4a's item 2 named it to go. What a declaration of either table
+  does is one body already: the key's admission (`fn admit_key<`) and the numbering and holds
+  (`fn number_and_hold(`) are out of line, and only the row's write is a body per row type, as
+  its size makes it. A filter's undeclaration is not a copy of an entity's: it takes its matching
+  listeners off first and drops its row in place (`fn discard_write_filter(`).
+- **What was left**, `local_declares` by kind: `local_declares` and `local_matches` scanned
+  the one table of entities with a closure per plane, four scans in all; they read one out-of-line
+  scan (`fn own_reach(`) that reads the plane's kind off each row and the origin only where it is
+  asked. Estimate: -100 to -300 B on a build that carries `key-matching-listener`, 0 to -150 B
+  on one that does not; read on the lane's landing.
+
+The bytes P2 and P1 took are read by `scripts/size-verdict.sh --base <parent> --head <commit>`
+on each, in that order, and written here when read.
+
 ## 5. Order, and the first step
 
 By client bytes over effort: P8's first step (one file, no contract), then P4 in the session
