@@ -27338,26 +27338,31 @@ layer_c1bv_dynamic_volume_loading() {
 # host answering itself), 3 is the calibration that the same payload mounts NOTHING
 # without the volume, and 4 is the refusal path with the node surviving.
 layer_e14_apfull_dynamic_volume_pico() {
-    (cd crates && cargo build -p wz-volume-example -p wz-plugin-example --quiet) || return 1
-    (cd crates && cargo build -p wz-ap-demo --no-default-features \
-        --features preset-ap-full --quiet) || return 1
+    _e14_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E14 || return 1
+    _runci_leg examples -- _e14_cargo build -p wz-volume-example -p wz-plugin-example --quiet
+    _runci_leg demo -- _e14_cargo build -p wz-ap-demo --no-default-features \
+        --features preset-ap-full --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
-        _pico_cli_unavailable "Layer E14" || return 1
-        return 0
+        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E14"
+    else
+        # Named `--exact` one per invocation, like E9/E11/E12/E13: a rename or a
+        # silently dropped test then fails the lane instead of shrinking it quietly.
+        for leg in \
+            apfull_dynamic_volume_selected_over_the_wire_serves_a_pico_write \
+            apfull_dynamic_volume_survives_a_host_restart_through_the_loaded_so \
+            apfull_without_the_loaded_volume_the_same_payload_mounts_nothing \
+            apfull_a_non_volume_shared_object_is_refused_and_the_node_survives; do
+            wz_test_args wz-integration-tests apfull_dynamic_volume_pico_interop
+            _runci_leg "dynamic-volume.${leg//_/-}" --after examples,demo -- _runci_guarded_test "E14 dynamic volume $leg" \
+                cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+                --exact "${WZ_TEST_PREFIX}$leg"
+        done
     fi
-    # Named `--exact` one per invocation, like E9/E11/E12/E13: a rename or a
-    # silently dropped test then fails the lane instead of shrinking it quietly.
-    for leg in \
-        apfull_dynamic_volume_selected_over_the_wire_serves_a_pico_write \
-        apfull_dynamic_volume_survives_a_host_restart_through_the_loaded_so \
-        apfull_without_the_loaded_volume_the_same_payload_mounts_nothing \
-        apfull_a_non_volume_shared_object_is_refused_and_the_node_survives; do
-        wz_test_args wz-integration-tests apfull_dynamic_volume_pico_interop
-        _runci_guarded_test "E14 dynamic volume $leg" \
-            cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" || return 1
-    done
+    _runci_legs_close
 }
 
 layer_e13_apfull_storage_plane_pico() {
