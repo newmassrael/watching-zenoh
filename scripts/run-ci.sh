@@ -18015,14 +18015,57 @@ _pico_cli_unavailable() {
 layer_epico_library_oracles() {
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=default
-    # The two forms of wz's own pico library (docs/capi-pico-additional-library.md): the one
-    # library, and the core with the doors' library beside it, built from one feature list by
-    # scripts/pico-additional-forms.sh, and one C scenario compiled against each form and held to
-    # the same messages on the wire
-    # (`crates/wz-integration-tests/tests/it/files/pico_additional_split_wire.rs`). It is a leg of
-    # the pico library's lane and needs no foreign library, so it runs before the oracle check
-    # below. This lane builds the forms, so for the length of the leg their absence is a failure
-    # (`WZ_PICO_FORMS_REQUIRE=1`) and not the skip the test takes in a sweep that built none.
+    # The legs below read the tree and not each other's verdicts, so the lane is a leg ledger: a
+    # red in one (the two forms' wire, say) does not keep the oracles after it from running, and
+    # the census of the default library's exports runs here alone (Layer E's sweep skips it, its
+    # library being the reference form). The oracle legs need upstream's `libzenohpico.so`; a
+    # machine without it skips them, as the zenoh-pico CLI's absence is skipped elsewhere.
+    local oracle=1
+    if [[ ! -f "$WZ_ARTIFACTS"/target/zenoh-pico-build/lib/libzenohpico.so ]]; then
+        _pico_cli_unavailable "Layer Epico" || return 1
+        oracle=0
+    fi
+    _runci_legs_open Epico || return 1
+    _runci_leg forms -- _epico_two_forms_on_the_wire
+    if (( oracle )); then
+        # R311y629 — the wz SIDE, and its absence is what this lane found on its very
+        # first hosted run: `pico_pure_function_oracle` and `pico_abi_symbol_census`
+        # dlopen wz's `libwz_capi_pico.so` BESIDE pico's library, and nothing in the
+        # cross-impl job builds it. Seven of eight legs panicked with "run
+        # `cargo build -p wz-capi-pico` first" — on a test that has existed since
+        # R311y568 and, until this lane, had only ever been run by hand on a
+        # developer box where the cdylib happened to be lying around.
+        #
+        # BUILT rather than skipped, on this file's own rule: SKIP on a FOREIGN
+        # binary a machine may legitimately lack, never on a wz one we can produce.
+        # A lane that skipped here would go green having compared nothing, and
+        # Layer A4 reads "this lane is in ci.yml" as evidence its proofs executed.
+        # The library is the default build, in the directory the legs below read.
+        _runci_leg default-library -- pico_build_default
+        wz_test_args wz-integration-tests pico_transport_decode_differential
+        _runci_leg decode-differential --after default-library -- _runci_guarded_test "Epico transport-decode differential" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+        wz_test_args wz-integration-tests pico_pure_function_oracle
+        _runci_leg pure-function --after default-library -- _runci_guarded_test "Epico pure-function oracle" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+        wz_test_args wz-integration-tests pico_abi_symbol_census
+        _runci_leg symbol-census --after default-library -- _runci_guarded_test "Epico ABI symbol census" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+    fi
+    _runci_legs_close
+}
+
+# The first leg of Layer Epico: the two forms of wz's own pico library
+# (docs/capi-pico-additional-library.md), the one library, and the core with the doors' library
+# beside it, built from one feature list by scripts/pico-additional-forms.sh, and one C scenario
+# compiled against each form and held to the same messages on the wire
+# (`crates/wz-integration-tests/tests/it/files/pico_additional_split_wire.rs`). It needs no
+# foreign library. The lane builds the forms, so for the length of the leg their absence is a
+# failure (`WZ_PICO_FORMS_REQUIRE=1`) and not the skip the test takes in a sweep that built none.
+_epico_two_forms_on_the_wire() {
     bash scripts/pico-additional-forms.sh || return 1
     wz_test_args wz-integration-tests pico_additional_split_wire
     _runci_guarded_test "Epico the two forms of the pico library on the wire" \
@@ -18030,40 +18073,6 @@ layer_epico_library_oracles() {
         "${WZ_TEST_ARGS[@]}" -- --quiet \
         || return 1
     echo "  Epico: the one library and the core with the doors' library put the same messages on the wire"
-    if [[ ! -f "$WZ_ARTIFACTS"/target/zenoh-pico-build/lib/libzenohpico.so ]]; then
-        _pico_cli_unavailable "Layer Epico" || return 1
-        return 0
-    fi
-    # R311y629 — the wz SIDE, and its absence is what this lane found on its very
-    # first hosted run: `pico_pure_function_oracle` and `pico_abi_symbol_census`
-    # dlopen wz's `libwz_capi_pico.so` BESIDE pico's library, and nothing in the
-    # cross-impl job builds it. Seven of eight legs panicked with "run
-    # `cargo build -p wz-capi-pico` first" — on a test that has existed since
-    # R311y568 and, until this lane, had only ever been run by hand on a
-    # developer box where the cdylib happened to be lying around.
-    #
-    # BUILT rather than skipped, on this file's own rule: SKIP on a FOREIGN
-    # binary a machine may legitimately lack, never on a wz one we can produce.
-    # A lane that skipped here would go green having compared nothing, and
-    # Layer A4 reads "this lane is in ci.yml" as evidence its proofs executed.
-    # The library is the default build, in the directory the legs below read.
-    pico_build_default || return 1
-    wz_test_args wz-integration-tests pico_transport_decode_differential
-    _runci_guarded_test "Epico transport-decode differential" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        || return 1
-    wz_test_args wz-integration-tests pico_pure_function_oracle
-    _runci_guarded_test "Epico pure-function oracle" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        || return 1
-    wz_test_args wz-integration-tests pico_abi_symbol_census
-    _runci_guarded_test "Epico ABI symbol census" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        || return 1
-    echo "  Epico: wz and the real libzenohpico agree where they are pinned to"
 }
 
 # R311y759 — the ANALYZER, pointed at bytes wz did not author.
