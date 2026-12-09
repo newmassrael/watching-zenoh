@@ -5932,6 +5932,39 @@ fn a_key_wire_form_but_declared_is_refused_in_a_build_without_shared_key_ids() {
     assert_eq!(open(KeyWireForm::Declared), Some(OpenError::NoEndpoint));
 }
 
+/// A build without the shared key ids has no link that names keys by the dictionary, so a session
+/// that would leave the key expressions out of its liveliness interests is refused before it
+/// dials, and `ask` opens on (and fails here for the endpoint the config does not name).
+#[cfg(not(feature = "shared-key-ids"))]
+#[test]
+fn omitting_the_key_expressions_is_refused_in_a_build_without_shared_key_ids() {
+    use crate::{KeyWireFormRefused, OpenError};
+    use wz_session_core::policy::{LivelinessInterestKeyexprs, SessionPolicy};
+
+    let open = |keyexprs: LivelinessInterestKeyexprs| {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_liveliness_interest_keyexprs(keyexprs)
+            .expect("a host build allows every value");
+        Engine::open_with_policy(
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
+            client_config(),
+            policy,
+        )
+        .err()
+    };
+    assert_eq!(
+        open(LivelinessInterestKeyexprs::Omit),
+        Some(OpenError::KeyWireForm(KeyWireFormRefused::KeyexprsOmitted))
+    );
+    assert_eq!(
+        open(LivelinessInterestKeyexprs::Ask),
+        Some(OpenError::NoEndpoint)
+    );
+}
+
 /// A width of sequence numbers the build's `sn-resolution` domain leaves out is refused at the
 /// open, before anything is reserved or dialled, and a width it holds goes on to the endpoints.
 #[test]

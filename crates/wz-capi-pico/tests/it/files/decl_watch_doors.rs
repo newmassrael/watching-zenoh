@@ -235,10 +235,8 @@ unsafe fn open(entries: &[(u8, &CStr)]) -> z_owned_session_t {
     session
 }
 
-/// A peer that dials `endpoint` and listens on a port of its own, so that it ends what it replays
-/// to the listener with the end of its initial declarations: zenoh-pico's peer pushes nothing to
-/// its first transport, which a peer that only dials has
-/// (`WireDialect::ends_a_push_with_the_initial_final`), and ends its push to any other peer so.
+/// A peer that dials `endpoint` and listens on a port of its own; it ends what it replays to the
+/// listener with the end of its initial declarations, as every peer link is ended.
 unsafe fn open_declarer(endpoint: &CStr) -> z_owned_session_t {
     let own = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
     open(&[

@@ -5094,7 +5094,7 @@ pub fn open_blocking(
     #[cfg(feature = "shared-key-ids")]
     let key_ids = match crate::faces::KeyIdPlan::new(
         &session_defaults.key_ids,
-        session_policy.key_wire_form(),
+        &session_policy,
         &session_limits,
         &connect,
         &listen,
@@ -5112,6 +5112,19 @@ pub fn open_blocking(
         log_open_failure(
             "key-wire form",
             &"a build without the shared-key-ids capability names keys as `declared` only",
+        );
+        return Err(OpenError::DriveFailed);
+    }
+    // Nor does it leave the key expressions out of a liveliness interest, which needs the shared
+    // form on every link.
+    #[cfg(not(feature = "shared-key-ids"))]
+    if !session_policy
+        .liveliness_interest_keyexprs()
+        .admitted(false)
+    {
+        log_open_failure(
+            "liveliness-interest-keyexprs",
+            &"`omit` needs the shared-key-ids capability and the `shared` key-wire form",
         );
         return Err(OpenError::DriveFailed);
     }

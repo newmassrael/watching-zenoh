@@ -270,6 +270,28 @@ fn response_naming(
     })
 }
 
+/// A `Response` that names no key: id 0 in the sender's space and no text, the `M` flag set and
+/// `N` clear.
+#[cfg(feature = "codec-response")]
+fn response_keyless(
+    request_id: crate::wire_id::RequestId,
+    body: ResponseOwnedVariant,
+) -> ResponseOwned {
+    ResponseOwned {
+        header: 0x1B | crate::wireexpr_build::MAPPING_FLAG,
+        request_id,
+        keyexpr: WireexprOwned {
+            body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
+                id: 0,
+                suffix_len: Default::default(),
+                suffix: Default::default(),
+            }),
+        },
+        extensions: Default::default(),
+        body,
+    }
+}
+
 /// Build a `Response(Err)` carrying the EMPTY keyexpr — the shape zenoh's
 /// per-query `QueryCleanup::run` routes back on a query timeout: a
 /// `Response { wire_expr: WireExpr::empty(), payload: Err("Timeout") }`
@@ -321,20 +343,10 @@ pub fn build_response_err_empty(
     payload: &[u8],
 ) -> Result<ResponseOwned, CodecError> {
     // W3: bounded payload copy in, fallible past declared capacity.
-    Ok(ResponseOwned {
-        // MID and M (the Local arm); N (suffix) clear — the empty keyexpr carries no suffix.
-        header: 0x1B | crate::wireexpr_build::MAPPING_FLAG,
+    Ok(response_keyless(
         request_id,
-        keyexpr: WireexprOwned {
-            body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
-                id: 0,
-                suffix_len: Default::default(),
-                suffix: Default::default(),
-            }),
-        },
-        extensions: Default::default(),
-        body: ResponseOwnedVariant::CodecZenohErr(err_owned(payload)?),
-    })
+        ResponseOwnedVariant::CodecZenohErr(err_owned(payload)?),
+    ))
 }
 
 /// R2912 — the `Err("Timeout")` a relay sends toward the querier when a
@@ -1063,7 +1075,8 @@ impl ResponseReplyBuilder {
 #[cfg(feature = "codec-response")]
 pub struct ResponseErrBuilder {
     request_id: crate::wire_id::RequestId,
-    key: WireKeyBuf,
+    // `None` for an Err that names no key ([`Self::keyless`]).
+    key: Option<WireKeyBuf>,
     payload: Vec<u8>,
     // Err-layer settings. Tuple = (id, optional schema). packed_id =
     // (id << 1) | has_schema computed at build() time.
@@ -1094,8 +1107,17 @@ impl ResponseErrBuilder {
     /// [`build_response_err`]: the minimal Response(Err) envelope naming `key`.
     pub fn new(request_id: crate::wire_id::RequestId, key: WireKey<'_>, payload: &[u8]) -> Self {
         Self {
+            key: Some(WireKeyBuf::from(key)),
+            ..Self::keyless(request_id, payload)
+        }
+    }
+
+    /// [`Self::new`] for an Err that names no key: id 0 and no text, as zenoh-pico writes every
+    /// Err (`reply-err-key` = `empty`).
+    pub fn keyless(request_id: crate::wire_id::RequestId, payload: &[u8]) -> Self {
+        Self {
             request_id,
-            key: WireKeyBuf::from(key),
+            key: None,
             payload: payload.to_vec(),
             encoding: None,
             source_info: None,
@@ -1215,11 +1237,11 @@ impl ResponseErrBuilder {
             )?))
             .into();
         }
-        let mut response = response_naming(
-            self.request_id,
-            self.key.as_key(),
-            ResponseOwnedVariant::CodecZenohErr(err),
-        )?;
+        let body = ResponseOwnedVariant::CodecZenohErr(err);
+        let mut response = match &self.key {
+            Some(key) => response_naming(self.request_id, key.as_key(), body)?,
+            None => response_keyless(self.request_id, body),
+        };
 
         // Envelope-level extensions (Response.extensions). The same chain body
         // as [`ResponseReplyBuilder::build`] — qos and the responder are shared

@@ -634,15 +634,18 @@ fn a_paced_replay_sends_the_initial_final_after_its_last_turn() {
 }
 
 /// No Final goes to a face the peer hat does not push to, nor from a session whose config does not
-/// end a push so, nor over a zenoh-pico peer's first transport, which zenoh-pico opens with no
-/// push: a client meeting a peer, a peer meeting a router, a peer meeting a peer with the switch
-/// off and a pico peer over the link it dialled with no port listening are each told the
-/// subscriber alone. The CONTROL is the peer meeting a peer with the switch on, told the Final
-/// beside it. Turned red by a Final sent without reading the switch (`config.initial_interest` in
-/// `owe_link_initial_final`), the roles (`meets_remote_as_peer_hat`) or the dialect.
+/// end a push so: a client meeting a peer, a peer meeting a router and a peer meeting a peer with
+/// the switch off are each told the subscriber alone. A peer meeting a peer with the switch on is
+/// told the Final beside it under either dialect, a pico peer over the link it dialled with no
+/// port listening too: zenoh's reader waits for it before its open returns
+/// (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let wait_declares =`), and zenoh-pico's reader
+/// finds no interest 0 and takes it as nothing (`vendor/zenoh-pico/src/session/interest.c` @
+/// `if (intr == NULL) {`). Turned red by a Final sent without reading the switch
+/// (`config.initial_interest` in `owe_link_initial_final`) or the roles
+/// (`meets_remote_as_peer_hat`), or one left out of a dialed link.
 #[cfg(wz_initial_final)]
 #[test]
-fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off() {
+fn the_initial_final_goes_to_every_peer_face_while_the_switch_is_on() {
     use wz_session_core::wire_dialect::WireDialect;
     let cases = [
         (
@@ -667,7 +670,7 @@ fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off(
             WireDialect::Zenoh,
         ),
         (
-            "a pico peer over its first transport",
+            "a pico peer over the link it dialled with no port listening",
             WhatAmI::Peer,
             WhatAmI::Peer,
             true,
@@ -692,10 +695,7 @@ fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off(
         subscribe(&engine, "i/1");
         until(&engine, "the subscriber", || told(&router) >= 1);
         step_for(&engine, Duration::from_millis(100));
-        let owed = role == WhatAmI::Peer
-            && remote == WhatAmI::Peer
-            && initial_interest
-            && dialect == WireDialect::Zenoh;
+        let owed = role == WhatAmI::Peer && remote == WhatAmI::Peer && initial_interest;
         assert_eq!(
             initial_finals(&router).len(),
             usize::from(owed),
