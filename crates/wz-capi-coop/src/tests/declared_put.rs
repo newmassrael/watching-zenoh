@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -35,6 +36,12 @@ const KEY_ID: wz_session_core::wire_id::ExprId = 1;
 
 /// The key the client puts on, under the listener's subscriber.
 const KEY: &str = "home/kitchen/temp";
+
+/// The keys the client subscribes to, apart from the listener's subscriber.
+const CLIENT_KEYS: &str = "home/hall/**";
+
+/// A key the listener puts on, to the client's subscriber alone.
+const TO_CLIENT: &str = "home/hall/lamp";
 
 /// What a subscriber heard, each sample's key and payload.
 type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
@@ -111,6 +118,37 @@ fn a_clients_put_on_a_written_key_is_heard_though_it_closes_at_once() {
         assert_eq!(
             *heard.lock().unwrap(),
             [(KEY.to_owned(), b"written".to_vec())]
+        );
+    });
+}
+
+/// The put of a client that closed and let its stream go is heard though the listener's own write
+/// to the client fails before the listener reads it: the ended stream refuses the write while what
+/// the client sent before its end still waits to be read, as a peer that resets its connection
+/// leaves what it sent first in the other end's buffer. Turned red by a link that a failed write
+/// ends before its receive has read what the stream holds. The control is
+/// [`a_pico_clients_put_on_its_declared_key_is_heard_though_it_retracts_and_closes`], which
+/// writes nothing to the client.
+#[test]
+fn a_clients_put_is_heard_though_a_write_to_it_fails_before_it_is_read() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, heard) = a_client_dials_the_listener(&sim);
+        client.send(Command::DeclareSubscriber(1, CLIENT_KEYS));
+        sim.turns_to_rest();
+        client.send(Command::DeclaredPutThenClose(KEY_ID, KEY, b"declared"));
+        // Written at once, before the listener's next read: the stream's end refuses it.
+        let _ = listener.publish_on_wire_all(
+            TO_CLIENT,
+            &WireKey::literal(),
+            b"to the client",
+            &PublishOptions::put().with_locality(Locality::Remote),
+        );
+        sim.turns_until("the client's face to go", || listener.faces_up() == 0);
+        sim.turns_to_rest();
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [(KEY.to_owned(), b"declared".to_vec())]
         );
     });
 }
