@@ -343,12 +343,13 @@ pub unsafe extern "C" fn zext_instance_keyer_options_default(
     unsafe { write_defaults(this_.cast(), &KEYER_DEFAULTS) };
 }
 
-/// What the build allows one keyer.
-fn limits() -> Limits {
-    Limits {
-        fields: wz_session_core::caps::INSTANCE_KEY_FIELDS,
-        instances: wz_session_core::caps::INSTANCES_PER_MESSAGE,
-    }
+/// What the process's runtime lends one keyer under the build's `INSTANCE_KEY_FIELDS` and
+/// `INSTANCES_PER_MESSAGE`, read as the keyer is made, after which the process's limits are taken.
+fn limits() -> Result<Limits, ZResult> {
+    crate::door_reads::runtime_facts().map(|facts| Limits {
+        fields: facts.instance_key_fields,
+        instances: facts.instances_per_message,
+    })
 }
 
 /// Write the keyer made, with the last values `options` asks for, to `this_`, or the reason it is
@@ -446,9 +447,13 @@ pub unsafe extern "C" fn zext_instance_keyer_from_descriptor_set(
         let Some(description) = utf8_arg(description) else {
             return Z_EINVAL;
         };
+        let limits = match limits() {
+            Ok(limits) => limits,
+            Err(code) => return code,
+        };
         let made = SchemaSet::from_descriptor_set(bytes_arg(bytes, len))
             .map_err(NewError::Schema)
-            .and_then(|schema| Keyer::with_schema(schema, description, limits()));
+            .and_then(|schema| Keyer::with_schema(schema, description, limits));
         adopt_keyer(this_, made, options, refusal)
     })
 }
@@ -496,9 +501,13 @@ pub unsafe extern "C" fn zext_instance_keyer_new(
         let Some(description) = utf8_arg(description) else {
             return Z_EINVAL;
         };
+        let limits = match limits() {
+            Ok(limits) => limits,
+            Err(code) => return code,
+        };
         adopt_keyer(
             this_,
-            Keyer::new(&proto, description, limits()),
+            Keyer::new(&proto, description, limits),
             options,
             refusal,
         )

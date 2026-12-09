@@ -14,7 +14,7 @@ DERIVED FACT WITH ONE HOME, AND EVERY SENTENCE THAT STATES IT IS ADJUDICATED.
 
 This answers the numeric open-debt register's item 612, which lives in the
 operator's notes rather than in the store, so `gate_provenance_lint`'s item
-grammar cannot resolve it. `prose_feature_gate.py` set the precedent for that
+grammar cannot resolve it. `prose_feature_gate` set the precedent for that
 position: declare the escape hatch on the first line and name the item in the
 body, because a citation the lint cannot check is not a citation.
 

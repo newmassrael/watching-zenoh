@@ -39,6 +39,7 @@ use std::ffi::CString;
 use libfuzzer_sys::fuzz_target;
 use wz_capi_pico::e2e_receiver::*;
 use wz_capi_pico::e2e_sender::*;
+use wz_capi_pico::e2e_verdict::*;
 use wz_capi_pico::result::{
     ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
 };

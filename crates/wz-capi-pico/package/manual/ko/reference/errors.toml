@@ -38,7 +38,7 @@ text = '''
 
 [[entry]]
 id = "note:section:this-library-s-own-codes"
-source = "a960775d04c45087"
+source = "0f97b5aa29279eb7"
 text = '''
 이 코드들은 zenoh-pico 의 코드와 겹치지 않게 -64 에서 -9 사이에 있습니다. zenoh-pico 의 결과 코드는 -128 에서 -65(zenoh-pico/utils/result.h 의 _z_res_t)이고, -8 에서 -1 은 키 표현식 정준 상태(zenoh-pico/api/constants.h 의 zp_keyexpr_canon_status_t)로, z_keyexpr_is_canon 과 정준화하는 확장 함수가 z_result_t 로 돌려줍니다. 영역마다 여덟 개짜리 구간 하나를 가지며, 새 코드는 그 영역 구간의 다음 빈 값을, 새 영역은 다음 빈 구간을 받습니다:
 
@@ -49,7 +49,7 @@ text = '''
    -33 to -40   닫힌 키 집합 (routing.h)
    -41 to -48   카탈로그 메시지의 페이로드 (payload.h)
    -49 to -56   라이브러리의 로그 (node.h)
-   -57 to -64   아직 배정되지 않음
+   -57 to -64   프로세스의 계측기 (node.h)
 '''
 
 [[entry]]
@@ -133,4 +133,19 @@ id = "ZEXT_ERR_LOG_REENTERED"
 source = "68f46cf24b3e65b6"
 text = '''
 라이브러리 로그의 확장 함수(node.h)이 돌려주는 코드입니다.
+'''
+
+[[entry]]
+id = "section:57-to-64-the-process-s-instruments"
+source = "0037da79ef6d3991"
+title = '''-57 ~ -64: 프로세스의 계측기'''
+text = '''
+
+'''
+
+[[entry]]
+id = "ZEXT_ERR_PROCESS_NOT_OPEN"
+source = "65b7e35b50b811c7"
+text = '''
+이벤트 로그와 시계 레지스트리의 확장 함수(node.h)가 돌려주는 코드입니다. 둘은 프로세스의 첫 객체가 예약하는 블록 위에 열고, zext_object_pool_release 가 그 블록과 함께 놓습니다.
 '''

@@ -815,6 +815,12 @@
         "nostd-mt-subscriber"
       ]
     },
+    "multicast-beside-unicast": {
+      "families": [
+        "group-receive",
+        "session-groups"
+      ]
+    },
     "multicast-locator-keys": {
       "reason": "the keys are read off a group locator: by the open of a session that joins the group, and by zext_group_binding_from_locator, which takes the locator text and no session (crates/wz-capi-pico/src/group_binding.rs:181); a joined group after the open is read by the group-receive row"
     },
@@ -979,6 +985,12 @@
       "families": [
         "time-base-advanced"
       ]
+    },
+    "tls-empty-roots-refused": {
+      "reason": "the policy is stated on the session's material inside z_open (crates/wz-capi-pico/src/session.rs:1448) and read as the dial's half is made (crates/wz-capi-coop/src/tls.rs:393), which the same open does (crates/wz-capi-pico/src/session.rs:4387); a dial after the open runs on the half made there and reads no roots"
+    },
+    "tls-material-at-link": {
+      "reason": "the pico ABI reads every TLS file its config names inside z_open (crates/wz-capi-pico/src/session.rs:1439) and makes the dial's and the listen's halves of them there (crates/wz-capi-pico/src/session.rs:4387); the policy that leaves a file for its link is read only where an open is planned (crates/wz-open-plan/src/open_plan.rs:1845), so no file is read after the open"
     },
     "tls-mbedtls": {
       "families": [

@@ -30,10 +30,11 @@ promises those levels will be held to.
 | `FragmentPacingService.tla` | 1, promise | A paced writer's fragments: at most `Burst` in a row each less than `Gap` after the one before, none delayed past the gap after the last write, a datagram that is not a fragment never delayed, and `Burst` fragments let through between two waits |
 | `FragmentPacing.tla` | 2, protocol | The pacer (S1 29): the rule `sources/algorithms/fragment_pacing_wait.scxml`, its run taken and given back. `Refines` checks it against the promise |
 | `FragmentPacing*.cfg` | bounded exploration | A burst of two, a gap of three, six datagrams of either kind over five ticks; one configuration per part taken out |
-| `PicoApiService.tla` | 1, promise | What a program written to zenoh-pico's API may rely on: a session opened and closed, declarations and their undeclaration, the samples a put or a delete delivers by reliability and congestion control, a get's replies and its one end (`QueryFinalService` instantiated whole as the queryable's clause), what a liveliness subscriber is told; the network's faults as environment |
+| `ApiService.tla` | 1, promise | What a program written to the zenoh API may rely on of one session, every preset keeping it: declarations on an open session ended by its close, no callback of what is gone, a sample given on a key it intersects once and in its publisher's and channel's order with no reliable BLOCK one skipped while the link holds, a get's sent replies and its one end, liveliness tellings that alternate and tell no death of a token alive while the link holds; no mechanism, nothing taken as given |
+| `PicoApiService.tla` | 2, protocol | `Refines` checks it against `ApiService`, each part needed for that. What a program written to zenoh-pico's API may rely on: a session opened and closed, declarations and their undeclaration, the samples a put or a delete delivers by reliability and congestion control, a get's replies and its one end (`QueryFinalService` instantiated whole as the queryable's clause), what a liveliness subscriber is told; the network's faults as environment |
 | `PicoApiService*.cfg` | bounded exploration | One of each over one session; three samples of one publisher on two keys in every class; two tokens and two liveliness subscribers; two gets reaching two queryables; one configuration per assumption taken out |
-| `WzApiService.tla` | 1, promise | wz's API promise: every clause of `PicoApiService` and DELIVERED, a reliable BLOCK sample reaching every subscriber known at its put before the next settle (`DeliveredBySettle`), which zenoh-pico does not keep; `RefinesPico` checks it is a promise of the preset's too |
-| `WzApi.tla` | 1, composition | One session of wz's C API whole: `EntityLifecycleService` (the life, at the grain of a call's begin and return on threads) and `WzApiService` (the data) joined at the calls they share; `RefinesData` and `RefinesLife` check every behaviour is one of each |
+| `WzApiService.tla` | 2, protocol | wz's API promise: every clause of `PicoApiService` and DELIVERED, a reliable BLOCK sample reaching every subscriber known at its put before the next settle (`DeliveredBySettle`), which zenoh-pico does not keep; `WzRefines` checks `ApiService` with DELIVERED beside it, `RefinesPico` that it is a promise of the preset's too |
+| `WzApi.tla` | 2, composition | One session of wz's C API whole: `EntityLifecycleService` (the life, at the grain of a call's begin and return on threads) and `WzApiService` (the data) joined at the calls they share; `ApiRefines` checks `WzRefines` with the life beside it, `RefinesData` and `RefinesLife` every behaviour is one of each |
 | `WzApiService*.cfg`, `WzApi*.cfg` | bounded exploration | The samples run of `PicoApiService` under the settle, and its run without `TimelyLink`; two threads over a publisher and a subscriber, a get and a queryable, a token and a liveliness subscriber |
 | `api-trace/` | 5, a run of the code | `TraceWzApi.tla`, the trace validation of a run of the pico C ABI the `api-trace` door recorded against `WzApi`, its checker `scripts/lib/api_trace_check.py`, and the traces its selftest judges; its README says what is recorded, how a run is projected on each session, and what a trace cannot say |
 | `conn-events/` | 1 and 2, with its own manifest | `ConnEventsService` (what a connectivity listener of a pico C ABI session may rely on: an attach for every face attached when it registers, then every change of each place in order, none twice) and `ConnEvents` (two slots a place, one sequence, one deliverer, the registration's history), their configurations and `conn-events/models.json`, and the inductive invariant `IndInv` Apalache checks at three sizes (`apalache/` holds its obligations for manual runs, outside the judge); its README says what each part keeps |
@@ -487,7 +488,7 @@ refused of the other two, each met by adding a run, never by taking a check out:
 | `models.json` | a holding run records no distinct states (QueryFinals, ResetGenerations, SecondLinks, FaceCollisions, E2eCounters, WzApiService, WzApi) | `--record`, its diff read (section 6) |
 | `models.json` | `EntityLifecycles_without_fairness.cfg` and `_inside_waits_without_program_order.cfg` do not say whether the promise is broken or kept | broken without the fairness (`EntityLifecycleService`'s `Spec` carries it: TLC finds `Refines` violated); kept without the program's order (the promise takes `ProgramOrder` as given: `Refines` holds) |
 | `models.json` | `WzApiService` and `WzApi` check invariants no run shows can fail | each part of `PicoApiService` taken out of `WzApiService` by a run of its own; `TimelyLink` and `StreamLink` out of `WzApi`; the refinements broken by mutants (section 8) |
-| `models.json` | `WzApiService` refines `PicoApiService` and `WzApi` refines `WzApiService`, neither abstract | kept as declared: SCE separates refinement from `abstract` (its ADR 0211, D14, accepted); the refusal goes with the pin move that brings it |
+| `models.json` | `WzApiService` refines `PicoApiService` and `WzApi` refines `WzApiService`, neither abstract | the promise written as ADR 0115 D1 has it: `ApiService`, abstract, which `PicoApiService`, `WzApiService` and `WzApi` each refine, the last two by a composition (section 8) |
 | `models.json`, `app-transport/models.json` | `DeclarationReplicas_without_order.cfg`, and the runs without `SeeWritables` or `KeepLentRow` and `AppTransport_counter_wraps.cfg`, say the promise broken where TLC finds it kept | each declared kept, with why: the replicas' promise states what a peer holds once its link is read, not the order it reads in; the transport's promise is of safety alone and names no row |
 | `app-transport/models.json` | `AppTransport_without_release_accepted_with_listener.cfg` declares `AcceptedLetGo` violated and checks `Refines` too (TLC names no temporal property it finds violated) | two runs of the same part, each checking one property |
 | `app-transport/models.json` | `Unblocks`, `DrainedTold`, `Forgotten`, `CloseOnce` and `TypeOK` of `AppTransport`, and the checks of `AppTransportEndCause`, shown by no run to fail | runs of parts and mutants (`app-transport/README.md`, "Each check has a run that fails it"), and three parts of the causes |
@@ -525,9 +526,25 @@ liveliness telling, and a get's Final or timeout is both. It is the mapping of t
 samples and queries onto the life promise. Its runs check
 `RefinesData` and `RefinesLife`, run by Layer FM (section 6).
 
+**The promise they refine.** `ApiService` is the promise of SCE ADR 0115, D1: what a program
+written to the zenoh API may rely on of one session, every preset keeping it, and no mechanism
+(no route, queue, frame or lease; nothing taken as given). It is abstract: it is run by what
+refines it. `PicoApiService` refines it under the mapping of its variables, the samples due to a
+subscriber being the reliable BLOCK samples in flight to it (`Refines`), and each of its parts is
+needed for that. `WzApiService` and `WzApi` refine the same promise, each by a composition, as
+SCE composes its timed module's (`W3CTest388Timed`, `TimedRefines == Refines /\ UntimedFair`):
+`WzRefines == Refines /\ []DeliveredBySettle`, the refinement it extends from `PicoApiService`
+with its own clause beside it, and `ApiRefines == WzRefines /\ RefinesLife`, the life's promise
+beside that. That a behaviour of `WzApiService` is one of `PicoApiService` (`RefinesPico`) and one
+of `WzApi` one of `WzApiService` (`RefinesData`) is still checked, each as a property of the
+holding runs.
+
 **What each check is shown to fail by.** `WzApiService` takes out each part of
 `PicoApiService` in a run of its own, and `WzApi` `TimelyLink` and `StreamLink`; with each part
-the other promise reads the same constant, so the refinement is kept. A refinement holds of each
+out the promise is broken, `TimelyLink` by DELIVERED and the rest by `ApiService`. Two runs
+keep it, each saying why: `PicoApiService` without the clock's fairness (`ApiService` is of
+safety alone) and `CallSampleUnpaid` (the joint's debt is no part of the promise: a settle waits
+until nothing is owed). A refinement holds of each
 step of a composition by construction, so its run puts a mutant in place of one step (the
 "Mutants" of each module, TLC's `<-`): `SettleLosing` for `Settle` breaks `RefinesPico` (a settle
 that loses what is in flight on a link that holds), `CallSampleUnpaid` for `CallSample` breaks

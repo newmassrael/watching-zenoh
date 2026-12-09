@@ -318,7 +318,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `ensure_zenohd_at_pin` |  |  |  | JSON (via) |  | git | not |
 | `expired_blocker_lint` |  |  |  |  |  | .rs text | wired |
 | `ext_identity_gate` |  |  |  |  |  | .rs text, git | wired |
-| `facade_forward_gate` |  |  | yes | TOML, JSON |  | cargo | ported; the script stays for a caller outside the tree, the static gate list of the wz-coder agent definition |
+| `facade_forward_gate` |  |  | yes | TOML, JSON |  | cargo | wired |
 | `facility_trace` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via wz_config, upstream_switch_map, ... | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text (via), git (via), cargo (via), ELF tools (via) | not |
 | `family_notice_gate` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git, cargo (via), ELF tools (via) | not |
 | `feature_closure` |  | yes |  |  |  | cargo | not |
@@ -407,7 +407,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `policy_read_gate` | yes |  |  |  |  | .rs text | wired |
 | `prose_build_closure_gate` |  |  | yes |  | yes | .rs text, git | wired |
 | `prose_dep_graph_gate` |  |  | yes | MD | yes | .rs text, git | not |
-| `prose_feature_gate` |  | yes | yes | JSON, MD | yes | git, cargo | ported; the script stays for a caller outside the tree, the static gate list of the wz-coder agent definition |
+| `prose_feature_gate` |  | yes | yes | JSON, MD | yes | git, cargo | wired |
 | `prose_named_identifier_gate` |  |  |  | MD | yes | .rs text, git | wired |
 | `publish_selector_paths` |  |  |  |  |  | git | wired |
 | `python_floor_lint` |  |  | yes | TOML |  |  | not |

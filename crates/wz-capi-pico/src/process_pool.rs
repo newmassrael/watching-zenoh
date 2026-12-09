@@ -92,6 +92,8 @@ use wz_session_core::limits::SessionLimits;
 
 use crate::object_slot::Kind;
 use crate::result::{ZResult, Z_ERR_SYSTEM_OUT_OF_MEMORY};
+#[cfg(any(feature = "event-ring", feature = "clock-source"))]
+use wz_node_time::instruments::{Instruments, Opened};
 
 /// How many slot sizes the pools are reported by, the smallest 16 bytes and each one twice the one
 /// before, up to 16 KiB. The classes size no slot, so they are kept, as the counts are
@@ -863,6 +865,12 @@ pub(crate) struct Pools {
     /// report names the kind that holds or was refused a slot and not only its class.
     #[cfg(any(test, feature = "object-pool"))]
     by_pool: [ClassCount; POOLS],
+    /// The process's instruments this region opened over its tail, and the token that lets them
+    /// go, which the region does before its memory goes (`event-ring`, `clock-source`). `None`
+    /// where they were open already, by another ABI of the process, and this region's tail is not
+    /// theirs.
+    #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+    instruments: Option<(&'static Instruments, Opened)>,
 }
 
 impl Pools {
@@ -877,6 +885,54 @@ impl Pools {
             counts: [ClassCount::default(); CLASSES + 1],
             #[cfg(any(test, feature = "object-pool"))]
             by_pool: [ClassCount::default(); POOLS],
+            #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+            instruments: None,
+        }
+    }
+
+    /// Open `instruments` over the region's tail, `tail` laid after pools of `pools` bytes: the
+    /// slots of the process's event log and the places of its registry of clocks, carved from the
+    /// region the first object reserved. Open
+    /// already, by another ABI of the process, they are used as they are and the tail is left
+    /// alone.
+    ///
+    /// # Safety
+    /// The region's memory from `base` holds the pools' bytes and the tail after them
+    /// ([`Tail::placed`]), the tail used by nothing else while the pools live.
+    #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+    unsafe fn open_instruments(
+        &mut self,
+        instruments: &'static Instruments,
+        pools: usize,
+        tail: Tail,
+    ) {
+        let Ok((at, end)) = tail.placed(pools) else {
+            return;
+        };
+        // SAFETY: the caller's: `at` lies inside the region's memory, before its end.
+        let block = unsafe { self.base.add(at) };
+        // SAFETY: the caller's: the tail's bytes are the region's, unused but by the instruments,
+        // and zero where the origin says the memory is.
+        let opened = unsafe {
+            instruments.open(
+                block,
+                end.saturating_sub(at),
+                self.origin.zeroed(),
+                tail.slots,
+            )
+        };
+        // Any refusal leaves them as they were: open by another ABI, which this one then uses, or
+        // a tail the reservation sized for this very opening, which no refusal can name.
+        self.instruments = opened.ok().map(|opened| (instruments, opened));
+    }
+
+    /// Let the process's instruments this region opened go: the doors are refused from here on,
+    /// and none is in when this returns, so the tail may go with the region.
+    #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+    fn let_go_of_instruments(&mut self) {
+        if let Some((instruments, opened)) = self.instruments.take() {
+            // Refused only for a token of another opening, which a region's own is not.
+            let _ = instruments.release(opened);
         }
     }
 
@@ -1107,6 +1163,9 @@ impl Pools {
 
 impl Drop for Pools {
     fn drop(&mut self) {
+        // The instruments over the tail go first: none of their doors is in when the memory goes.
+        #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+        self.let_go_of_instruments();
         // SAFETY: the pools are gone, and with them every use of their memory.
         unsafe { self.origin.free(self.base) }
     }
@@ -1116,11 +1175,30 @@ impl Drop for Pools {
 /// object and after a program's door gave it up (`release`).
 struct Reserved {
     pools: Option<Pools>,
+    /// The instruments the region opens over its tail: the process's (`event-ring`,
+    /// `clock-source`).
+    #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+    instruments: &'static Instruments,
 }
 
 impl Reserved {
-    /// None reserved.
-    const NONE: Self = Self { pools: None };
+    /// None reserved, its region to open the process's instruments.
+    const NONE: Self = Self {
+        pools: None,
+        #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+        instruments: &wz_node_time::instruments::PROCESS,
+    };
+
+    /// None reserved, its region to open instruments of its own rather than the process's: a
+    /// test's, which the process's region and the other tests' never meet.
+    #[cfg(test)]
+    fn apart() -> Self {
+        Self {
+            pools: None,
+            #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+            instruments: alloc::boxed::Box::leak(alloc::boxed::Box::new(Instruments::new())),
+        }
+    }
 
     /// The region, reserved here from [`first_plan`] in one block of the build's memory
     /// ([`build_memory`]) when none is; `None` when that memory has none to give, and the next
@@ -1139,21 +1217,31 @@ impl Reserved {
     ) -> Option<&mut Pools> {
         if self.pools.is_none() {
             let plan = first_plan()?;
-            let (base, origin) = plan.bytes().ok().and_then(memory)?;
-            // SAFETY: no region is held; the block is the origin's, of the plan's bytes, aligned
-            // to the slot, and no one else's.
-            unsafe { self.lay(base, plan, origin) };
+            let tail = Tail::taken();
+            let (base, origin) = region_bytes(plan, tail).ok().and_then(memory)?;
+            // SAFETY: no region is held; the block is the origin's, of the plan's bytes and the
+            // tail's after them, aligned to the slot, and no one else's.
+            unsafe { self.lay(base, plan, tail, origin) };
         }
         self.pools.as_mut()
     }
 
     /// Hold `plan` laid out over the memory at `base` as the region, laid where it is held rather
-    /// than returned and copied in: what it fills is too large to be laid aside.
+    /// than returned and copied in: what it fills is too large to be laid aside. The tail after
+    /// the pools opens the process's instruments (`event-ring`, `clock-source`).
     ///
     /// # Safety
-    /// No region is held, and `base` and `origin` are as [`Pools::lay`] asks.
-    unsafe fn lay(&mut self, base: NonNull<u8>, plan: &Plan, origin: Origin) {
-        self.pools.insert(Pools::unlaid(base, origin)).lay(plan);
+    /// No region is held, `base` and `origin` are as [`Pools::lay`] asks, and the memory holds
+    /// [`region_bytes`] of `plan` and `tail`.
+    unsafe fn lay(&mut self, base: NonNull<u8>, plan: &Plan, tail: Tail, origin: Origin) {
+        let pools = self.pools.insert(Pools::unlaid(base, origin));
+        pools.lay(plan);
+        #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+        if let Ok(bytes) = plan.bytes() {
+            pools.open_instruments(self.instruments, bytes, tail);
+        }
+        #[cfg(not(any(feature = "event-ring", feature = "clock-source")))]
+        let _ = tail;
     }
 
     /// Admit an open whose config states `held` against the region, reserved here when none is
@@ -1294,6 +1382,79 @@ const fn each<const CEILING: usize>(value: Quota) -> Option<usize> {
         Ok(each) => Some(each),
         Err(_) => None,
     }
+}
+
+/// The block of the process's instruments the region holds after its pools (`event-ring`,
+/// `clock-source`): the slots of the process's event log and the places of its registry of
+/// clocks, as many as the process's runtime limits lend them.
+#[cfg(any(feature = "event-ring", feature = "clock-source"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Tail {
+    slots: wz_node_time::instruments::Slots,
+}
+
+/// The block of the process's instruments a region holds after its pools: none in a build without
+/// any of them.
+#[cfg(not(any(feature = "event-ring", feature = "clock-source")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Tail;
+
+impl Tail {
+    /// The tail of the slots the process's runtime limits lend its instruments, read without
+    /// taking them: what a program sizes the memory it hands over by.
+    #[cfg(feature = "object-pool")]
+    pub(crate) fn held() -> Self {
+        #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+        {
+            Self {
+                slots: wz_node_time::instruments::slots_held(),
+            }
+        }
+        #[cfg(not(any(feature = "event-ring", feature = "clock-source")))]
+        {
+            Self
+        }
+    }
+
+    /// The tail a reservation lays: from it on, the process's runtime limits are taken, and a
+    /// statement of them is refused.
+    fn taken() -> Self {
+        #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+        {
+            Self {
+                slots: wz_node_time::instruments::slots_to_open(),
+            }
+        }
+        #[cfg(not(any(feature = "event-ring", feature = "clock-source")))]
+        {
+            Self
+        }
+    }
+
+    /// Where the tail starts after pools of `pools` bytes, aligned as its slots ask, and where it
+    /// ends: the region's bytes. `TooLarge` past what an address space holds.
+    fn placed(self, pools: usize) -> Result<(usize, usize), Unplanned> {
+        #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+        {
+            let layout =
+                wz_node_time::instruments::block_layout(self.slots).ok_or(Unplanned::TooLarge)?;
+            let at = pools
+                .checked_next_multiple_of(layout.align())
+                .ok_or(Unplanned::TooLarge)?;
+            let end = at.checked_add(layout.size()).ok_or(Unplanned::TooLarge)?;
+            Ok((at, end))
+        }
+        #[cfg(not(any(feature = "event-ring", feature = "clock-source")))]
+        {
+            Ok((pools, pools))
+        }
+    }
+}
+
+/// The bytes of the region of `plan` with `tail` after its pools: what the region's memory holds.
+pub(crate) fn region_bytes(plan: &Plan, tail: Tail) -> Result<usize, Unplanned> {
+    let (_, end) = tail.placed(plan.bytes()?)?;
+    Ok(end)
 }
 
 /// The layout of pools of `bytes` bytes, aligned to a slot; `None` when no layout admits the
@@ -1514,24 +1675,30 @@ pub(crate) fn plan_of(stated: &Counts) -> Result<Plan, Unplanned> {
     Plan::of(&objects)
 }
 
-/// Lay `plan` out over the memory at `base` and hold it as the reservation, with `sessions`
-/// sessions open at once, unless one is held already: then the memory is not touched, and is let
-/// go as `origin` says. The sessions hold the engine's table to that many rows
-/// (`wz_capi_coop::RowClaim::hold_to`), which a heap with no room for them refuses, the memory
-/// let go the same way.
+/// Lay `plan` out over the `bytes` bytes of memory at `base`, `tail` after its pools, and hold it
+/// as the reservation, with `sessions` sessions open at once, unless one is held already: then the
+/// memory is not touched, and is let go as `origin` says. The sessions hold the engine's table to
+/// that many rows (`wz_capi_coop::RowClaim::hold_to`), which a heap with no room for them refuses,
+/// the memory let go the same way, as is memory short of the region ([`region_bytes`]).
 ///
 /// # Safety
-/// As [`Pools::lay`], for `base` and `origin`.
+/// As [`Pools::lay`], for `base` and `origin`, and the `bytes` bytes from `base` are the
+/// reservation's alone.
 #[cfg(feature = "object-pool")]
 unsafe fn install(
     base: NonNull<u8>,
+    bytes: usize,
     plan: &Plan,
+    tail: Tail,
     sessions: usize,
     origin: Origin,
 ) -> Result<(), Refused> {
     let refused = RESERVED.with(|reserved| {
         if reserved.pools.is_some() {
             return Some(Refused::Reserved);
+        }
+        if !region_bytes(plan, tail).is_ok_and(|region| region <= bytes) {
+            return Some(Refused::NoMemory);
         }
         if let Err(rows) = wz_capi_coop::RowClaim::hold_to(sessions) {
             return Some(match rows {
@@ -1544,7 +1711,7 @@ unsafe fn install(
         }
         // The program stated every count at once: this is the region, and every open is judged
         // against what it holds.
-        reserved.lay(base, plan, origin);
+        reserved.lay(base, plan, tail, origin);
         None
     });
     if let Some(refused) = refused {
@@ -1558,25 +1725,40 @@ unsafe fn install(
 /// once ([`install`]); a refusal leaves the heap as it was.
 #[cfg(feature = "object-pool")]
 pub(crate) fn reserve(plan: &Plan, sessions: usize) -> Result<(), Refused> {
-    let (base, layout) = plan
-        .bytes()
+    let tail = Tail::taken();
+    let (base, layout) = region_bytes(plan, tail)
         .ok()
         .and_then(heap_memory)
         .ok_or(Refused::NoMemory)?;
-    // SAFETY: the allocation is this layout's, aligned to the slot, as long as the plan and no
+    // SAFETY: the allocation is this layout's, aligned to the slot, as long as the region and no
     // one else's.
-    unsafe { install(base, plan, sessions, Origin::Heap(layout)) }
+    unsafe {
+        install(
+            base,
+            layout.size(),
+            plan,
+            tail,
+            sessions,
+            Origin::Heap(layout),
+        )
+    }
 }
 
-/// Reserve the pools of `plan` over the program's memory at `base`, for `sessions` sessions
-/// open at once ([`install`]).
+/// Reserve the pools of `plan` over the `len` bytes of the program's memory at `base`, for
+/// `sessions` sessions open at once ([`install`]); memory short of the region the process's
+/// runtime limits make with them ([`region_bytes`]) is refused, untouched.
 ///
 /// # Safety
-/// `base` is aligned to `SLOT_ALIGN`, and the `plan.bytes()` bytes from it are the program's,
-/// handed over for the pools alone until they are given up.
+/// `base` is aligned to `SLOT_ALIGN`, and the `len` bytes from it are the program's, handed over
+/// for the region alone until it is given up.
 #[cfg(feature = "object-pool-region")]
-pub(crate) unsafe fn place(base: NonNull<u8>, plan: &Plan, sessions: usize) -> Result<(), Refused> {
-    install(base, plan, sessions, Origin::Program)
+pub(crate) unsafe fn place(
+    base: NonNull<u8>,
+    len: usize,
+    plan: &Plan,
+    sessions: usize,
+) -> Result<(), Refused> {
+    install(base, len, plan, Tail::taken(), sessions, Origin::Program)
 }
 
 /// The pools of size class `class` together; with none reserved, the class's slot size alone.
@@ -1716,6 +1898,12 @@ pub(crate) fn release() -> bool {
         if holds {
             (None, true)
         } else {
+            // Under the lock: an object that reserves the next region after it finds the
+            // instruments released, and opens them over its own tail.
+            #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+            if let Some(pools) = reserved.pools.as_mut() {
+                pools.let_go_of_instruments();
+            }
             (reserved.pools.take(), false)
         }
     });
@@ -2413,7 +2601,7 @@ mod tests {
         let mut aside = Pools::unlaid(at, Origin::Program);
         // SAFETY: the memory holds the plan's bytes and is used by nothing else while it lives.
         unsafe { aside.lay(plan) };
-        let mut reserved = Reserved::NONE;
+        let mut reserved = Reserved::apart();
         let pools = reserved.region().expect("the test's heap has the memory");
         let base = pools.base;
         assert_eq!(pools.table.bytes(), aside.table.bytes());
@@ -2820,7 +3008,7 @@ mod tests {
     /// pool left to be reserved at its first take, or an open that reserves.
     #[test]
     fn the_region_is_reserved_once() {
-        let mut reserved = Reserved::NONE;
+        let mut reserved = Reserved::apart();
         let base = reserved
             .region()
             .expect("the test's heap has the memory")
@@ -2857,7 +3045,7 @@ mod tests {
             Kind::Sample as usize,
             "CONTROL: the first held value is the samples'"
         );
-        let mut reserved = Reserved::NONE;
+        let mut reserved = Reserved::apart();
         let (base, slots, class) = {
             let pools = reserved.region().expect("the test's heap has the memory");
             let pool = Kind::Sample as usize;
@@ -2905,7 +3093,7 @@ mod tests {
     /// that was never laid.
     #[test]
     fn an_open_with_no_region_reserves_it_or_is_refused_for_want_of_memory() {
-        let mut reserved = Reserved::NONE;
+        let mut reserved = Reserved::apart();
         assert_eq!(
             Reserved::admitted(reserved.region_from(|_| None), &Held::BUILD),
             Err(OpenRefusal::NoMemory)
@@ -2921,7 +3109,7 @@ mod tests {
     /// Turned red by an open that cuts the pools to its own statement.
     #[test]
     fn an_open_that_states_fewer_leaves_the_region_as_it_is() {
-        let mut reserved = Reserved::NONE;
+        let mut reserved = Reserved::apart();
         let mut none = Held::BUILD;
         none.0[0] = 0;
         assert_eq!(reserved.admit_open(&none), Ok(()));
@@ -3076,13 +3264,13 @@ mod tests {
     #[test]
     fn the_builds_region_on_a_host_takes_nothing_from_the_heap() {
         let plan = first_plan().expect("the test binary's counts make pools");
-        let mut reserved = Reserved::NONE;
+        let mut reserved = Reserved::apart();
         let origin = crate::test_heap::refused(|| reserved.region().map(|pools| pools.origin));
         let Some(Origin::Memory(memory, layout)) = origin else {
             panic!("the region is reserved from the arena's memory, not the heap");
         };
         assert!(memory.reserves_zeroed(), "the system's fresh pages");
-        assert_eq!(Ok(layout.size()), plan.bytes());
+        assert_eq!(Ok(layout.size()), region_bytes(plan, Tail::taken()));
     }
 
     /// A region reserved from a memory is given back to it, whole and once, when its pools are let
@@ -3115,12 +3303,17 @@ mod tests {
             reserved: AtomicUsize::new(0),
             released: AtomicUsize::new(0),
         };
-        let mut reserved = Reserved::NONE;
-        let bytes = reserved
+        let mut reserved = Reserved::apart();
+        let pools = reserved
             .region_from(|bytes| arena_memory(&COUNTED, bytes))
             .expect("the test's heap has the memory")
             .table
             .bytes();
+        let bytes = region_bytes(first_plan().expect("pools"), Tail::taken()).expect("a region");
+        assert!(
+            bytes >= pools,
+            "the region holds its pools and the tail after them"
+        );
         assert_eq!(COUNTED.reserved.load(Ordering::SeqCst), bytes);
         assert_eq!(
             COUNTED.released.load(Ordering::SeqCst),
@@ -3135,6 +3328,62 @@ mod tests {
             bytes,
             "given back whole"
         );
+    }
+
+    /// A region opens the instruments over the tail after its pools, and lets them go before its
+    /// memory goes; a second region over instruments open already uses them and lets nothing go.
+    /// Turned red by a region that opens nothing (`open_instruments` not called from `lay`), one
+    /// whose drop leaves them open, or one that opens over another's.
+    #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+    #[test]
+    fn a_region_opens_its_instruments_over_its_tail_and_lets_them_go_with_it() {
+        use wz_node_time::instruments::Standing;
+
+        let mut first = Reserved::apart();
+        let instruments = first.instruments;
+        assert_eq!(instruments.standing(), Standing::Unopened);
+        let pools = first
+            .region()
+            .expect("the test's heap has the memory")
+            .table
+            .bytes();
+        assert_eq!(instruments.standing(), Standing::Open);
+        #[cfg(feature = "event-ring")]
+        assert_eq!(
+            instruments.with_log(|log| log.capacity()),
+            Ok(Tail::taken().slots.log),
+            "the doors reach the log, of as many slots as the limits lend"
+        );
+        #[cfg(feature = "clock-source")]
+        assert_eq!(
+            instruments.with_clocks(|clocks| clocks.is_empty()),
+            Ok(true),
+            "the doors reach the registry, laid empty"
+        );
+        let (at, _) = Tail::taken().placed(pools).expect("a tail");
+        assert!(at >= pools, "the tail lies after the pools");
+
+        let mut second = Reserved {
+            pools: None,
+            instruments,
+        };
+        assert!(second.region().is_some());
+        assert!(
+            second
+                .pools
+                .as_ref()
+                .is_some_and(|p| p.instruments.is_none()),
+            "the second region opens nothing"
+        );
+        drop(second);
+        assert_eq!(
+            instruments.standing(),
+            Standing::Open,
+            "and lets nothing go"
+        );
+
+        drop(first);
+        assert_eq!(instruments.standing(), Standing::Released);
     }
 
     /// The held values are the capacities the declaration classes as counts the first open

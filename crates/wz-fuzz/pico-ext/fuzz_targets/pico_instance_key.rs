@@ -42,6 +42,7 @@ use std::ffi::{CStr, CString};
 use libfuzzer_sys::fuzz_target;
 use wz_capi_pico::e2e_receiver::*;
 use wz_capi_pico::e2e_sender::*;
+use wz_capi_pico::e2e_verdict::*;
 use wz_capi_pico::instance_key::*;
 use wz_capi_pico::result::{
     Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK, Z_RES_CHANNEL_NODATA,

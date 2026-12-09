@@ -1282,3 +1282,71 @@ fn a_registry_reported_as_a_node_reads_as_one_made_as_it() {
     assert_eq!(document(&named), document(&made));
     assert_eq!(named, made);
 }
+
+/// A link's close takes no memory: the fold of its protocol was made as its first link opened, so
+/// with the heap refusing every allocation the close still folds the link's counts, which the
+/// transport then reads under the protocol, its series at zero too. A second link of the protocol
+/// makes no second fold, and no link closed writes no series of the transport's own (the
+/// CONTROL). Turned red by a close that makes a series of its own (`LinkDirection::drain_into`),
+/// which the refused heap aborts, or by a fold read before a link of it closed
+/// (`TransportDirection::closed_folds`).
+#[test]
+fn a_links_close_folds_its_counts_with_nothing_of_the_heap() {
+    use super::StatsDirection::{Rx, Tx};
+    let mut metrics = TransportMetrics::default();
+    let first = metrics.open_link(tcp_link());
+    let second = metrics.open_link(LinkLabels::new("tcp/127.0.0.1:7447", "tcp/127.0.0.1:50001"));
+    let other = metrics.open_link(udp_link());
+    metrics.inc_bytes(Tx, first, 5);
+    metrics.inc_transport_message(Rx, first, 2);
+    metrics.inc_network_message(Tx, first, Priority::Data, MessageLabel::Put, false);
+    metrics.inc_bytes(Tx, other, 9);
+    for direction in StatsDirection::ALL {
+        assert_eq!(
+            direction.of(&metrics.directions).folds.len(),
+            2,
+            "one fold a protocol, {direction:?}"
+        );
+        assert!(
+            bytes_cells(&metrics, direction)
+                .iter()
+                .all(|(on, _, _)| on.is_some()),
+            "CONTROL: no link closed, {direction:?}"
+        );
+    }
+    crate::test_heap::refused(|| metrics.close_link(first));
+    let own_bytes = |metrics: &TransportMetrics, direction| -> Vec<(String, u64)> {
+        bytes_cells(metrics, direction)
+            .into_iter()
+            .filter(|(on, _, _)| on.is_none())
+            .map(|(_, labels, value)| (labels.protocol, value))
+            .collect()
+    };
+    assert_eq!(own_bytes(&metrics, Tx), [("tcp".to_string(), 5)]);
+    assert_eq!(
+        own_bytes(&metrics, Rx),
+        [("tcp".to_string(), 0)],
+        "a folded series at zero too"
+    );
+    let own_messages: Vec<_> = transport_message_cells(&metrics, Rx)
+        .into_iter()
+        .filter(|(on, _, _)| on.is_none())
+        .map(|(_, labels, value)| (labels.protocol, value))
+        .collect();
+    assert_eq!(own_messages, [("tcp".to_string(), 2)]);
+    let own_network: Vec<_> = network_message_cells(&metrics, Tx)
+        .into_iter()
+        .filter(|(on, _, _)| on.is_none())
+        .map(|(_, labels, value)| (labels.priority, labels.message, labels.protocol, value))
+        .collect();
+    assert_eq!(
+        own_network,
+        [(Priority::Data, MessageLabel::Put, "tcp".to_string(), 1)]
+    );
+    crate::test_heap::refused(|| metrics.close_link(second));
+    assert_eq!(
+        own_bytes(&metrics, Tx),
+        [("tcp".to_string(), 5)],
+        "a second link of the protocol folds into the same series"
+    );
+}

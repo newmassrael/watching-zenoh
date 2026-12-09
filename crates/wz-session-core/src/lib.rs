@@ -1329,8 +1329,9 @@ pub mod serde_codec;
 
 // The serialization format's rules over any storage (a `Sink` written, a `Source` read): the bytes
 // of a number, a `VarInt` and a `bool` by the SCE documents, which `serde_codec` writes into a
-// `Vec<u8>`, zenoh-ext into `ZBytes` and an image without an allocator into storage it lends.
-#[cfg(feature = "ext-pubsub-serde-codec")]
+// `Vec<u8>`, zenoh-ext into `ZBytes`, each C ABI's serializer into its writer and an image without
+// an allocator into storage it lends. In every build: every C ABI serializes, held to the process's
+// quota here.
 pub mod serde_format;
 
 // R74 / R311di-11 — `NetworkMessage` application-layer envelope batch

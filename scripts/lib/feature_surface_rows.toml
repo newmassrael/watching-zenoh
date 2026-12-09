@@ -1149,6 +1149,8 @@
 # the no-heap form (`platform-zephyr-fixed`) leaves it off.
 "off_axis wz-runtime-zephyr" = "the Zephyr cooperative runtime profile; its consumers are the facade and Zephyr firmware images built with a fixed feature set"
 "off_axis wz-runtime-zephyr session-slot" = ""
+"off_axis wz-session-control" = "the session's control plane, a workspace-internal rlib the cooperative engine builds on, with no path a C program names"
+"off_axis wz-session-control group" = "`group` gates `Asked`, `FilterAsk` and `GroupGone`, a group's parts of a change, which the cooperative engine's own `group` turns on and the crate's own `change::tests` run"
 
 # `wz-session-core` used to sit here with all 65 of its public-gating
 # features -- 65 of the 90 pairs no axis had taken, the longest row this

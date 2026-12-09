@@ -15,7 +15,10 @@ declaration nothing reads. Findings, each a word the reader can grep:
   DUPLICATE   an id declared by two entries
   FIELD       an entry breaks the schema (`lane_decl.py`), names another function than its
               dispatch line, declares a glob no tracked path matches, a package no workspace has,
-              a leg table that is missing or names such a package, is class S and does not write
+              a leg table that is missing or names such a package, or whose legs its function does
+              not run through `_runci_table_legs` with that table (a run that reached none of them
+              would read as its command's exit alone; a call naming a table the entry does not
+              declare is a finding too), is class S and does not write
               out its `sample` (the reader's default is for trees from before the key; a lane of
               this tree says the rule it is judged by), or is class D while its hosted
               job provisions something before it or the lane asks the machine for a program or a
@@ -50,6 +53,7 @@ carry. It prints the lanes by class; how many of them are opaque is `lane_digest
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -61,6 +65,9 @@ import runci_plan  # noqa: E402
 from git_tree import Fixture, WorkTree  # noqa: E402
 
 RUNCI = "scripts/run-ci.sh"
+#: The call that runs a lane's leg table and judges how many of its legs the run reached
+#: (`_runci_table_legs <label> <table> -- <command...>` in the dispatch script): the table it names.
+TABLE_LEGS = re.compile(r"^[ \t]*_runci_table_legs[ \t]+\S+[ \t]+(\S+)[ \t]+--", re.M)
 
 #: The input of a dispatch that makes the run of a workflow a push starts its night: night-dispatch.yml
 #: dispatches ci.yml with it once main has moved and the last night is a day old, because GitHub
@@ -97,10 +104,20 @@ def findings(runci_text: str, decl_text: str, tree, hosted: dict[str, runci_plan
     for lane in sorted(declared - set(dispatch)):
         out.append(f"ORPHAN {lane_decl.DECL_PATH}: lane {lane} is in no dispatch line of {RUNCI}")
     spaces = lane_graph.workspaces(tree)
+    bodies = runci_plan.lane_bodies(runci_text)
     for e in entries:
         where = f"FIELD {lane_decl.DECL_PATH}: lane {e.id}"
         if e.id in dispatch and dispatch[e.id] != e.fn:
             out.append(f"{where}: fn is {e.fn}, the dispatch line runs {dispatch[e.id]}")
+        if e.id in dispatch:
+            judged = set(TABLE_LEGS.findall(bodies.get(e.id, "")))
+            if e.legs and e.legs not in judged:
+                out.append(f"{where}: {dispatch[e.id]} runs the legs of {e.legs} through no "
+                           f"`_runci_table_legs <label> {e.legs} -- <command>`, so a run that "
+                           f"reached none of them reads as its command's exit alone")
+            for table in sorted(judged - {e.legs}):
+                out.append(f"{where}: {dispatch[e.id]} judges the legs of {table}, which the entry "
+                           f"does not declare as its `legs`")
         for pattern in e.decl:
             if not tree.glob(pattern):
                 out.append(f"{where}: decl glob {pattern!r} matches no tracked path")
@@ -296,7 +313,7 @@ def check(root: Path) -> int:
 
 _RUNCI = (
     "layer_a_x() {\n    cargo test -p app\n}\n"
-    "layer_b_y() {\n    bash scripts/lib/legs.sh\n}\n"
+    "layer_b_y() {\n    _runci_table_legs B scripts/lib/legs.toml -- bash scripts/lib/legs.sh || return 1\n}\n"
     "run_layer A layer_a_x || overall=1\n"
     "run_layer B layer_b_y || overall=1\n"
 )
@@ -336,6 +353,13 @@ def selftest() -> int:
             (_RUNCI, _DECL.replace('"crates:app"', '"crates:ghost"'), quiet, none, "FIELD", "a package no workspace has"),
             (_RUNCI, _DECL.replace('legs = "scripts/lib/legs.toml"', 'legs = "scripts/lib/gone.sh"'), quiet, none, "FIELD", "a leg table that is not tracked"),
             (_RUNCI, _DECL.replace('legs = "scripts/lib/legs.toml"', 'legs = "docs/x.md"'), quiet, none, "FIELD", "a leg file that is no table of legs"),
+            (_RUNCI.replace("_runci_table_legs B scripts/lib/legs.toml -- ", ""), _DECL, quiet, none, "FIELD",
+             "a leg table its lane runs without judging what a run reached"),
+            (_RUNCI.replace("    _runci_table_legs B", "    # _runci_table_legs B scripts/lib/legs.toml -- x\n    _runci_table_legs B")
+             .replace("_runci_table_legs B scripts/lib/legs.toml -- bash", "bash"), _DECL, quiet, none, "FIELD",
+             "a leg table judged only in a comment"),
+            (_RUNCI, _DECL.replace('legs = "scripts/lib/legs.toml"\n', ''), quiet, none, "FIELD",
+             "a table judged that the entry does not declare"),
             (_RUNCI, _DECL, {"A": runci_plan.Hosted({}, [({}, ["scripts/build-zenohd.sh"])]), "B": runci_plan.Hosted({})}, none, "FIELD", "class D under a provisioning job"),
             (_RUNCI, _DECL, quiet, {"A": runci_plan.Asks(["qemu-system-arm"])}, "FIELD", "class D asking for a program"),
             (_RUNCI, _DECL.replace('class = "E"\nreason = "an oracle"\n', 'class = "S"\nreason = "timed"\nnondet = ["wall-clock"]\n'),

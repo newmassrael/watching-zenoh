@@ -7,14 +7,7 @@ use wz_storage::storage_config::StorageConfig;
 use zenoh::Config;
 
 use super::*;
-
-/// A port of the loopback no socket holds now.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("the host lends a port")
-        .port()
-}
+use wz_host_test_support::free_port;
 
 /// A peer of this process that listens on the loopback and scouts nothing.
 pub(crate) fn open_peer() -> Session {

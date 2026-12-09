@@ -10,6 +10,8 @@
 //! * LINK 2, a supervised checkpoint that misses its deadline writes one event, whatever the
 //!   program's hook does.
 //! * LINK 3, the snapshot carries the event ring's loss count, marked measured.
+//!
+//! The log is the process's instruments', which the first object opens: a config is made first.
 
 #![cfg(all(
     feature = "clock-source",
@@ -39,9 +41,9 @@ use wz_capi_pico::supervision::{
     zext_supervision_stop,
 };
 use wz_capi_pico::{
-    z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-    z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
-    zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+    z_close, z_config_default, z_config_drop, z_config_loan_mut, z_config_move, z_open,
+    z_owned_config_t, z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut,
+    z_session_move, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
 };
 use wz_host_test_support::free_port;
 use wz_session_core::caps::SNAPSHOT_HISTOGRAM_BUCKETS;
@@ -115,6 +117,13 @@ fn the_instruments_are_linked_through_the_doors() {
     );
     // SAFETY: fresh configs and sessions, each closed before the function returns.
     unsafe {
+        let mut first: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(
+            z_config_default(&mut first),
+            Z_OK,
+            "the first object opens the log"
+        );
+        z_config_drop(z_config_move(&mut first));
         let mut cursor = 0u64;
 
         // LINK 1: an event written while a clock is registered carries that clock's seconds.

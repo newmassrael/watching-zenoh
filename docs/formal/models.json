@@ -394,8 +394,14 @@
       "abstract": true
     },
     {
+      "module": "ApiService",
+      "decision": "SCE ADR 0115, D1: what a program written to the zenoh API may rely on, kept by every preset (docs/formal/README.md, section 8)",
+      "runs": [],
+      "abstract": true
+    },
+    {
       "module": "PicoApiService",
-      "decision": "SCE ADR 0115, D1: the API of the zenoh-pico preset (docs/formal/README.md, 2026-11-28)",
+      "decision": "SCE ADR 0115, D2: the API of the zenoh-pico preset, refining ApiService (docs/formal/README.md, 2026-11-28 and section 8)",
       "parts": {
         "WaitsForCallbacks": "TRUE",
         "OneRoute": "TRUE",
@@ -427,39 +433,48 @@
           "config": "PicoApiService_queries_live_without_fairness.cfg",
           "expect": "violates",
           "property": "GetsEnd",
-          "against": "the fairness of LiveSpec"
+          "against": "the fairness of LiveSpec",
+          "promise": "kept",
+          "why": "ApiService is of safety alone: it says how a get ends and not that it does, and without the clock's fairness every step is still one of it; that every get ends is this module's progress, GetsEnd"
         },
         {
           "config": "PicoApiService_samples_without_waits.cfg",
           "expect": "violates",
           "invariant": "NothingAfterGone",
-          "without": "WaitsForCallbacks"
+          "without": "WaitsForCallbacks",
+          "promise": "broken"
         },
         {
           "config": "PicoApiService_samples_without_one_route_order.cfg",
           "expect": "violates",
           "invariant": "InOrder",
-          "without": "OneRoute"
+          "without": "OneRoute",
+          "promise": "broken"
         },
         {
           "config": "PicoApiService_samples_without_one_route_once.cfg",
           "expect": "violates",
           "invariant": "AtMostOnce",
-          "without": "OneRoute"
+          "without": "OneRoute",
+          "promise": "broken"
         },
         {
           "config": "PicoApiService_samples_without_stream_link.cfg",
           "expect": "violates",
           "invariant": "ReliableNoGap",
-          "without": "StreamLink"
+          "without": "StreamLink",
+          "promise": "broken"
         },
         {
           "config": "PicoApiService_liveliness_without_timely_link.cfg",
           "expect": "violates",
           "invariant": "NoFalseDeath",
-          "without": "TimelyLink"
+          "without": "TimelyLink",
+          "promise": "broken"
         }
       ],
+      "promise": "Refines",
+      "refines": "ApiService",
       "progress": [
         "GetsEnd"
       ]
@@ -484,40 +499,35 @@
           "expect": "violates",
           "invariant": "DeliveredBySettle",
           "without": "TimelyLink",
-          "promise": "kept",
-          "why": "PicoApiService reads the same constant, so the part is out of both promises at once, and every step of WzApiService is still a step of PicoApiService or leaves its variables as they were"
+          "promise": "broken"
         },
         {
           "config": "WzApiService_samples_without_waits.cfg",
           "expect": "violates",
           "invariant": "NothingAfterGone",
           "without": "WaitsForCallbacks",
-          "promise": "kept",
-          "why": "PicoApiService reads the same constant, so the part is out of both promises at once, and every step of WzApiService is still a step of PicoApiService or leaves its variables as they were"
+          "promise": "broken"
         },
         {
           "config": "WzApiService_samples_without_one_route_order.cfg",
           "expect": "violates",
           "invariant": "InOrder",
           "without": "OneRoute",
-          "promise": "kept",
-          "why": "PicoApiService reads the same constant, so the part is out of both promises at once, and every step of WzApiService is still a step of PicoApiService or leaves its variables as they were"
+          "promise": "broken"
         },
         {
           "config": "WzApiService_samples_without_one_route_once.cfg",
           "expect": "violates",
           "invariant": "AtMostOnce",
           "without": "OneRoute",
-          "promise": "kept",
-          "why": "PicoApiService reads the same constant, so the part is out of both promises at once, and every step of WzApiService is still a step of PicoApiService or leaves its variables as they were"
+          "promise": "broken"
         },
         {
           "config": "WzApiService_samples_without_stream_link.cfg",
           "expect": "violates",
           "invariant": "ReliableNoGap",
           "without": "StreamLink",
-          "promise": "kept",
-          "why": "PicoApiService reads the same constant, so the part is out of both promises at once, and every step of WzApiService is still a step of PicoApiService or leaves its variables as they were"
+          "promise": "broken"
         },
         {
           "config": "WzApiService_samples_mutant_settle_losing.cfg",
@@ -527,8 +537,8 @@
           "promise": "broken"
         }
       ],
-      "promise": "RefinesPico",
-      "refines": "PicoApiService",
+      "promise": "WzRefines",
+      "refines": "ApiService",
       "no_progress": "its clause DELIVERED is a safety property of the settle, the environment step that says a lease passed; the progress of a get is PicoApiService's GetsEnd"
     },
     {
@@ -560,43 +570,40 @@
           "expect": "violates",
           "invariant": "DeliveredBySettle",
           "without": "TimelyLink",
-          "promise": "kept",
-          "why": "WzApiService reads the same constant, so the part is out of both at once, and every step of WzApi is still a step of WzApiService or leaves its variables as they were"
+          "promise": "broken"
         },
         {
           "config": "WzApi_samples_without_stream_link.cfg",
           "expect": "violates",
           "invariant": "ReliableNoGap",
           "without": "StreamLink",
-          "promise": "kept",
-          "why": "WzApiService reads the same constant, so the part is out of both at once, and every step of WzApi is still a step of WzApiService or leaves its variables as they were"
+          "promise": "broken"
         },
         {
           "config": "WzApi_samples_mutant_unpaid.cfg",
           "expect": "violates",
           "property": "RefinesData",
           "against": "CallSampleUnpaid in place of CallSample: the joint delivers a sample and leaves it owed",
-          "promise": "broken"
+          "promise": "kept",
+          "why": "the joint's debt is no part of the promise: under TimelyLink a settle waits until nothing is owed, so no settle passes short, the delivery is a step of PicoApiService and its callback's begin one of EntityLifecycleService"
         },
         {
           "config": "WzApi_samples_mutant_after_end.cfg",
           "expect": "violates",
           "property": "RefinesLife",
           "against": "CallSampleAfterEnd in place of CallSample: a sample's callback begins on a row whose end began",
-          "promise": "kept",
-          "why": "the mutant delivers by WzDeliver, a step of WzApiService; only its begin of the callback is no step of EntityLifecycleService"
+          "promise": "broken"
         },
         {
           "config": "WzApi_samples_without_waits_mutant_after_end.cfg",
           "expect": "violates",
           "invariant": "NothingAfterGone",
           "without": "WaitsForCallbacks",
-          "promise": "kept",
-          "why": "NothingAfterGone is kept twice, by the data's WaitsForCallbacks and by the life, which begins no callback of a row whose end began (CallSampleAfterEnd in place of CallSample takes that out): with either alone taken out it holds (TLC to the end, exit 0), so this run takes out both. WzApiService reads the same constant, so the part is out of both at once, and every step of WzApi is still a step of WzApiService or leaves its variables as they were"
+          "promise": "broken"
         }
       ],
-      "promise": "RefinesData",
-      "refines": "WzApiService",
+      "promise": "ApiRefines",
+      "refines": "ApiService",
       "no_progress": "a composition of two promises at their shared calls; its progress is theirs, PicoApiService's GetsEnd and EntityLifecycleService's Ends under their fairness"
     },
     {

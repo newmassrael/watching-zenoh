@@ -2,7 +2,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
 # zenoh-pico's own programs run on a Windows package of the pico C ABI library
-# (scripts/lib/pico_upstream_programs.py --package): the router built at its pin, the package's zip
+# (scripts/lib/pico_upstream_programs.py --package): the router at its pin (an earlier run's build,
+# restored, or built), the package's zip
 # without `std` of the width found in the directory the caller names, every program compiled with
 # MSVC against it and run, one verdict line per scenario in the step summary. The Platform
 # workflow's `pico-upstream-windows` and `pico-upstream-windows-single-thread` jobs run it every
@@ -86,6 +87,37 @@ runs:
       shell: bash
       run: rustup toolchain install "$ZENOHD_CHANNEL" --profile minimal
 
+    # The router is a function of its version, its channel and the runner, so a run takes the one an
+    # earlier run built rather than building it again inside its own deadline: on a push run of
+    # 2026-12-08 the build took 307 s of the 28 minutes the programs had. `cargo install` finds a
+    # restored router installed and returns; on a miss it builds, and a run on main saves the build.
+    - name: Restore the router an earlier run built at this pin
+      id: zenohd-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/zenohd
+        key: pico-upstream-zenohd-${{ env.ZENOHD_VERSION }}-${{ env.ZENOHD_CHANNEL }}-${{ runner.os }}-${{ runner.arch }}
+
+    - name: Build the router (a restored one is found installed)
+      shell: bash
+      env:
+        WZ_PACKAGE_ARCH: ${{ inputs.arch }}
+      run: |
+        temp="$(cygpath -u "$RUNNER_TEMP")"
+        if ! cargo "+$ZENOHD_CHANNEL" install zenohd --version "$ZENOHD_VERSION" --locked --root "$temp/zenohd"; then
+          line="pico-upstream on Windows $WZ_PACKAGE_ARCH: zenohd $ZENOHD_VERSION did not build: NOT-MEASURED"
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+        fi
+
+    - name: Save the router for the next run (a miss on main only)
+      if: github.ref == 'refs/heads/main' && steps.zenohd-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ runner.temp }}/zenohd
+        key: ${{ steps.zenohd-cache.outputs.cache-primary-key }}
+
     - name: zenoh-pico's own programs on the package
       shell: bash
       env:
@@ -94,10 +126,6 @@ runs:
         WZ_PROGRAMS_MINUTES: ${{ inputs.minutes }}
       run: |
         temp="$(cygpath -u "$RUNNER_TEMP")"
-        verdict() {
-          echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1"
-          echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1" >> "$GITHUB_STEP_SUMMARY"
-        }
         case "$WZ_PROGRAMS_CONTROL" in
           true) control=() ;;
           false) control=(--no-control) ;;
@@ -106,10 +134,6 @@ runs:
             exit 1
             ;;
         esac
-        if ! cargo "+$ZENOHD_CHANNEL" install zenohd --version "$ZENOHD_VERSION" --locked --root "$temp/zenohd"; then
-          verdict "zenohd $ZENOHD_VERSION did not build: NOT-MEASURED"
-          exit 1
-        fi
         # The run's own end (its summary, its scratch directory) gets the last minute.
         until=$(( WZ_PROGRAMS_START + WZ_PROGRAMS_MINUTES * 60 - 60 ))
         python scripts/lib/pico_upstream_programs.py --package "$(cygpath -w "$WZ_PROGRAMS_ZIP")" \

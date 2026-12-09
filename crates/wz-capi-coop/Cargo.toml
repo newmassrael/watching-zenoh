@@ -57,6 +57,9 @@ wz-platform = { path = "../wz-platform", default-features = false }
 # engine lends every link its slots from the session's arena (`arena`), so a send builds no frame
 # on the heap while a slot is free. A link that lends none still sends: the session builds its
 # frame itself and counts why, unless the build selects `tx-lend-only` below.
+# The session's control plane, which names no link stack, clock or ABI: the changes of the
+# declarations a link is told, in the form a plan keeps them and in the form they are sent in.
+wz-session-control = { path = "../wz-session-control" }
 # Every record of a frame the engine reads in place is lent to the session's
 # tables, the declarations, interests and response finals too, so the build links no owned decode
 # of a frame's records (the receive is in place, below; `transport-stats` keeps its counters').
@@ -608,6 +611,7 @@ pubsub-ts-stack = ["wz-session-core/pubsub-ts-stack", "wz-router-core?/pubsub-ts
 # the policy's domain (`wz-session-core`'s `carries-interest-answer`).
 interest-answer = [
     "interest-future",
+    "wz-session-control/interest-answer",
     "wz-session-core/interest-answer",
     "wz-session-core/carries-interest-answer",
 ]
@@ -784,6 +788,7 @@ app-transport = ["wz-runtime-coop/app-link"]
 # named too.
 group = [
     "wz-runtime-coop/group",
+    "wz-session-control/group",
     "wz-session-mcu/transport-multicast",
     "wz-session-mcu/codec-push",
     "wz-session-core/peer-row-pools",
@@ -992,6 +997,7 @@ engine-rows = []
 # the registry, so the feature names it there too.
 liveliness = [
     "wz-capi-port/liveliness",
+    "wz-session-control/liveliness",
     "wz-session-core/declare-token",
     "wz-session-core/liveliness-token",
     "wz-session-core/liveliness-subscriber",

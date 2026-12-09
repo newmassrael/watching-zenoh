@@ -22,7 +22,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_app_frame::e2e_receiver::{Receiver, Verdict};
 use wz_app_frame::e2e_stream_sender::{Rollover, SenderOptions, StreamSender};
-use wz_app_frame::message_catalog::{limits_with_messages, Catalog, Message};
+use wz_app_frame::message_catalog::{limits_lent, Catalog, LentRows, Message};
 use wz_host_sync::Mutex;
 use wz_session_core::frame_verdict::ProtectRefused;
 use wz_session_core::sample::SampleKind;
@@ -33,14 +33,19 @@ use crate::result::{
     Z_ERR_NULL, Z_OK,
 };
 
-/// The most sender slots a judge of this build keeps.
-#[cfg(feature = "e2e-sender-demux")]
-const SLOT_LIMIT: usize = wz_session_core::caps::E2E_SENDER_SLOTS;
-#[cfg(not(feature = "e2e-sender-demux"))]
-const SLOT_LIMIT: usize = 0;
+/// The most sender slots a judge keeps: what the process's runtime lends one under the build's
+/// `E2E_SENDER_SLOTS`, and none in a build without `e2e-sender-demux`, whose judge keeps one
+/// stream.
+fn slot_limit() -> usize {
+    if cfg!(feature = "e2e-sender-demux") {
+        wz_session_core::process_limits::snapshot::take().e2e_sender_slots
+    } else {
+        0
+    }
+}
 
 /// What `zext/e2e` states, read when the document is applied: the catalog, judged against the
-/// process's `MESSAGE_CATALOG_ENTRIES` as `zext_message_catalog_new` judges one, and the node,
+/// rows the process's runtime lends as `zext_message_catalog_new` judges one, and the node,
 /// one the catalog names. A config keeps it and its clones share it.
 pub(crate) struct E2eStatement {
     catalog: Catalog,
@@ -52,8 +57,8 @@ impl E2eStatement {
     /// catalog's reader refuses or a node it does not name, the member's path and the reason
     /// logged.
     pub(crate) fn read(node: &str, catalog: &str) -> Option<Self> {
-        let entries = wz_session_core::process_limits::snapshot::take().message_catalog_entries;
-        let catalog = match Catalog::parse(catalog, limits_with_messages(entries)) {
+        let rows = wz_session_core::process_limits::snapshot::take();
+        let catalog = match Catalog::parse(catalog, limits_lent(LentRows::of(&rows))) {
             Ok(catalog) => catalog,
             Err(why) => {
                 wz_session_core::diag_error!("zext/e2e/catalog: {}", why);
@@ -99,7 +104,7 @@ fn not_taken(
             "a message sent in segments is not protected by the session",
         ));
     }
-    if subscribes && !message.senders.is_empty() && SLOT_LIMIT == 0 {
+    if subscribes && !message.senders.is_empty() && !cfg!(feature = "e2e-sender-demux") {
         return Some((
             "/senders",
             "a judge whose slots are bound to senders needs e2e-sender-demux",
@@ -258,7 +263,7 @@ impl SessionE2e {
             }
             if subscribes {
                 let receiver = catalog
-                    .receiver(index, node, SLOT_LIMIT)
+                    .receiver(index, node, slot_limit())
                     .map_err(|why| invalid(&why))?;
                 #[cfg(feature = "e2e-supervision")]
                 {
@@ -730,7 +735,10 @@ mod tests {
         let keyed = Catalog::parse(
             "{nodes: [{name: 'a'}], messages: [{key_expr: 'k/one', id: 1, publishers: ['a'], \
              subscribers: [], instance_key: [{field: 'zone', values: [1, 2]}]}]}",
-            limits_with_messages(4),
+            limits_lent(LentRows {
+                messages: 4,
+                ..LentRows::of(&wz_session_core::process_limits::ProcessRows::BUILD)
+            }),
         )
         .expect("a catalog of an instance key");
         let mut instances = protected.clone();

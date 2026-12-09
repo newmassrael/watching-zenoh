@@ -32,8 +32,10 @@ weights say.
 They decide BALANCE only, never COVERAGE. A member with no row is planned at the median weight
 and named on stderr; a row for a crate that is no member is named on stderr and ignored. Both
 leave every member examined, so neither refuses. A table that drifts shows up as an unbalanced
-pair of census jobs, which `job-budget-margin.sh` already reports; refresh the table from the
-`(Ns)` the census prints after every member.
+pair of census jobs, which `job-budget-margin.sh` already reports. The census's key times are
+not refreshed by hand: the census prints each one, its run files them into the layer's time
+record (`test_sets.py`, deploy/test-sets/times/C1cn.txt), and the census job hands this plan
+that record over the table's crate rows (`WZ_CENSUS_TIMES`, then `--weights`).
 
 ## The census's units
 
@@ -49,8 +51,8 @@ judges each member whole.
 A unit weighs the sum of its keys' rows: `<crate>:population` for a population, each leg's key
 (`--list-legs`) for a group of legs. A key with no row takes its crate's share: the crate's row,
 which is its whole census as the table held it before units, over the number of the crate's keys.
-A crate with no row is taken at the median of the crate rows. The census prints `(Ns)` after
-each population and each leg, which is what the rows are refreshed from.
+A crate with no row is taken at the median of the crate rows. A key's row is the time the
+layer's record holds for it, the time its last run measured.
 
 ## The test legs of Layer C1bnl
 

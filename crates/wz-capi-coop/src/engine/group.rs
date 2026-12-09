@@ -30,7 +30,7 @@ use wz_capi_port::EngineCallbacks;
 #[cfg(feature = "reassembly-router")]
 use super::SessionReassembly;
 use wz_capi_port::group::GroupDeclarations;
-use wz_capi_port::{FanoutError, FilterPlane, WireKey};
+use wz_capi_port::{FanoutError, WireKey};
 use wz_runtime_coop::group_transport::{
     GroupOpen, GroupReceive, GroupSend, GroupTransport, SplitGroup,
 };
@@ -50,7 +50,6 @@ use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{declare_kexpr, interest_exact, interest_final};
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::link_life::RetryPace;
-use wz_session_core::locality::Locality;
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
@@ -69,7 +68,7 @@ use wz_session_core::qos::Priority;
 use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::sample::SampleKind;
 use wz_session_core::send_place::PlaceWire;
-use wz_session_core::session_tables::{Retracting, WireForm};
+use wz_session_core::session_tables::{Plane, Retracting, WireForm};
 use wz_session_core::table_growth::{GrownRows, TableGrowth};
 use wz_session_core::transport_tx::OutboundMessage;
 use wz_session_core::tx_deadline::PushOutcome;
@@ -4369,8 +4368,8 @@ fn tell_group<P: GroupPush + ?Sized>(told: GroupDeclarations, push: &P, change: 
             ..
         } if told.asks_for_filters() => {
             let kinds = match filter.plane {
-                FilterPlane::Subscribers => InterestKinds::SUBSCRIBERS,
-                FilterPlane::Queryables { .. } => InterestKinds::QUERYABLES,
+                Plane::Subscribers => InterestKinds::SUBSCRIBERS,
+                Plane::Queryables { .. } => InterestKinds::QUERYABLES,
             };
             #[cfg(feature = "access-acl-multicast")]
             if told_refused(
@@ -4391,7 +4390,7 @@ fn tell_group<P: GroupPush + ?Sized>(told: GroupDeclarations, push: &P, change: 
             id,
             groups: Some(asked),
             ..
-        } if asked.asked_on(told) => {
+        } if asked_on(asked, told) => {
             #[cfg(feature = "access-acl-multicast")]
             if told_refused(
                 push,
@@ -4452,18 +4451,11 @@ fn tell_group<P: GroupPush + ?Sized>(told: GroupDeclarations, push: &P, change: 
     }
 }
 
-/// A write filter's ask of each group's members' declarations, as its declaration makes it: the
-/// id the filter spent, what it counts, its key and how the session's peers were told that key:
-/// the declaration's id and the rest of the key after it, read off the key's wire form against
-/// the key ([`WireKey::names_in`]). Its row keeps no part of it, so only the declaration tells it
+/// A write filter's ask of each group's members' declarations, its texts borrowed: its key's
+/// declaration and rest are read off the key's wire form against the key
+/// ([`WireKey::names_in`]). Its row keeps no part of it, so only the declaration tells it
 /// ([`Delta::Filter`]).
-#[derive(Clone, Copy)]
-pub(super) struct FilterAsk<'a> {
-    pub(super) id: u64,
-    pub(super) plane: FilterPlane,
-    pub(super) keyexpr: &'a str,
-    pub(super) names: (wz_session_core::wire_id::ExprId, Option<&'a str>),
-}
+pub(super) type FilterAsk<'a> = wz_session_control::FilterAsk<&'a str>;
 
 /// The ABI's form of a key the session's tables name `form` on the wire, for a group asked again
 /// for the declarations on a write filter's key (`Groups::ask_filters_of`): the declaration's id
@@ -4476,46 +4468,30 @@ pub(super) fn wire_key_of(form: WireForm<'_>) -> WireKey {
     WireKey::aliased_tail(form.mapping, form.suffix.len())
 }
 
-/// What an Interest the session asked the groups asked for, which says whether a group's
-/// declarations asked it there (`GroupDeclarations::asks_for_filters`, `asks_for_liveliness`),
-/// and so whether the group is owed its end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Asked {
-    /// A write filter's ask of the members' declarations.
-    Filter,
-    /// A liveliness subscriber's ask of the members' tokens.
-    Liveliness,
-}
+pub(super) use wz_session_control::Asked;
 
-impl Asked {
-    /// Whether a group whose declarations are `told` was asked it.
-    fn asked_on(self, told: GroupDeclarations) -> bool {
-        match self {
-            Self::Filter => told.asks_for_filters(),
-            Self::Liveliness => told.asks_for_liveliness(),
-        }
+/// Whether a group whose declarations are `told` was asked what `asked` names
+/// (`GroupDeclarations::asks_for_filters`, `asks_for_liveliness`), and so is owed its end.
+fn asked_on(asked: Asked, told: GroupDeclarations) -> bool {
+    match asked {
+        Asked::Filter => told.asks_for_filters(),
+        Asked::Liveliness => told.asks_for_liveliness(),
     }
 }
 
-/// What a group is told of an entity retracted, read off the facts its row handed as it went
-/// ([`Retracting`]), so it is told after the row and the declarations it held went: the traffic
-/// it took, its key whole and the form the peers were told that key by, which the row's
-/// declaration may have gone with. Its kind is the retraction's own (`Delta::EntityGone`).
-#[derive(Clone, Copy)]
-pub(super) struct Gone<'t> {
-    pub(super) origin: Locality,
-    pub(super) key: &'t str,
-    pub(super) wire: WireForm<'t>,
-}
+/// What a group is told of an entity retracted, its texts borrowed from the facts its row handed
+/// as it went, so it is told after the row and the declarations it held went. Its kind is the
+/// retraction's own (`Delta::EntityGone`).
+pub(super) type Gone<'t> = wz_session_control::GroupGone<&'t str>;
 
-impl<'t> Gone<'t> {
-    /// What a group is told of the entity `facts` hands.
-    pub(super) fn of<K: KeyBacking>(facts: &'t Retracting<K>) -> Self {
-        Self {
-            origin: facts.origin(),
-            key: facts.key(),
-            wire: facts.wire_form(),
-        }
+/// What a group is told of the entity `facts` hands ([`Retracting`]): the traffic it took, its
+/// key whole and the form the peers were told that key by, which the row's declaration may have
+/// gone with.
+pub(super) fn gone_of<K: KeyBacking>(facts: &Retracting<K>) -> Gone<'_> {
+    Gone {
+        origin: facts.origin(),
+        key: facts.key(),
+        wire: facts.wire_form().into(),
     }
 }
 
