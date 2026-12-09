@@ -10566,7 +10566,7 @@ pico_coop_reference_features() {
 }
 
 # The pico C library of zenoh-pico's reference header, the build the drop-in legs of Layers E, E5,
-# E10, M and Z link (`PicoLibraryForm::Reference` in wz-integration-tests), in its own directory
+# E10, M, S and Z link (`PicoLibraryForm::Reference` in wz-integration-tests), in its own directory
 # (`pico_library_dir reference`): its features with the host's secure channel
 # (`pico_coop_reference_features`), the policies zenoh-pico built from the header runs
 # (`--env pico`), and the C library's crate without `std` (`pico_nostd_args`). The lanes build
@@ -20924,7 +20924,7 @@ layer_p_throughput_differential() {
 # takes one from the clock, so successive runs explore different mixes.
 layer_s_pico_stability() {
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
-    local -x WZ_PICO_LIBRARY_FORM=default
+    local -x WZ_PICO_LIBRARY_FORM=reference
     local s_required=0
     [[ "${WZ_S_REQUIRE:-0}" == "1" ]] && s_required=1
     if (( ! s_required )) && [[ "$ONLY_LAYER" != "S" && "${WZ_RUN_LAYER_S:-0}" -ne 1 ]]; then
@@ -21002,13 +21002,14 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     # interface joined by a relay that loses, delays and reorders the publisher's frames; reliable
     # samples across a stream the relay cuts and the client dials again. The last two repeat
     # `WZ_LINK_QOS_REPEATS` times (3) and print the rate a departure reproduced; `WZ_LINK_QOS_SEED`
-    # replays the relay's faults. The drop-in is the default build (the reference header arm's) and
-    # is built here because the leg above left its own feature set's library in the target
-    # directory; the build script makes the real library and its headers. One test at a time, since
-    # the timing of a stall is what is measured and the group legs join groups of their own. The
-    # default build, in the directory the legs read.
-    _runci_leg pico-library -- pico_build_default
+    # replays the relay's faults. The drop-in is the reference header's build, the features the
+    # control's config.h states (the advanced plane and the transport events the probe names among
+    # them), where a build that names nothing is zenoh-pico's default and links neither. The build
+    # script makes the real library and the reference header first, and the drop-in is read off
+    # that header. One test at a time, since the timing of a stall is what is measured and the
+    # group legs join groups of their own.
     _runci_leg pico-cli -- bash scripts/build-zenoh-pico-cli.sh
+    _runci_leg pico-library --after pico-cli -- pico_build_coop_reference
     wz_test_args wz-integration-tests pico_link_qos_on_wz_capi
     _runci_leg link-qos --after pico-library,pico-cli -- _runci_guarded_test "S link qos against the real zenoh-pico" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
@@ -21019,8 +21020,8 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     # both modes, so the harness that scripts/measure-link-policies.sh drives keeps working. It
     # holds the control only; the table is the script's.
     wz_test_args wz-integration-tests pico_link_policy_effects
-    _runci_leg link-policy --after pico-library -- _runci_guarded_test "S link policy measurement, the control and the default build" \
-        env WZ_LINK_POLICY_CDYLIB="$(pico_library_dir default)/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so" \
+    _runci_leg link-policy --after pico-library -- _runci_guarded_test "S link policy measurement, the control and the reference build" \
+        env WZ_LINK_POLICY_CDYLIB="$(pico_library_dir reference)/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so" \
         WZ_LINK_POLICY_CONTROL=1 WZ_LINK_POLICY_ROW=R0 WZ_LINK_POLICY_REPEATS=1 \
         WZ_LINK_POLICY_SCENARIOS=S0 \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
