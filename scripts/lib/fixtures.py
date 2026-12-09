@@ -464,9 +464,13 @@ def ensure_in_tree(fx: Fixture, checkout: Path, environ: dict[str, str], log, ou
     caller's whole environment, as a direct call would; that store keys what in it decides the
     product."""
     env = {**environ, "WZ_FIXTURE_RECIPE": fx.name}
+    # A recipe that replaces its products in the tree (removes, then copies) must not run twice at
+    # once over the same paths, so its runs over one artifact root take turns.
+    lock = artifact_root.artifact(f"target/fixture-locks/{fx.name}.lock", environ, checkout)
     try:
-        rc = subprocess.run(list(fx.recipe), cwd=checkout, env=env, stdin=subprocess.DEVNULL,
-                            stdout=out, stderr=out).returncode
+        with locked(lock, log):
+            rc = subprocess.run(list(fx.recipe), cwd=checkout, env=env, stdin=subprocess.DEVNULL,
+                                stdout=out, stderr=out).returncode
     except OSError as e:
         raise FixtureError(f"the recipe of {fx.name} ({' '.join(fx.recipe)}) did not start: {e}") from e
     if rc != 0:
@@ -753,6 +757,27 @@ def selftest() -> int:
             expect(False, "an oracle-store fixture that passes a variable was accepted")
         except FixtureError:
             expect(True, "")
+
+        # Two processes ensuring one in-tree fixture at once: its recipe runs take turns, so one
+        # never removes what the other is writing.
+        (tree / "turns.sh").write_text(
+            'echo start >>"$FX_RUNS"\nsleep 1\necho end >>"$FX_RUNS"\n'
+            'mkdir -p target/tn\necho t >target/tn/bin\n'
+        )
+        tdecl = tree / "turns.toml"
+        tdecl.write_text('schema = "wz-fixtures/1"\n\n[[fixture]]\nname = "tn"\nstore = "cargo"\n'
+                         'recipe = ["bash", "turns.sh"]\ninputs = ["turns.sh"]\n'
+                         'products = ["target/tn/bin"]\n')
+        mark = n_runs()
+        targv = [sys.executable, str(Path(__file__).resolve()), "--decl", str(tdecl), "--checkout",
+                 str(tree), "ensure", "tn"]
+        tprocs = [subprocess.Popen(targv, env=env, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL) for _ in range(2)]
+        for p in tprocs:
+            p.wait(timeout=120)
+        order = runs.read_text().splitlines()[mark:]
+        expect(all(p.returncode == 0 for p in tprocs) and order == ["start", "end", "start", "end"],
+               f"two in-tree recipe runs overlapped: {order}")
 
         # A fixture's requirements are made first, each once, in order; a requirement that is not
         # declared, or two fixtures that require each other, are refused by name.
