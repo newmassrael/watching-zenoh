@@ -26,11 +26,11 @@ use core::cell::{Cell, RefCell};
 use core::ffi::c_int;
 use core::fmt::Debug;
 use core::net::{IpAddr, SocketAddr};
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::transport_refusal::LinkOpenError;
 
+use crate::atomic::{AtomicBool, Ordering};
 use crate::session_drive::LinkProto;
 #[cfg(feature = "link-expiry")]
 use crate::stream_link::{ms_until_unix, WallClock};
