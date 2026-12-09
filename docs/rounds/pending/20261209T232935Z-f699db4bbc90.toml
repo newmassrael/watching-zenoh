@@ -1,0 +1,36 @@
+impact = ["watching-zenoh/local-ci-gates", "watching-zenoh/build-and-verify"]
+decision = '''
+- Land batch 33: nightly and CI reds repaid by their lane owners.
+- Lands with no lane run first; hosted CI judges every lane (12-05).
+'''
+changes = '''
+- 6e12a14cd5 refactor(verify): Name the job-preamble gate for what it ju
+- eee9eb6824 test(capi-coop): Ask a dialled peer's token Interest of a s
+- 234eebd7bb test(capi-pico): Build the lent scout's file leg with objec
+- 0cfbfd69c7 chore(legs): Weigh the link report's legs by their measured
+- 9b3a02b525 build(sce): Model the session core features its manifest no
+- 59cf291c9a fix(ci): Plan a run with its workflow's planner, not the ju
+- cc6f86607f fix(zenoh): Keep the coop link doors in a build of both eng
+- 9f9528c5f4 refactor(session-core): Take a pool's chunk off the place i
+- b8405406fc fix(capi-coop): Fill the owner pool's slots only where seen
+- 6600919595 docs(design): Cite the upstream lines of two designs by the
+- fb51f9b9a8 fix(verdicts): Lay the filter words with no look-ahead adap
+- c2e0e2a924 test(capi-c): Gate the advanced plane's same-session tests 
+- 59db06e958 fix(ci): Judge every job a run meant to run, whatever anoth
+- d43fe7673b fix(z8): Read the names after an option in part-rows
+- a66d7b114c test(capi-pico): Expect pooled writer states under a full h
+- b34575a1f4 refactor(ci): Grade unreached Rust with the commit hook's f
+- ab4ee034de Merge commit '59db06e958' into c0red3-1209
+- b55f26e58c test(ci): Hold the per-package edition rust-fmt-scope grade
+- b49dbfdc4c fix(storage-host): Take an encoding's schema as a byte run 
+- 7675d0bce5 fix(session-core): Copy a forwarded reply without alloc
+'''
+verification = '''
+- Each lane ran its own crate tests and clippy through bx by name.
+- Coordinator ran the static gates its agents could not run.
+- Not run locally: the lane sweep; hosted CI judges it after push.
+'''
+carry = '''
+- Hosted reds left after this push get owners in the next round.
+- Batch 34 lands lane by lane as queue items.
+'''
