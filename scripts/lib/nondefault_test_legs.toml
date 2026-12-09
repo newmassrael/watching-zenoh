@@ -1545,6 +1545,15 @@
 "wz-capi-coop:tests::group:::fe4785fc app-transport" = ""
 "wz-capi-coop:tests::group:::fe4785fc group" = ""
 "wz-capi-coop:tests::group:::fe4785fc liveliness" = ""
+
+# A get addressed to a member no link reaches falls back to the group that holds it and takes
+# that member's reply and Final alone (`tests::group::asked::`, with `get-to-peer`).
+"wz-capi-coop:tests::group::asked::a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone:561a05ed" = "wz-capi-coop|hook|tests::group::asked::a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone|"
+"wz-capi-coop:tests::group::asked::a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone:561a05ed app-transport" = ""
+"wz-capi-coop:tests::group::asked::a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone:561a05ed get-to-peer" = ""
+"wz-capi-coop:tests::group::asked::a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone:561a05ed group" = ""
+"wz-capi-coop:tests::group::asked::a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone:561a05ed query" = ""
+"wz-capi-coop:tests::group::asked::a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone:561a05ed queryable" = ""
 "wz-capi-coop:tests::group::link_slots:::232a6708" = "wz-capi-coop|lane|tests::group::link_slots::|"
 "wz-capi-coop:tests::group::link_slots:::232a6708 app-transport" = ""
 "wz-capi-coop:tests::group::link_slots:::232a6708 group" = ""
@@ -1850,6 +1859,12 @@
 "wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb connectivity" = ""
 "wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb listen" = ""
 "wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb transport-multilink" = ""
+
+# Each link of a face that joined two counted lost once (`link-facts`, `transport-multilink`).
+"wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a" = "wz-capi-coop|hook|tests::multilink_join::links_lost_count_a_joined_faces_links_once_each|"
+"wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a link-facts" = ""
+"wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a listen" = ""
+"wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a transport-multilink" = ""
 
 # Links that run the multilink extension (`transport-multilink`) with a peer that does or not.
 "wz-capi-coop:tests::multilink_offer:::38d3bbf4" = "wz-capi-coop|hook|tests::multilink_offer::|"
@@ -6236,6 +6251,10 @@
 "wz-session-core:session_tables::tests:::2ca7426a carries-local-queryable" = ""
 "wz-session-core:session_tables::tests:::2ca7426a carries-local-subscriber" = ""
 "wz-session-core:session_tables::tests:::2ca7426a declaration-aggregation" = ""
+
+# A get narrowed to one node takes that member's replies and Final alone (`addressed-gets`).
+"wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b" = "wz-session-core|hook|session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone|"
+"wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b addressed-gets" = ""
 
 # The row an aggregate's subscribers stand on and the filter its publishers share
 # (`declaration-aggregation`), which no default build keeps.

@@ -773,6 +773,30 @@ summary adds each group's link once. `ZEXT_LINK_LOST_MESSAGES_UNREAD` marks a co
 does not keep. A program sized before the member is written as before.
 '''
 
+[[revision]]
+revision = 47
+major = 1
+records = ["session-links-lost"]
+summary = '''
+The links a session lost (the link-facts capability): `zext_session_links_t` appends `links_lost`,
+the unicast links that came up and went since the session opened, each departure counted whether
+or not a listener of the links was declared, of the session's scope and reset by no link's life.
+`ZEXT_LINKS_LOST_UNREAD` marks a session whose engine keeps no such count. A program sized before
+the member is written as before.
+'''
+
+[[revision]]
+revision = 48
+major = 1
+records = ["close-keep-open-refuse-pending"]
+summary = '''
+A close that can be finished (the open-declared capability): `zext_close_options_t` appends
+`on_failure` (`ZEXT_CLOSE_CONTINUE`, `ZEXT_CLOSE_KEEP_OPEN`) and `pending`
+(`ZEXT_CLOSE_PENDING_END`, `ZEXT_CLOSE_PENDING_REFUSE`), and `zext.h` names
+`ZEXT_ERR_CLOSE_PENDING`, the refusal of a close while a get waits for its end or a query for
+its Final. A program sized before the members has `z_close`'s behaviour.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

@@ -409,8 +409,9 @@ fn reply_options_metadata_crosses_the_wire_on_both_arms() {
             "the Put reply carries the timestamp, the source_info and the \
              attachment the options set"
         );
-        assert!(
-            enc.is_some(),
+        assert_eq!(
+            enc.as_deref(),
+            Some("text/plain"),
             "the Put reply carries the encoding the options set"
         );
 
@@ -424,7 +425,11 @@ fn reply_options_metadata_crosses_the_wire_on_both_arms() {
             "a default-options reply carries no timestamp, no source_info and \
              no attachment"
         );
-        assert!(enc.is_none(), "a default-options reply carries no encoding");
+        assert_eq!(
+            enc.as_deref(),
+            Some("zenoh/bytes"),
+            "a default-options reply carries no encoding and reads the default one"
+        );
 
         // ARM 3 — the Del reply. Timestamp and source_info ride; the
         // attachment does NOT, and it was SET, so this is a measurement of the
@@ -668,9 +673,9 @@ fn get_options_source_info_and_encoding_reach_the_queryable() {
         );
         assert_eq!(
             got[got.len() - 1],
-            (None, None),
-            "a default-options get carries neither — so the arm above measured \
-             the options rather than something stamped unconditionally"
+            (None, Some("zenoh/bytes".to_string())),
+            "a default-options get carries neither, its encoding read as the default — so \
+             the arm above measured the options rather than something stamped unconditionally"
         );
 
         z_undeclare_queryable_compat(&mut queryable);

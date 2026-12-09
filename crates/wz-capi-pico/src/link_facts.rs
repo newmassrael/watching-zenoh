@@ -34,6 +34,8 @@ pub const ZEXT_LINK_ROLE_GROUP: zext_link_role_t = LinkRole::Group as zext_link_
 pub const ZEXT_LINK_LOST_FRAMES_UNREAD: u64 = u64::MAX;
 /// `zext_link_facts_t::messages_lost_this_life` of a link whose count the session does not keep.
 pub const ZEXT_LINK_LOST_MESSAGES_UNREAD: u64 = u64::MAX;
+/// `zext_session_links_t::links_lost` of a session whose engine keeps no such count.
+pub const ZEXT_LINKS_LOST_UNREAD: u64 = u64::MAX;
 
 /// What the session says of one of its links (`zext_link_get_facts`). Sized by the program: a later
 /// build appends its fields at the end, and the door writes no further than `struct_size`. 32
@@ -97,10 +99,14 @@ const _: () = {
     assert!(offset_of!(zext_session_links_t, lost_frames) == 40);
     #[cfg(target_pointer_width = "64")]
     assert!(offset_of!(zext_session_links_t, messages_lost_this_life) == 48);
+    #[cfg(target_pointer_width = "64")]
+    assert!(offset_of!(zext_session_links_t, links_lost) == 56);
     #[cfg(target_pointer_width = "32")]
     assert!(offset_of!(zext_session_links_t, lost_frames) == 24);
     #[cfg(target_pointer_width = "32")]
     assert!(offset_of!(zext_session_links_t, messages_lost_this_life) == 32);
+    #[cfg(target_pointer_width = "32")]
+    assert!(offset_of!(zext_session_links_t, links_lost) == 40);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first. The base is the struct before `lost_frames`, the size
@@ -138,6 +144,12 @@ pub struct zext_session_links_t {
     /// members it has, summed; at `u64::MAX` it stays there. A link whose count the engine does
     /// not keep adds none.
     pub messages_lost_this_life: u64,
+    /// The unicast links of the session that went since it opened, each departure of a link that
+    /// came up counted (a link that comes back and goes again counts again), whether or not a
+    /// listener of its links was declared; no link's life resets it. Saturating;
+    /// `ZEXT_LINKS_LOST_UNREAD` where the session keeps no such count. An operating observation: a
+    /// program that wants a count from a moment of its own subtracts the value it read then.
+    pub links_lost: u64,
 }
 
 impl Default for zext_session_links_t {
@@ -152,6 +164,7 @@ impl Default for zext_session_links_t {
             accepted_synced: 0,
             lost_frames: 0,
             messages_lost_this_life: 0,
+            links_lost: 0,
         }
     }
 }
@@ -177,11 +190,12 @@ impl zext_session_links_t {
     }
 
     /// Add what the engine counts of its links as a whole: its groups' links, which no member's
-    /// facts are summed for.
+    /// facts are summed for, and the links the session lost.
     fn add_session(&mut self, counts: SessionLinkCounts) {
         if let Some(lost) = counts.groups_messages_lost_this_life {
             self.messages_lost_this_life = self.messages_lost_this_life.saturating_add(lost);
         }
+        self.links_lost = counts.links_lost.unwrap_or(ZEXT_LINKS_LOST_UNREAD);
     }
 }
 
@@ -485,6 +499,7 @@ mod tests {
         assert_eq!(counts.messages_lost_this_life, 5, "CONTROL: the walk alone");
         counts.add_session(SessionLinkCounts {
             groups_messages_lost_this_life: Some(9),
+            ..SessionLinkCounts::default()
         });
         assert_eq!(counts.messages_lost_this_life, 14, "the group once");
         counts.add_session(SessionLinkCounts::default());
@@ -494,8 +509,33 @@ mod tests {
         );
         counts.add_session(SessionLinkCounts {
             groups_messages_lost_this_life: Some(u64::MAX - 1),
+            ..SessionLinkCounts::default()
         });
         assert_eq!(counts.messages_lost_this_life, u64::MAX);
+    }
+
+    /// The links the session lost are written as its engine counts them, and a count it does not
+    /// keep as the unread mark, never as none lost. Turned red by an unkept count written as 0, or
+    /// a count summed into rather than written.
+    #[test]
+    fn links_lost_are_the_engines_count_or_the_unread_mark() {
+        let mut counts = zext_session_links_t::default();
+        counts.add_session(SessionLinkCounts {
+            links_lost: Some(3),
+            ..SessionLinkCounts::default()
+        });
+        assert_eq!(counts.links_lost, 3);
+        counts.add_session(SessionLinkCounts {
+            links_lost: Some(4),
+            ..SessionLinkCounts::default()
+        });
+        assert_eq!(
+            counts.links_lost, 4,
+            "the engine's count, not a sum of reads"
+        );
+        counts.add_session(SessionLinkCounts::default());
+        assert_eq!(counts.links_lost, ZEXT_LINKS_LOST_UNREAD);
+        assert_eq!(ZEXT_LINKS_LOST_UNREAD, u64::MAX);
     }
 
     /// The sum of the lost frames stays at its ceiling rather than wrapping to a small count.

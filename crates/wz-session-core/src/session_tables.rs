@@ -2298,6 +2298,10 @@ pub struct PendingGetRow<Key, Cb, L> {
     /// table, so a get let go of names the rows it hands back.
     #[cfg(feature = "storage-profile")]
     held: crate::reply_hold::HeldChain,
+    /// The one node whose replies and Final the get takes, by the member of a group each came
+    /// from; `None` for a get that takes them from every face it owes a leg.
+    #[cfg(feature = "addressed-gets")]
+    answerer: Option<SessionZid>,
     callback: Cb,
 }
 
@@ -2330,6 +2334,24 @@ impl GetEnd {
 }
 
 impl<Key: KeyBacking, Cb, L: crate::get_legs::LegColumn> PendingGetRow<Key, Cb, L> {
+    /// Whether a reply or a Final that came from `member`, the member of a group that sent it, is
+    /// one the get takes: any where the get names no node to take them of
+    /// (`SessionTables::admit_answers_only_of`), and in a build that names none; where it names
+    /// one, only that node's, and none that came from no member named.
+    fn answered_by(&self, member: Option<&[u8]>) -> bool {
+        #[cfg(feature = "addressed-gets")]
+        {
+            self.answerer.is_none_or(|node| {
+                member.is_some_and(|member| crate::peer_target::names_node(node.as_slice(), member))
+            })
+        }
+        #[cfg(not(feature = "addressed-gets"))]
+        {
+            let _ = (self, member);
+            true
+        }
+    }
+
     /// Whether it is a query's, answered by Responses; a liveliness snapshot's is answered by
     /// tokens.
     pub fn is_query(&self) -> bool {
@@ -2683,6 +2705,67 @@ pub struct HistoryQueryables {
 pub struct ShareRefused {
     /// The rows the open kept, the most a share may be.
     pub reserved: usize,
+}
+
+/// How many kinds of the session's own entities its limits count one by one ([`EntityKind`]).
+pub const ENTITY_KINDS: usize = 14;
+
+/// A kind of the session's own entities, counted by a limit of its own (named on each kind): the
+/// rows an engine keeps of the kind and the places an ABI may keep beside them. Not the kinds a
+/// key is declared for (`key_gate`'s), which are the roles a key selection is read by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntityKind {
+    /// A publisher (`MAX_PUBLISHERS`).
+    Publisher,
+    /// A subscriber (`MAX_SUBSCRIPTIONS`).
+    Subscriber,
+    /// A queryable (`MAX_QUERYABLES`).
+    Queryable,
+    /// A liveliness token (`MAX_LOCAL_TOKENS`).
+    Token,
+    /// A liveliness subscriber (`MAX_LIVELINESS_SUBSCRIPTIONS`).
+    LivelinessSubscriber,
+    /// A querier (`MAX_QUERIERS`).
+    Querier,
+    /// A get the ABI holds pending until its last leg ends (`MAX_PENDING_QUERIES`).
+    PendingGet,
+    /// A liveliness get the ABI holds pending until its last leg ends
+    /// (`MAX_PENDING_LIVELINESS_GETS`).
+    PendingLivelinessGet,
+    /// A matching listener of a publisher or a querier (`MAX_MATCHING_LISTENERS`).
+    MatchingListener,
+    /// A watch of what the peers declare and retract (`MAX_DECL_WATCHES`).
+    DeclWatch,
+    /// A listener told when a transport to a peer opens or closes
+    /// (`MAX_TRANSPORT_EVENTS_LISTENERS`).
+    TransportEventsListener,
+    /// An advanced publisher (`MAX_ADVANCED_PUBLISHERS`).
+    AdvancedPublisher,
+    /// An advanced subscriber, owned or background (`MAX_ADVANCED_SUBSCRIBERS`).
+    AdvancedSubscriber,
+    /// A listener told when a link to a peer comes up or goes
+    /// (`MAX_LINK_EVENTS_LISTENERS`).
+    LinkEventsListener,
+}
+
+impl EntityKind {
+    /// Every kind, in the order an engine lays their rows and places out.
+    pub const ALL: [Self; ENTITY_KINDS] = [
+        Self::Publisher,
+        Self::Subscriber,
+        Self::Queryable,
+        Self::Token,
+        Self::LivelinessSubscriber,
+        Self::Querier,
+        Self::PendingGet,
+        Self::PendingLivelinessGet,
+        Self::MatchingListener,
+        Self::DeclWatch,
+        Self::TransportEventsListener,
+        Self::AdvancedPublisher,
+        Self::AdvancedSubscriber,
+        Self::LinkEventsListener,
+    ];
 }
 
 /// How many rows each table holds: the values of the limits the session's open resolved, each
@@ -6222,25 +6305,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Whether the session's own entities of `plane` that hear what the session itself sends
     /// reach `key`.
-    // Out of line: a write filter's answer and the matching listeners' walk both read it, and each
-    // would carry a copy of the walks over the subscribers and the queryables.
-    #[inline(never)]
     pub fn local_declares(&self, plane: Plane, key: &str) -> bool {
-        match plane {
-            Plane::Subscribers => self.entity_rows().any(|(_, row)| {
-                row.callback.samples().is_some()
-                    && row.origin.allows_local()
-                    && keyexpr_intersects(text(&row.key.key), key)
-            }),
-            // Tables that keep no queryable walk none.
-            Plane::Queryables { complete_required } => {
-                Self::QUERYABLE_ROWS
-                    && self.queryables().iter().any(|(_, row)| {
-                        row.origin.allows_local()
-                            && answers(text(&row.key.key), row.complete, key, complete_required)
-                    })
-            }
-        }
+        self.own_reach(plane, key, true)
     }
 
     /// Whether the session's own entities of `plane` reach `key`, whatever their origin, as
@@ -6250,18 +6316,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// session itself sends, which is what a write reads to know whether it is delivered.
     #[cfg(feature = "key-matching-listener")]
     pub fn local_matches(&self, plane: Plane, key: &str) -> bool {
-        match plane {
-            Plane::Subscribers => self.subscribers().iter().any(|(_, row)| {
-                row.callback.samples().is_some() && keyexpr_intersects(text(&row.key.key), key)
-            }),
-            // Tables that keep no queryable walk none.
-            Plane::Queryables { complete_required } => {
-                Self::QUERYABLE_ROWS
-                    && self.queryables().iter().any(|(_, row)| {
-                        answers(text(&row.key.key), row.complete, key, complete_required)
-                    })
-            }
+        self.own_reach(plane, key, false)
+    }
+
+    /// Whether an entity of the session's own of `plane`'s kind reaches `key`: of those that
+    /// hear what the session itself sends alone where `local_only`.
+    // Out of line, and one scan of the one table of entities for both planes, the plane's kind
+    // read off each row: a write filter's answer, the matching listeners' walk and the matching
+    // status each read it, and each would carry a scan of its own for each kind.
+    #[inline(never)]
+    fn own_reach(&self, plane: Plane, key: &str, local_only: bool) -> bool {
+        // Tables that keep no queryable walk none.
+        if matches!(plane, Plane::Queryables { .. }) && !Self::QUERYABLE_ROWS {
+            return false;
         }
+        self.entity_rows().any(|(_, row)| {
+            (!local_only || row.origin.allows_local())
+                && match plane {
+                    Plane::Subscribers => {
+                        row.callback.samples().is_some()
+                            && keyexpr_intersects(text(&row.key.key), key)
+                    }
+                    Plane::Queryables { complete_required } => {
+                        row.callback.queries().is_some()
+                            && answers(text(&row.key.key), row.complete, key, complete_required)
+                    }
+                }
+        })
     }
 
     /// Whether what `plane` counts on `key` is declared: by a peer, or with `count_local` by
@@ -6541,6 +6622,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             kind,
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldChain::default(),
+            #[cfg(feature = "addressed-gets")]
+            answerer: None,
             callback,
         });
         self.lower_get_due(deadline);
@@ -6614,6 +6697,34 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         at: usize,
         reply: &crate::reply_sink::ReplyRef<'_>,
     ) -> ReplyAdmitted<<F::Reply as RowCallback>::Call> {
+        self.admit_reply_of(handle, answers, at, None, reply)
+    }
+
+    /// [`Self::admit_reply`] of a reply that came from `member`, the member of the group whose
+    /// face is at place `at` that sent it, by the id its JOIN gave; `None` where the engine
+    /// names none. A get narrowed to one node ([`Self::admit_answers_only_of`]) takes only that
+    /// member's replies.
+    #[cfg(all(feature = "storage-profile", feature = "addressed-gets"))]
+    pub fn admit_reply_from(
+        &mut self,
+        handle: PendingGetHandle,
+        answers: Answering<'_>,
+        at: usize,
+        member: Option<&[u8]>,
+        reply: &crate::reply_sink::ReplyRef<'_>,
+    ) -> ReplyAdmitted<<F::Reply as RowCallback>::Call> {
+        self.admit_reply_of(handle, answers, at, member, reply)
+    }
+
+    #[cfg(feature = "storage-profile")]
+    fn admit_reply_of(
+        &mut self,
+        handle: PendingGetHandle,
+        answers: Answering<'_>,
+        at: usize,
+        member: Option<&[u8]>,
+        reply: &crate::reply_sink::ReplyRef<'_>,
+    ) -> ReplyAdmitted<<F::Reply as RowCallback>::Call> {
         use crate::get_legs::LegColumn;
         let answers = match answers {
             Answering::Reply(keys) => {
@@ -6638,6 +6749,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             || row.end != GetEnd::Standing
             || !row.owed.owes(at)
             || !row.admits(reply)
+            || !row.answered_by(member)
         {
             return ReplyAdmitted::Dropped;
         }
@@ -6850,14 +6962,52 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// Take, for the get `handle` names, only the replies and the Final of the node `node`, by
+    /// the member of a group each came from: a get addressed to one node and asked of a group that
+    /// holds that node beside others, whose other members answer it too. The member is the one the
+    /// datagram's JOIN-given id names, as a link's peer is the one its handshake named, not the
+    /// responder a Response may state. Whether the get stood to be narrowed.
+    #[cfg(feature = "addressed-gets")]
+    pub fn admit_answers_only_of(&mut self, handle: PendingGetHandle, node: SessionZid) -> bool {
+        match self.kept_pending_get_mut(handle) {
+            Some(row) if row.end == GetEnd::Standing => {
+                row.answerer = Some(node);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// A Final of the get `handle` names came from the face at place `at`: one of its legs ends
     /// when that face owes it one ([`crate::get_legs::LegColumn::answer`]), a group's member taking
     /// one from its group's count. What is left of the get, `None` for a stray Final: of a face the
     /// get was not asked of, or that owes it nothing more, or of a get no longer standing.
     pub fn answer_leg(&mut self, handle: PendingGetHandle, at: usize) -> Option<LegEnded> {
+        self.answer_leg_of(handle, at, None)
+    }
+
+    /// [`Self::answer_leg`] of a Final that came from `member`, the member of the group that sent
+    /// it, as `Self::admit_reply_from` reads a reply's: a get narrowed to one node ends its leg on that member's Final alone, and a Final
+    /// of another member is stray.
+    #[cfg(feature = "addressed-gets")]
+    pub fn answer_leg_from(
+        &mut self,
+        handle: PendingGetHandle,
+        at: usize,
+        member: Option<&[u8]>,
+    ) -> Option<LegEnded> {
+        self.answer_leg_of(handle, at, member)
+    }
+
+    fn answer_leg_of(
+        &mut self,
+        handle: PendingGetHandle,
+        at: usize,
+        member: Option<&[u8]>,
+    ) -> Option<LegEnded> {
         use crate::get_legs::LegColumn;
         let row = self.kept_pending_get_mut(handle)?;
-        if row.end != GetEnd::Standing || !row.owed.answer(at) {
+        if row.end != GetEnd::Standing || !row.answered_by(member) || !row.owed.answer(at) {
             return None;
         }
         self.end_legs(handle, 1)

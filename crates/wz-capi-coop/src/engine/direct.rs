@@ -771,6 +771,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
+    /// The member of a group the record being handed came from, as the group's read named it
+    /// (`group::GroupNotes::sender`); `None` for a link's record, which came from its face's one
+    /// peer.
+    #[cfg(wz_group_senders)]
+    fn sender(&self) -> Option<wz_session_core::multicast_peer_lost::MulticastPeerId> {
+        self.group.as_ref().and_then(|group| group.notes.sender())
+    }
+
     /// Whether this is a group's sink whose step holds the session's lock: what the tests count
     /// the let-gos of.
     #[cfg(all(feature = "group", feature = "threads", test))]
@@ -1043,7 +1051,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "query")]
             RecordKind::ResponseFinal => {
                 let mut held = held;
-                held.0.hand().dispatch_reply(face, record);
+                held.0.hand().dispatch_reply(
+                    face,
+                    #[cfg(wz_group_senders)]
+                    self.sender(),
+                    record,
+                );
                 AfterRecord {
                     gets_ended: self.engine.ended_gets(&held.0),
                     watches: false,
@@ -1224,6 +1237,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[inline(never)]
     fn response(&mut self, mut held: LiveCore<'_, L, C, Abi>, record: &InPlaceRecord<'_, '_>) {
         let face = self.records.face;
+        #[cfg(wz_group_senders)]
+        let sender = self.sender();
         let mut room = wz_session_core::reply::ReplyRoom::default();
         let mut hand = held.0.hand();
         let lent = hand.lend_reply(face, record, &mut room);
@@ -1233,13 +1248,25 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // is neither written nor let go of while it runs (`replies`).
             Ok(Some(reply)) => {
                 let reply = unsafe { super::past_the_lock(reply, record) };
-                self.engine.hand_reply(held, face, &reply.record());
+                self.engine.hand_reply(
+                    held,
+                    face,
+                    #[cfg(wz_group_senders)]
+                    sender,
+                    &reply.record(),
+                );
             }
             Ok(None) => {}
             Err(wz_session_core::driver_loop::OwedToProjection) => {
                 let projected = held.0.hand().project_reply(face, record);
                 if let Some(reply) = projected {
-                    self.engine.hand_reply(held, face, &reply.record());
+                    self.engine.hand_reply(
+                        held,
+                        face,
+                        #[cfg(wz_group_senders)]
+                        sender,
+                        &reply.record(),
+                    );
                 }
             }
         }

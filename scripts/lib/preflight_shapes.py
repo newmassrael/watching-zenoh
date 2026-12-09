@@ -3077,7 +3077,7 @@ class ReadingStore:
         if path is None:
             return []
         try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc = json.loads(plan_store.read_text(path))
         except (OSError, ValueError):
             return []
         got = doc.get("variants") if isinstance(doc, dict) else None
@@ -3117,10 +3117,7 @@ class ReadingStore:
                  "reading": _reading_doc(reading)}
         variants = [entry] + [v for v in self._variants(path) if v.get("facts") != entry["facts"]]
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(f".{os.getpid()}.tmp")
-            tmp.write_text(json.dumps({"variants": variants[:KEPT_VARIANTS]}), encoding="utf-8")
-            os.replace(tmp, path)
+            plan_store.write_text(path, json.dumps({"variants": variants[:KEPT_VARIANTS]}))
         except OSError:
             return
         self.made += 1

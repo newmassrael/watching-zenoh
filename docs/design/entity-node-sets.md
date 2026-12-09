@@ -114,16 +114,27 @@ own.
 ## 4. F4: a destination's group fallback
 
 - `fallback = ZEXT_GET_FALLBACK_GROUP` (1) is read only with a destination;
-  with none it is refused as an unread member.
+  with none it is refused as an unread member. In the session core it is
+  `QueryOptions::node_fallback` (`peer_target::NodeFallback::Groups`); an
+  engine whose build joins no group refuses it by name (`TargetPeer`).
 - The walk asks the unicast face of the destination, as it does now. Only when
-  no face reaches it does it ask the groups: each joined group whose member
+  no face took a leg does it ask the groups: each joined group whose member
   table holds the destination's id and that asks queries. A group that does not
   hold it is not asked, so the get never becomes a broadcast to nodes that are
   not the destination.
-- A reply on a fallback leg is taken only from the member whose id is the
-  destination; others are dropped before the reply sink. The leg ends at that
-  member's final or the get's deadline.
+- The fallback leg owes one Final, the destination's. The get's row is narrowed
+  to that node (`SessionTables::admit_answers_only_of`) before the request is
+  written; each Response and ResponseFinal of the group is judged by the member
+  the datagram came from (the read's `MulticastSource`, the JOIN-given id), not
+  by the responder a Response may state, as a link's peer is the one its
+  handshake named. Another member's reply is dropped and its Final ends
+  nothing. The leg ends at the destination's Final or the get's deadline.
 - No face and no group: the get ends answered with no reply, as now.
+- Tests: `a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone`
+  (session core), `a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone`
+  (cooperative engine, three members, the other member answering first),
+  `a_fallback_to_the_groups_is_refused_where_the_build_joins_none`,
+  `the_groups_fallback_is_read_only_with_a_destination` (pico door).
 
 ## 5. F5: the link report
 

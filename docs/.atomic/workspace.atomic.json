@@ -4807,6 +4807,61 @@
         "m2b chunked cache: pay the size back by deletion before landing.",
         "SCE no-panic changes A and B: review and landing by the SCE session."
       ]
+    },
+    "Round 5010": {
+      "decision_summary": "- Land batch 29: one lanes table per commit and the plan's fail-open.\n- Count each link a session lost over its life, at session scope.",
+      "changes_bullets": [
+        "digestplan-1209 at ec7137253e.",
+        "lifedisp-1209 at a48b114252."
+      ],
+      "verification_bullets": [
+        "Each item: its lane's named tests and per-crate clippy on its tip.",
+        "Merged tree: the coordinator's pre-land static gate set, no red.",
+        "Not run locally: 32-bit layout, Windows; hosted CI.",
+        "The lanes table and the fail-open plan are judged on hosted runs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Group fallback get and link reports: rebase on main, then land.",
+        "Core receive path: a reply's encoding carries over to the next.",
+        "C1tw: hermetic measure, inline bytes to their origin, then pay.",
+        "m2b chunked cache: build rows in place, then land at or under main."
+      ]
+    },
+    "Round 5011": {
+      "decision_summary": "- Land batch 30: group fallback get and a measured build's own env.\n- Entity kinds beside the session tables; one own-reach scan.\n- Empty encoding and attachment read as the upstream defaults.\n- Feature-keyed lanes; plan workers default to one.\n- A close that can stop or refuse; a peer outlives its dialled link.\n- A bounded plan store; no lane reads the test records.\n- Repays main's build red: a group-only form's dead link-loss method.",
+      "changes_bullets": [
+        "peerlinks-f5 at 834b9fdf90.",
+        "c1tw-w1 at 442e0a507c.",
+        "places-6a0 at ff0e64bbab.",
+        "attempty at 39ba9c5827.",
+        "featclo at 295e7eddd6.",
+        "u-e1 at 5ed179530a.",
+        "lifedisp3 at 42b5206717.",
+        "planevict at 75d05b1622.",
+        "peerloss at 2422006656."
+      ],
+      "verification_bullets": [
+        "Each item: its named tests, red seen first for a defect, crate clippy.",
+        "lane_digest --check OK on featclo after the ledger import fix.",
+        "Merged tree: the coordinator's pre-land static gate set, no red.",
+        "Not run locally: 32-bit layout, Windows; hosted CI."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Build break: coop group rows held under the face lock form.",
+        "Reference parity: initial DeclareFinal, replay order, key place.",
+        "Reference parity: fixed-arm undeclare id, inline-key-roles policy.",
+        "Liveliness interest and reply-err-key policies: regenerate on main.",
+        "C1tw W2 and W3, then pay the real growth.",
+        "m2b2 at or under main; one WZ_JOBS knob; P1 growth repaid."
+      ]
     }
   },
   "inventory_entries": {

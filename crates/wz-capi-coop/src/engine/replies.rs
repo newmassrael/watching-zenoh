@@ -32,6 +32,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
+        #[cfg(wz_group_senders)] sender: Option<
+            wz_session_core::multicast_peer_lost::MulticastPeerId,
+        >,
         reply: &ReplyRef<'_>,
     ) {
         // Named before the admission, which may hold the reply for its get's consolidation and
@@ -54,7 +57,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(feature = "pubsub-ts-stack")]
         let reply = &completed;
-        let call = held.0.hand().admit_reply(face, reply);
+        let call = held.0.hand().admit_reply(
+            face,
+            #[cfg(wz_group_senders)]
+            sender,
+            reply,
+        );
         self.hand_admitted(held, call, reply);
     }
 

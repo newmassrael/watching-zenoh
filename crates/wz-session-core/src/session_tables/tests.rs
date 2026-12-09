@@ -7574,6 +7574,64 @@ fn a_local_key_listener_counts_none_of_its_own_where_the_build_carries_no_own_de
     let _ = tables.undeclare_subscriber(sub.handle);
 }
 
+/// The session's own entities are counted on the plane of their kind alone: a queryable on a key
+/// meets no subscriber plane's ask and a subscriber no queryable plane's, an incomplete queryable
+/// meets no ask that wants a complete one, and one that answers only the peers meets no ask for
+/// what the session itself sends, while the status, which counts every origin, meets it. Turned
+/// red by the scan's kind test of either plane (`samples`, `queries` in `own_reach`), its
+/// `complete_required` read, or its `local_only` origin test dropped or always on.
+#[test]
+fn own_entities_reach_a_key_on_the_plane_of_their_kind_alone() {
+    let mut tables = of_build::<Calls>();
+    let any = Plane::Queryables {
+        complete_required: false,
+    };
+    let complete = Plane::Queryables {
+        complete_required: true,
+    };
+    let _sub = subscribe(&mut tables, "k", Locality::Any, 1);
+    let _incomplete = tables
+        .declare_queryable("q", Locality::Any, false, KeyForm::default(), 2)
+        .unwrap();
+    let _remote = tables
+        .declare_queryable("r", Locality::Remote, true, KeyForm::default(), 3)
+        .unwrap();
+    assert!(
+        tables.local_declares(Plane::Subscribers, "k"),
+        "CONTROL: the subscriber meets its own plane"
+    );
+    assert!(
+        tables.local_declares(any, "q"),
+        "CONTROL: the queryable meets its own plane"
+    );
+    assert!(
+        !tables.local_declares(Plane::Subscribers, "q"),
+        "a queryable meets no subscriber plane's ask"
+    );
+    assert!(
+        !tables.local_declares(any, "k"),
+        "a subscriber meets no queryable plane's ask"
+    );
+    assert!(
+        !tables.local_declares(complete, "q"),
+        "an incomplete queryable meets no ask for a complete one"
+    );
+    assert!(
+        !tables.local_declares(any, "r"),
+        "a queryable that answers only the peers hears nothing the session sends"
+    );
+    #[cfg(feature = "key-matching-listener")]
+    {
+        assert!(
+            tables.local_matches(complete, "r"),
+            "the status counts a queryable whatever its origin"
+        );
+        assert!(!tables.local_matches(Plane::Subscribers, "q"));
+        assert!(!tables.local_matches(any, "k"));
+        assert!(!tables.local_matches(complete, "q"));
+    }
+}
+
 /// An Interest keeps the rest of the key it names as a range of its own key: the tail where the
 /// rest ends the key, the place inside the key where it lies elsewhere, and the key whole by no
 /// declaration where it lies nowhere in the key, which names the same key. Turned red by a rest
@@ -11807,6 +11865,72 @@ fn a_listener_ask_states_its_kind_and_makes_its_callback_by_it() {
         refused.into_callback(),
         EntityCallback::Samples(3)
     ));
+}
+
+/// A get narrowed to one node takes the replies and the Final of the member of a group that is
+/// that node, and none of another member's or of no member named; before it is narrowed it takes
+/// any member's (the CONTROL). Turned red by an admission that does not read the member
+/// (`SessionTables::admit_reply_of`, `answered_by`), or by a leg another member's Final ends
+/// (`SessionTables::answer_leg_of`).
+#[cfg(all(feature = "storage-profile", feature = "addressed-gets"))]
+#[test]
+fn a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone() {
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    use crate::session_zid::SessionZid;
+    let mut tables = of_build::<Calls>();
+    let get = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
+            1,
+        )
+        .unwrap()
+        .handle;
+    assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Members(1), true));
+    let reply = ReplyRef::new(0, "k/0", ReplyKind::Put, b"1");
+    let node: &[u8] = &[0xa1, 0x02];
+    let other: &[u8] = &[0xb0];
+    let admitted = |tables: &mut SessionTables<Calls, Built>, member: Option<&[u8]>| {
+        matches!(
+            tables.admit_reply_from(
+                get,
+                Answering::Reply(&mut open_keys()),
+                ASKED_AT,
+                member,
+                &reply
+            ),
+            ReplyAdmitted::Passed(_)
+        )
+    };
+    assert!(
+        admitted(&mut tables, Some(other)),
+        "CONTROL: a get not narrowed takes any member's reply"
+    );
+    assert!(tables.admit_answers_only_of(get, SessionZid::from([0xa1, 0x02])));
+    assert!(!admitted(&mut tables, Some(other)), "another member's");
+    assert!(!admitted(&mut tables, None), "a reply of no member named");
+    assert!(admitted(&mut tables, Some(node)), "the node's");
+    assert!(
+        admitted(&mut tables, Some(&[0xa1, 0x02, 0, 0])),
+        "the node's id padded with zero bytes names it"
+    );
+    assert_eq!(
+        tables.answer_leg_from(get, ASKED_AT, Some(other)),
+        None,
+        "another member's Final ends nothing"
+    );
+    assert!(admitted(&mut tables, Some(node)), "the get still stands");
+    assert_eq!(
+        tables.answer_leg_from(get, ASKED_AT, Some(node)),
+        Some(LegEnded::Over),
+        "the node's Final ends the get"
+    );
 }
 
 /// The tables of a session whose `declared-key-announce` and `declared-key-retire` are `announce`

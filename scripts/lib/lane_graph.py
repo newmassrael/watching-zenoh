@@ -85,7 +85,6 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
-import os
 import posixpath
 import re
 import sys
@@ -388,7 +387,7 @@ def _stored_spaces(content: tuple) -> tuple[dict[str, Workspace], dict[str, str]
     if path is None:
         return None
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(plan_store.read_text(path))
         spaces = {
             root: Workspace(w["root"],
                             {k: Package(p[0], p[1], p[2], p[3], p[4], tuple(p[5]), tuple(p[6]), p[7])
@@ -413,10 +412,7 @@ def _store_spaces(content: tuple, spaces: dict[str, Workspace], broken: dict[str
                       for root, w in spaces.items()},
            "broken": broken}
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(doc), encoding="utf-8")
-        os.replace(tmp, path)
+        plan_store.write_text(path, json.dumps(doc))
     except OSError:
         # The store saves work; a run that cannot write it reads the graph itself next time.
         pass
@@ -1444,7 +1440,7 @@ def _stored_scan(oid: str) -> RustScan | None:
     if SCAN_STORE is None:
         return None
     try:
-        doc = json.loads((SCAN_STORE / _scanner_version() / oid[:2] / f"{oid}.json").read_text(encoding="utf-8"))
+        doc = json.loads(plan_store.read_text(SCAN_STORE / _scanner_version() / oid[:2] / f"{oid}.json"))
         return RustScan(doc["free"], tuple((n, p) for n, p in doc["test_mods"]), tuple(doc["mods"]),
                         tuple(doc["kept_strings"]), tuple(doc["strings"]))
     except (OSError, ValueError, KeyError, TypeError):
@@ -1456,10 +1452,7 @@ def _store_scan(oid: str, scan: RustScan) -> None:
         return
     path = SCAN_STORE / _scanner_version() / oid[:2] / f"{oid}.json"
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(scan._asdict()), encoding="utf-8")
-        os.replace(tmp, path)
+        plan_store.write_text(path, json.dumps(scan._asdict()))
     except OSError:
         # The store saves work; a run that cannot write it scans the blob itself next time.
         pass

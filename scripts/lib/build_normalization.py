@@ -67,6 +67,22 @@ tree locks joins all four; older releases took the first one set and ignored the
 flags are added to every spelling that is set, and the bare `CFLAGS` and `CXXFLAGS` are set
 when they are not. CMake reads `CFLAGS` when it first configures a build directory.
 
+## A measurement defines what reaches the code
+
+`normalized_env` adds to its caller's environment, for a build that runs as its caller set it up.
+A build whose bytes are measured runs in an environment the measuring gate defines:
+`measured_env` first drops every setting cargo, rustc, the cc crate or CMake would read from the
+caller and carry into the code, or into the choice of the program that writes it
+(`codegen_setting`: the rustc and C flags in every spelling cargo and the cc crate read, cargo's
+profile, incremental and target overrides, another compiler, a workspace wrapper). It then states
+incremental compilation off (`MEASURED_INCREMENTAL`): dropping the caller's setting would leave
+the choice to the host's cargo configuration, which the environment outranks. So one commit
+measures to the same bytes wherever it is built, and what moves them is the tree and the toolchain
+the reading names. A caching wrapper (`RUSTC_WRAPPER`) is kept: it hands back what the compiler
+wrote. The settings the measurement then holds are named by `codegen_digest`, each path map by the
+name it maps to and not by the host directory it maps from, and without the epoch, which is the
+tree's: two hosts under this rule read one digest.
+
 ## The verdict on a built file
 
 A file holds a prefix when the prefix's bytes occur anywhere in it. That is the judgment
@@ -286,6 +302,52 @@ def normalized_env(base: Mapping[str, str], p: Prefixes, epoch: str | None) -> d
     if epoch is not None:
         env[EPOCH] = epoch
     return env
+
+
+#: Read from the environment by cargo, rustc, the cc crate or CMake and carried into the code a build
+#: writes, or into the choice of the program that writes it (module doc, "A measurement defines
+#: what reaches the code").
+CODEGEN_NAMES = frozenset((
+    RUSTFLAGS, ENCODED_RUSTFLAGS, "CARGO_BUILD_RUSTFLAGS", "CARGO_INCREMENTAL",
+    "CARGO_BUILD_TARGET", "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "RUSTC",
+    "RUSTC_WORKSPACE_WRAPPER", "RUSTC_BOOTSTRAP", "CC", "CXX", "CPPFLAGS", "LDFLAGS",
+    "CRATE_CC_NO_DEFAULTS", *C_FLAGS))
+_CODEGEN_SPELLING = re.compile(
+    r"^(?:CARGO_PROFILE_[A-Z0-9_]+|CARGO_TARGET_[A-Z0-9_]+_(?:RUSTFLAGS|LINKER)"
+    r"|(?:HOST|TARGET)_(?:CC|CXX|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS)"
+    r"|(?:CC|CXX|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS)_.+)$")
+# A path map's source: the host directory, which the digest of the settings leaves out.
+_MAP_SOURCE = re.compile(r"^(--remap-path-prefix=|-ffile-prefix-map=)[^=]*=")
+
+
+def codegen_setting(name: str) -> bool:
+    """Whether the environment variable `name` reaches the code a build writes."""
+    return name in CODEGEN_NAMES or _CODEGEN_SPELLING.match(name) is not None
+
+
+#: Incremental compilation in a build whose bytes are measured: off, as the release profiles leave
+#: it, but stated, since a host's cargo configuration may turn it on for any profile.
+MEASURED_INCREMENTAL = "0"
+
+
+def measured_env(base: Mapping[str, str], p: Prefixes, epoch: str | None) -> dict[str, str]:
+    """`normalized_env` of `base` without the settings it would carry into the code
+    (`codegen_setting`) and with incremental compilation `MEASURED_INCREMENTAL`: the
+    environment of a build whose bytes are measured. `base` itself is not changed."""
+    env = normalized_env({k: v for k, v in base.items() if not codegen_setting(k)}, p, epoch)
+    env["CARGO_INCREMENTAL"] = MEASURED_INCREMENTAL
+    return env
+
+
+def codegen_digest(env: Mapping[str, str]) -> str:
+    """The settings of `env` that reach the code (`codegen_setting`), as one SHA-256: each path
+    map by the name it maps to, not the host directory it maps from, and the epoch left out."""
+    lines = []
+    for name in sorted(env):
+        if codegen_setting(name):
+            words = [_MAP_SOURCE.sub(r"\1=", w) for w in re.split(r"[\s\x1f]+", env[name]) if w]
+            lines.append(name + "=" + " ".join(words))
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
 
 def relocated_env(base: Mapping[str, str], directory: str, standing: str,
@@ -913,6 +975,47 @@ def selftest() -> int:
     expect("without an epoch the caller's is left as it was",
            normalized_env({EPOCH: "5"}, rooted, None)[EPOCH] == "5"
            and EPOCH not in normalized_env({}, rooted, None))
+
+    # A measured build: the caller's code settings are dropped, and their digest is the host's.
+    inherited = {"RUSTFLAGS": "-Ctarget-cpu=native", ENCODED_RUSTFLAGS: "-Copt-level=0",
+                 "CARGO_INCREMENTAL": "1", "CARGO_PROFILE_RELEASE_LTO": "off", "CC": "clang",
+                 "CFLAGS_x86_64_unknown_linux_gnu": "-O0", "TARGET_CFLAGS": "-O0",
+                 "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS": "-Cdebuginfo=0",
+                 "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER": "ld.lld", "RUSTC": "/x/rustc",
+                 "RUSTC_WORKSPACE_WRAPPER": "/x/w", "RUSTC_WRAPPER": "sccache", "PATH": "/bin",
+                 "CARGO_HOME": "/opt/cargo"}
+    measured = measured_env(inherited, rooted, "1700000000")
+    expect("a measured build holds only the maps, whatever the caller's flags were",
+           measured["RUSTFLAGS"] == " ".join(rust) and ENCODED_RUSTFLAGS not in measured
+           and measured["CFLAGS"] == c and measured["CXXFLAGS"] == c
+           and "CFLAGS_x86_64_unknown_linux_gnu" not in measured and "TARGET_CFLAGS" not in measured)
+    expect("a measured build drops cargo's profile, target and compiler overrides",
+           not {"CARGO_PROFILE_RELEASE_LTO", "CC", "RUSTC",
+                "RUSTC_WORKSPACE_WRAPPER", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"} & set(measured))
+    expect("a measured build states incremental compilation off, whatever the caller held",
+           measured["CARGO_INCREMENTAL"] == MEASURED_INCREMENTAL == "0"
+           and measured_env({}, rooted, None)["CARGO_INCREMENTAL"] == "0")
+    expect("a measured build keeps what does not reach the code, and the caller's map is unchanged",
+           measured["RUSTC_WRAPPER"] == "sccache" and measured["PATH"] == "/bin"
+           and measured["CARGO_HOME"] == "/opt/cargo" and inherited["CC"] == "clang")
+    expect("the settings named as reaching the code are those, and no others",
+           all(codegen_setting(n) for n in ("RUSTFLAGS", "CXXFLAGS_aarch64_unknown_none",
+                                             "HOST_CC", "CARGO_PROFILE_DEV_DEBUG", "LDFLAGS"))
+           and not any(codegen_setting(n) for n in ("RUSTC_WRAPPER", "PATH", "CARGO_HOME",
+                                                    EPOCH, "CARGO_TARGET_DIR", "CCACHE_DIR")))
+    other_host = measured_env({"HOME": "/srv/u"}, at("/build/a", "/build/out", "/home/b/.cargo"),
+                              "1")
+    expect("two hosts under the rule read one digest: the maps by their names, not their sources",
+           codegen_digest(measured) == codegen_digest(other_host)
+           and codegen_digest(measured) == codegen_digest(measured_env({}, rooted, None)))
+    expect("a setting that reaches the code moves the digest; one that does not, does not",
+           codegen_digest({**measured, "CARGO_PROFILE_RELEASE_LTO": "off"})
+           != codegen_digest(measured)
+           and codegen_digest({**measured, "RUSTFLAGS": measured["RUSTFLAGS"] + " -Cdebuginfo=0"})
+           != codegen_digest(measured)
+           and codegen_digest({**measured, "PATH": "/usr/bin", EPOCH: "9"})
+           == codegen_digest(measured))
     stands = "/var/out/crates/target"
     moved_dir = f"{stands}/cases/a"
     moved = relocated_env(normalized_env({"CFLAGS": "-O2"}, rooted, None), moved_dir, stands, rooted)
