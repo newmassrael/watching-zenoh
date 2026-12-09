@@ -82,7 +82,9 @@ functions are not the library's, and are not read.
 
 A door with no path to a panic entry over the edges, but with one once each indirect call is an
 edge to its candidates, is counted apart (`indirect_only`), with the indirect call its path ends
-at and the candidate that panics.
+at, the candidate that panics and why it is one: the function taking its address, the word
+holding it, or the vtable and offset it is the method at. A data site names the regions, by
+section and offset, from the one its own function names to the one holding its callee.
 
 ## Panic entries, end entries, and what is neither
 
@@ -467,6 +469,12 @@ class Graph:
     escaping: set[int] = field(default_factory=set)
     #: offset -> the methods at that offset of every vtable, the candidates of a slot-form call.
     slots: dict[int, set[int]] = field(default_factory=dict)
+    #: escaping function -> why it escapes: the function taking its address, or the word holding it.
+    why: dict[int, str] = field(default_factory=dict)
+    #: (offset, method) -> the start of a vtable holding the method at that offset.
+    vtables: dict[tuple[int, int], int] = field(default_factory=dict)
+    #: The data sections, to name a region by its section and offset.
+    data_sections: list[Section] = field(default_factory=list)
 
 
 def _jump_table(insns: list[tuple[int, str]], at: int, reg: str) -> bool:
@@ -638,7 +646,7 @@ def build_graph(image: Image) -> Graph:
     edges: dict[int, set[tuple[int, str]]] = {}
     unresolved: dict[int, list[int]] = {}
     indirect: dict[int, list[tuple[int, int | None]]] = {}
-    taken: set[int] = set()  # functions whose address a function not read takes
+    taken: dict[int, int] = {}  # function -> a function not read that takes its address
     imports: dict[int, set[str]] = {}
     refs: list[tuple[int, int]] = []  # (function start, data address)
 
@@ -674,7 +682,7 @@ def build_graph(image: Image) -> Graph:
                     held = image.relocs.get(where)
                     for f_taken in (function_at(where), function_at(held) if isinstance(held, int) else None):
                         if f_taken is not None and f_taken.start != f.start:
-                            taken.add(f_taken.start)
+                            taken.setdefault(f_taken.start, f.start)
             continue
         for k, (addr, raw) in enumerate(f.insns):
             text = _PREFIX.sub("", raw)
@@ -770,17 +778,23 @@ def build_graph(image: Image) -> Graph:
     # The candidates of the indirect calls (module doc, "Indirect calls"): every function whose
     # address the code takes or a word outside a vtable holds, and the methods of the vtables by
     # their offset.
-    escaping = taken | {dst for src, outs in edges.items() if not src & DATA for dst, kind in outs if kind == "addr"}
+    why: dict[int, str] = {}
+    for src in sorted(edges):
+        for dst, kind in sorted(edges[src]):
+            if kind == "addr" and not src & DATA and dst not in why:
+                why[dst] = f"its address is taken in {names[src]}"
+    for dst, src in sorted(taken.items()):
+        why.setdefault(dst, f"its address is taken in {names[src]}")
     tables: dict[int, list[tuple[int, int]]] = {}  # constant region -> (offset, function) words
     shapeless: set[int] = set()  # constant regions holding a word that is no function of the library
-    for where, held in image.relocs.items():
+    for where, held in sorted(image.relocs.items()):
         sec = section_of(where, data_sections)
         if sec is None or sec.name.startswith(".got"):
             continue
         f = function_at(held) if isinstance(held, int) else None
         if not sec.constant:
             if f is not None:
-                escaping.add(f.start)
+                why.setdefault(f.start, f"a word of {sec.name} holds it, at {sec.name}+{where - sec.start:#x}")
             continue
         start = bounds[region(where)]
         if f is None:
@@ -788,22 +802,26 @@ def build_graph(image: Image) -> Graph:
         else:
             tables.setdefault(start, []).append((where - start, f.start))
     slots: dict[int, set[int]] = {}
-    for start, words in tables.items():
+    vtables: dict[tuple[int, int], int] = {}
+    for start, words in sorted(tables.items()):
         offsets = {o for o, _ in words}
         vtable = (start not in shapeless and not offsets & {8, 16} and max(offsets) >= 24
                   and all(o % 8 == 0 for o in offsets))
+        sec = section_of(start, data_sections)
         for offset, f_start in words:
             if vtable:
                 slots.setdefault(offset, set()).add(f_start)
-            else:
-                escaping.add(f_start)
+                vtables.setdefault((offset, f_start), start)
+            elif sec is not None:
+                why.setdefault(f_start, f"a region that is no vtable holds it, at "
+                                        f"{sec.name}+{start - sec.start:#x}+{offset:#x}")
 
     doors = {}
     for door, addr in image.doors.items():
         f = function_at(addr)
         if f is not None:
             doors[door] = f.start
-    return Graph(names, edges, unresolved, imports, doors, indirect, escaping, slots)
+    return Graph(names, edges, unresolved, imports, doors, indirect, set(why), slots, why, vtables, data_sections)
 
 
 # ── the reading ──────────────────────────────────────────────────────────────────────────────────
@@ -815,6 +833,8 @@ class Site:
     callee: int  # the foreign function it reaches a panic through
     kind: str  # the edge kind: call, addr or data
     chain: list[int]  # callee ... entry, foreign functions alone
+    #: For a data site, the regions from the one the own function names to the one holding callee.
+    regions: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -834,6 +854,8 @@ class Reading:
     #: door -> the candidate that panics of the indirect call its path ends at, for each
     #: indirect-only door.
     via: dict[str, int] = field(default_factory=dict)
+    #: door -> why that candidate is one.
+    why: dict[str, str] = field(default_factory=dict)
 
     def row(self) -> dict[str, int]:
         return {"reaching": len(self.reaching), "indirect_only": len(self.indirect_only),
@@ -900,23 +922,30 @@ def read(graph: Graph) -> Reading:
                 reach.add(nxt)
                 todo.append(nxt)
 
-    through: dict[int, list[int]] = {}
+    through: dict[int, tuple[list[int], dict[int, int]]] = {}
 
     def functions_through(region: int) -> list[int]:
         """The functions a data region leads to through data regions alone."""
         if region not in through:
-            seen, found, queue = {region}, set(), deque([region])
+            # node -> the region it was first found from; a region's own entry is itself
+            parent, queue = {region: region}, deque([region])
             while queue:
                 node = queue.popleft()
-                for nxt, _ in graph.edges.get(node, ()):
-                    if nxt & DATA:
-                        if nxt not in seen:
-                            seen.add(nxt)
+                for nxt, _ in sorted(graph.edges.get(node, ())):
+                    if nxt not in parent:
+                        parent[nxt] = node
+                        if nxt & DATA:
                             queue.append(nxt)
-                    else:
-                        found.add(nxt)
-            through[region] = sorted(found)
-        return through[region]
+            through[region] = (sorted(n for n in parent if not n & DATA), parent)
+        return through[region][0]
+
+    def regions_to(region: int, callee: int) -> list[int]:
+        """The regions from `region` to the one holding `callee` (`functions_through`)."""
+        parent = through[region][1]
+        path = [parent[callee]]
+        while path[-1] != region:
+            path.append(parent[path[-1]])
+        return path[::-1]
 
     owns = sorted(n for n in reach if not n & DATA and not foreign(n))
 
@@ -932,7 +961,8 @@ def read(graph: Graph) -> Reading:
                 for callee in callees:
                     if foreign(callee) and callee in foreign_hop and (own, callee) not in sites:
                         chain = [n for n in _follow(callee, foreign_hop) if not n & DATA]
-                        sites[(own, callee)] = Site(own, callee, "data" if nxt & DATA else kind, chain)
+                        sites[(own, callee)] = Site(own, callee, "data" if nxt & DATA else kind, chain,
+                                                    regions_to(nxt, callee) if nxt & DATA else [])
         nearest: dict[int, Site] = {}
         for key in sorted(sites):
             nearest.setdefault(sites[key].own, sites[key])
@@ -967,7 +997,8 @@ def read(graph: Graph) -> Reading:
                 augmented[node] = {(m, "indirect") for m in members}
             augmented.setdefault(holder, set()).add((candidates[offset], "indirect"))
     indirect_hop = _next_hops(panic_entries, _reverse(augmented))
-    indirect_only, via = [], {}
+    offset_of = {node: offset for offset, node in candidates.items()}
+    indirect_only, via, why = [], {}, {}
     for door, start in sorted(graph.doors.items()):
         if door in paths or start not in indirect_hop:
             continue
@@ -976,9 +1007,29 @@ def read(graph: Graph) -> Reading:
         indirect_only.append(door)
         paths[door] = ([n for n in path[:at] if not n & DATA], None)
         via[door] = path[at + 1]
+        why[door] = _candidate_why(graph, offset_of[path[at]], path[at + 1])
     unresolved = sum(len(v) for k, v in graph.unresolved.items() if k in reach)
     return Reading(len(graph.doors), reaching, indirect_only, sites, unresolved, paths,
-                   ending, end_sites, end_paths, via)
+                   ending, end_sites, end_paths, via, why)
+
+
+def region_label(graph: Graph, node: int) -> str:
+    """A data region's node named by its section and offset."""
+    start = node & ~DATA
+    for sec in graph.data_sections:
+        if sec.start <= start < sec.end:
+            return f"[{sec.name}+{start - sec.start:#x}]"
+    return f"[{start:#x}]"
+
+
+def _candidate_why(graph: Graph, offset: int | None, candidate: int) -> str:
+    """Why `candidate` is a candidate of an indirect call of `offset` (module doc, "Indirect calls")."""
+    if candidate in graph.why:
+        return f"it escapes: {graph.why[candidate]}"
+    for (slot, method), start in sorted(graph.vtables.items()):
+        if method == candidate and (offset is None or slot == offset):
+            return f"it is the method at {slot:#x} of the vtable {region_label(graph, start)}"
+    return "it is a candidate"
 
 
 def describe(reading: Reading, graph: Graph, case_id: str, shown: int | None) -> list[str]:
@@ -1017,7 +1068,8 @@ def describe(reading: Reading, graph: Graph, case_id: str, shown: int | None) ->
                 lines.append(f"  ... {len(sites) - shown} more {label}s ({MEASURE} {case_id})")
                 break
             chain = " -> ".join(name(n, hex(n)) for n in site.chain)
-            lines.append(f"  {label} {name(site.own)} =[{site.kind}]=> {chain}")
+            through = "".join(f" {region_label(graph, r)}" for r in site.regions)
+            lines.append(f"  {label} {name(site.own)} =[{site.kind}{through}]=> {chain}")
             if site.own in parent:
                 door, route = route_to(site.own)
                 lines.append(f"    from {door}: " + " -> ".join(name(n, hex(n)) for n in route))
@@ -1027,7 +1079,7 @@ def describe(reading: Reading, graph: Graph, case_id: str, shown: int | None) ->
                 route = " -> ".join(name(n, hex(n)) for n in path)
                 if site is None and door in reading.indirect_only:
                     lines.append(f"  door {door}: an indirect call in {route} may call "
-                                 f"{name(reading.via[door], hex(reading.via[door]))}")
+                                 f"{name(reading.via[door], hex(reading.via[door]))}, as {reading.why[door]}")
                 elif site is None:
                     lines.append(f"  door {door} {verb}: through no site: {route}")
                 else:
@@ -1597,6 +1649,8 @@ def cmd_selftest() -> int:
            and "d_slot_clean" not in reading.indirect_only and "d_slot_clean" not in reading.reaching)
     expect("a call through a register may call every method of every vtable and every escaping function",
            "d_any" in reading.indirect_only)
+    expect(f"a candidate names why it is one: {reading.why.get('d_slot_panic')}",
+           reading.why.get("d_slot_panic") == "it is the method at 0x20 of the vtable [.data.rel.ro+0x40]")
     expect("a call through a word of a constant table its block took the address of is that word's call",
            (n("wz_b::t1"), "call") in graph.edges.get(n("d_const"), set())
            and n("d_const") not in graph.unresolved and "d_const" not in reading.indirect_only
@@ -1622,12 +1676,14 @@ def cmd_selftest() -> int:
     escaped = _SYNTH_IND_RELOCS + "0000000000002100 R_X86_64_RELATIVE  *ABS*+0x0000000000001140\n"
     _, written = _synthetic_indirect(relocs=escaped)
     expect("a function a word of writable data holds is a candidate of every indirect call",
-           "d_slot_clean" in written.indirect_only and written.via.get("d_slot_clean") == n("wz_b::m_panic"))
+           "d_slot_clean" in written.indirect_only and written.via.get("d_slot_clean") == n("wz_b::m_panic")
+           and written.why.get("d_slot_clean") == "it escapes: a word of .data holds it, at .data+0x0")
     handed = _SYNTH_IND_DIS.replace("    1150:\tret\n",
                                     "    1150:\tlea    -0x17(%rip),%rax        # 1140 <wz_b::m_panic>\n")
     _, taken = _synthetic_indirect(dis=handed)
     expect("a function the code takes the address of is a candidate of every indirect call",
-           "d_slot_clean" in taken.indirect_only)
+           "d_slot_clean" in taken.indirect_only
+           and taken.why.get("d_slot_clean") == "it escapes: its address is taken in wz_b::hand")
 
     # The table and the rule.
     row = {"reaching": 3, "indirect_only": 2, "sites": 4, "ending": 1, "end_sites": 1}
@@ -1694,6 +1750,10 @@ def cmd_selftest() -> int:
         expect(f"the planted panics' sites are where control leaves own code for them: {named}",
                named == [("np_door", "core::panicking::panic_bounds_check"),
                          ("np_op", "<planted::Index as planted::Op>::run")])
+        through = [[region_label(planted_graph, r) for r in s.regions] for s in planted.sites if s.kind == "data"]
+        expect(f"a data site names the regions it goes through, the table and then the vtable: {through}",
+               len(through) == 1 and len(through[0]) == 2
+               and all(r.startswith("[.data.rel.ro+") for r in through[0]))
         expect(f"CONTROL: the panic taken out, no door reaches one: {clean_lib.row()}",
                clean_lib.exports == 3 and clean_lib.reaching == [] and clean_lib.indirect_only == []
                and clean_lib.sites == [])
