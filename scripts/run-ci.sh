@@ -7924,11 +7924,11 @@ layer_c1aa_cargo_test_unixsock() {
 # the optional `tokio-vsock` dep), OFF in the default set. This lane:
 #   1. runs the locator tests (the `vsock/<CID>:<PORT>` parse is ungated +
 #      platform-independent — the CID/port grammar, the genuinely-new logic);
-#   2. runs `--lib vsock_pipeline` + `--test vsock_e2e`: these COMPILE the
-#      backend + the wz<->wz e2e and report them IGNORED. The live tests are
-#      `#[ignore]` because AF_VSOCK loopback (`VMADDR_CID_LOCAL`) needs the
-#      `vsock_loopback` kernel module. They then RUN, under 2a below, on any
-#      host that has it;
+#   2. builds the lib tests and `vsock_e2e` (`--no-run`): the backend and the
+#      wz<->wz e2e compile and link. It runs none of them, since every one is
+#      `#[ignore]`: AF_VSOCK loopback (`VMADDR_CID_LOCAL`) needs the
+#      `vsock_loopback` kernel module, and a run that lists them only to ignore
+#      them passed no test. They RUN, under 2a below, on any host that has it;
 #   3. clippy-gates the `transport-link-vsock` cfg (`--all-targets`, compiling
 #      the #[ignore] targets);
 #   4. clippy-gates the LIB under `--no-default-features --features
@@ -7959,44 +7959,56 @@ layer_c1aa_cargo_test_unixsock() {
 # earns it; these legs are the wz<->wz half, run wherever the kernel allows and
 # declared absent where it does not.
 layer_c1ab_cargo_test_vsock() {
-    _runci_guarded_test "C1ab locator" cargo test -p wz-session-core --features alloc --lib locator --quiet \
-        || return 1
-    _runci_guarded_test "C1ab vsock_pipeline" \
-        cargo test -p wz-runtime-tokio --features transport-link-vsock --lib vsock_pipeline --quiet \
-        || return 1
-    wz_test_args wz-runtime-tokio vsock_e2e || return 1
-    _runci_guarded_test "C1ab vsock_e2e" \
-        cargo test -p wz-runtime-tokio --features transport-link-vsock "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    # A leg ledger: each leg is judged whatever its siblings did, so a red in one does not leave
+    # the legs after it unrun.
+    _runci_legs_open C1ab || return 1
+    _runci_leg locator -- _runci_guarded_test "C1ab locator" \
+        cargo test -p wz-session-core --features alloc --lib locator --quiet
+    wz_test_args wz-runtime-tokio vsock_e2e
+    _runci_leg build -- _c1ab_build_vsock_tests
+    _runci_leg clippy -- _c1ab_clippy_vsock
+    if [[ -c /dev/vsock ]]; then
+        # R2751 — `runtime-tokio-uring` JOINS THIS LEG's features, and the reason is
+        # the one R2748 paid for: a test the lane does not COMPILE is run by
+        # nothing while the lane keeps passing. `a_wired_vsock_half_names_its_
+        # descriptor` asserts that vsock hands the ring the socket's own fd — the
+        # parity `runtime-tokio-uring` closed against upstream's vsock link — and it
+        # is gated on that feature, which this leg did not carry. It needs no ring
+        # and no memlock (it asks the HALF, not a reactor), so the only cost is
+        # compiling the uring modules on a host that already has /dev/vsock.
+        _runci_leg round-trip --after build -- _runci_guarded_test \
+            "Layer C1ab vsock dial/accept round-trip" \
+            cargo test -p wz-runtime-tokio \
+            --features transport-link-vsock,runtime-tokio-uring \
+            --lib vsock_pipeline -- --ignored
+        _runci_leg e2e --after build -- _runci_guarded_test "Layer C1ab vsock wz<->wz e2e" \
+            cargo test -p wz-runtime-tokio --features transport-link-vsock \
+            "${WZ_TEST_ARGS[@]}" -- --ignored
+    else
+        # The hosted job that runs C1ab has no /dev/vsock. What the two legs would
+        # have run is not measured here, and is said so: neither is counted a pass.
+        echo "  Layer C1ab SKIP: no /dev/vsock, so the legs round-trip and e2e are NOT-MEASURED"
+        echo "  (the vsock_pipeline and vsock_e2e tests, --ignored); load it with:"
+        echo "  sudo modprobe vsock_loopback. The REQUIRED vsock coverage is Layer Z's"
+        echo "  zenohd->wz interop, on the job that provisions the module."
+    fi
+    _runci_legs_close
+}
+
+# The backend and the wz<->wz e2e of Layer C1ab, compiled and linked with the link's feature: every
+# test of the two is `#[ignore]`, so this builds them and runs none.
+_c1ab_build_vsock_tests() {
+    (cd crates \
+        && cargo test -p wz-runtime-tokio --features transport-link-vsock \
+            --lib "${WZ_TEST_TARGET[@]}" --no-run --quiet)
+}
+
+# The `transport-link-vsock` cfg under `-D warnings`: every target with it, and the library with
+# it alone, which proves `vsock_pipeline` composes without the session-open integration.
+_c1ab_clippy_vsock() {
     (cd crates \
         && cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-vsock --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features transport-link-vsock --quiet -- -D warnings) \
-        || return 1
-    if [[ ! -c /dev/vsock ]]; then
-        echo "  Layer C1ab SKIP (no /dev/vsock — the wz<->wz round-trip legs are"
-        echo "  compile-only on this host; load it with: sudo modprobe vsock_loopback."
-        echo "  The REQUIRED vsock coverage is Layer Z's zenohd->wz interop, on the"
-        echo "  job that provisions the module)"
-        return 0
-    fi
-    # R2751 — `runtime-tokio-uring` JOINS THIS LEG's features, and the reason is
-    # the one R2748 paid for: a test the lane does not COMPILE is run by
-    # nothing while the lane keeps passing. `a_wired_vsock_half_names_its_
-    # descriptor` asserts that vsock hands the ring the socket's own fd — the
-    # parity `runtime-tokio-uring` closed against upstream's vsock link — and it
-    # is gated on that feature, which this leg did not carry. It needs no ring
-    # and no memlock (it asks the HALF, not a reactor), so the only cost is
-    # compiling the uring modules on a host that already has /dev/vsock.
-    # The hosted job that runs C1ab has no /dev/vsock and takes the SKIP
-    # above, so the `--ignored` legs run only on a host that loads the module.
-    _runci_guarded_test "Layer C1ab vsock dial/accept round-trip" \
-        cargo test -p wz-runtime-tokio \
-        --features transport-link-vsock,runtime-tokio-uring \
-        --lib vsock_pipeline -- --ignored || return 1
-    wz_test_args wz-runtime-tokio vsock_e2e
-    _runci_guarded_test "Layer C1ab vsock wz<->wz e2e" \
-        cargo test -p wz-runtime-tokio --features transport-link-vsock \
-        "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
+        && cargo clippy -p wz-runtime-tokio --no-default-features --features transport-link-vsock --quiet -- -D warnings)
 }
 
 # ─── Layer C1ac — QUIC link: locator parse + wz-runtime-tokio backend ─
