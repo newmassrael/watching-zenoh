@@ -152,6 +152,9 @@ impl LentCache {
     /// Let every sample go and give the bytes back: once this returns no answer reads them, one
     /// under way having finished under the lock, and the cache keeps and answers nothing. Again,
     /// or after the cache's drop, it does nothing.
+    // Out of line: a publisher's undeclaration, its drop and a failed declaration let go through
+    // this one body.
+    #[inline(never)]
     pub fn let_go(&self) {
         if let Some(mut table) = lock_or_panic(&self.table, LENT_POISONED).take() {
             self.rows.queue.retract(&mut table);
