@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- Read the MCU heap gap by owner: contract, movable, and the measure.
+- heap_peak alone misjudges; ram_bytes is proposed (owner to decide).
+'''
+changes = '''
+- ad456e50da docs(mcu): the MCU heap over pico, by allocation site
+'''
+verification = '''
+- Document only; static gates passed. No build or measurement.
+'''
+carry = '''
+- Owner ruling: at-open with structural rows, or on-use pools.
+- Alloc-trace measurement of the four images (doc section 6).
+'''
