@@ -46,7 +46,7 @@ extern "C" {
  *
  * OWNERSHIP. A sender is owned by the program from zext_segment_sender_new
  * until zext_segment_sender_drop, which leaves the null state; a second drop
- * does nothing. The doors that use it take the loan, but for
+ * does nothing. The functions that use it take the loan, but for
  * zext_segment_sender_set_next, which changes the number the next message
  * carries and takes the mutable loan (zext_segment_sender_loan_mut). A refusal
  * string, when one is written, is the program's to drop with z_string_drop.
@@ -94,7 +94,7 @@ typedef struct zext_segment_put_options_t {
 } zext_segment_put_options_t;
 
 /* What a split hands each piece to, with the context the split was given
- * last (rule C1: a visitor's context comes last). piece is valid only during
+ * last, where a visitor's context always comes. piece is valid only during
  * the call. Anything but Z_OK stops the split, which returns it. */
 typedef z_result_t ZEXT_CALL
 zext_segment_piece_fn(const uint8_t *piece, size_t len, void *context);
@@ -174,8 +174,8 @@ zext_internal_segment_sender_check(const zext_owned_segment_sender_t *this_);
 
 /* ================================================ a locality, an encoding
  *
- * Doors that read a value of the drop-in API apart from any session. Part of
- * the unstable surface; each is in a build with its capability, off by
+ * Functions that read a value of the drop-in API apart from any session. Part
+ * of the unstable surface; each is in a build with its capability, off by
  * default. */
 
 /* ---- A locality's reach (locality-check) --------------------------------- */
@@ -219,11 +219,11 @@ zext_encoding_get_parts(const z_loaned_encoding_t *encoding,
 
 /* ================================================ what a write states
  *
- * The doors of a write and of a publisher's declaration, each its upstream
- * twin with one options struct more, the verb's own (rule N1): a write's own
+ * The functions of a write and of a publisher's declaration, each its upstream
+ * twin with one options struct more, the verb's own: a write's own
  * QoS, the links a put is sent on, a bounded retry for links with no room,
  * the one node it goes to, an attachment (a delete's included) and what
- * became of it. Part of the unstable surface. Each door is in a build with
+ * became of it. Part of the unstable surface. Each function is in a build with
  * any capability one of its members needs: publication-options for qos,
  * destination, attachment and report; publish-retry for retry; switch-doors
  * for links. A member whose capability the build lacks, set, is
@@ -252,7 +252,7 @@ typedef uint8_t zext_send_outcome_t;
 #define ZEXT_QOS_EXPRESS ((uint32_t)1u << 2)
 #define ZEXT_QOS_RELIABILITY ((uint32_t)1u << 3)
 
-/* What became of one write, written before the door returns. A struct the
+/* What became of one write, written before the function returns. A struct the
  * library writes, under the SIZED STRUCTS rule; its base is the whole struct
  * as declared here. reserved is written zero. */
 typedef struct zext_send_report_t {
@@ -289,7 +289,7 @@ typedef struct zext_qos_t {
  * A put that would leave as a chain of fragments longer than a link's queue
  * is one no send that does not wait begins, so a retry could reach that link
  * only by waiting for room: the link is refused the put, nothing is sent on
- * it, and the door answers ZEXT_ERR_UNSUPPORTED; a link offered the put
+ * it, and the function answers ZEXT_ERR_UNSUPPORTED; a link offered the put
  * earlier in the same pass keeps what it took. */
 typedef struct zext_retry_t {
   uint32_t attempts; /* further passes after the first, 1..255 */
@@ -357,7 +357,7 @@ typedef struct zext_publisher_options_t {
 #endif
 } zext_publisher_options_t;
 
-/* The writes. Each door is its upstream twin when ext is NULL or states
+/* The writes. Each function is its upstream twin when ext is NULL or states
  * nothing. Otherwise: the stated QoS is laid over the write's for this write
  * alone; links limits a put to those links, admitted by the session's
  * entity-link-restriction policy (ZEXT_ERR_POLICY_OFF while it is off); the
@@ -495,7 +495,7 @@ zext_publisher_get_encoding(const z_loaned_publisher_t *publisher,
                             zext_encoding_parts_t *out);
 #endif
 
-/* ================================================ pointer types of the doors (rule D1) */
+/* ================================================ pointer types of the functions */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_segment_sender_new_t)(
     zext_owned_segment_sender_t *this_, const char *profile_json,

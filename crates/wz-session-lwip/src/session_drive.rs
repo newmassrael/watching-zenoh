@@ -336,7 +336,8 @@ mod tests {
             flow.foreign(),
             wz_session_core::datagram_peer::ForeignCounts {
                 strays: 1,
-                refused: 1
+                refused: 1,
+                cut: 0
             }
         );
     }

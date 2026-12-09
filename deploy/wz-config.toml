@@ -2881,6 +2881,23 @@ abis = ["core", "pico"]
 implies = ["peer"]
 help = "The stateless acceptor, upstream zenoh's: the InitAck carries what the handshake negotiated, sealed (HMAC-SHA256) under a key drawn for each attempt and bound to it by a nonce, the acceptor holds nothing of the accept until the OpenSyn, and only an OpenSyn that echoes that cookie is admitted. Off, each accept is held by its link's session until the OpenSyn, as under handshake-cookie = fixed whatever that policy states, and the InitAck carries the session's configured cookie, empty unless one is stated, as zenoh-pico's acceptor answers with an empty cookie; nothing is drawn for it and no cookie codec is linked."
 
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's link reads the
+# host's interfaces from `getifaddrs`' list (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c`
+# @ `if (getifaddrs(&ifaddrs) != 0) {`), which the C library takes from its own heap, so a build
+# without it reads the same list the same way. A behaviour of the host runtime
+# (wz-runtime-posix's feature of the same name), not a door: it changes where the walk's memory
+# comes from and none of its entries, so it implies nothing. On Linux alone; other hosts read
+# their own lists either way.
+[[capability]]
+id = "interface-list-no-heap"
+kconfig = "WZ_CAP_INTERFACE_LIST_NO_HEAP"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "On Linux the host's interface list is read from the kernel's routing socket into a buffer of the walk's own, so a link made after a session opens takes nothing from any heap (wz-own). Off, the walk reads getifaddrs' list, which the C library takes from its heap and is given back, as zenoh-pico's link reads it: a link made after the open allocates there. Other hosts read their own lists either way."
+
 [[capability]]
 id = "face-send-places"
 kconfig = "WZ_CAP_FACE_SEND_PLACES"
@@ -6682,7 +6699,7 @@ help = '''
 How many instances one message's instance key may tell apart, when the
 instance-key capability is on: the product of the lengths of the lists of
 values its key fields may take. Each instance is a stream of the end-to-end
-doors and a last value, so this bounds the state kept per message. A
+functions and a last value, so this bounds the state kept per message. A
 description whose lists make more is refused. At least 1. A run-time document
 may only lower the build's value.
 '''
@@ -8229,7 +8246,7 @@ as zenoh's and zenoh-c's sessions, only a queryable whose key includes the
 querier's counts, complete or not, so a narrower queryable that answers part of
 the key does not. Where a get is sent is the same under either value, and so is
 the status a querier reads off its own write filter. The cooperative engine
-reads the policy; on the tokio engine each ABI's own door fixes the rule,
+reads the policy; on the tokio engine each ABI's own functions fix the rule,
 zenoh-pico's the first and zenoh's and zenoh-c's the second.
 '''
 

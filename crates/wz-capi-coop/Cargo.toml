@@ -975,6 +975,10 @@ admin-space = [
     "wz-router-core?/adminspace-router-linkstate",
     "dep:wz-host-net",
 ]
+# The admin space's metrics compressed as upstream's are, gzipped unless a GET states
+# `compression=false` (wz-admin's `metrics-gzip`, which says why). The zenoh preset alone turns
+# it on, beside `admin-space`: it links `flate2`, so no ABI build of this crate names it.
+metrics-gzip = ["wz-admin?/metrics-gzip"]
 # What a connectivity reader is told of one link beside its row
 # (`wz_capi_port::SessionApi::face_link_facts_at`): which end opened it and whether the two ends have told
 # each other their declarations, read off what the face keeps of its link as it came up, and the

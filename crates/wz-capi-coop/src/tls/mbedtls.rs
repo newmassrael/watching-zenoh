@@ -59,13 +59,19 @@ unsafe impl<T> Send for Kept<T> {}
 unsafe impl<T> Sync for Kept<T> {}
 
 /// Why memory for the library's arena was not taken or not given back
-/// ([`place_arena`], [`release_arena`]).
+/// ([`place_arena`], [`release_arena`]). Each is a call the arena's state cannot take; none
+/// changes the state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArenaRefused {
     /// The library has started: on memory it keeps for the process (Mbed TLS's allocator is
     /// process-wide and the identities and roots made from it are lent for the program), or for
     /// a place, on memory a place can no longer change.
     Started,
+    /// A place while memory is placed: one placed block is given back by one release, so a place
+    /// never drops a block the program has not been told is its own again.
+    Placed,
+    /// A release with no memory placed, which gives nothing back.
+    NothingPlaced,
 }
 
 /// The program's memory placed for the arena: the bytes at `base`, `len` of them.
@@ -78,17 +84,28 @@ struct Placed {
 // only under the arena's lock, by the one start that hands it to the library.
 unsafe impl Send for Placed {}
 
+/// What became of memory placed before the start.
+#[derive(Clone, Copy)]
+enum AtStart {
+    /// None was placed, or a release after the start gave it back.
+    Nothing,
+    /// The library took it, and holds it for the process.
+    Kept,
+    /// The library did not take it (the program had started the library itself); a release gives
+    /// it back.
+    Left,
+}
+
 /// Where the library starts, and whether it has.
 enum ArenaState {
     /// Nothing placed: the first start takes [`HOST_ARENA`] bytes of the heap.
     Heap,
-    /// The program's memory, the program's again until the library starts on it.
+    /// The program's memory, the program's again when a release gives it back before the start.
     Placed(Placed),
-    /// Started (or refused to start), once for the process: `keeps_placed` when the library took
-    /// the program's placed memory, which it then holds for the process.
+    /// Started (or refused to start), once for the process.
     Started {
         result: Result<(), TlsError>,
-        keeps_placed: bool,
+        placed: AtStart,
     },
 }
 
@@ -107,21 +124,33 @@ impl Arena {
 
     fn place(&self, placed: Placed) -> Result<(), ArenaRefused> {
         let mut state = self.state.lock();
-        if matches!(*state, ArenaState::Started { .. }) {
-            return Err(ArenaRefused::Started);
+        match *state {
+            ArenaState::Started { .. } => Err(ArenaRefused::Started),
+            ArenaState::Placed(_) => Err(ArenaRefused::Placed),
+            ArenaState::Heap => {
+                *state = ArenaState::Placed(placed);
+                Ok(())
+            }
         }
-        *state = ArenaState::Placed(placed);
-        Ok(())
     }
 
     fn release(&self) -> Result<(), ArenaRefused> {
         let mut state = self.state.lock();
         match *state {
+            ArenaState::Heap
+            | ArenaState::Started {
+                placed: AtStart::Nothing,
+                ..
+            } => Err(ArenaRefused::NothingPlaced),
             ArenaState::Started {
-                keeps_placed: true, ..
+                placed: AtStart::Kept,
+                ..
             } => Err(ArenaRefused::Started),
-            ArenaState::Started { .. } => Ok(()),
-            _ => {
+            ArenaState::Started { ref mut placed, .. } => {
+                *placed = AtStart::Nothing;
+                Ok(())
+            }
+            ArenaState::Placed(_) => {
                 *state = ArenaState::Heap;
                 Ok(())
             }
@@ -130,7 +159,8 @@ impl Arena {
 
     /// Start the library through `start` on the placed memory, or on the heap's block with none
     /// placed, once; later calls answer the first start's result. A library the program started
-    /// itself (`State`) is used as it is, and leaves placed memory the program's.
+    /// itself (`State`) is used as it is, and leaves placed memory unused, for a release to give
+    /// back.
     fn started(
         &self,
         start: impl FnOnce(&'static mut [u8]) -> Result<(), TlsError>,
@@ -148,14 +178,13 @@ impl Arena {
             },
             _ => vec![0u8; HOST_ARENA].leak(),
         };
-        let (result, keeps_placed) = match start(arena) {
-            Err(TlsError::State) => (Ok(()), false),
-            other => (other, placed),
+        let (result, placed) = match (start(arena), placed) {
+            (Err(TlsError::State), true) => (Ok(()), AtStart::Left),
+            (Err(TlsError::State), false) => (Ok(()), AtStart::Nothing),
+            (other, true) => (other, AtStart::Kept),
+            (other, false) => (other, AtStart::Nothing),
         };
-        *state = ArenaState::Started {
-            result,
-            keeps_placed,
-        };
+        *state = ArenaState::Started { result, placed };
         result
     }
 }
@@ -163,14 +192,14 @@ impl Arena {
 static ARENA: Arena = Arena::new();
 
 /// Hand the library the `len` bytes at `base` for its arena: the first start of the process
-/// takes them in place of [`HOST_ARENA`] bytes of the heap, and holds them for the process. A
-/// second place before then replaces the first, whose memory is the program's again.
+/// takes them in place of [`HOST_ARENA`] bytes of the heap, and holds them for the process.
+/// [`ArenaRefused::Placed`] while memory is placed (a release gives it back first), and
 /// [`ArenaRefused::Started`] once the library has started; nothing is taken then.
 ///
 /// # Safety
 /// The `len` bytes at `base` are writable, and the program neither reads nor writes them, nor
-/// frees them, until [`release_arena`] or another place gives them back; once the library has
-/// started on them, never again.
+/// frees them, until [`release_arena`] gives them back; once the library has started on them,
+/// never again.
 pub unsafe fn place_arena(base: NonNull<u8>, len: NonZeroUsize) -> Result<(), ArenaRefused> {
     ARENA.place(Placed {
         base,
@@ -179,8 +208,9 @@ pub unsafe fn place_arena(base: NonNull<u8>, len: NonZeroUsize) -> Result<(), Ar
 }
 
 /// Give placed memory back while the library has not started on it, so that the first start
-/// takes the heap's block: `Ok` also with nothing placed, or when the library started without
-/// it. [`ArenaRefused::Started`] when the library started on the placed memory, which it keeps.
+/// takes the heap's block; also after a start the program made itself, which left it unused.
+/// [`ArenaRefused::NothingPlaced`] with no memory placed, [`ArenaRefused::Started`] when the
+/// library started on the placed memory, which it keeps.
 pub fn release_arena() -> Result<(), ArenaRefused> {
     ARENA.release()
 }
@@ -308,23 +338,23 @@ mod tests {
         }
     }
 
-    /// The library starts on the memory placed last, which it keeps: a place and a release after
-    /// the start are refused. Turned red by a start that takes the heap's block over placed memory.
+    /// The library starts on the placed memory, which it keeps: a place over it is refused and
+    /// leaves it placed, and a place and a release after the start are refused. Turned red by a
+    /// start that takes the heap's block over placed memory, or by a place that replaces one.
     #[test]
-    fn the_library_starts_on_the_memory_placed_last_and_keeps_it() {
+    fn the_library_starts_on_the_placed_memory_and_keeps_it() {
         let arena = Arena::new();
         let first = placed(64);
-        let second = placed(128);
-        let second_at = second.base.as_ptr() as usize;
+        let first_at = first.base.as_ptr() as usize;
         assert_eq!(arena.place(first), Ok(()));
         assert_eq!(
-            arena.place(second),
-            Ok(()),
-            "a second place replaces the first"
+            arena.place(placed(128)),
+            Err(ArenaRefused::Placed),
+            "a place over placed memory"
         );
         let seen = Cell::new(None);
         assert_eq!(arena.started(recording(&seen, Ok(()))), Ok(()));
-        assert_eq!(seen.get(), Some((second_at, 128)));
+        assert_eq!(seen.get(), Some((first_at, 64)));
         assert_eq!(arena.place(placed(32)), Err(ArenaRefused::Started));
         assert_eq!(arena.release(), Err(ArenaRefused::Started));
         let again = Cell::new(None);
@@ -333,15 +363,28 @@ mod tests {
     }
 
     /// Memory given back before the start is not what the library starts on: the heap's block
-    /// is. A release with nothing placed is answered as given back. Turned red by a release that
-    /// leaves the placed memory in place.
+    /// is. A release gives back one place, so a release with nothing placed is refused, before
+    /// and after the start. Turned red by a release that leaves the placed memory in place, or
+    /// that answers given back with nothing to give.
     #[test]
     fn memory_released_before_the_start_is_the_programs_again() {
         let arena = Arena::new();
-        assert_eq!(arena.release(), Ok(()), "nothing placed");
+        assert_eq!(
+            arena.release(),
+            Err(ArenaRefused::NothingPlaced),
+            "nothing placed"
+        );
         let memory = placed(64);
         let memory_at = memory.base.as_ptr() as usize;
         assert_eq!(arena.place(memory), Ok(()));
+        assert_eq!(arena.release(), Ok(()));
+        assert_eq!(
+            arena.release(),
+            Err(ArenaRefused::NothingPlaced),
+            "given back once"
+        );
+        let again = placed(32);
+        assert_eq!(arena.place(again), Ok(()), "placed again once given back");
         assert_eq!(arena.release(), Ok(()));
         let seen = Cell::new(None);
         assert_eq!(arena.started(recording(&seen, Ok(()))), Ok(()));
@@ -350,15 +393,15 @@ mod tests {
         assert_eq!(len, HOST_ARENA);
         assert_eq!(
             arena.release(),
-            Ok(()),
-            "the library keeps no memory of the program's"
+            Err(ArenaRefused::NothingPlaced),
+            "the library started on the heap's block"
         );
         assert_eq!(arena.place(placed(32)), Err(ArenaRefused::Started));
     }
 
-    /// A library the program started itself leaves placed memory the program's, and a start
-    /// that failed on placed memory keeps it, as the allocator was handed it. Turned red by a
-    /// refusal that is not remembered.
+    /// A library the program started itself leaves placed memory unused, which one release gives
+    /// back, and a start that failed on placed memory keeps it, as the allocator was handed it.
+    /// Turned red by a refusal that is not remembered.
     #[test]
     fn a_start_refused_is_answered_again_and_keeps_what_it_took() {
         let by_program = Arena::new();
@@ -369,6 +412,8 @@ mod tests {
             Ok(())
         );
         assert_eq!(by_program.release(), Ok(()));
+        assert_eq!(by_program.release(), Err(ArenaRefused::NothingPlaced));
+        assert_eq!(by_program.place(placed(32)), Err(ArenaRefused::Started));
 
         let failed = Arena::new();
         assert_eq!(failed.place(placed(64)), Ok(()));

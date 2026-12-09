@@ -69,17 +69,16 @@ impl TransportTimers {
             .handshake
             .poll(engine.get_current_state(), now_ms)
             .map(|(deadline_ms, _event)| deadline_ms);
-        let link_ms = if handshake.is_some() {
-            read_link_due(actions)
-        } else {
-            match actions.link.held_due_ms() {
-                Some(held_ms) => held_ms,
-                None => {
-                    actions.link.begin_due_read();
-                    let due_ms = read_link_due(actions);
-                    actions.link.hold_due(due_ms);
-                    due_ms
-                }
+        // In a handshake the deadlines are read at every call, and held all the same: a driver
+        // that waits on the link's word alone would find a word left to be read anew due at once,
+        // at every step, until the handshake's own deadline, which no step reached then.
+        let link_ms = match actions.link.held_due_ms() {
+            Some(held_ms) if handshake.is_none() => held_ms,
+            _ => {
+                actions.link.begin_due_read();
+                let due_ms = read_link_due(actions);
+                actions.link.hold_due(due_ms);
+                due_ms
             }
         };
         let link = (link_ms != u64::MAX).then_some(link_ms);
@@ -112,7 +111,9 @@ impl TransportTimers {
             if now_ms >= deadline_ms {
                 crate::drive::step_session(engine, event);
             }
-            let _ = check_link_deadlines(engine, actions, now_ms, true, on_event);
+            actions.link.begin_due_read();
+            let due_ms = check_link_deadlines(engine, actions, now_ms, true, on_event);
+            actions.link.hold_due(due_ms);
             return;
         }
         if actions

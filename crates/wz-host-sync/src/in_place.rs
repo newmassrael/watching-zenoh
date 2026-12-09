@@ -37,6 +37,10 @@ use crate::{ConstRawMutex, HostLock, RawMutex};
 /// A value behind a raw lock (`R`, the build's [`HostLock`] unless named), reached through a
 /// guard: the shape of `std::sync::Mutex`, whose poisoning it keeps as a flag beside a value it
 /// still hands out.
+// The raw lock lies first, at the mutex's own address whatever the value is, so a take and a guard's
+// release hand the raw lock the mutex's address as it is. The compiler's own layout puts it after a
+// value of a larger alignment, at an offset of each value type's own that every release would add.
+#[repr(C)]
 pub struct Mutex<T, R: RawMutex = HostLock> {
     raw: R,
     #[cfg(feature = "std")]
@@ -113,10 +117,9 @@ impl<T, R: RawMutex> Mutex<T, R> {
         }
     }
 
-    /// Wait until the lock is the calling thread's: the raw lock's take. Out of line, one body per
-    /// lock type, so a take is a call at each site whatever the raw lock inlines (the flag of a
-    /// build of one thread inlines its test and store).
-    #[inline(never)]
+    /// Wait until the lock is the calling thread's: the raw lock's take, in line, which is a call of
+    /// the raw lock's one body ([`RawMutex::lock`]), so no body of this is made for each value type.
+    #[inline]
     pub fn lock(&self) -> MutexGuard<'_, T, R> {
         self.raw.lock();
         MutexGuard::taken(self)
@@ -647,6 +650,28 @@ mod tests {
     use std::sync::Arc;
     #[cfg(not(feature = "one-thread"))]
     use std::time::Instant;
+
+    /// The raw lock lies at the mutex's own address over a value of every alignment and size, over
+    /// the host's lock and over the flag, so a take and a release hand it the mutex's address with
+    /// nothing added. Turned red by a mutex laid out by the compiler, which puts a value of a larger
+    /// alignment than its raw lock's before it.
+    #[test]
+    fn the_raw_lock_lies_at_the_mutex_s_own_address() {
+        assert_eq!(core::mem::offset_of!(Mutex<u8>, raw), 0);
+        assert_eq!(core::mem::offset_of!(Mutex<u64>, raw), 0);
+        assert_eq!(core::mem::offset_of!(Mutex<[u64; 4]>, raw), 0);
+        assert_eq!(core::mem::offset_of!(Mutex<u128>, raw), 0);
+        assert_eq!(core::mem::offset_of!(Mutex<u64, crate::Flag>, raw), 0);
+        assert_eq!(core::mem::offset_of!(Mutex<u128, crate::Flag>, raw), 0);
+        let mutex = Mutex::new(5_u64);
+        // SAFETY: the raw lock is only compared by address, never taken or let go here.
+        let raw: *const HostLock = unsafe { mutex.raw() };
+        assert!(
+            core::ptr::eq(raw.cast::<u8>(), (&mutex as *const Mutex<u64>).cast::<u8>()),
+            "the raw lock's address is the mutex's"
+        );
+        assert_eq!(*mutex.lock(), 5, "the value lies beside it");
+    }
 
     /// A take through `with_called` holds the lock for the closure alone: inside it the lock is
     /// held (a try is refused), after it the lock is free, and the closure's value is handed back.

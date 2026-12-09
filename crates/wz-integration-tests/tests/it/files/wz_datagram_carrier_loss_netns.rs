@@ -100,7 +100,7 @@ fn read_within_silent_for(socket: &UdpSocket) -> Option<usize> {
     while Instant::now() < deadline {
         socket.wait_readable(50);
         match socket.try_recv(&mut buf) {
-            Ok(Some((len, _))) => return Some(len),
+            Ok(Some(got)) => return Some(got.len),
             Ok(None) => {}
             Err(e) => panic!("the read half reported {e:?}; the premise is that it stays silent"),
         }

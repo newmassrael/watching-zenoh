@@ -25,7 +25,7 @@ use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_runtime_coop::faces::IdleWait;
 use wz_runtime_coop::session_drive::{LinkWait, Locator};
-use wz_runtime_coop::udp_link::{DatagramSocket, UDP_RX_CAPACITY};
+use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_runtime_posix::multicast::{bind_scout_answer, AnswerOn};
 use wz_session_core::scout_responder::{
     answer_scout_from, best_reply_source, ResponderIdentity, ScoutDecision,
@@ -126,7 +126,7 @@ impl ScoutAnswer {
             replies,
             sources,
             armed: false,
-            buffer: vec![0; UDP_RX_CAPACITY],
+            buffer: vec![0; crate::scout::DATAGRAM_BYTES],
             counts: ScoutAnswerCounts::default(),
         })
     }
@@ -169,11 +169,17 @@ impl ScoutAnswer {
         let mut identity = Some(identity);
         let mut made: Option<ResponderIdentity> = None;
         // A failed read is a quiet socket here: the next wait finds what is queued.
-        while let Ok(Some((len, from))) = self.group.try_recv(&mut self.buffer) {
+        while let Ok(Some(got)) = self.group.try_recv(&mut self.buffer) {
+            // A datagram longer than the buffer is no Scout this answers: none of it is read.
+            if got.cut {
+                self.counts.ignored = self.counts.ignored.saturating_add(1);
+                continue;
+            }
+            let from = got.from;
             if let Some(make) = identity.take() {
                 made = make();
             }
-            let (Some(me), Some(datagram)) = (made.as_ref(), self.buffer.get(..len)) else {
+            let (Some(me), Some(datagram)) = (made.as_ref(), self.buffer.get(..got.len)) else {
                 self.counts.ignored = self.counts.ignored.saturating_add(1);
                 continue;
             };

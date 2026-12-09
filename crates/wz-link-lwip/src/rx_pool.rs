@@ -128,6 +128,7 @@ struct PooledInner<P: RxSlots, const Q: usize> {
     pool: P,
     queue: Queue<Received<P::Slot>, Q>,
     rx_drops: u32,
+    rx_cut: u32,
     _pin: PhantomPinned,
 }
 
@@ -139,6 +140,7 @@ impl<P: RxSlots, const Q: usize> PooledInner<P, Q> {
             pool: P::new(),
             queue: Queue::new(),
             rx_drops: 0,
+            rx_cut: 0,
             _pin: PhantomPinned,
         }
     }
@@ -240,10 +242,10 @@ unsafe extern "C" fn pooled_recv_thunk<P: RxSlots, const Q: usize>(
     // SAFETY: the callback owns `p` per the lwIP contract.
     let len = unsafe { (*p).tot_len as usize };
 
-    // A datagram longer than a slot is dropped whole and counted: cut to a slot, it would
-    // reach the reader as a frame the reader cannot read.
+    // A datagram longer than a slot is dropped whole and counted as cut, apart from
+    // back-pressure: cut to a slot, it would reach the reader as a frame the reader cannot read.
     if len > P::SLOT_SIZE {
-        inner.rx_drops = inner.rx_drops.saturating_add(1);
+        inner.rx_cut = inner.rx_cut.saturating_add(1);
         // SAFETY: caller-owned pbuf, freed exactly once on this path.
         unsafe { pbuf_free(p) };
         return;
@@ -417,12 +419,18 @@ impl<P: RxSlots, const Q: usize> PooledUdpRx<P, Q> {
         self.inner.pool.free_count()
     }
 
-    /// Datagrams dropped on receipt: the pool was drained, the queue was full,
-    /// or the datagram was longer than a slot. The first two are back-pressure,
-    /// told apart from the third by reading [`free_slots`](Self::free_slots)
-    /// alongside; all three count here.
+    /// Datagrams dropped on receipt for back-pressure: the pool was drained or
+    /// the queue was full, told apart by reading [`free_slots`](Self::free_slots)
+    /// alongside. A datagram longer than a slot counts in
+    /// [`rx_cut_count`](Self::rx_cut_count) instead.
     pub fn rx_drop_count(&self) -> u32 {
         self.inner.rx_drops
+    }
+
+    /// Datagrams dropped whole on receipt because each was longer than a slot:
+    /// read in part, each would be a frame its reader cannot read.
+    pub fn rx_cut_count(&self) -> u32 {
+        self.inner.rx_cut
     }
 }
 
@@ -656,7 +664,12 @@ mod tests {
             sock.recv_with(|_, _, _| ()).is_none(),
             "a cut datagram was queued"
         );
-        std::assert_eq!(sock.rx_drop_count(), 1);
+        std::assert_eq!(sock.rx_cut_count(), 1);
+        std::assert_eq!(
+            sock.rx_drop_count(),
+            0,
+            "a long datagram is not back-pressure"
+        );
         std::assert_eq!(sock.free_slots(), full, "a dropped datagram holds no slot");
 
         sock.send_to(to, port, &past[..slot])
@@ -667,7 +680,8 @@ mod tests {
             .recv_with(|bytes, _, _| bytes.len())
             .expect("CONTROL: exactly a slot arrives");
         std::assert_eq!(got, slot);
-        std::assert_eq!(sock.rx_drop_count(), 1);
+        std::assert_eq!(sock.rx_cut_count(), 1);
+        std::assert_eq!(sock.rx_drop_count(), 0);
     }
 
     /// THE LEAK GUARD. Overflow the receive queue and require every slot back
@@ -700,6 +714,7 @@ mod tests {
             3,
             "three datagrams should have overflowed"
         );
+        std::assert_eq!(sock.rx_cut_count(), 0, "a full queue cuts nothing");
         // The one still queued holds a slot; the three refused must NOT.
         std::assert_eq!(
             sock.free_slots(),

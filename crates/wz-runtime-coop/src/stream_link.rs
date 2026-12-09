@@ -43,6 +43,12 @@
 //! tokio stream reader reads that as the peer's end too) ends the link: the receive stops and
 //! [`SessionDatagramLink::lost`] says so, after everything that arrived before the end has been
 //! handed over, and the loop tells the session.
+//!
+//! A write the stream fails ends what the link writes and not what it reads: a peer that closes
+//! with bytes of ours unread resets the connection, and what it sent before the reset still waits
+//! in the stream, which hands it over before it reports the reset, as upstream's reader takes it.
+//! So the receive reads on until the stream gives its end or fails a read, and the link is lost
+//! then, for the failure the stream reported first.
 
 use core::cell::{Cell, RefCell};
 use core::ffi::c_int;
@@ -203,8 +209,9 @@ pub trait StreamSocket: Sized {
 
     /// Send `frame`, a best-effort batch whole, on a datagram of its own: `true` once the
     /// connection took it, `false` for one it cannot carry (longer than the path takes now),
-    /// which is lost as a best-effort frame may be. A failure ends the link, as upstream ends the
-    /// pair on its companion's failed write. Asked only of a connection that carries frames apart
+    /// which is lost as a best-effort frame may be. A failure ends what the link writes, as
+    /// upstream ends the pair on its companion's failed write, and the link once its receive meets
+    /// the connection's end. Asked only of a connection that carries frames apart
     /// ([`Self::apart_mtu`]); the provided form takes none.
     #[cfg(feature = "quic")]
     fn send_apart(&self, frame: &[u8]) -> Result<bool, Self::Error> {
@@ -1552,9 +1559,12 @@ pub struct StreamFlow<P, C: CellFlag = Cell<bool>> {
     /// What the link's sends keep ([`TxHalf`]).
     tx: TxHalf<C>,
     /// Why the link is gone, once it is: written by a receive that reads the stream's end or fails
-    /// a read, and by a send that fails a write, and read by both, which may be two threads.
+    /// a read, and by the link's own close, and read by a receive and a send, which may be two
+    /// threads.
     lost: Lost,
-    /// The failure the socket reported first, kept for the deploy to report.
+    /// The failure the socket reported first, kept for the deploy to report. Once it holds one,
+    /// the link writes nothing more (`Self::unwritable`), while its receive reads what the stream
+    /// still holds.
     error: FirstError<SocketFault>,
     /// Whether the link's owner waits on its stream ([`Self::wait_by_owner`]), so its loop does
     /// not.
@@ -2073,9 +2083,17 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         self.error.get()
     }
 
-    /// The link is gone, for `cause`; the first cause is the one kept.
+    /// The link is gone, for `cause`, or for the failure the stream reported first when it
+    /// reported one (a write that failed before the receive read the stream's end); the first cause
+    /// is the one kept.
     fn end(&self, cause: LostCause) {
-        self.lost.end(cause);
+        self.lost
+            .end(self.error.get().map_or(cause, |first| first.cause()));
+    }
+
+    /// Whether the link writes nothing more: it is gone, or its stream failed a write or a read.
+    fn unwritable(&self) -> bool {
+        self.lost.gone() || self.error.held()
     }
 
     /// Whether the next receive takes input without a wait for the stream: a whole batch in the
@@ -2582,7 +2600,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     fn write_owed(&self, tx: &TxHold<'_, C>) -> Wrote {
         let mut took = false;
         loop {
-            if self.lost.gone() {
+            if self.unwritable() {
                 tx.region().discard();
                 return Wrote { done: true, took };
             }
@@ -2638,11 +2656,11 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    /// The stream failed a write with `error`: the link ends, REPORTED and not swallowed, and what
-    /// was published is dropped unwritten.
+    /// The stream failed a write with `error`: the link writes nothing more and what was published
+    /// is dropped unwritten. The failure is kept and REPORTED, not swallowed, as the link's cause
+    /// once its receive has read what the stream still holds and met its end.
     fn fail(&self, tx: &TxHold<'_, C>, error: SocketFault) {
         self.error.set(error);
-        self.end(error.cause());
         tx.region().discard();
     }
 
@@ -2665,7 +2683,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         let free = RoomAnswer::at_once(LinkRoom::Free);
         let tx = self.tx.hold();
         self.write_owed(&tx);
-        if self.lost.gone() {
+        if self.unwritable() {
             return (free, None);
         }
         let lent = if lend {
@@ -2844,7 +2862,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         let _ = reliability;
         let tx = self.tx.hold();
         let ring = tx.region();
-        if self.lost.gone() {
+        if self.unwritable() {
             ring.abort(slot);
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         }
@@ -2864,7 +2882,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         if sealed.is_none() {
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
         }
-        if self.lost.gone() {
+        if self.unwritable() {
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
         } else {
             LinkSendOutcome::Sent
@@ -3069,7 +3087,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     fn room_apart(&self, lend: bool) -> (RoomAnswer, Option<TxLent>) {
         let free = RoomAnswer::at_once(LinkRoom::Free);
         let tx = self.tx.hold();
-        if self.lost.gone() {
+        if self.unwritable() {
             return (free, None);
         }
         let lent = if lend {
@@ -3089,7 +3107,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     /// ring's turn: the connection takes it whole and at once.
     fn send_apart(&self, slot: TxSlot, start: usize, len: usize) -> LinkSendOutcome {
         let tx = self.tx.hold();
-        if self.lost.gone() {
+        if self.unwritable() {
             tx.region().abort(slot);
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         }
@@ -5720,6 +5738,30 @@ mod tests {
         );
     }
 
+    /// What the peer sent before a write of ours failed is received before the link is lost, and
+    /// the link is lost for the failed write: a peer that resets the connection leaves what it
+    /// sent first in the stream, which hands it over before the reset. Turned red by a failed write
+    /// that ends the link at once, whose receive then reads nothing.
+    #[test]
+    fn what_came_before_a_failed_write_is_received_and_the_write_is_the_cause() {
+        let link = trying();
+        queue(&link, &batch(b"sent before"));
+        link.pipe().ends.set(true);
+        link.pipe().write_fails.set(true);
+        assert_eq!(
+            link.send_blocking(b"ours", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        );
+        assert_eq!(
+            link.lost(),
+            None,
+            "CONTROL: the receive has read nothing yet"
+        );
+        assert_eq!(received(&link).as_deref(), Some(&b"sent before"[..]));
+        assert_eq!(received(&link), None);
+        assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
+    }
+
     #[test]
     fn a_length_the_buffer_cannot_hold_ends_the_link() {
         let link = link();
@@ -6390,15 +6432,29 @@ mod tests {
         link.tx_slot_abort(two.grant.slot);
     }
 
-    /// A stream that fails a write while the link owes it the rest of a frame ends the link with
-    /// the failure kept, and what the ring held is dropped. Turned red by a failed write that
-    /// leaves the owed frame in the ring (`TxRegion::discard` not reached from `fail`).
+    /// A stream that fails a write while the link owes it the rest of a frame ends what the link
+    /// writes with the failure kept, and what the ring held is dropped; the link is lost for that
+    /// failure once its receive meets the stream's end. Turned red by a failed write that leaves
+    /// the owed frame in the ring (`TxRegion::discard` not reached from `fail`), or a link lost
+    /// for the end its receive met rather than the failure first reported.
     #[test]
     fn a_failed_write_ends_the_link_and_drops_what_it_owed() {
         let link = trying();
         assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
         link.pipe().write_fails.set(true);
         link.service();
+        assert_eq!(
+            link.lost(),
+            None,
+            "the receive has not met the stream's end"
+        );
+        assert_eq!(
+            link.send_blocking(b"late", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
+            "nothing more is written"
+        );
+        link.pipe().ends.set(true);
+        assert_eq!(received(&link), None);
         assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
         assert_eq!(
             link.error(),
@@ -6857,7 +6913,11 @@ mod tests {
             send_lent(&link, b"lost", None),
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
         );
-        assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
+        assert_eq!(
+            link.lost(),
+            None,
+            "the receive has not met the stream's end"
+        );
         assert_eq!(
             link.error(),
             Some(SocketFault {

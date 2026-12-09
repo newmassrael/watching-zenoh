@@ -136,6 +136,19 @@ impl<K> Handle<K> {
         })
     }
 
+    /// The handle a step of a walk names by its word ([`Self::to_bits`], [`next_row`]): the walk
+    /// hands back the word beside the row's place, two words a call returns in registers, where a
+    /// handle of two halves beside a place is a value the caller reads back from memory.
+    fn of_step(bits: NonZeroU32) -> Self {
+        let word = bits.get();
+        Self {
+            // A step's word is a handle's, whose low half is never zero.
+            index: NonZeroU16::new((word & 0xFFFF) as u16).unwrap_or(NonZeroU16::MIN),
+            generation: word.wrapping_shr(16) as u16,
+            kind: PhantomData,
+        }
+    }
+
     /// The handle apart from its table's kind: what the bodies every table shares name a row by
     /// ([`RawSlots`]).
     pub fn erase(self) -> RawHandle {
@@ -896,9 +909,10 @@ fn find_in(
     named.then(|| unsafe { rows.row(place, stride) })
 }
 
-/// The next slot at or after `cursor` whose state is `state`, the cursor moved past it: its handle
-/// and the place of its row. One body for every table, as [`find_row`] is, which a walk of a table
-/// of any row type steps by: the handle is made here, so a walk inlined in its caller is the call.
+/// The next slot at or after `cursor` whose state is `state`, the cursor moved past it: its handle,
+/// as its word ([`Handle::to_bits`], read back by [`Handle::of_step`]), and the place of its row.
+/// One body for every table, as [`find_row`] is, which a walk of a table of any row type steps by:
+/// the handle is made here, so a walk inlined in its caller is the call.
 #[inline(never)]
 fn next_row(
     meta: &[Meta],
@@ -906,7 +920,7 @@ fn next_row(
     stride: usize,
     cursor: &mut usize,
     state: State,
-) -> Option<(RawHandle, NonNull<u8>)> {
+) -> Option<(NonZeroU32, NonNull<u8>)> {
     next_in_slots(meta, rows, stride, cursor, state)
 }
 
@@ -919,7 +933,7 @@ fn next_in_slots(
     stride: usize,
     cursor: &mut usize,
     state: State,
-) -> Option<(RawHandle, NonNull<u8>)> {
+) -> Option<(NonZeroU32, NonNull<u8>)> {
     while let Some(slot) = meta.get(*cursor) {
         let at = *cursor;
         *cursor = at.saturating_add(1);
@@ -929,7 +943,7 @@ fn next_in_slots(
         if let Some(handle) = RawHandle::at(at, slot.generation) {
             // SAFETY: `at` is a slot of the metadata column, and the rows' column is at least as
             // long (a slot is added to the rows' column first).
-            return Some((handle, unsafe { rows.row(at, stride) }));
+            return Some((handle.to_bits(), unsafe { rows.row(at, stride) }));
         }
     }
     None
@@ -1056,6 +1070,7 @@ impl RawSlots<'_> {
     /// of its row, which holds the row's `Some`.
     pub fn next_live(&self, cursor: &mut usize) -> Option<(RawHandle, NonNull<u8>)> {
         next_row(&*self.meta, self.rows, self.stride, cursor, State::Live)
+            .map(|(bits, row)| (RawHandle::of_step(bits), row))
     }
 }
 
@@ -1422,15 +1437,15 @@ pub trait SlotColumns<T> {
     }
 
     /// The next slot at or after `cursor` that holds a live row, or with `retired` a retired
-    /// one, the cursor moved past it, the set lending `lend`: its handle and the place of its row,
-    /// `stride` the bytes of a row's place (`next_row`).
+    /// one, the cursor moved past it, the set lending `lend`: its handle's word and the place of its
+    /// row, `stride` the bytes of a row's place (`next_row`).
     fn next(
         &self,
         lend: Self::Lend,
         stride: usize,
         cursor: &mut usize,
         retired: bool,
-    ) -> Option<(RawHandle, NonNull<u8>)> {
+    ) -> Option<(NonZeroU32, NonNull<u8>)> {
         let at = self.at(lend);
         // SAFETY: the metadata of the slots made, which the columns' borrow keeps from change.
         let meta = unsafe { core::slice::from_raw_parts(at.meta.as_ptr(), at.slots) };
@@ -1609,7 +1624,7 @@ impl SpanCols {
         stride: usize,
         cursor: &mut usize,
         retired: bool,
-    ) -> Option<(RawHandle, NonNull<u8>)> {
+    ) -> Option<(NonZeroU32, NonNull<u8>)> {
         let at = self.place(lend);
         // SAFETY: the metadata of the slots made, which the columns' borrow keeps from change.
         let meta = unsafe { core::slice::from_raw_parts(at.meta.as_ptr(), at.slots) };
@@ -1694,7 +1709,7 @@ impl<T, const N: usize> SlotColumns<T> for SpanSlots<T, N> {
         stride: usize,
         cursor: &mut usize,
         retired: bool,
-    ) -> Option<(RawHandle, NonNull<u8>)> {
+    ) -> Option<(NonZeroU32, NonNull<u8>)> {
         self.cols.next(lend, stride, cursor, retired)
     }
 
@@ -2175,13 +2190,13 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
         retired: bool,
     ) -> Option<(Handle<K>, &T)> {
         loop {
-            let (handle, row) =
+            let (bits, row) =
                 self.cols
                     .next(lend, core::mem::size_of::<Option<T>>(), cursor, retired)?;
             // SAFETY: the place of a slot this table made, whose `Option<T>` the table's borrow
             // keeps from change.
             if let Some(row) = unsafe { row.cast::<Option<T>>().as_ref() }.as_ref() {
-                return Some((handle.tag(), row));
+                return Some((Handle::of_step(bits), row));
             }
         }
     }
@@ -2510,10 +2525,10 @@ impl<'a, K: 'a, T: 'a> SlotsRef<'a, K, T> {
     /// call and the check of the row.
     fn next_in(&self, cursor: &mut usize, state: State) -> Option<(Handle<K>, &'a T)> {
         loop {
-            let (handle, row) = next_row(self.meta, self.rows, Self::STRIDE, cursor, state)?;
+            let (bits, row) = next_row(self.meta, self.rows, Self::STRIDE, cursor, state)?;
             // SAFETY: the place of a slot the table made.
             if let Some(row) = unsafe { Self::row(row) } {
-                return Some((handle.tag(), row));
+                return Some((Handle::of_step(bits), row));
             }
         }
     }
@@ -2871,12 +2886,12 @@ impl<'a, K: 'a, T: 'a> SlotsMut<'a, K, T> {
         let rows = self.rows;
         let mut cursor = 0;
         core::iter::from_fn(move || loop {
-            let (handle, row) = next_row(meta, rows, Self::STRIDE, &mut cursor, State::Live)?;
+            let (bits, row) = next_row(meta, rows, Self::STRIDE, &mut cursor, State::Live)?;
             // SAFETY: the place of a live row of this table, reached through its mutable lend,
             // which the walk holds for as long as the rows it hands out; the walk hands each row
             // out once, as it moves past each slot once.
             if let Some(row) = unsafe { row.cast::<Option<T>>().as_mut() }.as_mut() {
-                return Some((handle.tag(), row));
+                return Some((Handle::of_step(bits), row));
             }
         })
     }

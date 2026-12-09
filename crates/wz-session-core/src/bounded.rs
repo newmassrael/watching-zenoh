@@ -783,18 +783,14 @@ pub enum KeyUnkept {
 }
 
 /// What a policy finds of a text before any key of it is made ([`KeyMaker::lookup`]): what a find
-/// of the text's row compares each row's key with, and the key a new row of the text holds when
-/// the policy keeps one already.
+/// of the text's row compares each row's key with, and what a new row's key of the text is made
+/// of ([`KeyMaker::key_found`]).
 pub trait KeyFound<K> {
     /// Whether `key`, a row's, is a key of the text looked up.
     fn holds(&self, key: &K) -> bool;
 
     /// Whether no row holds the text: the policy's keys are shared ones and none is of it.
     fn held_by_none(&self) -> bool;
-
-    /// The key the policy keeps of the text already, for a new row to hold; `None` where one is
-    /// to be made.
-    fn into_kept(self) -> Option<K>;
 }
 
 /// The text itself, as a policy whose keys are each their own copy of their text looks it up:
@@ -806,10 +802,6 @@ impl<K: KeyBacking> KeyFound<K> for &str {
 
     fn held_by_none(&self) -> bool {
         false
-    }
-
-    fn into_kept(self) -> Option<K> {
-        None
     }
 }
 
@@ -832,6 +824,13 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
 
     /// What a row of `text` holds, found and not made: taking no room and refusing nothing.
     fn lookup<'t>(&self, text: &'t str) -> Self::Found<'t>;
+
+    /// The key a new row of a text holds, made of what [`Self::lookup`] found of it, as
+    /// [`Self::key`] makes it and under its bounds: the key the policy keeps of the text already,
+    /// or else a new one. Where the policy's keys are shared ones the lookup was the one search of
+    /// them the making needs, so a text is not looked for twice; nothing makes or lets go of a key
+    /// of the policy between the two.
+    fn key_found(&self, found: Self::Found<'_>) -> Result<K, KeyUnkept>;
 }
 
 /// The keys of the policies whose key is its own text (`Heap`, [`Static`]): nothing to hand a
@@ -884,6 +883,10 @@ impl KeyMaker<String> for InlineKeys {
     fn lookup<'t>(&self, text: &'t str) -> &'t str {
         text
     }
+
+    fn key_found(&self, found: &str) -> Result<String, KeyUnkept> {
+        self.key(found)
+    }
 }
 
 impl<const N: usize> KeyMaker<heapless::String<N>> for InlineKeys {
@@ -903,6 +906,10 @@ impl<const N: usize> KeyMaker<heapless::String<N>> for InlineKeys {
 
     fn lookup<'t>(&self, text: &'t str) -> &'t str {
         text
+    }
+
+    fn key_found(&self, found: &str) -> Result<heapless::String<N>, KeyUnkept> {
+        self.key(found)
     }
 }
 

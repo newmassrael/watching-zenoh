@@ -22,21 +22,21 @@ SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
   multi-threaded arm, the unstable API, publication and subscription, queries and queryables,
   liveliness, scouting, unicast and multicast transports over tcp and udp, the advanced publisher
   and subscriber, and connectivity events.
-- The library's own extension doors of the build's profile, `host-peer-ext-admin`: a transport
+- The library's own extension functions of the build's profile, `host-peer-ext-admin`: a transport
 <!-- arm: end -->
 <!-- arm: single-threaded -->
 - zenoh-pico's API as zenoh-pico's own headers declare it, for this library's build: the
   single-threaded arm, the unstable API, publication and subscription, queries and queryables,
   liveliness, scouting, unicast and multicast transports over tcp and udp, the advanced publisher
   and subscriber, and connectivity events.
-- The library's own extension doors of the build's profile, `host-peer-ext-admin-st`: a transport
+- The library's own extension functions of the build's profile, `host-peer-ext-admin-st`: a transport
 <!-- arm: end -->
   the program supplies; the policies and limits of a session chosen when it opens, by a
   configuration document;
   end-to-end protection, its receiving judge and a judge per sender; supervision of periodic
   streams; message instances; the message catalog; the replay cache and the declaration watch;
   key ids shared by every node of a deployment; and a time base the program supplies, whose time
-  the timers of a session run on in place of the system's clock. `README.md` lists their doors.
+  the timers of a session run on in place of the system's clock. `README.md` lists their functions.
 - The examples of the C API, a message catalog sample, the usage notes, the licence of the
   library and the notices of every package it links.
 
@@ -63,7 +63,7 @@ through it.
   single-threaded arm: `zp_read`, `zp_send_keep_alive` and `zp_spin_once` on the program's own
   thread, every callback inside those calls, and no thread the library starts. zenoh-pico's
   multi-threaded arm, stepped by its read task, is a build of its own, the release's packages of
-  `host-peer-ext-admin`; so are the library's own doors that step a session in place of that task
+  `host-peer-ext-admin`; so are the library's own functions that step a session in place of that task
   (`zext_session_step`, `zext_config_set_drive`): `README.md`, "Threads and callbacks".
 <!-- arm: end -->
 - Gossip, which a session told of a node by a peer uses to dial it, is not in this build: the pico

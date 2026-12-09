@@ -298,6 +298,9 @@ _add(
         # C1z, C1bl, C1bi), none reaching `zenoh-pico-sys` or
         # `wz-integration-tests`, so it takes this row's package and not cmake.
         "feature-gates-peel",
+        # The third peel (night run 48197397628) builds what C1j builds, so it
+        # takes the rows the job above takes.
+        "feature-gates-peel-3",
         # Six lanes peeled off `feature-gates` for its budget a second time (C2,
         # C4, C4b, C1i, C1bo, C1cj). C2 is the workspace clippy, so every member
         # this row reaches is reached.
@@ -377,6 +380,9 @@ _add(
         # C1z, C1bl, C1bi), none reaching `zenoh-pico-sys` or
         # `wz-integration-tests`, so it takes this row's package and not cmake.
         "feature-gates-peel",
+        # The third peel (night run 48197397628) builds what C1j builds, so it
+        # takes the rows the job above takes.
+        "feature-gates-peel-3",
         # The second peel: C2 is the workspace clippy (see the libclang row).
         "feature-gates-peel-2",
         "routing-adminspace",
@@ -442,6 +448,9 @@ _add(
         # C1z, C1bl, C1bi), none reaching `zenoh-pico-sys` or
         # `wz-integration-tests`, so it takes this row's package and not cmake.
         "feature-gates-peel",
+        # The third peel (night run 48197397628) builds what C1j builds, so it
+        # takes the rows the job above takes.
+        "feature-gates-peel-3",
         # The second peel: C2 is the workspace clippy, which selects the TLS and
         # QUIC link features where `ring` is reached.
         "feature-gates-peel-2",
@@ -673,6 +682,9 @@ _add(
         # C1z, C1bl, C1bi), none reaching `zenoh-pico-sys` or
         # `wz-integration-tests`, so it takes this row's package and not cmake.
         "feature-gates-peel",
+        # The third peel (night run 48197397628) builds what C1j builds, so it
+        # takes the rows the job above takes.
+        "feature-gates-peel-3",
         "feature-gates-peel-2",
         "routing-adminspace",
         # The adminspace lanes, peeled off the job above for its budget: the same

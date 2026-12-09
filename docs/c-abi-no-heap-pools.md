@@ -25,11 +25,15 @@ Linux and in the slots of the DLL's import address table on Windows, so on Windo
 DLL allocates inside a call the library makes of it (Winsock's own bookkeeping) is the system's and
 is not counted, where on Linux the C library's own allocations are.
 
-A link made after the open asks which interfaces its local address sits on. On Linux that is read
-from the kernel's routing socket into a buffer of the walk's own, and on Windows from the system's
-table of unicast addresses, which the system allocates and is given back. On macOS and the BSDs it
-is `getifaddrs`' list, which the C library takes from its own heap: the no-heap contract's open
-cell on those hosts, measured by no lane.
+A link made after the open asks which interfaces its local address sits on. On Linux with the
+`interface-list-no-heap` capability that is read from the kernel's routing socket into a buffer of
+the walk's own, and on Windows from the system's table of unicast addresses, which the system
+allocates and is given back. Without the capability on Linux, and on macOS and the BSDs either way,
+it is `getifaddrs`' list, which the C library takes from its own heap: the no-heap contract's open
+cell, declared as zenoh-pico's own (its link reads the same list the same way). The release
+profiles and the every-capability profiles turn the capability on, so Layer C1nh holds a Linux link
+made after the open to no heap; the zenoh-pico preset and its twin leave it off, and the open cell
+on macOS and the BSDs is measured by no lane.
 
 Read on the tree of this note (base `c72460b306`): **2,595 site lines in 186 files.** By crate:
 `wz-session-core` 1,520 in 90 files, `wz-capi-pico` 443 in 47, `wz-capi-coop` 323 in 15,

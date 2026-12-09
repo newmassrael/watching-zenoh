@@ -566,8 +566,11 @@ export CARGO_TERM_PROGRESS_WHEN="${CARGO_TERM_PROGRESS_WHEN:-never}"
 # the final verdict — is flushed before we exit: zero omission. The tee also
 # writes to the original stdout, so console + hook output is unchanged, and the
 # real exit code is preserved. Opt out with RUNCI_NO_SELF_LOG=1.
+# The directory is named whether or not the run logs itself: a failing lane keeps its files under
+# it (`run_layer`), and the test harness a lane runs reads it from the environment.
+RUNCI_LOG_DIR="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/crates/target/run-ci-logs}"
+export RUNCI_LOG_DIR
 if [[ "${RUNCI_NO_SELF_LOG:-0}" != "1" ]]; then
-    RUNCI_LOG_DIR="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/crates/target/run-ci-logs}"
     mkdir -p "$RUNCI_LOG_DIR"
     RUNCI_LOG_FILE="${RUNCI_LOG_FILE:-$RUNCI_LOG_DIR/run-ci-$(date +%Y%m%d-%H%M%S)-$$.log}"
     exec > >(tee "$RUNCI_LOG_FILE") 2>&1
@@ -1600,6 +1603,43 @@ _runci_lane_mktemp() {
     mktemp "$@" "$_RUNCI_LANE_TMP/f.XXXXXX"
 }
 
+# What a failing lane leaves for the one who reads it, so a red is read from its own run and not
+# from a rerun that may not fail. Each lane gets `RUNCI_FAILED_DIR` (`$RUNCI_LOG_DIR/failed/<lane>`):
+# a test harness that fails writes its children's captures there (`ChildGuard` in
+# crates/wz-integration-tests), and the lane's own files are moved there before they are removed.
+# A lane that passes keeps nothing, and the hosted jobs upload the log directory when they fail
+# (.github/actions/keep-run-ci-logs). Panics carry their backtrace, and a wz demo a test spawns
+# logs at `debug` into the capture the test already takes (`demo_log_filter` keeps the witness
+# modules at `info` whatever is asked). Not on Windows, where a capture is read in one call of at
+# most a megabyte (`CAPTURE_READ_CHUNK`), which a demo's `debug` output can outgrow.
+_runci_lane_evidence_open() {
+    export RUST_BACKTRACE="${RUST_BACKTRACE:-1}"
+    case "${OSTYPE:-}" in
+        msys* | cygwin* | win*) ;;
+        *) export WZ_TEST_DEMO_LOG="${WZ_TEST_DEMO_LOG:-debug}" ;;
+    esac
+    export RUNCI_FAILED_DIR="$RUNCI_LOG_DIR/failed/$1"
+    _runci_lane_evidence_drop
+}
+
+_runci_lane_evidence_drop() {
+    if [[ -e "$RUNCI_FAILED_DIR" ]]; then
+        chmod -R u+rwX "$RUNCI_FAILED_DIR" 2>/dev/null
+        rm -rf "$RUNCI_FAILED_DIR"
+    fi
+}
+
+_runci_lane_evidence_keep() {
+    if [[ -n "$_RUNCI_LANE_TMP" && -d "$_RUNCI_LANE_TMP" ]] \
+        && mkdir -p "$RUNCI_FAILED_DIR" \
+        && mv "$_RUNCI_LANE_TMP" "$RUNCI_FAILED_DIR/lane-files"; then
+        _RUNCI_LANE_TMP=""
+    fi
+    if [[ -d "$RUNCI_FAILED_DIR" ]]; then
+        echo "[$(_runci_ts)] INFO  what the failing lane left is kept in $RUNCI_FAILED_DIR" >&2
+    fi
+}
+
 _runci_lane_tmp_end() {
     if [[ -n "$_RUNCI_LANE_TMP" ]]; then
         # A fixture may leave a directory closed to its owner (C0g's hand-back leg makes one on
@@ -1632,6 +1672,7 @@ run_layer() {
     fi
     echo "[$(_runci_ts)] INFO  ──── Layer $name ────"
     local start=$SECONDS
+    _runci_lane_evidence_open "$name"
     _RUNCI_TEST_LAYER="$name"
     if ! _RUNCI_TEST_SETS="$(mktemp -d)"; then
         echo "[$(_runci_ts)] ERROR Layer $name FAIL (no temporary directory for its test names)" >&2
@@ -1677,6 +1718,7 @@ run_layer() {
             FAILED_LAYERS+=("$name (test record)")
             return 1
         fi
+        _runci_lane_evidence_drop
         echo "[$(_runci_ts)] INFO  Layer $name pass ($((SECONDS - start))s)"
         # R2275 — the reading can REFUSE the pass it just read (a lane that
         # printed nothing at all). It has already named the lane in
@@ -1689,6 +1731,7 @@ run_layer() {
         local rc=$?
         trap - DEBUG
         set +T
+        _runci_lane_evidence_keep
         _runci_lane_tmp_end
         echo "[$(_runci_ts)] ERROR Layer $name FAIL (rc=$rc, $((SECONDS - start))s)" >&2
         _runci_test_sets_end
@@ -3006,6 +3049,11 @@ layer_c0_test_discipline() {
     # checkout is in Layer Z, which provisions one.
     _runci_leg family_notice_gate.selftest -- python3 scripts/lib/family_notice_gate.py --selftest
     _runci_leg family_notice_gate --after family_notice_gate.selftest -- python3 scripts/lib/family_notice_gate.py --check
+    # A lane that fails keeps what its run said and its hosted job uploads it: the directory
+    # run_layer gives each lane, the harness's guard that writes into it, and the keep step that
+    # ends every lane job are held to each other.
+    _runci_leg failed_lane_evidence_gate.selftest -- python3 scripts/lib/failed_lane_evidence_gate.py --selftest
+    _runci_leg failed_lane_evidence_gate --after failed_lane_evidence_gate.selftest -- python3 scripts/lib/failed_lane_evidence_gate.py --check
     # The logic census's COVERAGE gate. `docs/zenoh-logic-as-sce-kinds.md` classifies the
     # hand-written protocol logic slice by slice, and its first six slices were scoped by hand:
     # the cooperative engine's C ABI, the MCU network stacks and more were outside it with
@@ -3829,6 +3877,12 @@ layer_c0_test_discipline() {
     # A text read.
     _runci_leg red_lanes.selftest -- python3 scripts/lib/red_lanes.py --selftest
     _runci_leg red_lanes --after red_lanes.selftest -- python3 scripts/lib/red_lanes.py --check
+    # Pre-push gate 0w: the router pin moves in two landings, declare then move, and the move waits
+    # for main to save the declared router. The selftest judges fixture landings and declarations;
+    # the check holds the tree's declaration and the action's two cache keys to the module. A text
+    # read.
+    _runci_leg router_pin_warm.selftest -- python3 scripts/lib/router_pin_warm.py --selftest
+    _runci_leg router_pin_warm --after router_pin_warm.selftest -- python3 scripts/lib/router_pin_warm.py --check
     # Where the planner keeps what it read, once for every checkout of a clone: the selftest's
     # clone, worktree and unpacked tree are directories of its own.
     _runci_leg plan_store.selftest -- python3 scripts/lib/plan_store.py --selftest
@@ -12477,6 +12531,9 @@ layer_c1ch_capi_c_config_surface() {
 # The reduced POINTS (open-debt items 339 and 730) are graded at push time only,
 # over the files a push changed; this lane runs their selector's selftest so a
 # change to it is judged even when no push grades a point.
+#
+# Hosted CI runs the sweep in shards (`WZ_C1CF_SHARD` of `WZ_C1CF_SHARDS`, which
+# the gate script reads); unsharded, a local run, it builds every member.
 layer_c1cf_reduced_features() {
     _runci_legs_open C1cf || return 1
     _runci_leg reduced_points_gate.selftest -- python3 scripts/lib/reduced_points_gate.py --selftest
@@ -13184,7 +13241,8 @@ layer_c1nh_no_heap_after_open() {
     # (`link-accessors`): each accept the listener counts asks the host's interface table for
     # 127.0.0.1, a row of the table as a NIC's address is, so a link made after the open is held to
     # no heap on Linux as the package test holds it on Windows. A profile that turns them off would
-    # leave that path unread, and fails here by name.
+    # leave that path unread, and fails here by name; so does one without `interface-list-no-heap`,
+    # whose walk would read `getifaddrs`' list from the C library's heap on Linux.
     local all_st_resolved all_mt_resolved
     local -a all_st=() all_mt=()
     all_st_resolved="$(_c1nh_arm_build configs/profiles/host-peer-all-st.conf single-threaded)" ||
@@ -13200,6 +13258,14 @@ layer_c1nh_no_heap_after_open() {
             *)
                 echo "  C1nh FAIL: an every-capability profile resolved without link-accessors:" \
                     "$all_features" >&2
+                return 1
+                ;;
+        esac
+        case ",$all_features," in
+            *,interface-list-no-heap,*) ;;
+            *)
+                echo "  C1nh FAIL: an every-capability profile resolved without" \
+                    "interface-list-no-heap: $all_features" >&2
                 return 1
                 ;;
         esac
@@ -15490,7 +15556,7 @@ layer_c1bx_tls_record_oracle() {
 # budget below is 12 crates and not 27. The totals it carries are 639 across
 # those twelve, of which 465 are two crates.
 layer_c1bz_docs_resolve() {
-    local crate count expected budget failed=0 seen=""
+    local crate count expected budget failed=0 seen="" started members
     # BEFORE the loop, because a bad subset name would otherwise select nothing
     # and the loop would report clean over an empty population.
     _c1bz_check_subset || return 1
@@ -15941,10 +16007,12 @@ layer_c1bz_docs_resolve() {
         # A crate that refuses some combination of its own features declares its documentation
         # sets in its manifest (`scripts/lib/doc_feature_sets.py`), and is documented once per
         # set; every other crate is documented once, under `--all-features`, as above.
+        started=$SECONDS
         count="$(_c1bz_count_findings "$crate")" || {
             failed=1
             continue
         }
+        echo "  C1bz cost: $crate $((SECONDS - started))"
         expected="$(grep -oE "\b${crate}:[0-9]+" <<<"$budget" | cut -d: -f2)"
         expected="${expected:-0}"
         seen="$seen $crate"
@@ -15978,18 +16046,25 @@ layer_c1bz_docs_resolve() {
     fi
 
     # A budget line naming a crate the workspace no longer has is a budget nobody
-    # is reading. Same reason the orphan ledger rejects a resolved entry.
+    # is reading. Same reason the orphan ledger rejects a resolved entry. Read
+    # against the members, not the crates this run measured, which a shard splits.
+    members="$(_c1bz_members)"
     while read -r crate; do
         [[ -n "$crate" ]] || continue
         crate="${crate%%:*}"
-        grep -qw -- "$crate" <<<"$seen" || {
+        grep -qx -- "$crate" <<<"$members" || {
             echo "  C1bz FAIL: the budget names $crate, which is not a workspace member"
             failed=1
         }
     done < <(tr -s " " "\n" <<<"$budget" | grep ":")
 
     [[ $failed -eq 0 ]] || return 1
-    echo "  C1bz: every workspace crate's docs resolve, or spend exactly their budget"
+    if [[ -z "${seen// /}" ]]; then
+        echo "  C1bz FAIL: shard ${WZ_C1BZ_SHARD:-0} of ${WZ_C1BZ_SHARDS:-1} measured no crate"
+        return 1
+    fi
+    echo "  C1bz: every crate of shard ${WZ_C1BZ_SHARD:-0} of ${WZ_C1BZ_SHARDS:-1} resolves its" \
+        "docs, or spends exactly its budget"
 }
 
 # The rustdoc findings of one crate, summed over the feature configurations it is documented
@@ -16004,23 +16079,35 @@ _c1bz_count_findings() {
         return 1
     }
     # One `<label> <cargo argument>...` line per set.
+    # Each finding is printed with its place on stderr, so a red names the links it counted.
+    local findings
     while read -r label args_line; do
         [[ -n "$label" ]] || continue
         read -r -a args <<<"$args_line"
-        n="$(_c1bz_doc_errors "$crate" "${args[@]}" | grep -c . || true)"
+        findings="$(_c1bz_doc_errors "$crate" "${args[@]}")"
+        n="$(grep -c . <<<"$findings" || true)"
+        if ((n > 0)); then
+            sed "s|^|  C1bz finding: $crate ($label): |" <<<"$findings" >&2
+        fi
         total=$((total + n))
     done <<<"$sets"
     echo "$total"
 }
 
 # The rustdoc findings of one `cargo doc` of `$1` under the cargo arguments that follow, one
-# per line. EVERY error, not one kind (R311y711's lesson above); the trailing `could not
+# per line, each with the place rustdoc gives on the line after it (`--> file:line:col`).
+# EVERY error, not one kind (R311y711's lesson above); the trailing `could not
 # document <crate>` summary is one line per failing crate rather than a finding.
 _c1bz_doc_errors() {
     local crate=$1
     shift
-    (cd crates && cargo doc -p "$crate" --no-deps --quiet "$@" 2>&1) |
-        grep -E '^error' | grep -vE '^error: could not document' || true
+    (cd crates && cargo doc -p "$crate" --no-deps --quiet "$@" 2>&1) | awk '
+        pending && /^ *--> / { sub(/^ *--> /, ""); print msg " (" $0 ")"; pending = 0; next }
+        pending { print msg; pending = 0 }
+        /^error: could not document/ { next }
+        /^error/ { msg = $0; pending = 1; next }
+        END { if (pending) print msg }
+    ' || true
 }
 
 # ── Layer C1bzr: the docs resolve in the SMALLER configurations too.
@@ -16085,18 +16172,25 @@ layer_c1bzr_reduced_docs_resolve() {
 # stream would run the loop zero times and leave the lane green. Rejection
 # therefore lives in `_c1bz_check_subset` below, which runs BEFORE the loop and
 # can actually fail it.
+#
+# Hosted CI runs the lane in shards (`WZ_C1BZ_SHARD` of `WZ_C1BZ_SHARDS`): a shard measures
+# every N-th crate of the list, counted from its own index, so the shards partition it.
+# `_c1bz_check_subset` refuses a shard that is none before the loop.
 _c1bz_crate_list() {
-    local members member want
+    local members member want position=0
+    local shards="${WZ_C1BZ_SHARDS:-1}" shard="${WZ_C1BZ_SHARD:-0}"
     members="$(_c1bz_members)"
-    if [[ -z "${WZ_C1BZ_ONLY:-}" ]]; then
-        printf '%s\n' "$members"
-        return 0
-    fi
     for member in $members; do
-        for want in ${WZ_C1BZ_ONLY}; do
-            [[ "$member" == "$want" ]] && printf '%s\n' "$member"
-        done
+        if [[ -n "${WZ_C1BZ_ONLY:-}" ]]; then
+            for want in ${WZ_C1BZ_ONLY}; do
+                [[ "$member" == "$want" ]] && break
+            done
+            [[ "$member" == "$want" ]] || continue
+        fi
+        position=$((position + 1))
+        (((position - 1) % shards == shard)) && printf '%s\n' "$member"
     done
+    return 0
 }
 
 _c1bz_members() {
@@ -16110,6 +16204,12 @@ _c1bz_members() {
 # "measured nothing" would print the same green line as "measured clean".
 _c1bz_check_subset() {
     local members want
+    local shards="${WZ_C1BZ_SHARDS:-1}" shard="${WZ_C1BZ_SHARD:-0}"
+    if ! [[ "$shards" =~ ^[1-9][0-9]*$ && "$shard" =~ ^(0|[1-9][0-9]*)$ ]] || ((shard >= shards)); then
+        echo "  C1bz FAIL: shard '$shard' of '$shards' is not a shard of the lane" \
+             "(WZ_C1BZ_SHARD must be below WZ_C1BZ_SHARDS, both whole numbers)" >&2
+        return 1
+    fi
     [[ -n "${WZ_C1BZ_ONLY:-}" ]] || return 0
     members="$(_c1bz_members)"
     if [[ -z "$members" ]]; then
@@ -27528,7 +27628,7 @@ layer_c1ce_api_compat_c_unstable_oracle() {
     # where no buffer can be SHM would leave the assertion true and empty.
     #
     # One of them additionally needs the zenoh-pico CLIs as the foreign
-    # counterparty; ci.yml's capi-c-arms job builds them ahead of this lane.
+    # counterparty; nightly.yml's capi-c-arms job builds them ahead of this lane.
     for leg in \
         upstream_z_advanced_pub_on_wz_capi_c_puts_the_same_sample_and_no_adv_leak \
         upstream_z_advanced_sub_on_wz_capi_c_receives_the_same_samples_from_real_pico; do

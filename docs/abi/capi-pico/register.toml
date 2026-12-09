@@ -707,6 +707,33 @@ is HELD_WRITERS, which the limits key states as it states the other held values.
 A break, approved by the coordinator (main session), 2026-12-09: the numbers of the pools of payload blocks moved up by one to keep them the last numbers after the new kind of writers, so a program built against the old numbers reads another pool
 '''
 
+[[revision]]
+revision = 42
+major = 1
+records = ["interface-list-no-heap"]
+summary = '''
+The host's interface list read without the heap (the interface-list-no-heap capability): on Linux
+the interface walk reads the kernel's routing socket into a buffer of its own, so a link made after
+a session opens takes nothing from any heap. Off, as in the zenoh-pico preset, the walk reads
+getifaddrs' list from the C library's heap, as zenoh-pico's link does. No door and no layout
+changes; the release profiles turn it on.
+'''
+
+[[revision]]
+revision = 43
+major = 1
+records = ["pico-tls-memory-place-and-release-pair"]
+summary = '''
+zext_tls_memory_place and zext_tls_memory_release are a pair. A place while memory is placed is
+refused with Z_EINVAL and leaves the placed memory where it was, where it used to replace it and
+hand the earlier block back unannounced; a release with no memory placed, before or after the
+start, is refused with Z_EINVAL, where it used to answer Z_OK. Memory placed before a start the
+program made itself is left unused, and one release gives it back.
+A change of meaning, approved by coordinator 2026-12-09 (owner: the TLS memory pair refuses a call its state cannot take): A place that silently replaced placed memory, and a release that answered Z_OK with nothing to
+give back, told a program its memory had moved when it had not: both are calls the state cannot
+take, which zenoh-pico answers with Z_EINVAL (_Z_ERR_INVALID), so no new code is added.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -1383,3 +1410,8 @@ since = 39
 id = 122
 name = "serialize-quota"
 since = 40
+
+[[capability]]
+id = 123
+name = "interface-list-no-heap"
+since = 42

@@ -426,6 +426,16 @@ pub const DEFAULT_LINK_MTU: usize = 65_535;
 /// the batch it advertises is that (`BoxedLinkDriver::link_rx_capacity`).
 pub const UDP_LINK_MTU: usize = 1450;
 
+/// The largest datagram a zenoh UDP link declares it receives, zenoh's
+/// (`io/zenoh-links/zenoh-link-udp/src/lib.rs` @
+/// `const UDP_MAX_MTU: BatchSize = u16::MAX - 8 - 40;`): the 16-bit length, less a UDP
+/// header and an IPv6 one. Its listener reads each datagram into a buffer of that many bytes
+/// (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @
+/// `let mut buff = zenoh_buffers::vec::uninit(UDP_MAX_MTU as usize);`), and so does a datagram
+/// link of the zenoh preset. A datagram longer than the buffer is cut by the socket, which the
+/// receive tells and the link refuses whole, a handshake message too: zenoh reads none past it.
+pub const UDP_MAX_MTU: u16 = u16::MAX - 8 - 40;
+
 /// The width of the length a streamed link writes in front of every batch: the
 /// `StreamEnvelope` `payload_len`, a little-endian `u16` (zenoh's `BatchSize`).
 ///

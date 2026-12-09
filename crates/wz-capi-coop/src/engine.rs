@@ -4915,7 +4915,8 @@ struct Fan<'s> {
     /// blocking send waits on for its room with the session let go of (`BehindWaiters`).
     droppable: bool,
     /// The faces a publish handed to the session was dropped on, passed over
-    /// (`LinkRooms::skips`).
+    /// (`LinkRooms::skips`). The send-lock form hands no publish to the session.
+    #[cfg(not(wz_send_lock))]
     skip: Option<&'s DroppedOn>,
     /// What the passes before found (`Session::until_room`): the faces the last found no room
     /// on, the only ones sent to, and the send's places in their lines; `None` on a put's first
@@ -5452,7 +5453,7 @@ impl LinkLeg<'_> {
 /// before the session's lock (`Session::on_faces`), and by a
 /// try of the face's place otherwise ([`publish_on`]). `None` while the face's place holds no
 /// wire, or is not lent. A build that sends each face's leg alone sends no put under the session.
-#[cfg(not(wz_face_places))]
+#[cfg(not(any(wz_face_places, wz_send_lock)))]
 #[inline(always)]
 fn publish_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     wire: &direct::DirectWire<'_, L, C, Abi>,
@@ -5469,7 +5470,7 @@ fn publish_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
 
 /// Send `leg` over the link `wire` holds as `how` says, the link's session lent as [`send_on`]
 /// lends it. `None` while the link is not lent.
-#[cfg(not(wz_face_places))]
+#[cfg(not(any(wz_face_places, wz_send_lock)))]
 fn publish_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     wire: &impl LendsSession<Session = LinkSession<C, D>>,
     leg: &LinkLeg<'_>,
@@ -5488,7 +5489,7 @@ fn publish_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// (`SessionLinkActions::keeps_chain_for`), read where [`publish_through`] would send to it: through
 /// the hold `tx` has of the face's place, or a try of the link's session otherwise. `false` while
 /// the link is not lent, as a send to it would reach nothing.
-#[cfg(not(wz_face_places))]
+#[cfg(not(any(wz_face_places, wz_send_lock)))]
 fn keeps_chain_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     wire: &direct::DirectWire<'_, L, C, Abi>,
     tx: LinkTxOf<'_, C, L>,
@@ -5506,7 +5507,7 @@ fn keeps_chain_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: En
 /// How many fragments left of the chain the link `wire` holds keeps for `sender`
 /// (`SessionLinkActions::kept_chain_sent`), read as [`keeps_chain_through`] reads whether it keeps
 /// one. `None` where it keeps none, or while the link is not lent.
-#[cfg(not(wz_face_places))]
+#[cfg(not(any(wz_face_places, wz_send_lock)))]
 fn kept_chain_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     wire: &direct::DirectWire<'_, L, C, Abi>,
     tx: LinkTxOf<'_, C, L>,
@@ -6249,6 +6250,56 @@ type LinkStage = OwnStage;
 struct SendHeld<'a> {
     _guard: wz_host_sync::in_place::MutexGuard<'a, ()>,
     _rank: RankHeld,
+    #[cfg(all(debug_assertions, feature = "std"))]
+    _here: SendHere,
+}
+
+/// A debug build's mark of a send lock the calling thread holds, by the lock's address: a take of
+/// it again on that thread would wait for itself for ever, so it fails at once by name instead,
+/// whatever path reached it. The rank's check passes such a take, as the lock's rank is the one
+/// held, and a wait on a face's place under it is the form's order.
+#[cfg(all(wz_send_lock, debug_assertions, feature = "std"))]
+struct SendHere(usize);
+
+#[cfg(all(wz_send_lock, debug_assertions, feature = "std"))]
+std::thread_local! {
+    static SENDS_HERE: core::cell::RefCell<std::vec::Vec<usize>> =
+        const { core::cell::RefCell::new(std::vec::Vec::new()) };
+}
+
+#[cfg(all(wz_send_lock, debug_assertions, feature = "std"))]
+impl SendHere {
+    /// Whether the calling thread holds a session's send lock.
+    fn any() -> bool {
+        SENDS_HERE.with(|here| !here.borrow().is_empty())
+    }
+
+    /// The mark of the lock at `lock`, checked before its take waits.
+    #[track_caller]
+    fn enter<T>(lock: &T) -> Self {
+        let at = core::ptr::from_ref(lock) as usize;
+        SENDS_HERE.with(|here| {
+            let mut here = here.borrow_mut();
+            assert!(
+                !here.contains(&at),
+                "the session's send lock is taken again on the thread that holds it"
+            );
+            here.push(at);
+        });
+        Self(at)
+    }
+}
+
+#[cfg(all(wz_send_lock, debug_assertions, feature = "std"))]
+impl Drop for SendHere {
+    fn drop(&mut self) {
+        SENDS_HERE.with(|here| {
+            let mut here = here.borrow_mut();
+            if let Some(found) = here.iter().rposition(|&at| at == self.0) {
+                here.remove(found);
+            }
+        });
+    }
 }
 
 /// The session's state, held: what [`Session::live`] hands a caller that may act on it.
@@ -7657,6 +7708,13 @@ fn found_held<U>(lent: &Lend<U>) {
     debug_assert!(
         !matches!(lent, Lend::Held),
         "a send on a face's link found it held"
+    );
+    // Where the faces share the session's send lock, a send may hold a face's place with the
+    // session's lock let go of: only a send under the send lock finds every place free.
+    #[cfg(all(wz_send_lock, debug_assertions, feature = "std"))]
+    debug_assert!(
+        SendHere::any(),
+        "a send on a face's link is made without the session's send lock"
     );
 }
 
@@ -15138,7 +15196,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wz_session_core::transport_tx::BatchLendCounts,
         wz_session_core::transport_tx::FrameLendCounts,
     )> {
-        self.live().and_then(|core| {
+        self.live_to_send().and_then(|core| {
             let (_, wire) = core.0.up_wires_at().next()?;
             lend_actions(&wire, |actions: &LinkActions<C, SinkOf<L>>| {
                 (actions.batch_lend_counts(), actions.frame_lend_counts())
@@ -15633,9 +15691,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The session's state for a send made under its lock: [`Self::live`], taken after the
-    /// session's send lock where the faces share one (`SendHeld`), which the hold lets go of
-    /// last. `None` once the session is closed.
+    /// The session's state for a send made under its lock, or any lend of a face's link there:
+    /// [`Self::live`], taken after the session's send lock where the faces share one
+    /// (`SendHeld`), which the hold lets go of last, as a send may hold a face's place there with
+    /// the session's lock let go of. `None` once the session is closed.
     #[inline(always)]
     #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn live_to_send(&self) -> Option<LiveCore<'_, L, C, Abi>> {
@@ -15655,11 +15714,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's send lock, waited for: taken before the session's lock and before any wait
     /// on a face's or a group's send place, at the rank of those places.
     #[cfg(wz_send_lock)]
+    #[cfg_attr(all(debug_assertions, feature = "std"), track_caller)]
     fn send_held(&self) -> SendHeld<'_> {
+        #[cfg(all(debug_assertions, feature = "std"))]
+        let here = SendHere::enter(&self.send_lock);
         let rank = crate::form::rank_waited(HoldRank::SendPlace).naming(&self.send_lock);
         SendHeld {
             _guard: self.send_lock.lock(),
             _rank: rank,
+            #[cfg(all(debug_assertions, feature = "std"))]
+            _here: here,
         }
     }
 
@@ -15670,6 +15734,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(SendHeld {
             _guard: guard,
             _rank: crate::form::rank_tried(HoldRank::SendPlace).naming(&self.send_lock),
+            #[cfg(all(debug_assertions, feature = "std"))]
+            _here: SendHere::enter(&self.send_lock),
         })
     }
 
@@ -15803,8 +15869,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return ToPublish::Closed;
             }
             // Where the faces share the send lock it is tried first, as zenoh-pico's droppable
-            // put tries its transmit lock: one another send holds is answered as the session held
-            // by that send, which holds the session too or is about to.
+            // put tries its transmit lock: one another send holds is answered by what that send
+            // marks it is doing (`SendingOn`), whether it holds the session's lock or writes the
+            // faces with it let go of (`Self::legs_after_take`).
             #[cfg(wz_send_lock)]
             let send = self.try_send_held();
             #[cfg(wz_send_lock)]
@@ -16001,7 +16068,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "transport-stats")]
     pub fn transport_stats(&self) -> wz_session_core::stats::TransportStatsReport {
         let mut report = wz_session_core::stats::TransportStatsReport::default();
-        if let Some(core) = self.live() {
+        if let Some(core) = self.live_to_send() {
             for (_, wire) in core.0.up_wires_at() {
                 lend_actions(&wire, |actions: &LinkActions<C, SinkOf<L>>| {
                     report.absorb(&actions.stats_report());
@@ -16040,7 +16107,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// holds is read as the last read found it.
     #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
     pub(crate) fn stats_registry(&self) -> Option<wz_session_core::stats_registry::StatsRegistry> {
-        let mut core = self.live()?;
+        let mut core = self.live_to_send()?;
         core.0.engine.face_stats.as_ref()?;
         let now_ms = core.0.engine.clock.now_us() / 1000;
         let counted: Vec<(usize, wz_session_core::stats_registry::TransportMetrics)> = core
@@ -17966,10 +18033,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             0,
             &wait,
             |spent, again, no_room| {
-                let Some(mut core) = held.take().or_else(|| self.live_to_send()) else {
+                let Some(core) = held.take().or_else(|| self.live_to_send()) else {
                     return outcome;
                 };
-                // Marked as the holder for as long as it holds the session, as every publish is.
+                #[cfg(not(wz_send_lock))]
+                let mut core = core;
+                // Marked as the holder for as long as it holds the session, as every publish is,
+                // and where the faces share the send lock for as long as it holds that.
                 let publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
                 // What was handed to the session before this pass leaves before it, and what was
                 // handed while it held the session leaves after it.
@@ -17990,13 +18060,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             // Dropped behind a wait ahead of it on its first pass alone, as a
                             // droppable put's queue profile drops it (`BehindWaiters`).
                             droppable: droppable && again.is_none(),
+                            #[cfg(not(wz_send_lock))]
                             skip: None,
                             again,
                             no_room: Some(no_room),
                             sender,
                             wait: Some(&wait),
                         };
-                        self.fan_out_leg(&mut core.0, put, leg, fan, tx)
+                        #[cfg(wz_send_lock)]
+                        {
+                            self.fan_out_after_take(core, put, leg, fan)
+                        }
+                        #[cfg(not(wz_send_lock))]
+                        {
+                            self.fan_out_leg(&mut core.0, put, leg, fan, tx)
+                        }
                     }
                     // An empty key names nothing a link carries.
                     None => Err(FanoutError::ExceedsCapacity),
@@ -18007,6 +18085,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
                 self.send_handed(&mut core.0);
                 drop(publishing);
+                #[cfg(not(wz_send_lock))]
                 drop(core);
                 outcome
             },
@@ -18047,7 +18126,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::send_on_links`), then to each group beside them, which a pass after a wait for a
     /// face's room sends nothing, its first pass having sent every group.
     // Inlined whole: a put's leg sends through it in its own body, with no call added.
-    #[cfg(not(wz_face_places))]
+    #[cfg(not(any(wz_face_places, wz_send_lock)))]
     #[inline(always)]
     fn fan_out_leg(
         &self,
@@ -18077,6 +18156,144 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
         let _ = put;
+        outcome
+    }
+
+    /// `leg` sent as `fan` says where the faces share the session's send lock, from `core`, the
+    /// take that decided it (`Self::fan_out_unheld`): each group the put reaches, and the faces it
+    /// reaches that are up, read under the take; the take let go of with its send lock kept; and
+    /// each of those faces sent the leg under that lock alone (`Self::legs_after_take`), as
+    /// zenoh-pico writes its transport under its transmit lock once its session's lock is let go
+    /// of (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_session_mutex_unlock(zn);`, before
+    /// `_z_send_n_msg`). A read's step that takes the session's lock waits for no face's write.
+    #[cfg(wz_send_lock)]
+    fn fan_out_after_take(
+        &self,
+        core: LiveCore<'_, L, C, Abi>,
+        put: &Publication<'_>,
+        leg: &LinkLeg<'_>,
+        fan: Fan<'_>,
+    ) -> Result<usize, FanoutError> {
+        // The groups the put reaches, read under the take: a session whose transport is its group
+        // sends the put there alone, and groups beside the links are sent it on its first pass.
+        #[cfg(feature = "group")]
+        let groups = core.0.groups_reached(leg.reach);
+        let mut core = core;
+        let send = core.send.take();
+        debug_assert!(send.is_some(), "a put's take holds the session's send lock");
+        #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+        if !core.0.engine.config.groups.is_empty() {
+            drop(core);
+            let sent = self.put_on_group_rows_after_take(Self::group_put(put, leg.send), groups);
+            drop(send);
+            return sent;
+        }
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+        let groups = fan.again.is_none().then_some(groups);
+        #[cfg(not(feature = "group"))]
+        let _ = put;
+        // The faces the put reaches that are up, as the take reads them; a pass after a wait for
+        // room reaches the faces the pass before found none on alone.
+        let mut to = DroppedOn::none(0);
+        let mut last = None;
+        for (at, _) in core.0.up_wires_on(leg.reach) {
+            if fan.again.is_some_and(|again| !again.contains(at)) {
+                continue;
+            }
+            to.insert(at);
+            last = Some(at);
+        }
+        drop(core);
+        let outcome = self.legs_after_take(leg, fan, &to, last);
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+        if let Some(groups) = groups {
+            if let sent @ Err(_) =
+                self.put_on_group_rows_after_take(Self::group_put(put, leg.send), groups)
+            {
+                drop(send);
+                return sent;
+            }
+        }
+        drop(send);
+        outcome
+    }
+
+    /// Send `leg` as `fan` says to each face of `to`, the highest `last`, with the session's lock
+    /// let go of and its send lock held by the caller (`Self::fan_out_after_take`): each face's
+    /// place waited for, which no other holder has while that lock is held, the face marked as the
+    /// send's (`SendingOn`) while it is sent, and its link's want of room answered as a pass of a
+    /// fan-out answers it. A face the take found up whose place holds no link by now is passed by,
+    /// as a link that is down is. A droppable put is dropped on a face a blocking send waits on for
+    /// its room (`BehindWaiters`), counted once.
+    #[cfg(wz_send_lock)]
+    fn legs_after_take(
+        &self,
+        leg: &LinkLeg<'_>,
+        mut fan: Fan<'_>,
+        to: &DroppedOn,
+        last: Option<usize>,
+    ) -> Result<usize, FanoutError> {
+        let mut outcome = Ok(0);
+        let mut behind = BehindWaiters::new(fan.droppable, self.wait_before_drop_us);
+        let (how, sender, again, wait) = (fan.how, fan.sender, fan.again, fan.wait);
+        let asks_room = fan.no_room.is_some();
+        for at in (0..=last.unwrap_or(0)).filter(|at| last.is_some() && to.contains(*at)) {
+            if behind.drops(&self.rooms, self.held_drop, at) {
+                continue;
+            }
+            let Some(face) = self.direct.get(at) else {
+                continue;
+            };
+            let step = OnThisThread(|actions: &LinkHandle<C, SinkOf<L>>| {
+                // A pass of a put that may not be dropped stands back from a face another's wait
+                // for its room stands ahead of it on, as from one with no room.
+                if asks_room && self.passes_over(at, again, || actions.keeps_chain_for(sender)) {
+                    return None;
+                }
+                let _sending =
+                    SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+                #[cfg(all(test, feature = "std"))]
+                self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
+                let kept = wait.and_then(|_| actions.kept_chain_sent(sender));
+                let sent = leg.send_to(actions, how, sender);
+                if let Some(wait) = wait {
+                    wait.answered(sent.fate, kept, || actions.kept_chain_sent(sender));
+                }
+                Some(sent)
+            });
+            let Some(sent) = face
+                .lend_actions(move |actions| OnThisThread(step.get()(actions)))
+                .map(OnThisThread::get)
+            else {
+                continue;
+            };
+            let Some(sent) = sent else {
+                if let Some(no_room) = fan.no_room.as_deref_mut() {
+                    no_room.insert(at);
+                }
+                continue;
+            };
+            #[cfg(test)]
+            if sent.planned {
+                self.takes.planned.fetch_add(1, Ordering::Relaxed);
+            }
+            if sent.outcome.is_err() {
+                outcome = sent.outcome;
+            }
+            // Only a send that waits for no room finds none, and its pass waits for that face's.
+            if sent.fate == LegFate::NoRoom {
+                if let Some(no_room) = fan.no_room.as_deref_mut() {
+                    no_room.insert(at);
+                }
+            }
+        }
+        // A put so dropped is counted once and its caller told as its profile says.
+        if let Some(told) = behind.dropped() {
+            self.count_unsent_drop();
+            if told && outcome.is_ok() {
+                outcome = Err(FanoutError::HeldConduit);
+            }
+        }
         outcome
     }
 
@@ -18242,7 +18459,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// each link answers for itself. A face whose link had no room for a send that waits for none
     /// is put in the pass's set (`Fan::no_room`), and the faces after it are sent the put as ever.
     // Out of line: the publish and the put through a write filter send through this one body.
-    #[cfg(not(wz_face_places))]
+    #[cfg(not(any(wz_face_places, wz_send_lock)))]
     #[inline(never)]
     fn send_on_links(
         &self,
@@ -18257,9 +18474,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A face a blocking send waits on for its room, with the session let go of, is passed over
         // by a droppable put, as each face's leg is where the places are held apart: the room the
         // wait is for is not given to the droppable send that happens to look first.
-        #[cfg(any(wz_one_lock, wz_send_lock))]
+        #[cfg(wz_one_lock)]
         let mut behind = BehindWaiters::new(fan.droppable, self.wait_before_drop_us);
-        #[cfg(not(any(wz_one_lock, wz_send_lock)))]
+        #[cfg(not(wz_one_lock))]
         let _ = fan.droppable;
         // A put goes to the faces its reach takes it to alone (`Reach::face`).
         for (at, wire) in core.up_wires_on(leg.reach) {
@@ -18278,7 +18495,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 continue;
             }
-            #[cfg(any(wz_one_lock, wz_send_lock))]
+            #[cfg(wz_one_lock)]
             if behind.drops(&self.rooms, self.held_drop, at) {
                 continue;
             }
@@ -18327,7 +18544,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A put so dropped is counted once and its caller told as its profile says. A publish
         // handed to the session, which names the faces it was dropped on (`skip`), was counted
         // when it was handed and has no caller left to tell.
-        #[cfg(any(wz_one_lock, wz_send_lock))]
+        #[cfg(wz_one_lock)]
         if let Some(told) = behind.dropped() {
             if fan.skip.is_none() {
                 self.count_unsent_drop();
@@ -20796,7 +21013,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// has asked `u32::MAX` Interests has.
     #[cfg(all(test, feature = "std", feature = "liveliness-get"))]
     pub(crate) fn spend_interest_ids(&self) {
-        let Some(guard) = self.live() else {
+        let Some(guard) = self.live_to_send() else {
             return;
         };
         let core = &guard.0;
@@ -22388,19 +22605,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // groups' rows after both are let go of, each row's place before the session again.
         #[cfg(not(wz_face_places))]
         {
-            let links = self
-                .live_on_link(|core, tx| {
-                    let links = core
-                        .up_wires_at()
-                        .filter(|(_, wire)| {
-                            send_through(wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                                batch_link(actions, step)
-                            }) == Some(true)
-                        })
-                        .count();
-                    let groups = 0;
-                    links.saturating_add(groups)
+            // Where the faces share the send lock, a session none of whose faces is awake takes
+            // its lock for no step, as zenoh-pico's batch on a multicast transport takes none of
+            // its session's.
+            #[cfg(wz_send_lock)]
+            let awake = self.direct.any_awake();
+            #[cfg(not(wz_send_lock))]
+            let awake = true;
+            let links = awake
+                .then(|| {
+                    self.live_on_link(|core, tx| {
+                        let links = core
+                            .up_wires_at()
+                            .filter(|(_, wire)| {
+                                send_through(wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                                    batch_link(actions, step)
+                                }) == Some(true)
+                            })
+                            .count();
+                        let groups = 0;
+                        links.saturating_add(groups)
+                    })
                 })
+                .flatten()
                 .unwrap_or(0);
             #[cfg(feature = "group")]
             let groups = self.batch_group_rows(step);

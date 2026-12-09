@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R<landing> (no register item) -- the no-panic gate: which exported doors of a shipped C library
+"""R5006 (no register item) -- the no-panic gate: which exported doors of a shipped C library
 reach a panic, read from the linked library's call graph (docs/c-abi-engine-and-memory.md, decision
 Q5).
 

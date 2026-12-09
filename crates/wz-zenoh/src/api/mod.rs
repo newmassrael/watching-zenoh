@@ -55,10 +55,22 @@ pub(crate) mod handlers;
 pub(crate) mod info;
 pub(crate) mod liveliness;
 pub(crate) mod matching;
+#[cfg(feature = "app-transport")]
+pub(crate) mod program_transport;
 pub(crate) mod publisher;
 pub(crate) mod querier;
 pub(crate) mod query;
 pub(crate) mod queryable;
+// The simulated world the tests of the cooperative engine open their sessions in, over the
+// program's transport, on the program's time and turned by their drivers.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "program-driver",
+    feature = "time-base",
+    not(feature = "engine-tokio")
+))]
+pub(crate) mod sim_world;
 // R3706: the sample's remaining user, the reply, is slice Z3; until it lands the constructor from a
 // frame (`from_push`) has no caller.
 #[allow(dead_code)]
@@ -82,6 +94,8 @@ pub(crate) mod plugins;
 pub(crate) mod runtime;
 pub(crate) mod session;
 pub(crate) mod subscriber;
+#[cfg(feature = "time-base")]
+pub(crate) mod time_base;
 // R3706: the instrumentation of a frame at a node (`push_ts_interception`) is slice Z6b.
 #[cfg(feature = "unstable")]
 #[allow(dead_code)]

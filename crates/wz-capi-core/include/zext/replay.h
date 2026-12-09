@@ -109,10 +109,10 @@ typedef uint8_t zext_replay_live_t;
  * from its own monotonic clock when it gives none; the deadlines are judged
  * by zext_replay_subscriber_poll.
  *
- * THREADS. Each door runs under the object's lock. A subscriber's closure
+ * THREADS. Each function runs under the object's lock. A subscriber's closure
  * runs inside that lock, one sample at a time in the order the judge saw them,
  * on the thread the session hands the sample to or the one that polls, so it
- * must not call a door of its own subscriber. Keep the session (and a
+ * must not call a function of its own subscriber. Keep the session (and a
  * publisher's publisher) until the object is dropped. */
 
 /* The shape of a publisher's cache, read under SIZED STRUCTS (zext.h): how
@@ -200,8 +200,8 @@ zext_replay_publisher_record(const zext_loaned_replay_publisher_t *this_,
 
 /* Record a frame and put it, or hold it while an answer is served under
  * replay-serve-holds-sends; dispatch (may be NULL) says which. Under
- * segmented the frame goes out as the pieces of the serve door's profile, so
- * such a cache puts nothing before it serves. Z_OK when put or held; the
+ * segmented the frame goes out as the pieces of the serve function's profile,
+ * so such a cache puts nothing before it serves. Z_OK when put or held; the
  * put's code when it failed (the frame is recorded); Z_EINVAL for no such
  * instance, a frame past frame_max, an unknown kind, or a segmented cache that
  * does not serve yet (nothing recorded); ZEXT_ERR_NULL. */
@@ -341,7 +341,7 @@ zext_replay_subscriber_options_default(zext_replay_subscriber_options_t *this_);
  * receiver and the closure are taken on every path: on a refusal both are
  * dropped before this returns. Z_OK; ZEXT_ERR_NULL (also for a NULL closure,
  * one of no call, or a dropped time base); ZEXT_ERR_UNSUPPORTED for a time
- * base in a build without the time base's doors; ZEXT_ERR_SESSION_CLOSED;
+ * base in a build without the time base's functions; ZEXT_ERR_SESSION_CLOSED;
  * Z_EINVAL (-75) for an option out of range;
  * Z_EINVAL for a suffixed key that is no key expression; under
  * replay-reply-shape segmented, ZEXT_ERR_NULL for no segment_profile and
@@ -383,7 +383,7 @@ ZEXT_API bool ZEXT_CALL zext_internal_replay_subscriber_check(
     const zext_owned_replay_subscriber_t *this_);
 #endif /* ZEXT_FEATURE_REPLAY_CACHE */
 
-/* ================================================ pointer types of the doors (rule D1) */
+/* ================================================ pointer types of the functions */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_storage_size_t)(
     const zext_replay_shape_t *shape, size_t *out);

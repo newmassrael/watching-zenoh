@@ -167,10 +167,9 @@ engine-coop = [
     # starts it whatever the features: the engine's own space answers it, under what the
     # configuration states at each query, and the session applies the writes under its `config`.
     "wz-capi-coop/admin-space",
-    # The counts of each link and group, which the admin space's metrics leg writes from the
-    # registry of the session's transports, as upstream's default build counts them (its
-    # `stats`) and the tokio engine's node writes them (`adminspace-metrics`).
-    "wz-capi-coop/transport-stats",
+    # Its metrics gzipped unless a GET states `compression=false`, as upstream's always are
+    # (`zenoh/src/net/runtime/adminspace.rs` @ `encoding.push_str(";content-encoding=gzip");`).
+    "wz-capi-coop/metrics-gzip",
     # A listen locator the open does not require is tried once and the open goes on, and a peer's
     # connect endpoints it does not reach are dialled again behind it, as upstream's peer connects
     # in the background (`zenoh/src/net/runtime/orchestrator.rs` @
@@ -253,6 +252,25 @@ open-policies = []
 # engine; a build that names the tokio engine too runs that one (`build.rs`) and refuses the open
 # by name.
 program-driver = ["engine-coop"]
+# A wz-only door, not upstream's: `Config::set_transport`, which opens every link of the session
+# over a transport the program supplies (`ProgramTransport`, in `config`) in place of the
+# system's sockets, as the pico ABI's `zext_config_set_transport` and the zenoh-c ABI's
+# `wz_capi_c_config_transport` do, over the one port every ABI makes (`wz-capi-coop`'s
+# `program_port`). It is off by default for the reason `link-restriction` is. The cooperative
+# engine alone carries it, so the feature names that engine; a build that names the tokio engine
+# too runs that one and refuses the open by name.
+app-transport = ["engine-coop", "wz-capi-coop/app-transport", "wz-session-core/app-link"]
+# A wz-only door, not upstream's: `Config::set_time_base`, which runs every timer of the session
+# on a time the program supplies (`TimeBase`, in `config`) in place of the system's clock, as the
+# pico ABI's `zext_config_set_time_base` and the zenoh-c ABI's `wz_capi_c_config_time_base` do,
+# over the one time base every ABI holds (`wz-node-time`'s `time_base`). Off by default for the
+# reason `app-transport` is, and the cooperative engine's alone in the same way.
+time-base = [
+    "engine-coop",
+    "dep:wz-node-time",
+    "wz-node-time/time-base",
+    "wz-capi-coop/time-base",
+]
 # The key ids every node of a deployment shares, stated in the configuration's `zext/key-ids` member:
 # the dictionary and the key-wire form of one endpoint apart from the session's, which the open
 # hands its session. No item of the surface; off by default because a stock peer cannot read a key
@@ -398,6 +416,12 @@ tracing-instrument = [
     "wz-platform/tracing-instrument",
     "wz-runtime-tokio?/tracing-instrument",
 ]
+# Upstream's `stats`, off by default as upstream's is (`zenoh/Cargo.toml` @
+# `stats = ["zenoh-stats", "zenoh-transport/stats"]`): the counts of each link and group, which
+# the admin space's metrics leg then writes from the registry of the session's transports on
+# either engine. Without it the leg answers the build's information alone, upstream's
+# `not(feature = "stats")` body (`zenoh/src/net/runtime/adminspace.rs` @ `fn metrics`).
+stats = ["wz-capi-coop?/transport-stats", "wz-capi-core?/transport-stats"]
 
 [dependencies]
 async-trait = "0.1.89"
@@ -458,6 +482,8 @@ wz-runtime-tokio = { path = "../wz-runtime-tokio", optional = true, default-feat
     "adminspace-introspection-handlers",
     "adminspace-router-linkstate",
     "adminspace-metrics",
+    # The metrics gzipped unless a GET states `compression=false`, as upstream's always are.
+    "metrics-gzip",
     "adminspace-read",
     # Upstream's `zenoh` always carries `tracing`, and its own test of regions counts the spans of
     # its routing; the node opens the same ones, in a build of the facade only.
@@ -495,6 +521,9 @@ wz-driver-tokio = { path = "../wz-driver-tokio", optional = true }
 
 # The tests of the cancellation token run on a runtime of several threads.
 [dev-dependencies]
+# The one codec of a compressed admin reply's content encoding, which the admin space's tests read
+# the gzipped metrics back with, as a client of a node that compressed them does.
+wz-admin = { path = "../wz-admin", default-features = false, features = ["metrics-gzip"] }
 # The certificates the cooperative engine's `tls/` and `quic/` tests issue for the loopback.
 rcgen = "0.13"
 tokio ={ version = "1.47.1", default-features = false, features = ["macros", "rt-multi-thread", "sync", "time"] }

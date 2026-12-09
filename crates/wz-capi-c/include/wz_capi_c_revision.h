@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * wz_capi_c_revision.h -- the revision of this library's wz-own door set,
+ * wz_capi_c_revision.h -- the revision of this library's wz-own function set,
  * whose meaning wz_capi_c.h states.
  *
  * GENERATED from the register of the ABI; do not edit. The landing of

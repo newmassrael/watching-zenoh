@@ -1,14 +1,14 @@
 # The numbers of wz-capi-c's own C ABI: each revision with its major and what it changed, and
-# each wz_capi_c_* door with the revision that brought it. Written by the landing of each
-# change (scripts/lib/abi_register.py), never by hand; the revision the library and its header
-# state is generated from it (docs/design/abi-revision-at-landing.md).
+# each wz_capi_c_* function with the revision that brought it. Written by the landing of
+# each change (scripts/lib/abi_register.py), never by hand; the revision the library and its
+# header state is generated from it (docs/design/abi-revision-at-landing.md).
 #
-# The doors are the functions crates/wz-capi-c/include/wz_capi_c.h declares with the prefix
+# The rows are the functions crates/wz-capi-c/include/wz_capi_c.h declares with the prefix
 # its include guard names (capi_c_wz_door_header.declared), read with no compiler. That the
 # built library exports exactly these, in every profile, and answers this revision from
 # wz_capi_c_abi_version is held by scripts/lib/capi_c_abi_pin.py, which reads the library
-# with nm and loads it. The z_* / zc_* / ze_* doors are upstream zenoh-c's contract and have
-# no row; a change of what one does, as wz_capi_c.h states it, is a revision of meaning.
+# with nm and loads it. The z_* / zc_* / ze_* functions are upstream zenoh-c's contract and
+# have no row; a change of what one does, as wz_capi_c.h states it, is a revision of meaning.
 family = "capi-c"
 released_majors = []
 

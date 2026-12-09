@@ -97,6 +97,12 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "`grow-with-peers` by the name of the chains it grows, which the reassembly chains were "
         "first chosen by; the growth of every table a remote peer adds to is that one feature",
     ),
+    ("wz-capi-coop", "metrics-gzip"): Exemption(
+        "forward",
+        "the admin space's metrics compressed as upstream's are, wz-admin's feature of the same "
+        "name, which only the zenoh preset turns on beside `admin-space`; wz-admin's leg with it "
+        "runs the compressed leg's tests",
+    ),
     ("wz-runtime-coop", "interest-answer"): Exemption(
         "forward",
         "the answering end of a peer's Interest, the session core's feature of the same name, which "
@@ -107,6 +113,11 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "two groups of a session on one port, the cooperative engine's feature of the same name, "
         "named beside the groups beside the unicast links it implies; the engine's leg with it "
         "runs the host groups' tests",
+    ),
+    ("wz-capi-pico", "interface-list-no-heap"): Exemption(
+        "forward",
+        "the host's interface list read from Linux's routing socket, the host runtime's feature of "
+        "the same name; that crate's leg with it holds its walk to the `getifaddrs` table",
     ),
     ("wz-session-mcu", "listen"): Exemption(
         "lane",
