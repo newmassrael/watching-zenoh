@@ -8277,6 +8277,82 @@ mod unicast_transport {
         );
     }
 
+    /// The units no record walk reads are read by one body: a KeepAlive is one control message,
+    /// read off the front of its datagram and read on from where it ended, the link left alone; a
+    /// `Frame` whose head does not decode is told as its decode's error, and one whose own
+    /// extension chain is refused as one transport message read, each ending the link for a
+    /// framing error. Turned red by a refused unit that steps no framing error or tells another
+    /// outcome, or a control unit read past its own length.
+    #[cfg(all(feature = "rx-in-place", feature = "codec-keep-alive"))]
+    #[test]
+    fn a_control_unit_and_a_refused_unit_tell_the_session_and_the_sink() {
+        use crate::drive::{DatagramPath, DatagramReader, Refused};
+        use crate::driver_loop::DriverLoopOutcome;
+        use crate::link::{LinkCause, LinkCauseKind};
+        use wz_codecs::wire_const::{T_MID_FRAME, T_MID_KEEP_ALIVE};
+
+        /// What the sink was told of a unit.
+        #[derive(Debug, PartialEq)]
+        enum Told {
+            SideEffect,
+            ParseError,
+            Stepped,
+            Other,
+        }
+        let read = |datagram: &[u8]| {
+            let (actions, _link) = bundle();
+            let mut engine = engine(&actions);
+            let mut told = Vec::new();
+            let path = crate::drive::dispatch_datagram(
+                datagram,
+                &*actions,
+                &mut engine,
+                &mut DatagramReader::new(),
+                0,
+                &mut |event: IterationEvent<'_, '_>| {
+                    if let IterationEvent::Poll(outcome) = event {
+                        told.push(match outcome {
+                            DriverLoopOutcome::SideEffectOnly => Told::SideEffect,
+                            DriverLoopOutcome::ParseError(_) => Told::ParseError,
+                            DriverLoopOutcome::AdvancedFsm => Told::Stepped,
+                            _ => Told::Other,
+                        });
+                    }
+                },
+            );
+            (path, told, actions.end_cause())
+        };
+        assert_eq!(
+            read(&[T_MID_KEEP_ALIVE, T_MID_KEEP_ALIVE]),
+            (
+                DatagramPath::Control,
+                Vec::from([Told::SideEffect, Told::SideEffect]),
+                LinkCause::UNSTATED
+            ),
+            "each KeepAlive is one control message, and it ends nothing"
+        );
+        let framing = LinkCause::new(LinkCauseKind::Other, 0);
+        assert_eq!(
+            read(&[T_MID_FRAME]),
+            (
+                DatagramPath::Refused(Refused::FrameHead),
+                Vec::from([Told::ParseError]),
+                framing
+            ),
+            "a Frame with no sequence number is told as its head's error"
+        );
+        // The Frame's QoS id at the unit encoding is no extension it defines, and it is mandatory.
+        assert_eq!(
+            read(&[T_MID_FRAME | 0x80, 0x00, 0x11]),
+            (
+                DatagramPath::Refused(Refused::FrameExt),
+                Vec::from([Told::Stepped]),
+                framing
+            ),
+            "a Frame whose own chain is refused is told as one message read"
+        );
+    }
+
     /// A lowlatency peer that sends only data keeps its lease: a lean unit, a batch of network
     /// messages with no transport message around it, stamps the link's last receipt at the time of
     /// its turn, so the lease's expiry counts from it as from a `Frame`. The session stands where
