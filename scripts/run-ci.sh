@@ -23943,10 +23943,14 @@ scripts/build-zenohd.sh from a source checkout)" || return 1
 # once (summary `peak 2 concurrent`), the property a one-shot acceptor cannot
 # produce.
 layer_e3_router_multi_peer() {
-    (cd crates && cargo build -p wz-ap-demo --features routing-router --quiet) || return 1
+    _e3_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E3 || return 1
+    _runci_leg demo -- _e3_cargo build -p wz-ap-demo --features routing-router --quiet
     wz_test_args wz-integration-tests wz_router_multi_peer
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+    _runci_leg multi-peer --after demo -- _e3_cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # R311y778 — the DeclareFinal witness, built with `routing-routes` ON TOP
     # of `routing-router`. It was needed then: `routing-router` alone installed
     # `NoOpForwarder` and there was no `RouteTable` to own `record_interest`, so
@@ -23965,11 +23969,10 @@ layer_e3_router_multi_peer() {
     # terminated the get finishes in ~0.2s, unterminated it waits out pico's
     # `Z_GET_TIMEOUT_DEFAULT` of 10s. Measured both ways -- suppressing the emit
     # takes the same fixture past its 5s bound.
-    (cd crates && cargo build -p wz-ap-demo --features routing-router,routing-routes --quiet) \
-        || return 1
+    _runci_leg demo.routes -- _e3_cargo build -p wz-ap-demo --features routing-router,routing-routes --quiet
     wz_test_args wz-integration-tests wz_router_terminates_a_pico_liveliness_get
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+    _runci_leg pico-liveliness-get --after demo.routes -- _e3_cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # R311y803 — the LIVELINESS PLANE on the same star router, and it reuses the
     # binary built just above rather than asking for a third one: the feature set
     # is identical, only the fixture is new. The sibling above deliberately holds
@@ -23980,9 +23983,9 @@ layer_e3_router_multi_peer() {
     # Serial: every arm binds an ephemeral port and drives three processes whose
     # ordering is the proof, so a parallel run would interleave their banners.
     wz_test_args wz-integration-tests wz_router_routes_liveliness_pico_interop
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 --quiet) \
-        || return 1
+    _runci_leg liveliness-pico-interop --after demo.routes -- _e3_cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 --quiet
+    _runci_legs_close
 }
 
 # ─── Layer E4 — routing-router catalog-truthfulness reject gate (R311qa) ─
