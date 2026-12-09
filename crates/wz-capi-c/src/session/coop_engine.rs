@@ -1922,6 +1922,61 @@ mod tests {
         );
     }
 
+    /// A session whose document asks for the lean transport (`transport/unicast/lowlatency`, QoS
+    /// off) opens, as zenoh-c's does, since upstream builds that transport into every library;
+    /// the CONTROL is the same document asking for QoS beside it, which zenoh refuses at the open.
+    /// Turned red by an engine built without the lean transport, which refuses the first open by
+    /// its mode.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_session_that_asks_for_the_lean_transport_opens() {
+        let asking = |qos: &str| {
+            open_config(
+                stating(&[
+                    ("mode", "\"peer\""),
+                    ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
+                    ("scouting/multicast/enabled", "false"),
+                    ("transport/unicast/qos/enabled", qos),
+                    ("transport/unicast/lowlatency", "true"),
+                ]),
+                NO_SHM_CLIENTS,
+            )
+        };
+        let lean = asking("false");
+        assert!(lean.is_ok(), "{:?}", lean.err());
+        let both = asking("true").err();
+        assert_eq!(
+            both.map(|refused| refused.code()),
+            Some(Z_ENETWORK),
+            "CONTROL"
+        );
+    }
+
+    /// A peer whose scouting group the host will not bind is a session that could not be
+    /// established, as zenoh's open fails on its multicast bind: Linux binds no link-local IPv6
+    /// group that names no interface. Turned red by a refusal read as a setting the open cannot
+    /// honour (`Z_EINVAL`), which zenoh-c never answers for an open that failed.
+    #[cfg(all(feature = "peer", target_os = "linux"))]
+    #[test]
+    fn a_peer_whose_scouting_group_the_host_refuses_could_not_be_established() {
+        let address = format!("\"[ff02::231]:{}\"", wz_host_test_support::free_port());
+        let refused = open_config(
+            stating(&[
+                ("mode", "\"peer\""),
+                ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
+                ("scouting/multicast/enabled", "true"),
+                ("scouting/multicast/address", address.as_str()),
+            ]),
+            NO_SHM_CLIENTS,
+        )
+        .err();
+        assert!(
+            matches!(refused, Some(NotOpened::Engine(OpenError::ScoutAnswer))),
+            "{refused:?}"
+        );
+        assert_eq!(refused.map(|refused| refused.code()), Some(Z_ENETWORK));
+    }
+
     /// A peer that scouts finds the peer that answers its Scout and connects to it at the port it
     /// listens on, as zenoh's peer autoconnects, and its open, which states nothing to dial,
     /// returns once that node is reached, well within `scouting/delay`: the found peer answers
@@ -2253,6 +2308,15 @@ mod tests {
         );
         assert_eq!(NotOpened::Engine(OpenError::HeapRefused).code(), Z_ENETWORK);
         assert_eq!(NotOpened::ReadTask.code(), Z_ENETWORK);
+        #[cfg(feature = "peer")]
+        assert_eq!(NotOpened::Engine(OpenError::ScoutAnswer).code(), Z_ENETWORK);
+        #[cfg(feature = "transport_multilink")]
+        assert_eq!(
+            NotOpened::Engine(OpenError::MultiLinkKey).code(),
+            Z_ENETWORK
+        );
+        #[cfg(feature = "zenoh-c-shared-memory")]
+        assert_eq!(NotOpened::Engine(OpenError::ShmSegment).code(), Z_ENETWORK);
         assert_eq!(
             NotOpened::Engine(OpenError::KeyIdsOverLimit {
                 stated: 2,
