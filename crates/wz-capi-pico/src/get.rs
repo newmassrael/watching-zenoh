@@ -1709,6 +1709,12 @@ pub(crate) unsafe fn get_family(
             // set asks no link and the get answers `ZEXT_ERR_UNSUPPORTED`
             // (`refusal::refusal_code`).
             request.links = links;
+            // SAFETY: the door's report stands for the call (`zext_get`'s frame), and the options
+            // lend it for the call alone.
+            #[cfg(feature = "link-report")]
+            if let Some(report) = unsafe { ext.report() } {
+                request.link_report = Some(report);
+            }
             // A target reaches here only from `zext_get`'s destination, admitted by the
             // session's snapshot, so only a build whose domain allows the `targeted-query` policy
             // on can be handed one. Read as a `const` item, the domain is decided when the crate
