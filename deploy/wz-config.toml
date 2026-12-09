@@ -9474,6 +9474,36 @@ accept_pending admits is not refused here (accept-pending-close).
 # `_Z_INFO("Refusing connection as max connections currently reached");`).
 zenoh-pico = "fin"
 
+# zenoh-pico opens the session's transport in its open, before the read task the options may start
+# (`vendor/zenoh-pico/src/api/api.c` @ `ret = _z_open(&zs->_rc, cfg, &zid);`), so its own value is
+# the default and no original states another.
+[[policy]]
+id = "link-activation"
+kind = "choice"
+kconfig = "WZ_POLICY_LINK_ACTIVATION"
+choices = ["at-open", "at-first-run"]
+default = "at-open"
+upstream = "Opens the session's links in its open: the runtime's start binds its listeners and dials its connect endpoints before the open returns (`zenoh/src/api/session.rs` @ `runtime.start().await?;`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: whether a peer is dialled, and when, is what the peer sees of it.
+wire = "visible"
+since = 2
+help = '''
+When a session whose read task does not start with its open opens its links:
+its listeners, its groups and its dials. `at-open` is upstream's and
+zenoh-pico's: the open binds, joins and dials before it returns, and fails
+when the session's links do not come up. `at-first-run` holds them back until
+the read task first runs, and opens them on the thread that runs it: the
+program's run of a task it armed, or the start of the library's read task,
+which then answers what the open would have. A task withdrawn before it runs
+leaves the session with no link, and its close has none to end. What the
+program declared meanwhile goes out in each link's first replay. A session
+whose read task starts with its open, and one the application drives, open
+their links at the open under either value.
+'''
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and
@@ -9572,6 +9602,7 @@ liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
 link-refusal = "close-with-reason"
+link-activation = "at-open"
 
 # `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
 # and send no declarations needs, each argued in docs/design/fixed-keys-profile.md.
@@ -9663,6 +9694,7 @@ liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
 link-refusal = "close-with-reason"
+link-activation = "at-open"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
 # on wz's own behaviours in one line. A build that leaves out one of those capabilities refuses the
@@ -9751,6 +9783,7 @@ liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-first-entity"
 declared-key-retire = "at-close"
 link-refusal = "close-with-reason"
+link-activation = "at-open"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────
 #

@@ -301,3 +301,288 @@ fn a_session_the_application_drives_runs_no_task() {
         z_session_drop(z_session_move(&mut session));
     }
 }
+
+/// Whether a session's links wait for its read task's first run (`link-activation`): under
+/// `at-first-run` the open dials nothing, a task withdrawn before it runs leaves the session with
+/// no link, the program's first run opens them and carries what was declared before it, and the
+/// start of the library's task opens them too; links that do not come up at that run close the
+/// session, answered as the open would have answered them. Each test's control is `at-open`.
+///
+/// RED reproduction: with the open dialling whatever the policy says, the session holds its peer
+/// right after its open, and the first assertion on its peers under `at-first-run` fails.
+#[cfg(feature = "config-policy")]
+mod link_activation {
+    use super::*;
+    use wz_capi_pico::config_policy::zext_config_set_policy;
+    use wz_capi_pico::zid::{z_closure_zid, z_closure_zid_move, z_id_t, z_info_peers_zid};
+    use wz_capi_pico::Z_CONFIG_MODE_KEY;
+
+    unsafe extern "C" fn count_zid(_id: *const z_id_t, context: *mut c_void) {
+        (*(context as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// How many nodes `session` holds a link to (`z_info_peers_zid`).
+    unsafe fn peers_of(session: *const z_loaned_session_t) -> usize {
+        let seen = AtomicUsize::new(0);
+        let mut closure = std::mem::zeroed();
+        assert_eq!(
+            z_closure_zid(
+                &mut closure,
+                Some(count_zid),
+                None,
+                &seen as *const AtomicUsize as *mut c_void,
+            ),
+            Z_OK
+        );
+        let _ = z_info_peers_zid(session, z_closure_zid_move(&mut closure));
+        seen.load(Ordering::SeqCst)
+    }
+
+    /// A peer of one locator under `key`, with the further keys of `more`.
+    unsafe fn peer_config(key: u8, locator: &CStr, more: &[(u8, &CStr)]) -> z_owned_config_t {
+        let mut cfg = config_of(key, locator);
+        for (key, value) in [(Z_CONFIG_MODE_KEY, c"peer")].iter().chain(more) {
+            assert_eq!(
+                zp_config_insert(z_config_loan_mut(&mut cfg), *key, value.as_ptr()),
+                Z_OK
+            );
+        }
+        cfg
+    }
+
+    /// A peer listening on `locator`, its read task started with the open.
+    unsafe fn listener_on(locator: &CStr) -> z_owned_session_t {
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        let cfg = &mut peer_config(Z_CONFIG_LISTEN_KEY, locator, &[]);
+        assert_eq!(
+            z_open(&mut session, z_config_move(cfg), std::ptr::null()),
+            Z_OK
+        );
+        session
+    }
+
+    /// The open of a peer dialling `locator` without its read task, its links activated as
+    /// `activation` says, with the further keys of `more`: what the open answered, and the
+    /// session.
+    unsafe fn dial_without_task(
+        locator: &CStr,
+        activation: &CStr,
+        more: &[(u8, &CStr)],
+    ) -> (i8, z_owned_session_t) {
+        let mut cfg = peer_config(Z_CONFIG_CONNECT_KEY, locator, more);
+        assert_eq!(
+            zext_config_set_policy(
+                z_config_loan_mut(&mut cfg),
+                c"link-activation".as_ptr(),
+                activation.as_ptr()
+            ),
+            Z_OK,
+            "the build's domain holds {activation:?}"
+        );
+        let mut options: z_open_options_t = std::mem::zeroed();
+        z_open_options_default(&mut options);
+        options.auto_start_read_task = false;
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        let rc = z_open(&mut session, z_config_move(&mut cfg), &options);
+        (rc, session)
+    }
+
+    unsafe fn close_and_drop(session: &mut z_owned_session_t) {
+        z_close(z_session_loan_mut(session), std::ptr::null());
+        z_session_drop(z_session_move(session));
+    }
+
+    fn locator_of(port: u16) -> std::ffi::CString {
+        std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap()
+    }
+
+    #[test]
+    fn a_task_withdrawn_before_its_first_run_leaves_the_session_with_no_link() {
+        let _program = crate::programs::admit();
+        let (dialled, held_back) = (locator_of(free_port()), locator_of(free_port()));
+        // SAFETY: each call is handed what the C API asks of it, as a C program hands it.
+        unsafe {
+            let mut first = listener_on(&dialled);
+            let mut second = listener_on(&held_back);
+
+            // CONTROL: at-open dials in the open, whether or not the task ever runs.
+            let (rc, mut opened) = dial_without_task(&dialled, c"at-open", &[]);
+            assert_eq!(rc, Z_OK);
+            assert_eq!(
+                peers_of(z_session_loan(&opened)),
+                1,
+                "CONTROL: the open dialled its peer"
+            );
+            assert_eq!(zext_session_task_arm(z_session_loan(&opened), 0), Z_OK);
+            assert_eq!(zext_session_task_cancel(z_session_loan(&opened), 0), Z_OK);
+            close_and_drop(&mut opened);
+
+            let (rc, mut held) = dial_without_task(&held_back, c"at-first-run", &[]);
+            assert_eq!(rc, Z_OK, "an open whose links wait opens");
+            assert_eq!(
+                peers_of(z_session_loan(&held)),
+                0,
+                "the open dialled nothing"
+            );
+            assert_eq!(zext_session_task_arm(z_session_loan(&held), 0), Z_OK);
+            assert_eq!(zext_session_task_cancel(z_session_loan(&held), 0), Z_OK);
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(
+                peers_of(z_session_loan(&held)),
+                0,
+                "a task withdrawn before it ran opened no link"
+            );
+            assert_eq!(
+                peers_of(z_session_loan(&second)),
+                0,
+                "and nothing dialled its peer"
+            );
+            close_and_drop(&mut held);
+
+            close_and_drop(&mut first);
+            close_and_drop(&mut second);
+        }
+    }
+
+    #[test]
+    fn the_first_run_opens_the_held_links_and_carries_what_was_declared_before_it() {
+        let _program = crate::programs::admit();
+        let locator = locator_of(free_port());
+        // SAFETY: as above; the session outlives the runner thread, which is joined before it
+        // drops.
+        unsafe {
+            let mut listener = listener_on(&locator);
+            let (rc, mut dialer) = dial_without_task(&locator, c"at-first-run", &[]);
+            assert_eq!(rc, Z_OK);
+            let loaned = Loaned(z_session_loan(&dialer));
+            assert_eq!(peers_of(loaned.get()), 0, "the open dialled nothing");
+
+            // Declared before any link: the first run's replay carries it.
+            let seen = Arc::new(Seen {
+                samples: AtomicUsize::new(0),
+                thread: Mutex::new(None),
+            });
+            let mut closure = std::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(
+                    &mut closure,
+                    Some(on_sample),
+                    Some(on_drop),
+                    Arc::into_raw(seen.clone()) as *mut c_void
+                ),
+                Z_OK
+            );
+            let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut ke, c"task/**".as_ptr()), Z_OK);
+            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_subscriber(
+                    loaned.get(),
+                    &mut subscriber,
+                    z_view_keyexpr_loan(&ke),
+                    wz_capi_pico::z_closure_sample_move(&mut closure),
+                    std::ptr::null(),
+                ),
+                Z_OK
+            );
+
+            assert_eq!(zext_session_task_arm(loaned.get(), 0), Z_OK);
+            let runner = std::thread::spawn(move || zext_session_task_run(loaned.get(), 0));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while seen.samples.load(Ordering::SeqCst) == 0 {
+                assert!(
+                    Instant::now() < deadline,
+                    "the first run brought up no link that carried the subscriber"
+                );
+                put_once(&listener);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(peers_of(loaned.get()), 1, "the first run dialled its peer");
+
+            z_close(z_session_loan_mut(&mut dialer), std::ptr::null());
+            assert_eq!(runner.join().expect("the runner returned"), Z_OK);
+            wz_capi_pico::z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber));
+            z_session_drop(z_session_move(&mut dialer));
+            close_and_drop(&mut listener);
+        }
+    }
+
+    #[test]
+    fn the_start_of_the_library_task_opens_the_held_links() {
+        let _program = crate::programs::admit();
+        let locator = locator_of(free_port());
+        // SAFETY: as above.
+        unsafe {
+            let mut listener = listener_on(&locator);
+            let (rc, mut dialer) = dial_without_task(&locator, c"at-first-run", &[]);
+            assert_eq!(rc, Z_OK);
+            assert_eq!(
+                peers_of(z_session_loan(&dialer)),
+                0,
+                "the open dialled nothing"
+            );
+            assert_eq!(
+                zp_start_read_task(z_session_loan_mut(&mut dialer), std::ptr::null()),
+                Z_OK
+            );
+            assert_eq!(
+                peers_of(z_session_loan(&dialer)),
+                1,
+                "the start returned with the link up"
+            );
+            assert_eq!(
+                zp_start_read_task(z_session_loan_mut(&mut dialer), std::ptr::null()),
+                Z_OK,
+                "a second start changes nothing"
+            );
+            close_and_drop(&mut dialer);
+            close_and_drop(&mut listener);
+        }
+    }
+
+    #[cfg(feature = "unstable-api")]
+    #[test]
+    fn links_that_do_not_come_up_at_the_first_run_close_the_session() {
+        use wz_capi_pico::Z_CONFIG_CONNECT_TIMEOUT_KEY;
+        let _program = crate::programs::admit();
+        // Nobody listens there, and the open tries once.
+        let nobody = locator_of(free_port());
+        let once: &[(u8, &CStr)] = &[(Z_CONFIG_CONNECT_TIMEOUT_KEY, c"0")];
+        // SAFETY: as above.
+        unsafe {
+            // CONTROL: at-open refuses the open.
+            let (refused, mut opened) = dial_without_task(&nobody, c"at-open", once);
+            assert_ne!(refused, Z_OK, "CONTROL: the open reached nobody");
+            z_session_drop(z_session_move(&mut opened));
+
+            // The program's run: the session closed, the run answered so.
+            let (rc, mut run) = dial_without_task(&nobody, c"at-first-run", once);
+            assert_eq!(rc, Z_OK, "an open whose links wait opens");
+            assert_eq!(zext_session_task_arm(z_session_loan(&run), 0), Z_OK);
+            assert_eq!(
+                zext_session_task_run(z_session_loan(&run), 0),
+                Z_ERR_SESSION_CLOSED
+            );
+            assert_eq!(
+                zext_session_task_arm(z_session_loan(&run), 0),
+                Z_ERR_SESSION_CLOSED,
+                "the run closed the session"
+            );
+            z_session_drop(z_session_move(&mut run));
+
+            // The library's start: what the open would have answered, the session closed.
+            let (rc, mut started) = dial_without_task(&nobody, c"at-first-run", once);
+            assert_eq!(rc, Z_OK);
+            assert_eq!(
+                zp_start_read_task(z_session_loan_mut(&mut started), std::ptr::null()),
+                refused
+            );
+            assert_eq!(
+                zext_session_task_arm(z_session_loan(&started), 0),
+                Z_ERR_SESSION_CLOSED,
+                "the start closed the session"
+            );
+            z_session_drop(z_session_move(&mut started));
+        }
+    }
+}

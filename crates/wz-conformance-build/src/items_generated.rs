@@ -1051,6 +1051,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["close-with-reason", "fin"],
         "close-with-reason",
     ),
+    (
+        "link-activation",
+        "WZ_POLICY_LINK_ACTIVATION",
+        &["at-open", "at-first-run"],
+        "at-open",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
