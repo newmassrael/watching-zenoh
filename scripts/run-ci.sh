@@ -9566,6 +9566,10 @@ layer_c1ba_cargo_clippy_transport_multilink() {
     # The deploy-active e2e drives the production `peer_loop` accept/dial path, so
     # it needs the `routing-accept`/`routing-peer` loop module compiled in.
     local ML_DEPLOY_FEATURES="$ML_FEATURES,routing-peer"
+    _c1ba_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1ba || return 1
     # R311y414 — every test step in this lane is now a `_runci_guarded_test`
     # call. Six were BARE; the other three carried the older inline
     # `tee /dev/stderr | grep -qE` form, which the helper's own docstring rejects
@@ -9577,14 +9581,12 @@ layer_c1ba_cargo_clippy_transport_multilink() {
     # clippy-only subshells is exactly what C1bb/C1bc did, and it also gives
     # each step a labelled FAIL diagnostic naming WHICH of the nine missed.
     wz_test_args wz-runtime-tokio session_multilink_e2e
-    _runci_guarded_test "C1ba session_multilink_e2e" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES" "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg session-multilink-e2e -- _runci_guarded_test "C1ba session_multilink_e2e" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES" "${WZ_TEST_ARGS[@]}" --quiet
     # R311y218 — qos x multilink composition: the qos-gated e2e proves the
     # _with_multilink entrypoints negotiate is_qos over the 0x4 handshake
     # (both-offer -> is_qos true; qos=false control -> false).
     wz_test_args wz-runtime-tokio session_multilink_e2e
-    _runci_guarded_test "C1ba session_multilink_e2e +transport-qos" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES,transport-qos" "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg session-multilink-e2e-transport-qos -- _runci_guarded_test "C1ba session_multilink_e2e +transport-qos" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES,transport-qos" "${WZ_TEST_ARGS[@]}" --quiet
     # R2941 — the session-extqos arm: the dialled end advertises its band and
     # the accepted end adopts it, over real loopback TCP with the two ends
     # handed opposite halves of the split.
@@ -9592,83 +9594,86 @@ layer_c1ba_cargo_clippy_transport_multilink() {
     # and the cases that split a TCP and a UDP link to one peer by their
     # protocols' classes compile only with it.
     wz_test_args wz-runtime-tokio session_multilink_e2e
-    _runci_guarded_test "C1ba session_multilink_e2e +transport-qos+session-extqos+transport-link-udp" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES,transport-qos,session-extqos,transport-link-udp" "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg session-multilink-e2e-transport-qos-session-extqos-transport-link-udp -- _runci_guarded_test "C1ba session_multilink_e2e +transport-qos+session-extqos+transport-link-udp" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES,transport-qos,session-extqos,transport-link-udp" "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio session_multilink_deploy_e2e
-    _runci_guarded_test "C1ba session_multilink_deploy_e2e" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES" "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg session-multilink-deploy-e2e -- _runci_guarded_test "C1ba session_multilink_deploy_e2e" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES" "${WZ_TEST_ARGS[@]}" --quiet
     # R311y219 — qos x multilink PRIORITY segregation over the DEPLOY path: the
     # transport-qos deploy build activates the #[cfg(transport-qos)] priority
     # test (an EXPRESS + a LOW Put ride DISTINCT physical links; the reliability
     # tests stay green with the band inert). Runs BOTH deploy tests with qos on.
     wz_test_args wz-runtime-tokio session_multilink_deploy_e2e
-    _runci_guarded_test "C1ba session_multilink_deploy_e2e +transport-qos" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES,transport-qos" "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg session-multilink-deploy-e2e-transport-qos -- _runci_guarded_test "C1ba session_multilink_deploy_e2e +transport-qos" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES,transport-qos" "${WZ_TEST_ARGS[@]}" --quiet
     # R311y212 slice-2 — the per-link AUTO-RE-ADD e2e: A's production peer_loop
     # (max_links=2, dials B twice) re-dials + re-JOINs a link the harness kills
     # on B, so a dropped dialed link comes back onto the SAME session.
     wz_test_args wz-runtime-tokio session_multilink_readd_e2e
-    _runci_guarded_test "C1ba session_multilink_readd_e2e" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES" "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
-    _runci_guarded_test "C1ba multilink" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES" --lib multilink --quiet \
-        || return 1
+    _runci_leg session-multilink-readd-e2e -- _runci_guarded_test "C1ba session_multilink_readd_e2e" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES" "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg multilink -- _runci_guarded_test "C1ba multilink" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES" --lib multilink --quiet
     # R311y219a — the per-face priority-band POLICY unit test lives in
     # accept_loop::tests (gated transport-multilink) inside the
     # routing-accept/peer-gated module, so it needs BOTH multilink AND the
     # module gate to compile+run. No prior --lib lane combined them, so it
     # was CI-invisible; ML_DEPLOY_FEATURES has both.
-    _runci_guarded_test "C1ba multilink_priority_range" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES" --lib --quiet -- multilink_priority_range \
-        || return 1
+    _runci_leg multilink-priority-range -- _runci_guarded_test "C1ba multilink_priority_range" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES" --lib --quiet -- multilink_priority_range
     # The links an aggregating node opens to a node a discovery plane found, one for each
     # priority range and reliability among its locators: the eight cases of the plan
     # (`accept_loop::discovered_links`) and the loop that dials it. Both need multilink and
     # the module gate, which only this feature set combines.
-    _runci_guarded_test "C1ba discovered_links" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES" --lib --quiet -- discovered_links an_aggregating_node_dials_a_found_node \
-        || return 1
-    _runci_guarded_test "C1ba extmultilink" cargo test -p wz-session-core --no-default-features --features alloc,transport-multilink,session-unicast,codec-push,codec-close --lib extmultilink --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES" --lib --quiet -- -D warnings \
-        && wz_test_args wz-runtime-tokio session_multilink_e2e \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES" "${WZ_TEST_TARGET[@]}" --quiet -- -D warnings \
-        `# R311y218 — clippy the qos x multilink composition (entrypoint qos param,` \
-        `# the demo --qos threading) under -D warnings, incl the wz-ap-demo bridge.` \
-        && wz_test_args wz-runtime-tokio session_multilink_e2e \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES,transport-qos" "${WZ_TEST_TARGET[@]}" --quiet -- -D warnings \
-        && wz_test_args wz-runtime-tokio session_multilink_e2e \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES,transport-qos,session-extqos" "${WZ_TEST_TARGET[@]}" --quiet -- -D warnings \
-        && cargo clippy -p wz-ap-demo --features transport-qos,transport-multilink --quiet -- -D warnings \
-        `# R311y218 scope boundary — transport-qos WITHOUT transport-multilink: the` \
-        `# demo --qos wires WzConfig.qos but the single-link arms do not offer it;` \
-        `# must still compile (the FaceSources.qos bridge cfg-elides cleanly).` \
-        && cargo clippy -p wz-ap-demo --features transport-qos --quiet -- -D warnings \
-        && wz_test_args wz-runtime-tokio session_multilink_deploy_e2e \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES" "${WZ_TEST_TARGET[@]}" --quiet -- -D warnings \
-        `# R311y219 — clippy the deploy e2e with qos on (the #[cfg(transport-qos)]` \
-        `# priority-segregation test compiled) under -D warnings.` \
-        && wz_test_args wz-runtime-tokio session_multilink_deploy_e2e \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES,transport-qos" "${WZ_TEST_TARGET[@]}" --quiet -- -D warnings \
-        && wz_test_args wz-runtime-tokio session_multilink_readd_e2e \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES" "${WZ_TEST_TARGET[@]}" --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features transport-multilink --quiet -- -D warnings \
-        `# R311y205 whole-session F4 — the send_wire/select_link cfg-skew net: a` \
-        `# transport-multilink build carrying ONLY a control codec (codec-close)` \
-        `# or ONLY transport-keepalive must NOT compile a dead send_wire/select_link` \
-        `# seam (those TX paths route through send_wire_this_link). Same class the` \
-        `# C1m lane caught for send_wire on a bare transport-multicast MCU build.` \
-        && cargo clippy -p wz-session-core --no-default-features --features alloc,transport-multilink,session-unicast,codec-close --lib --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --no-default-features --features alloc,transport-multilink,session-unicast,transport-keepalive --lib --quiet -- -D warnings) \
-        || return 1
+    _runci_leg discovered-links -- _runci_guarded_test "C1ba discovered_links" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES" --lib --quiet -- discovered_links an_aggregating_node_dials_a_found_node
+    _runci_leg extmultilink -- _runci_guarded_test "C1ba extmultilink" cargo test -p wz-session-core --no-default-features --features alloc,transport-multilink,session-unicast,codec-push,codec-close --lib extmultilink --quiet
+    _runci_leg clippy-runtime-tokio-nodefault-lib.ml-features -- \
+        _c1ba_cargo clippy -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES" --lib --quiet -- -D warnings
+    wz_test_args wz-runtime-tokio session_multilink_e2e
+    _runci_leg clippy-multilink-e2e.ml-features -- \
+        _c1ba_cargo clippy -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES" "${WZ_TEST_TARGET[@]}" --quiet -- -D warnings
+    # R311y218 — clippy the qos x multilink composition (entrypoint qos param,
+    # the demo --qos threading) under -D warnings, incl the wz-ap-demo bridge.
+    wz_test_args wz-runtime-tokio session_multilink_e2e
+    _runci_leg clippy-multilink-e2e.ml-features.transport-qos -- \
+        _c1ba_cargo clippy -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES,transport-qos" "${WZ_TEST_TARGET[@]}" --quiet -- -D warnings
+    wz_test_args wz-runtime-tokio session_multilink_e2e
+    _runci_leg clippy-multilink-e2e.ml-features.transport-qos.session-extqos -- \
+        _c1ba_cargo clippy -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES,transport-qos,session-extqos" "${WZ_TEST_TARGET[@]}" --quiet -- -D warnings
+    _runci_leg clippy-ap-demo.transport-qos.transport-multilink -- \
+        _c1ba_cargo clippy -p wz-ap-demo --features transport-qos,transport-multilink --quiet -- -D warnings
+    # R311y218 scope boundary — transport-qos WITHOUT transport-multilink: the
+    # demo --qos wires WzConfig.qos but the single-link arms do not offer it;
+    # must still compile (the FaceSources.qos bridge cfg-elides cleanly).
+    _runci_leg clippy-ap-demo.transport-qos -- \
+        _c1ba_cargo clippy -p wz-ap-demo --features transport-qos --quiet -- -D warnings
+    wz_test_args wz-runtime-tokio session_multilink_deploy_e2e
+    _runci_leg clippy-multilink-deploy-e2e.ml-deploy-features -- \
+        _c1ba_cargo clippy -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES" "${WZ_TEST_TARGET[@]}" --quiet -- -D warnings
+    # R311y219 — clippy the deploy e2e with qos on (the #[cfg(transport-qos)]
+    # priority-segregation test compiled) under -D warnings.
+    wz_test_args wz-runtime-tokio session_multilink_deploy_e2e
+    _runci_leg clippy-multilink-deploy-e2e.ml-deploy-features.transport-qos -- \
+        _c1ba_cargo clippy -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES,transport-qos" "${WZ_TEST_TARGET[@]}" --quiet -- -D warnings
+    wz_test_args wz-runtime-tokio session_multilink_readd_e2e
+    _runci_leg clippy-multilink-readd-e2e.ml-deploy-features -- \
+        _c1ba_cargo clippy -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES" "${WZ_TEST_TARGET[@]}" --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault.transport-multilink -- \
+        _c1ba_cargo clippy -p wz-runtime-tokio --no-default-features --features transport-multilink --quiet -- -D warnings
+    # R311y205 whole-session F4 — the send_wire/select_link cfg-skew net: a
+    # transport-multilink build carrying ONLY a control codec (codec-close)
+    # or ONLY transport-keepalive must NOT compile a dead send_wire/select_link
+    # seam (those TX paths route through send_wire_this_link). Same class the
+    # C1m lane caught for send_wire on a bare transport-multicast MCU build.
+    _runci_leg clippy-session-core-nodefault-lib.alloc.transport-multilink.session-unicast.codec-close -- \
+        _c1ba_cargo clippy -p wz-session-core --no-default-features --features alloc,transport-multilink,session-unicast,codec-close --lib --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault-lib.alloc.transport-multilink.session-unicast.transport-keepalive -- \
+        _c1ba_cargo clippy -p wz-session-core --no-default-features --features alloc,transport-multilink,session-unicast,transport-keepalive --lib --quiet -- -D warnings
     # R311y211 invocation 5 — the ex-XOR coexistence proof: default features
     # (which carry session-reconnect) + transport-multilink now COMPILE and the
     # reset_for_reopen runtime guard preserves the survivor's shared SN.
-    _runci_guarded_test "C1ba reset_for_reopen_preserves_shared_sn_while_a_link_is_live" cargo test -p wz-runtime-tokio --features transport-multilink --lib reset_for_reopen_preserves_shared_sn_while_a_link_is_live --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --features transport-multilink --lib --quiet -- -D warnings \
-        `# the guard lives in wz-session-core; clippy-floor the ex-XOR combo THERE` \
-        `# too (invocation 5's runtime-tokio clippy would not lint the guard body).` \
-        && cargo clippy -p wz-session-core --features transport-multilink,session-reconnect --lib --quiet -- -D warnings)
+    _runci_leg reset-for-reopen-preserves-shared-sn-while-a-link-is-live -- _runci_guarded_test "C1ba reset_for_reopen_preserves_shared_sn_while_a_link_is_live" cargo test -p wz-runtime-tokio --features transport-multilink --lib reset_for_reopen_preserves_shared_sn_while_a_link_is_live --quiet
+    _runci_leg clippy-runtime-tokio-lib.transport-multilink -- \
+        _c1ba_cargo clippy -p wz-runtime-tokio --features transport-multilink --lib --quiet -- -D warnings
+    # the guard lives in wz-session-core; clippy-floor the ex-XOR combo THERE
+    # too (invocation 5's runtime-tokio clippy would not lint the guard body).
+    _runci_leg clippy-session-core-lib.transport-multilink.session-reconnect -- \
+        _c1ba_cargo clippy -p wz-session-core --features transport-multilink,session-reconnect --lib --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1am — adminspace §5.23: @/<zid>/<whatami> built-in admin queryable ─
@@ -10647,7 +10652,11 @@ rust_host_triple() {
 }
 
 layer_c1bm_cargo_test_pico_failfast() {
-    local link suite total=0 link_features
+    local link suite link_features
+    _c1bm_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1bm || return 1
     for link in unixpipe quic; do
         # The default build with the link; quic's connections link `std`, so its build is the
         # host's explicit `host-std` one (`crates/wz-capi-pico/Cargo.toml`).
@@ -10660,13 +10669,12 @@ layer_c1bm_cargo_test_pico_failfast() {
                 link_features="host-std,transport-link-quic" ;;
         esac
         wz_test_args wz-capi-pico "$suite"
-        _runci_guarded_test "C1bm $suite under transport-link-$link" cargo test -p wz-capi-pico \
-            --features "$link_features,object-pool" "${WZ_TEST_ARGS[@]}" --quiet || return 1
-        total=$((total + _RUNCI_GUARDED_RAN))
-        (cd crates && cargo clippy -p wz-capi-pico --all-targets \
-            --features "$link_features" --quiet -- -D warnings) || return 1
+        _runci_leg "listen-$link" -- _runci_guarded_test "C1bm $suite under transport-link-$link" cargo test -p wz-capi-pico \
+            --features "$link_features,object-pool" "${WZ_TEST_ARGS[@]}" --quiet
+        _runci_leg "clippy-capi-pico-alltargets.$link" -- \
+            _c1bm_cargo clippy -p wz-capi-pico --all-targets --features "$link_features" --quiet -- -D warnings
     done
-    _runci_lane_did C1bm "$total" "fail-fast listen test(s) over 2 link(s), each clippy-gated"
+    _runci_legs_close
 }
 
 # ─── Layer C1pc — wz-capi-pico on its own ─────────────────────────────────
@@ -11394,21 +11402,27 @@ layer_c1bk_cargo_test_query_pub_field_gates() {
 query_consolidation_pub_field_cannot_bypass_the_gate
 query_target_pub_field_cannot_bypass_the_query_target_gate
 query_timeout_pub_field_cannot_bypass_the_query_timeout_gate"
-    local got
-    got=$(cd crates && cargo test -p wz-runtime-tokio --no-default-features \
-        --features "$feats" --lib pub_field -- --list 2>/dev/null \
-        | sed -n 's/^session::tests::\([^:]*\): test$/\1/p' | sort)
-    if [ "$got" != "$(printf '%s' "$expected" | sort)" ]; then
-        echo "  C1bk FAIL: the pub-field NEG set drifted (cfg elided a guard, or one was renamed)"
-        echo "    expected:"; printf '%s\n' "$expected" | sort | sed 's/^/      /'
-        echo "    got:";      printf '%s\n' "$got" | sed 's/^/      /'
-        return 1
-    fi
-    _runci_guarded_test "C1bk pub_field" \
-        cargo test -p wz-runtime-tokio --no-default-features --features "$feats" --lib pub_field --quiet \
-        || return 1
-    (cd crates && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features "$feats" --quiet -- -D warnings) \
-        || return 1
+    _c1bk_neg_set() {
+        local got
+        got=$(cd crates && cargo test -p wz-runtime-tokio --no-default-features \
+            --features "$feats" --lib pub_field -- --list 2>/dev/null \
+            | sed -n 's/^session::tests::\([^:]*\): test$/\1/p' | sort)
+        if [ "$got" != "$(printf '%s' "$expected" | sort)" ]; then
+            echo "  C1bk FAIL: the pub-field NEG set drifted (cfg elided a guard, or one was renamed)"
+            echo "    expected:"; printf '%s\n' "$expected" | sort | sed 's/^/      /'
+            echo "    got:";      printf '%s\n' "$got" | sed 's/^/      /'
+            return 1
+        fi
+    }
+    _c1bk_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1bk || return 1
+    _runci_leg pub-field-neg-set -- _c1bk_neg_set
+    _runci_leg pub-field -- _runci_guarded_test "C1bk pub_field" \
+        cargo test -p wz-runtime-tokio --no-default-features --features "$feats" --lib pub_field --quiet
+    _runci_leg clippy-runtime-tokio-nodefault-alltargets.feats -- \
+        _c1bk_cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features "$feats" --quiet -- -D warnings
     # R311y836 — the OFF arm of the consolidation RESOLUTION, which belongs in
     # this lane for the reason this lane's own header gives: the guard is
     # `not(feature = "query-consolidation")`-gated, `query-consolidation` is a
@@ -11422,10 +11436,11 @@ query_timeout_pub_field_cannot_bypass_the_query_timeout_gate"
     # pins that y836's LOCAL default cannot consolidate without its atom either.
     # The subset adds `pubsub-timestamp` + the loopback pieces because the claim
     # is about DELIVERY of two stamped replies, not about a frame.
-    _runci_guarded_test "C1bk consolidation-resolution OFF" \
+    _runci_leg consolidation-resolution-off -- _runci_guarded_test "C1bk consolidation-resolution OFF" \
         cargo test -p wz-runtime-tokio --no-default-features \
         --features transport-unicast,codec-push,codec-request,codec-response,codec-response-final,query-get,query-queryable,query-reply,pubsub-put,pubsub-allow-loop,pubsub-timestamp,local-queryable \
         --lib a_default_get_does_not_consolidate_without --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1bj — Push loopback metadata gates (R311y308) ──────────────
@@ -11448,7 +11463,11 @@ query_timeout_pub_field_cannot_bypass_the_query_timeout_gate"
 # each NEG runs in exactly one arm. The final arm omits all of them at once
 # and also clippy-gates that subset.
 layer_c1bj_cargo_test_loopback_metadata_gates() {
-    local base=transport-unicast,codec-push,pubsub-put,pubsub-allow-loop arm
+    local base=transport-unicast,codec-push,pubsub-put,pubsub-allow-loop arm drops
+    _c1bj_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1bj || return 1
     # Each metadata atom off in turn, then all of them off: the drops each build has are held to
     # the names its listing gives.
     for arm in \
@@ -11458,14 +11477,15 @@ layer_c1bj_cargo_test_loopback_metadata_gates() {
         pubsub-timestamp,pubsub-encoding,pubsub-source-info,pubsub-qos \
         pubsub-timestamp,pubsub-encoding,pubsub-source-info,pubsub-attachment \
         ""; do
-        _runci_guarded_test "C1bj loopback drops ${arm:-none}" \
-            cargo test -p wz-runtime-tokio --no-default-features --features "$base${arm:+,$arm}" --lib loopback_drops_ --quiet \
-            || return 1
+        drops="${arm:-none}"
+        _runci_leg "loopback-drops.${drops//,/.}" -- _runci_guarded_test "C1bj loopback drops ${arm:-none}" \
+            cargo test -p wz-runtime-tokio --no-default-features --features "$base${arm:+,$arm}" --lib loopback_drops_ --quiet
     done
-    _runci_guarded_test "C1bj push metadata drops qos" \
-        cargo test -p wz-runtime-tokio --no-default-features --features "$base" --lib push_metadata_drops_qos --quiet \
-        || return 1
-    (cd crates && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features "$base" --quiet -- -D warnings)
+    _runci_leg push-metadata-drops-qos -- _runci_guarded_test "C1bj push metadata drops qos" \
+        cargo test -p wz-runtime-tokio --no-default-features --features "$base" --lib push_metadata_drops_qos --quiet
+    _runci_leg clippy-runtime-tokio-nodefault-alltargets.base -- \
+        _c1bj_cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features "$base" --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1e — cargo test -p wz-session-core (query dispatch plane) ──
@@ -11566,24 +11586,29 @@ inbound_reply_put_body_is_dropped_when_reply_consumer_off"
     local query_expected="inbound_query_attachment_is_dropped_when_query_attachment_off
 inbound_query_parameters_are_dropped_when_query_selector_parameters_off
 inbound_query_source_info_is_dropped_when_query_source_info_off"
-    local got
-    got=$(_c1e_neg_set reply::decode_isolation_tests) || return 1
-    if [ "$got" != "$(printf '%s' "$reply_expected" | sort)" ]; then
-        echo "  C1e FAIL: the reply decode-isolation NEG set drifted (cfg elided a guard, or one was renamed)"
-        echo "    expected:"; printf '%s\n' "$reply_expected" | sort | sed 's/^/      /'
-        echo "    got:";      printf '%s\n' "$got" | sed 's/^/      /'
-        return 1
-    fi
-    got=$(_c1e_neg_set query::request_decode_isolation_tests) || return 1
-    if [ "$got" != "$(printf '%s' "$query_expected" | sort)" ]; then
-        echo "  C1e FAIL: the query request decode-isolation NEG set drifted (cfg elided a guard, or one was renamed)"
-        echo "    expected:"; printf '%s\n' "$query_expected" | sort | sed 's/^/      /'
-        echo "    got:";      printf '%s\n' "$got" | sed 's/^/      /'
-        return 1
-    fi
-    (cd crates \
-        && cargo test -p wz-session-core --features query-queryable,query-attachment,query-selector-parameters,query-reply-err,query-source-info,codec-response-final --quiet \
-        && cargo test -p wz-session-core --features query-queryable --quiet)
+    _c1e_neg_compare() {
+        local module="$1" what="$2" expected="$3" got
+        got=$(_c1e_neg_set "$module") || return 1
+        if [ "$got" != "$(printf '%s' "$expected" | sort)" ]; then
+            echo "  C1e FAIL: the $what NEG set drifted (cfg elided a guard, or one was renamed)"
+            echo "    expected:"; printf '%s\n' "$expected" | sort | sed 's/^/      /'
+            echo "    got:";      printf '%s\n' "$got" | sed 's/^/      /'
+            return 1
+        fi
+    }
+    _c1e_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1e || return 1
+    _runci_leg reply-neg-set -- \
+        _c1e_neg_compare reply::decode_isolation_tests "reply decode-isolation" "$reply_expected"
+    _runci_leg query-neg-set -- \
+        _c1e_neg_compare query::request_decode_isolation_tests "query request decode-isolation" "$query_expected"
+    _runci_leg test-session-core.query-queryable.query-attachment..query-source-info.codec-response-final -- \
+        _c1e_cargo test -p wz-session-core --features query-queryable,query-attachment,query-selector-parameters,query-reply-err,query-source-info,codec-response-final --no-fail-fast --quiet
+    _runci_leg test-session-core.query-queryable -- \
+        _c1e_cargo test -p wz-session-core --features query-queryable --no-fail-fast --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1f — cargo test -p wz-session-core (reply dispatch plane) ──
@@ -13340,23 +13365,28 @@ layer_c1k_cargo_test_scouting_static() {
 # that inits an `alloc`-gated field without the matching cfg) would slip
 # past every other lane until the pre-push full run-ci.
 layer_c1o_keyexpr_gating_behavior() {
-    _runci_guarded_test "C1o keyexpr alloc" \
+    _c1o_session_core_tests_compile() {
+        (cd crates && cargo test -p wz-session-core --no-default-features \
+            --features keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-dollar-star,keyexpr-includes \
+            --lib --no-run --quiet) || {
+            echo "  C1o FAIL: wz-session-core's tests do not compile without its default features"
+            return 1
+        }
+    }
+    _runci_legs_open C1o || return 1
+    _runci_leg keyexpr-alloc -- _runci_guarded_test "C1o keyexpr alloc" \
         cargo test -p wz-keyexpr-match --no-default-features --features alloc \
-        --lib --quiet || return 1
-    _runci_guarded_test "C1o keyexpr alloc+wildcards" \
+        --lib --quiet
+    _runci_leg keyexpr-alloc-wildcards -- _runci_guarded_test "C1o keyexpr alloc+wildcards" \
         cargo test -p wz-keyexpr-match --no-default-features \
         --features alloc,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-dollar-star,keyexpr-includes \
-        --lib --quiet || return 1
-    _runci_guarded_test "C1o keyexpr wildcards-no-alloc" \
+        --lib --quiet
+    _runci_leg keyexpr-wildcards-no-alloc -- _runci_guarded_test "C1o keyexpr wildcards-no-alloc" \
         cargo test -p wz-keyexpr-match --no-default-features \
         --features keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-dollar-star,keyexpr-includes \
-        --lib --quiet || return 1
-    (cd crates && cargo test -p wz-session-core --no-default-features \
-        --features keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-dollar-star,keyexpr-includes \
-        --lib --no-run --quiet) || {
-        echo "  C1o FAIL: wz-session-core's tests do not compile without its default features"
-        return 1
-    }
+        --lib --quiet
+    _runci_leg session-core-nodefault-tests-compile -- _c1o_session_core_tests_compile
+    _runci_legs_close
 }
 
 # ─── Layer C1l — reassembly subsystem (Tier B) build + AP unification ─
@@ -17606,15 +17636,9 @@ layer_c1bh_cargo_test_storage_host_dir() {
         && cargo clippy -p wz-ap-demo --quiet -- -D warnings)
 }
 layer_c2_cargo_clippy() {
-    # R2275 (item 615) — `legs` is why this lane's pass is evidence. Every
-    # invocation below is `--quiet` and a clean clippy prints nothing, so before
-    # this counter the lane's whole output on a hosted runner was the ONE
-    # `C2 deploy SKIP` line: MEASURED on run 33568402673, where the reading
-    # classified C2 DECLINED — "the lane ran nothing" — in both jobs that ran
-    # it, while a full workspace clippy had in fact just succeeded. The counter
-    # is incremented only after an invocation actually returns 0, so the number
-    # it reports cannot outlive the work.
-    local legs=0
+    # R2275 (item 615) — every invocation below is `--quiet` and a clean clippy
+    # prints nothing, so the lane's evidence is the line the ledger's close prints:
+    # how many legs ran and passed, which no leg that did not run can add to.
     # Stage 4b — exclude wz-session-lwip (no_std-engine crate, mutually
     # exclusive with tokio's http-send in a unified graph; isolated clippy
     # is in Layer C1m). Stage 5 — exclude wz-mcu-session-acceptor for the
@@ -17624,15 +17648,22 @@ layer_c2_cargo_clippy() {
     # feature-unification reason (isolated clippy in C1s). Same rationale as
     # the C1 exclude, and since R2940 the same derived no_std set.
     local nostd excludes=()
-    nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
-    for member in $nostd; do excludes+=(--exclude "$member"); done
-    (cd crates && cargo clippy --workspace --all-targets "${excludes[@]}" \
-        --exclude wz-runtime-tokio-multicast-tests --quiet -- -D warnings) || return 1
-    legs=$((legs + 1))
+    _c2_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _c2_excludes() {
+        local member
+        nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
+        for member in $nostd; do excludes+=(--exclude "$member"); done
+    }
+    _runci_legs_open C2 || return 1
+    _runci_leg nostd-members -- _c2_excludes
+    _runci_leg clippy-workspace --after nostd-members -- \
+        _c2_cargo clippy --workspace --all-targets "${excludes[@]}" --exclude wz-runtime-tokio-multicast-tests --quiet -- -D warnings
     # The mcu-qemu deploy arm that sat here is Layer C2m (R3416): it SKIPped
     # wherever C2 ran, since no job running C2 installs `arm-none-eabi-gcc`, so
     # the deploy crate was linted by nothing while this lane passed.
-    _runci_lane_did C2 "$legs" "clippy run(s)"
+    _runci_legs_close
 }
 
 # ─── Layer C2m — the mcu-qemu deploy crate under clippy ──────────────
@@ -27327,19 +27358,27 @@ layer_c1ce_api_compat_c_unstable_oracle() {
 # build, so the example and the test are two invocations.
 layer_c1cq_capi_c_on_the_coop_engine() {
     local coop
-    coop="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
-    echo "  Layer C1cq: wz-capi-c on the cooperative engine ($coop)"
+    _c1cq_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _c1cq_coop() {
+        coop="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
+        echo "  Layer C1cq: wz-capi-c on the cooperative engine ($coop)"
+    }
+    _runci_legs_open C1cq || return 1
+    _runci_leg coop-features -- _c1cq_coop
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    _runci_guarded_test "C1cq wz-capi-c on the coop engine" \
-        cargo test -p wz-capi-c $coop --quiet || return 1
+    _runci_leg wz-capi-c-on-the-coop-engine --after coop-features -- _runci_guarded_test "C1cq wz-capi-c on the coop engine" \
+        cargo test -p wz-capi-c $coop --no-fail-fast --quiet
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-c $coop --example hold_a_listener) || return 1
+    _runci_leg build-capi-c-hold-a-listener --after coop-features -- _c1cq_cargo build -p wz-capi-c $coop --example hold_a_listener
     local listener="$WZ_ARTIFACTS/crates/target/debug/examples/hold_a_listener"
     wz_test_args wz-capi-c client_only_dials_a_listener
-    _runci_guarded_test "C1cq client-only build on a listener" \
+    _runci_leg client-only-build-on-a-listener --after build-capi-c-hold-a-listener -- _runci_guarded_test "C1cq client-only build on a listener" \
         env WZ_CAPI_C_LISTENER_BIN="$listener" \
         cargo test -p wz-capi-c --no-default-features --features os-host \
-        "${WZ_TEST_ARGS[@]}" || return 1
+        "${WZ_TEST_ARGS[@]}"
+    _runci_legs_close
 }
 
 # ─── Layer C1cd — §5.27 api-compat-c ATTACHMENT, pico + zenohd ──────
@@ -27375,7 +27414,11 @@ layer_c1cd_api_compat_c_attachment() {
         echo "  Layer C1cd SKIP (needs the zenoh-c oracle AND zenohd AND the pico CLIs)"
         return 0
     fi
-    _runci_build_capi_c_for_oracle C1cd || return 1
+    _c1cd_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1cd || return 1
+    _runci_leg capi-c-oracle-build -- _runci_build_capi_c_for_oracle C1cd
     # R311y519 — the lane's OWN dependency, and it is not the subject under test.
     # `spawn_zenohd` gates readiness by driving a real wz open against the router
     # (`wait_for_zenohd_handshake_ready`), and that probe is the wz-ap-demo
@@ -27390,13 +27433,13 @@ layer_c1cd_api_compat_c_attachment() {
     # zenoh-c oracle, but never the demo. Provisioned HERE rather than as a
     # workflow step so the lane behaves identically hosted and locally, and so a
     # clean checkout cannot reintroduce it.
-    (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
+    _runci_leg build-ap-demo -- _c1cd_cargo build -p wz-ap-demo --quiet
     wz_test_args wz-integration-tests zenoh_c_capi_c_pico_interop
-    _runci_guarded_test "C1cd attachment through zenohd" \
+    _runci_leg attachment-through-zenohd --after capi-c-oracle-build,build-ap-demo -- \
+        _runci_guarded_test "C1cd attachment through zenohd" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}upstream_z_sub_on_wz_capi_c_renders_a_pico_attachment_through_zenohd" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}upstream_z_sub_on_wz_capi_c_renders_a_pico_attachment_through_zenohd"
     # The two `aggregation/*` keys, each against libzenohc with a zenohd's admin space as the
     # observer: what the router holds for a client's subscribers and publishers is the declaration
     # the key changes, and only a router reports it. HERE for the zenohd this job builds.
@@ -27404,19 +27447,21 @@ layer_c1cd_api_compat_c_attachment() {
         subscribers_under_a_listed_aggregate_are_declared_as_it_identically_on_wz_and_libzenohc \
         publishers_under_a_listed_aggregate_ask_as_it_identically_on_wz_and_libzenohc; do
         wz_test_args wz-integration-tests zenoh_c_declaration_aggregation_twice_and_diff
-        _runci_guarded_test "C1cd $leg" \
+        _runci_leg "aggregation.${leg%%_*}" --after capi-c-oracle-build,build-ap-demo -- \
+            _runci_guarded_test "C1cd $leg" \
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+            --exact "${WZ_TEST_PREFIX}$leg"
     done
     # `qos/publication` against libzenohc, read off the samples a real library's subscriber
     # receives. Needs only the zenoh-c oracle; beside the leg above, which builds the same arm.
     wz_test_args wz-integration-tests zenoh_c_publication_qos_twice_and_diff
-    _runci_guarded_test "C1cd qos/publication" \
+    _runci_leg qos-publication --after capi-c-oracle-build -- \
+        _runci_guarded_test "C1cd qos/publication" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_publication_rule_overwrites_the_qos_of_its_keys_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_publication_rule_overwrites_the_qos_of_its_keys_identically_on_wz_and_libzenohc"
+    _runci_legs_close
 }
 
 layer_c1bv_dynamic_volume_loading() {
