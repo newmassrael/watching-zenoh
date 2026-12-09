@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/local-ci-gates", "watching-zenoh/build-and-verify"]
+decision = '''
+Two lane branches land as one batch on main.
+A zenoh-c liveliness subscriber hears a key once while any holder holds.
+The pico ABI keeps telling each token, its preset's contract, by test.
+Coop counts its groups and joined links in the stats registry.
+The tokio exit ratchet locks the integration tests off the engine.
+'''
+changes = '''
+capi-token-collision: per-key presence at the zenoh-c sink boundary.
+capi-token-collision: pico ABI per-token tells fixed by a test.
+itcoop12-stats-seam: the admin metrics leg reads the links' registry.
+itcoop12-stats-seam: groups and joined links count in that registry.
+tokio_exit_ratchet.json: filled after wz-integration-tests left tokio.
+'''
+verification = '''
+Each branch was checked by its lane on its own commit.
+capi-token-collision: os-host zenoh-c two-holder test red, then green.
+Static gates and merge_keeps_parents_gate run on the merged tree.
+The pre-push hook of the queue integrator judges the batch.
+'''
+carry = '''
+Read Platform for the serialize-quota door rows on both widths.
+Zephyr group transports do not yet report a source address.
+'''
