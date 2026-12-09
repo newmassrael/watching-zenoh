@@ -648,8 +648,9 @@ pub(crate) mod tests {
                 && ws_carries(room, message)
                 && serial_carries(room, message)
         };
+        let least = 1;
         assert!(
-            room_for_message(1) >= 1 + STREAM_BATCH_LENGTH_BYTES,
+            room_for_message(least) >= least + STREAM_BATCH_LENGTH_BYTES,
             "CONTROL: a stream's batch counts its length"
         );
         for message in [1, 254, 409, 1_000] {

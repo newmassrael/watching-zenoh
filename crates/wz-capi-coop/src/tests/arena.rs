@@ -474,7 +474,7 @@ fn a_batch_under_the_handshakes_room_holds_its_buffers_at_the_room() {
     use wz_session_core::handshake_bound::HANDSHAKE_MESSAGE_MAX_BYTES;
     use wz_session_core::link::STREAM_BATCH_LENGTH_BYTES;
 
-    assert!(LINK_HANDSHAKE_BYTES >= HANDSHAKE_MESSAGE_MAX_BYTES + STREAM_BATCH_LENGTH_BYTES);
+    const { assert!(LINK_HANDSHAKE_BYTES >= HANDSHAKE_MESSAGE_MAX_BYTES + STREAM_BATCH_LENGTH_BYTES) };
     let limits = SessionLimits::defaults();
     let small = ArenaPlan::of(
         &CoopConfig {
