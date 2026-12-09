@@ -1,0 +1,34 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- An MCU cell whose samples are invalid is retried, then NOT-MEASURED.
+- Zephyr reassembly patch: a reassembled datagram joins the RX head.
+'''
+changes = '''
+- eb61ca8cb6 feat(mcu-speed): Fill the frag cells' rows from run 20261
+- 0417e0183e test(mcu-speed): Judge the retried cell by the row the ga
+- 1b2a636b7d fix(mcu-speed): Run again a repetition the emulator did n
+- 2e123a81d9 test(mcu-speed): Run a repetition the emulator did not ca
+- dd9e60233a docs(mcu-speed): State the fragmenting cells' sample coun
+- ad30e1e5e3 docs(mcu-speed): Record the fragmenting cells with the th
+- 9966eaee21 fix(zephyr): Deliver a reassembled datagram where its las
+- 11a161c35f fix(zephyr): Name a patched tree entry by its layout too
+- 75f1001175 fix(zephyr): Put the patched tree in a west workspace of 
+- 36163a0d0d fix(zephyr): Build the patched tree beside the shared pin
+- a6107c1d4d docs(mcu-speed): Attribute the frag and burst losses to t
+- 965f12908e feat(zephyr): Carry fixes to the pinned tree as a patch q
+- 7c5501970e fix(mcu-speed): Read a put loop's delivery at the image's
+- 4cfde48d77 feat(mcu-speed): Count each layer a cell's samples cross
+- ea7aa6bc72 fix(mcu-speed): Judge a lost reference only beside a meas
+- 7675d0bce5 fix(session-core): Copy a forwarded reply without the all
+- b49dbfdc4c fix(storage-host): Take an encoding's schema as a byte ru
+- a105398608 fix(e2e): Log a reply's byte run in the GET probes
+- 418cd3977c test: Read a reply's byte run where the tests took a slic
+- 041ca038e0 fix(storage-host): Answer a Put lent as a byte run in its
+'''
+verification = '''
+- mcu_speed selftest 106/106; gate run 132/132 cells measured.
+- check-table: 94 rows filled.
+'''
+carry = '''
+- 31 rows behind pico stay debt-mcu-speed-behind-pico.
+'''
