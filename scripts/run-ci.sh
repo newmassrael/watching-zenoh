@@ -13400,27 +13400,31 @@ layer_c1m_session_lwip() {
     # the four tests of those verbs run in a leg of their own after "peer nodes": the fixed node
     # held to the table of every verb, a reset that dials again and a close that does not, the order
     # of requests made outside the loop, and the record of generations.
-    _runci_guarded_test "C1m mcu default" \
-        cargo test -p wz-session-mcu --quiet || return 1
-    _runci_guarded_test "C1m mcu unicast app layer" \
+    _c1m_in_crates() {
+        (cd crates && "$@")
+    }
+    _runci_legs_open C1m || return 1
+    _runci_leg mcu-default -- _runci_guarded_test "C1m mcu default" \
+        cargo test -p wz-session-mcu --quiet --no-fail-fast
+    _runci_leg mcu-unicast-app-layer -- _runci_guarded_test "C1m mcu unicast app layer" \
         cargo test -p wz-session-mcu \
         --features query-queryable,codec-response,codec-response-final,pubsub-put \
-        --quiet || return 1
-    _runci_guarded_test "C1m mcu adminspace-write" \
-        cargo test -p wz-session-mcu --features adminspace-write --quiet || return 1
-    _runci_guarded_test "C1m mcu peer nodes" \
+        --quiet --no-fail-fast
+    _runci_leg mcu-adminspace-write -- _runci_guarded_test "C1m mcu adminspace-write" \
+        cargo test -p wz-session-mcu --features adminspace-write --quiet --no-fail-fast
+    _runci_leg mcu-peer-nodes -- _runci_guarded_test "C1m mcu peer nodes" \
         env WZ_LIMIT_MAX_PEER_NODES=2 \
         cargo test -p wz-session-mcu --features adminspace-write --lib connect_manager \
-        --quiet || return 1
-    _runci_guarded_test "C1m mcu lifecycle verbs" \
+        --quiet
+    _runci_leg mcu-lifecycle-verbs -- _runci_guarded_test "C1m mcu lifecycle verbs" \
         env WZ_LIMIT_MAX_PEER_NODES=2 \
         cargo test -p wz-session-mcu \
         --features adminspace-write,lifecycle-close,lifecycle-reset,lifecycle-status --lib \
-        connect_manager --quiet || return 1
-    _runci_guarded_test "C1m mcu adminspace-core" \
-        cargo test -p wz-session-mcu --features adminspace-core --quiet || return 1
-    _runci_guarded_test "C1m mcu adminspace read+write" \
-        cargo test -p wz-session-mcu --features adminspace-core,adminspace-write --quiet || return 1
+        connect_manager --quiet
+    _runci_leg mcu-adminspace-core -- _runci_guarded_test "C1m mcu adminspace-core" \
+        cargo test -p wz-session-mcu --features adminspace-core --quiet --no-fail-fast
+    _runci_leg mcu-adminspace-read-write -- _runci_guarded_test "C1m mcu adminspace read+write" \
+        cargo test -p wz-session-mcu --features adminspace-core,adminspace-write --quiet --no-fail-fast
     # The fixed-memory client node's shared mechanism (`slot_node`, compiled only on the slot
     # profile with the client core): no leg above selects both, so its tests ran in none until this
     # one. Its tests: the loop's observations, the identity and the handshake (as a client, and as a
@@ -13428,31 +13432,31 @@ layer_c1m_session_lwip() {
     # documents a front end chose, the single endpoint, the subscriptions and the queryables that
     # answer from them (their order, a sample reaching its cell, the refusals), and the liveliness
     # tokens (declared last, refused by a node that cannot send one).
-    _runci_guarded_test "C1m mcu slot node" \
-        cargo test -p wz-session-mcu --features client-slot --lib slot_node --quiet || return 1
-    _runci_guarded_test "C1m mcu slot node with tokens" \
-        cargo test -p wz-session-mcu --features client-slot,declare-token --lib slot_node --quiet || return 1
+    _runci_leg mcu-slot-node -- _runci_guarded_test "C1m mcu slot node" \
+        cargo test -p wz-session-mcu --features client-slot --lib slot_node --quiet
+    _runci_leg mcu-slot-node-with-tokens -- _runci_guarded_test "C1m mcu slot node with tokens" \
+        cargo test -p wz-session-mcu --features client-slot,declare-token --lib slot_node --quiet
     # The same tests of a node that binds the lifecycle verbs in band (`client-verbs`, what a
     # declaration that names a commander builds), and one more: the verbs are declared under the
     # node's own key once named, and refused unnamed.
-    _runci_guarded_test "C1m mcu slot node with verbs" \
+    _runci_leg mcu-slot-node-with-verbs -- _runci_guarded_test "C1m mcu slot node with verbs" \
         cargo test -p wz-session-mcu --features client-verbs,lifecycle-close,lifecycle-reset,lifecycle-status \
-        --lib slot_node --quiet || return 1
+        --lib slot_node --quiet
     # The client that answers queries and subscribes to nothing (`client-slot-queryable`, what
     # `CONFIG_WZ_SUBSCRIBE=n` builds): the declaration of a subscriber is refused and the registry of
     # subscriptions is not compiled, so what is held here is that the slot client builds without it.
-    (cd crates && cargo check -p wz-session-mcu --no-default-features --features client-slot-queryable --quiet) || return 1
+    _runci_leg session-mcu.check -- _c1m_in_crates cargo check -p wz-session-mcu --no-default-features --features client-slot-queryable --quiet
     # The latest sample of a subscription (`latest`, the same profile): the cell, its cut at the
     # subscription's capacity, a delete, a key past the limit refused and counted (never cut), a
     # key at the limit kept whole, a refused key into an empty cell, the storage's bounds, and the
     # loop's watch that says each new sample once.
-    _runci_guarded_test "C1m mcu latest sample" \
-        cargo test -p wz-session-mcu --features client-slot --lib latest::tests --quiet || return 1
+    _runci_leg mcu-latest-sample -- _runci_guarded_test "C1m mcu latest sample" \
+        cargo test -p wz-session-mcu --features client-slot --lib latest::tests --quiet
     # The schedule a querier's gets are kept on (`slot_schedule`, the same profile): the first poll
     # at once, the cadence kept on the grid, a late loop sending once, a retry soon, a lost session
     # starting over, a period of zero not a spin.
-    _runci_guarded_test "C1m mcu schedule" \
-        cargo test -p wz-session-mcu --features client-slot --lib slot_schedule::tests --quiet || return 1
+    _runci_leg mcu-schedule -- _runci_guarded_test "C1m mcu schedule" \
+        cargo test -p wz-session-mcu --features client-slot --lib slot_schedule::tests --quiet
     # The publisher (`slot_publisher`), which plays the workload's arrival processes and fills: the
     # first round at once and the next a gap on, a rate the millisecond does not divide not
     # drifting, a late round making up its puts within its budget and saying how late, the
@@ -13460,47 +13464,47 @@ layer_c1m_session_lwip() {
     # longer than the buffer), a retry that does not move on, a refusal that does, a lost session
     # starting over, no publication no wake, the one made buffer lent to one round, the counts and
     # the watch that says them.
-    _runci_guarded_test "C1m mcu publisher" \
-        cargo test -p wz-session-mcu --features client-slot --lib slot_publisher::tests --quiet || return 1
+    _runci_leg mcu-publisher -- _runci_guarded_test "C1m mcu publisher" \
+        cargo test -p wz-session-mcu --features client-slot --lib slot_publisher::tests --quiet
     # The replay (`slot_replay`), which plays a recorded sequence by the workload's pacing walk and
     # mutations: the capture's pace with each sample mutated as written and the end counted, a late
     # round catching up on the plan's times, a retry that does not move on and a lost session
     # playing again from the start, a sample longer than the buffer refused while the replay goes
     # on, and the watch that says the counts once.
-    _runci_guarded_test "C1m mcu replay" \
-        cargo test -p wz-session-mcu --features client-slot --lib slot_replay::tests --quiet || return 1
+    _runci_leg mcu-replay -- _runci_guarded_test "C1m mcu replay" \
+        cargo test -p wz-session-mcu --features client-slot --lib slot_replay::tests --quiet
     # The querier (`slot_querier`, which is `query-get`'s): a reply into the cell of its query after
     # the subscriptions', cut at the size it keeps, an error counted and kept nowhere, a delete, the
     # end of a query as one final or one timeout, the watch that says the counts, and the keys a
     # node's queriers end with what it learns when it runs (`LaunchedKeys`).
-    _runci_guarded_test "C1m mcu querier" \
-        cargo test -p wz-session-mcu --features client-slot,query-get --lib slot_querier::tests --quiet || return 1
-    _runci_guarded_test "C1m default" \
-        cargo test -p wz-session-lwip --quiet || return 1
-    _runci_guarded_test "C1m reassembly" \
-        cargo test -p wz-session-lwip --features reassembly --quiet || return 1
+    _runci_leg mcu-querier -- _runci_guarded_test "C1m mcu querier" \
+        cargo test -p wz-session-mcu --features client-slot,query-get --lib slot_querier::tests --quiet
+    _runci_leg default -- _runci_guarded_test "C1m default" \
+        cargo test -p wz-session-lwip --quiet --no-fail-fast
+    _runci_leg reassembly -- _runci_guarded_test "C1m reassembly" \
+        cargo test -p wz-session-lwip --features reassembly --quiet --no-fail-fast
     # R2827 — the UNICAST application layer: `app_layer::dispatch_to` wires the
     # session drive's events into the observer and drains replies through the
     # session's own actions. Its one test needs the Put arm and the queryable
     # reply chain, which no leg here composed for unicast (the queryable legs
     # below are all multicast).
-    _runci_guarded_test "C1m unicast app layer" \
+    _runci_leg unicast-app-layer -- _runci_guarded_test "C1m unicast app layer" \
         cargo test -p wz-session-lwip \
         --features query-queryable,codec-response,codec-response-final,pubsub-put \
-        --quiet || return 1
+        --quiet --no-fail-fast
     # R2828 — the node HOSTS upstream's `connect/endpoints` config write
     # (`admin_host`).
-    _runci_guarded_test "C1m adminspace-write" \
-        cargo test -p wz-session-lwip --features adminspace-write --quiet || return 1
+    _runci_leg adminspace-write -- _runci_guarded_test "C1m adminspace-write" \
+        cargo test -p wz-session-lwip --features adminspace-write --quiet --no-fail-fast
     # R2829 — the node ANSWERS upstream's admin GET (`admin_status`) through
     # the shared `answer_admin_query`. Alone: 2 + the lwIP GET test = 3. With
     # the write surface too: + `app_layer`'s test (the write feature pulls
     # pubsub-put) + `admin_host`'s two, one of which reads the control back
     # as the `config` leg's view = 6.
-    _runci_guarded_test "C1m adminspace-core" \
-        cargo test -p wz-session-lwip --features adminspace-core --quiet || return 1
-    _runci_guarded_test "C1m adminspace read+write" \
-        cargo test -p wz-session-lwip --features adminspace-core,adminspace-write --quiet || return 1
+    _runci_leg adminspace-core -- _runci_guarded_test "C1m adminspace-core" \
+        cargo test -p wz-session-lwip --features adminspace-core --quiet --no-fail-fast
+    _runci_leg adminspace-read-write -- _runci_guarded_test "C1m adminspace read+write" \
+        cargo test -p wz-session-lwip --features adminspace-core,adminspace-write --quiet --no-fail-fast
     # R2390 (transport-multicast) — each `transport-multicast` leg moved by TWO:
     # the MCU loop's link-loss arm brought a witness test and an ordering test,
     # both in `multicast_drive`, which is gated on that feature ALONE. So the
@@ -13514,33 +13518,33 @@ layer_c1m_session_lwip() {
     # the real lwIP driver and a transmit pool (`session_drive`'s window test)
     # needs only `codec-push`.
     #
-    _runci_guarded_test "C1m multicast" \
-        cargo test -p wz-session-lwip --features transport-multicast --quiet || return 1
-    _runci_guarded_test "C1m multicast+push" \
-        cargo test -p wz-session-lwip --features transport-multicast,codec-push --quiet || return 1
-    _runci_guarded_test "C1m multicast+liveliness" \
-        cargo test -p wz-session-lwip --features transport-multicast,liveliness-token --quiet || return 1
-    _runci_guarded_test "C1m multicast+queryable" \
+    _runci_leg multicast -- _runci_guarded_test "C1m multicast" \
+        cargo test -p wz-session-lwip --features transport-multicast --quiet --no-fail-fast
+    _runci_leg multicast-push -- _runci_guarded_test "C1m multicast+push" \
+        cargo test -p wz-session-lwip --features transport-multicast,codec-push --quiet --no-fail-fast
+    _runci_leg multicast-liveliness -- _runci_guarded_test "C1m multicast+liveliness" \
+        cargo test -p wz-session-lwip --features transport-multicast,liveliness-token --quiet --no-fail-fast
+    _runci_leg multicast-queryable -- _runci_guarded_test "C1m multicast+queryable" \
         cargo test -p wz-session-lwip \
         --features transport-multicast,query-queryable,codec-response,codec-response-final \
-        --quiet || return 1
-    _runci_guarded_test "C1m multicast maximal" \
+        --quiet --no-fail-fast
+    _runci_leg multicast-maximal -- _runci_guarded_test "C1m multicast maximal" \
         cargo test -p wz-session-lwip \
         --features transport-multicast,codec-push,codec-response,codec-response-final,liveliness-token,query-queryable \
-        --quiet || return 1
-    _runci_guarded_test "C1m multicast+reassembly" \
-        cargo test -p wz-session-lwip --features transport-multicast,reassembly --quiet || return 1
-    _runci_guarded_test "C1m multicast+fragmentation" \
+        --quiet --no-fail-fast
+    _runci_leg multicast-reassembly -- _runci_guarded_test "C1m multicast+reassembly" \
+        cargo test -p wz-session-lwip --features transport-multicast,reassembly --quiet --no-fail-fast
+    _runci_leg multicast-fragmentation -- _runci_guarded_test "C1m multicast+fragmentation" \
         cargo test -p wz-session-lwip \
-        --features transport-multicast,transport-fragmentation,codec-push --quiet || return 1
+        --features transport-multicast,transport-fragmentation,codec-push --quiet --no-fail-fast
     # Open-debt item 900 — ONE program, TWO sessions: a client session to a router and a
     # group session on one local set, with the four fault-isolation tests
     # (`two_session_tests`). It is its own leg because it is the only combination that
     # compiles both handshake halves beside the multicast loop.
-    _runci_guarded_test "C1m two sessions" \
+    _runci_leg two-sessions -- _runci_guarded_test "C1m two sessions" \
         cargo test -p wz-session-lwip \
         --features transport-multicast,session-unicast-open,session-unicast-accept,codec-push \
-        --quiet || return 1
+        --quiet --no-fail-fast
     # Fixed-memory step S2 — the inbound frame path under a counting allocator
     # (`tests/rx_frame_allocations.rs`, which cargo builds only with both
     # handshake halves and the Put arm, so no leg above runs it). Once on the
@@ -13554,64 +13558,64 @@ layer_c1m_session_lwip() {
     # (`what_follows_a_second_frame_header_in_a_batch_is_dispatched`, ungated)
     # moved every leg of this file up one again.
     wz_test_args wz-session-lwip rx_frame_allocations
-    _runci_guarded_test "C1m rx frame heap" \
+    _runci_leg rx-frame-heap -- _runci_guarded_test "C1m rx frame heap" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # The same file runs again on the fixed bounded backing (`bounded-heapless`,
     # the MCU profile's), the one leg where a Put delivered in place must cost
     # the heap nothing.
     wz_test_args wz-session-lwip rx_frame_allocations
-    _runci_guarded_test "C1m rx frame in place" \
+    _runci_leg rx-frame-in-place -- _runci_guarded_test "C1m rx frame in place" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-session-lwip rx_frame_allocations
-    _runci_guarded_test "C1m rx frame in place fixed" \
+    _runci_leg rx-frame-in-place-fixed -- _runci_guarded_test "C1m rx frame in place fixed" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots,wz-session-core/bounded-heapless \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # B3 — a session that reassembles reads a Fragment in place too: its payload
     # staged into its slot of the session's own reassembly table straight from
     # the socket, the completed message read in that slot (`mod fragments`, gated
     # on `reassembly-slots` + `transport-fragmentation`). The copying-path
     # fragment test gives way to the three fragment tests, on both backings.
     wz_test_args wz-session-lwip rx_frame_allocations
-    _runci_guarded_test "C1m rx fragment in place" \
+    _runci_leg rx-fragment-in-place -- _runci_guarded_test "C1m rx fragment in place" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots,transport-fragmentation \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-session-lwip rx_frame_allocations
-    _runci_guarded_test "C1m rx fragment in place fixed" \
+    _runci_leg rx-fragment-in-place-fixed -- _runci_guarded_test "C1m rx fragment in place fixed" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots,transport-fragmentation,wz-session-core/bounded-heapless \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # B3 — the query and reply planes read in place (`mod query_and_reply`, gated
     # on `query-queryable`): a Response costs the heap nothing, a Request only
     # the queryable matcher's growable scratch.
     wz_test_args wz-session-lwip rx_frame_allocations
-    _runci_guarded_test "C1m rx query in place" \
+    _runci_leg rx-query-in-place -- _runci_guarded_test "C1m rx query in place" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots,query-queryable \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-session-lwip rx_frame_allocations
-    _runci_guarded_test "C1m rx query in place fixed" \
+    _runci_leg rx-query-in-place-fixed -- _runci_guarded_test "C1m rx query in place fixed" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots,query-queryable,wz-session-core/bounded-heapless \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-session-lwip rx_frame_allocations
-    _runci_guarded_test "C1m rx query heap" \
+    _runci_leg rx-query-heap -- _runci_guarded_test "C1m rx query heap" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,query-queryable \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # Clause (4) of runtime-zero-copy -- the library's own tests on `rx-hold`,
     # which hold a lent frame in the session socket: one of them reads the
     # datagram the dispatch is handed in the MAC's own buffer, and no leg above
     # builds the library with this feature.
-    _runci_guarded_test "C1m lib in place" \
+    _runci_leg lib-in-place -- _runci_guarded_test "C1m lib in place" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots \
-        --lib --quiet || return 1
+        --lib --quiet
     # Round 3277 (fixed-memory step S7) -- where the link's state lives, counted
     # (`wz-link-lwip`'s `link_storage_allocations` and this crate's
     # `link_state_allocations`). Once on the heap profile every shipped image and
@@ -13623,66 +13627,64 @@ layer_c1m_session_lwip() {
     # receive queue's exhaustion test, which runs on both profiles and costs the
     # heap nothing on either (a full queue drops, counts and never grows). The two
     # lib legs run the whole host suites over the fixed storage.
-    _runci_guarded_test "C1m link alloc heap" \
+    _runci_leg link-alloc-heap -- _runci_guarded_test "C1m link alloc heap" \
         cargo test -p wz-link-lwip --features test-support \
-        --test link_storage_allocations --quiet || return 1
-    _runci_guarded_test "C1m link alloc fixed" \
+        --test link_storage_allocations --quiet
+    _runci_leg link-alloc-fixed -- _runci_guarded_test "C1m link alloc fixed" \
         cargo test -p wz-link-lwip --features test-support,static-link-storage \
-        --test link_storage_allocations --quiet || return 1
-    _runci_guarded_test "C1m link lib fixed" \
-        cargo test -p wz-link-lwip --features static-link-storage --lib --quiet || return 1
+        --test link_storage_allocations --quiet
+    _runci_leg link-lib-fixed -- _runci_guarded_test "C1m link lib fixed" \
+        cargo test -p wz-link-lwip --features static-link-storage --lib --quiet
     wz_test_args wz-session-lwip link_state_allocations
-    _runci_guarded_test "C1m link state heap" \
+    _runci_leg link-state-heap -- _runci_guarded_test "C1m link state heap" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-session-lwip link_state_allocations
-    _runci_guarded_test "C1m link state fixed" \
+    _runci_leg link-state-fixed -- _runci_guarded_test "C1m link state fixed" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,static-link-storage \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
-    _runci_guarded_test "C1m session lib fixed" \
+        "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg session-lib-fixed -- _runci_guarded_test "C1m session lib fixed" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,static-link-storage \
-        --lib --quiet || return 1
-    (cd crates \
-        && cargo clippy -p wz-link-lwip --all-targets --features test-support \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-link-lwip --all-targets \
-            --features test-support,static-link-storage --quiet -- -D warnings \
-        && cargo clippy -p wz-link-lwip --all-targets \
-            --features test-support,static-link-storage,buffer-pool-session-rx-slim \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-link-lwip --all-targets \
-            --features test-support,static-link-storage,tx-pool,mac-rx-pool,rx-hold \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features session-unicast-open,session-unicast-accept,pubsub-put,static-link-storage \
-            --quiet -- -D warnings) || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-coop --all-targets \
-            --features alloc,wz-session-core/alloc,reassembly-slots,reassembly \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features session-unicast-open,session-unicast-accept,pubsub-put \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots,transport-fragmentation \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots,query-queryable \
-            --quiet -- -D warnings) || return 1
+        --lib --quiet
+    _runci_leg link-lwip.clippy.1 -- _c1m_in_crates cargo clippy -p wz-link-lwip --all-targets --features test-support \
+        --quiet -- -D warnings
+    _runci_leg link-lwip.clippy.2 -- _c1m_in_crates cargo clippy -p wz-link-lwip --all-targets \
+        --features test-support,static-link-storage --quiet -- -D warnings
+    _runci_leg link-lwip.clippy.3 -- _c1m_in_crates cargo clippy -p wz-link-lwip --all-targets \
+        --features test-support,static-link-storage,buffer-pool-session-rx-slim \
+        --quiet -- -D warnings
+    _runci_leg link-lwip.clippy.4 -- _c1m_in_crates cargo clippy -p wz-link-lwip --all-targets \
+        --features test-support,static-link-storage,tx-pool,mac-rx-pool,rx-hold \
+        --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.1 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,static-link-storage \
+        --quiet -- -D warnings
+    _runci_leg runtime-coop.clippy.1 -- _c1m_in_crates cargo clippy -p wz-runtime-coop --all-targets \
+        --features alloc,wz-session-core/alloc,reassembly-slots,reassembly \
+        --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.2 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features session-unicast-open,session-unicast-accept,pubsub-put \
+        --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.3 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots \
+        --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.4 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots,transport-fragmentation \
+        --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.5 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots,query-queryable \
+        --quiet -- -D warnings
     # ARCHITECTURE section 9.1 — the keep-alive cadence with both handshake halves, the
     # combination an MCU node that keeps a session up is built with, and the only one here
     # that compiles `tx_pool_session_tests`: two sessions over the lwIP loopback, every frame
     # counted against a transmit pool.
-    _runci_guarded_test "C1m keep-alive tx pool" \
+    _runci_leg keep-alive-tx-pool -- _runci_guarded_test "C1m keep-alive tx pool" \
         cargo test -p wz-session-lwip \
         --features transport-keepalive,session-unicast-open,session-unicast-accept \
-        --quiet || return 1
+        --quiet --no-fail-fast
     # Fixed-memory step S4 — the OUTBOUND path under a counting allocator
     # (`tests/tx_allocations.rs`, which cargo builds only with both handshake
     # halves, the Put arm, the keep-alive and the Close encoder, so no leg above
@@ -13694,28 +13696,27 @@ layer_c1m_session_lwip() {
     # under `tx-lend-only`, where every message must cost it nothing and a send
     # the link lends no slot for is an explicit, counted refusal.
     wz_test_args wz-session-lwip tx_allocations
-    _runci_guarded_test "C1m tx alloc heap" \
+    _runci_leg tx-alloc-heap -- _runci_guarded_test "C1m tx alloc heap" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-session-lwip tx_allocations
-    _runci_guarded_test "C1m tx alloc lend-only" \
+    _runci_leg tx-alloc-lend-only -- _runci_guarded_test "C1m tx alloc lend-only" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,tx-lend-only \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # The library's own tests under the lend-only profile, which drives the lwIP
     # driver through the strict lend.
-    _runci_guarded_test "C1m lib lend-only" \
+    _runci_leg lib-lend-only -- _runci_guarded_test "C1m lib lend-only" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,tx-lend-only \
-        --lib --quiet || return 1
-    (cd crates \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,tx-lend-only \
-            --quiet -- -D warnings) || return 1
+        --lib --quiet
+    _runci_leg session-lwip.clippy.6 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close \
+        --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.7 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,tx-lend-only \
+        --quiet -- -D warnings
     # Fixed-memory step S5 — a SESSION counted from its slot to its close
     # (`tests/session_slot_allocations.rs`, which cargo builds only with both
     # handshake halves, the Put arm, keep-alive, the Close encoder and the lend-only
@@ -13731,42 +13732,42 @@ layer_c1m_session_lwip() {
     # text since 2026-11-19, and the lend-only send and in-place receive carry a
     # KeepAlive and a Close with no copy since 2026-11-22).
     wz_test_args wz-session-lwip session_slot_allocations
-    _runci_guarded_test "C1m session slot alloc" \
+    _runci_leg session-slot-alloc -- _runci_guarded_test "C1m session slot alloc" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,session-slot \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-session-lwip session_slot_allocations
-    _runci_guarded_test "C1m session slot alloc heap control" \
+    _runci_leg session-slot-alloc-heap-control -- _runci_guarded_test "C1m session slot alloc heap control" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,tx-lend-only,rx-hold,reassembly-slots \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # S9a -- the tables a peer writes live in the session slot: two sessions have two sets, a
     # flood through one is refused and counted there and not in the other, a slot comes back
     # empty, and the tables count in the slot's size.
     wz_test_args wz-session-lwip session_peer_tables
-    _runci_guarded_test "C1m session peer tables" \
+    _runci_leg session-peer-tables -- _runci_guarded_test "C1m session peer tables" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,declare-subscriber,session-slot \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # S9b -- the node's admin GET with no allocator, through the node's own queryable
     # (`admin_fixed`), status and host and a session's own tables: the whole admin
     # surface from one wildcard GET at zero allocations, a leg past the reply buffer
     # refused, counted and typed while the others and a second session are served, and
     # the status table's and the identity's bounds.
-    _runci_guarded_test "C1m admin reply fits" \
+    _runci_leg admin-reply-fits -- _runci_guarded_test "C1m admin reply fits" \
         cargo test -p wz-session-mcu \
         --features adminspace-core,adminspace-write,session-slot \
-        --test admin_reply_fits --quiet || return 1
+        --test admin_reply_fits --quiet
     # Step 6.2b-3 of docs/session-lifecycle-intent.md -- the lifecycle open query of a node with no
     # allocator, through the same queryable and a session's own tables: an open answered in the heap
     # profile's words at zero allocations (each refusal by its name), a pattern never a target, a
     # node that does not permit it refusing, the capability document listing the one verb this
     # profile binds, and a node with no opener answering none of it, and the query held to the
     # conformance table of decision D7 (`test-support` carries the table).
-    _runci_guarded_test "C1m admin open query" \
+    _runci_leg admin-open-query -- _runci_guarded_test "C1m admin open query" \
         cargo test -p wz-session-mcu \
         --features adminspace-core,adminspace-write,session-slot,test-support \
-        --test admin_open_query --quiet || return 1
+        --test admin_open_query --quiet
     # Step 8 (D) of the same document -- the node that binds the verbs in band
     # (`admin_fixed::InBandVerbs` over a `StoreNode`, the features `lifecycle-close`,
     # `lifecycle-reset` and `lifecycle-status`): with all three, the table of close, reset and
@@ -13776,26 +13777,26 @@ layer_c1m_session_lwip() {
     # (a node binds exactly the verbs its build names, and the capability document and the replies
     # follow), and with all three two more still, on a node built for two peers by their zid (the
     # record of generations has places to refuse for).
-    _runci_guarded_test "C1m admin verbs query" \
+    _runci_leg admin-verbs-query -- _runci_guarded_test "C1m admin verbs query" \
         env WZ_LIMIT_MAX_PEER_NODES=2 \
         cargo test -p wz-session-mcu \
         --features adminspace-core,adminspace-write,session-slot,test-support,lifecycle-close,lifecycle-reset,lifecycle-status \
-        --test admin_open_query --quiet || return 1
-    _runci_guarded_test "C1m admin verbs query close only" \
+        --test admin_open_query --quiet
+    _runci_leg admin-verbs-query-close-only -- _runci_guarded_test "C1m admin verbs query close only" \
         env WZ_LIMIT_MAX_PEER_NODES=2 \
         cargo test -p wz-session-mcu \
         --features adminspace-core,adminspace-write,session-slot,test-support,lifecycle-close \
-        --test admin_open_query --quiet || return 1
-    _runci_guarded_test "C1m admin verbs query reset only" \
+        --test admin_open_query --quiet
+    _runci_leg admin-verbs-query-reset-only -- _runci_guarded_test "C1m admin verbs query reset only" \
         env WZ_LIMIT_MAX_PEER_NODES=2 \
         cargo test -p wz-session-mcu \
         --features adminspace-core,adminspace-write,session-slot,test-support,lifecycle-reset \
-        --test admin_open_query --quiet || return 1
-    _runci_guarded_test "C1m admin verbs query status only" \
+        --test admin_open_query --quiet
+    _runci_leg admin-verbs-query-status-only -- _runci_guarded_test "C1m admin verbs query status only" \
         env WZ_LIMIT_MAX_PEER_NODES=2 \
         cargo test -p wz-session-mcu \
         --features adminspace-core,adminspace-write,session-slot,test-support,lifecycle-status \
-        --test admin_open_query --quiet || return 1
+        --test admin_open_query --quiet
     # S9d -- the control records of a frame (a keyexpr alias, a subscriber declaration and
     # its withdrawal, a DeclFinal, a subscriber Interest and its cancelling Interest, a
     # ResponseFinal, an Oam, a MID with no decoder, and four of them in one frame) each read
@@ -13806,20 +13807,20 @@ layer_c1m_session_lwip() {
     # then one whose first Frame the SN gate refuses: each admitted Frame's record is told,
     # the second Frame from the unit parked behind the first, as this build has `alloc`.
     wz_test_args wz-session-lwip slot_control_records
-    _runci_guarded_test "C1m slot control records" \
+    _runci_leg slot-control-records -- _runci_guarded_test "C1m slot control records" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,declare-subscriber,codec-response-final,session-slot \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # The same two datagrams on the slot profile built with NO allocator (`--no-default-features`,
     # so no crate of the session tier links `alloc`): the walk that reads a datagram on where it
     # lies, which no build with `alloc` compiles, both Frames' records told in the one iteration
     # through the slot observer of closed sinks, at zero allocations. Every other leg of this
     # crate keeps the default `alloc`.
     wz_test_args wz-session-lwip slot_frames_without_alloc
-    _runci_guarded_test "C1m slot frames without alloc" \
+    _runci_leg slot-frames-without-alloc -- _runci_guarded_test "C1m slot frames without alloc" \
         cargo test -p wz-session-lwip --no-default-features \
         --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,declare-subscriber,codec-response-final,session-slot \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # Fixed-memory step S6 -- the PUMP and the RUNTIME under it, counted
     # (`tests/session_pump_allocations.rs`): the same real pair, each end run as a
     # task of one local set, from the runtime's making to the last task's end. Under
@@ -13832,81 +13833,81 @@ layer_c1m_session_lwip() {
     # held is dropped once, a table filled to its capacity refuses every spawn or
     # sleep past it and counts each, by cause, only upward).
     wz_test_args wz-session-lwip session_pump_allocations
-    _runci_guarded_test "C1m session pump alloc" \
+    _runci_leg session-pump-alloc -- _runci_guarded_test "C1m session pump alloc" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,session-slot \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-session-lwip session_pump_allocations
-    _runci_guarded_test "C1m session pump alloc reassembly" \
+    _runci_leg session-pump-alloc-reassembly -- _runci_guarded_test "C1m session pump alloc reassembly" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,session-slot,reassembly \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # The same pair over the slim receive pool, whose socket carries 256 bytes: the
     # send budget must be bounded by the link, so a Put past it is refused as
     # oversize rather than lent a slot too short (no leg ran this pool on the slot
     # profile until a Put of 512 bytes was found refused as `NoTxSlot`).
     wz_test_args wz-session-lwip session_pump_allocations
-    _runci_guarded_test "C1m session pump alloc slim" \
+    _runci_leg session-pump-alloc-slim -- _runci_guarded_test "C1m session pump alloc slim" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,session-slot,buffer-pool-session-rx-slim \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-session-lwip session_pump_allocations
-    _runci_guarded_test "C1m session pump alloc heap control" \
+    _runci_leg session-pump-alloc-heap-control -- _runci_guarded_test "C1m session pump alloc heap control" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,tx-lend-only,rx-hold,reassembly-slots \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
-    _runci_guarded_test "C1m coop static runtime" \
+        "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg coop-static-runtime -- _runci_guarded_test "C1m coop static runtime" \
         cargo test -p wz-runtime-coop --features alloc,session-slot \
-        --lib static_tests:: --quiet || return 1
+        --lib static_tests:: --quiet
     # The links of the slot profile's IP stack (`ip_stack`): a dial opens the link of the protocol
     # it names, a refusal gives its buffers back, a secure channel is the stream link over it; and
     # the connections a listener hands the stack are the same stream link (one that finds no buffer
     # is closed and counted, a poll that finds none claims none, a broken listener is said as it
     # is), and the connections a secure listener completes are the stack's `tls/` link, not its
     # `tcp/` one.
-    _runci_guarded_test "C1m coop ip stack links" \
+    _runci_leg coop-ip-stack-links -- _runci_guarded_test "C1m coop ip stack links" \
         cargo test -p wz-runtime-coop --features session-slot \
-        --lib ip_stack:: --quiet || return 1
+        --lib ip_stack:: --quiet
     # The host's TCP seam (`wz_runtime_posix::stream`): the connection a dial makes and the port a
     # listener takes them on, over loopback sockets.
-    _runci_guarded_test "C1m posix tcp seam" \
-        cargo test -p wz-runtime-posix --lib stream:: --quiet || return 1
+    _runci_leg posix-tcp-seam -- _runci_guarded_test "C1m posix tcp seam" \
+        cargo test -p wz-runtime-posix --lib stream:: --quiet
     # The host's multicast seam (`wz_runtime_posix::group`): the receivers of one host share the
     # group's port, a group that is not one is not joined, a member sends from a port of its own
     # with the hop limit it was given, and a released transport is silent. The fifth test of the
     # module, the datagram one member sends reaching another, needs a multicast route on the host
     # and is `--ignored`, which Layer M runs.
-    _runci_guarded_test "C1m posix group seam" \
-        cargo test -p wz-runtime-posix --lib group:: --quiet || return 1
+    _runci_leg posix-group-seam -- _runci_guarded_test "C1m posix group seam" \
+        cargo test -p wz-runtime-posix --lib group:: --quiet
     # The host's control channel (`wz_runtime_posix::control`, decision D7 step 7d): the lines a
     # test agent writes to a node's standard input, taken without blocking: an idle channel gives
     # none, a partial line waits for its end, a line longer than LINE_BYTES keeps no text and says
     # so, a line of exactly LINE_BYTES is read, and the end of the stream closes the channel.
-    _runci_guarded_test "C1m posix control channel" \
-        cargo test -p wz-runtime-posix --lib control:: --quiet || return 1
+    _runci_leg posix-control-channel -- _runci_guarded_test "C1m posix control channel" \
+        cargo test -p wz-runtime-posix --lib control:: --quiet
     # The out-of-band transport through a real process (`deploy/host-slot-node`, `--features
     # control`): a line on standard input answered on standard output in the words of the in-band
     # verb, the same answer to a repeated request, an error word for a line that is no command, and
     # the channel read again after one, and the channel held to the conformance table of decision D7
     # on the cases a node with no room can show. The node is built for no peers by their zid, so a
     # hold that succeeds over a secure channel is not run here.
-    _runci_guarded_test "C1m host node control channel" \
+    _runci_leg host-node-control-channel -- _runci_guarded_test "C1m host node control channel" \
         cargo test --locked --manifest-path ../deploy/host-slot-node/Cargo.toml \
-        --features control --test control_channel --quiet || return 1
+        --features control --test control_channel --quiet
     # The group plane of the client node (`slot_group`, the slot profile with `group`): what a
     # publisher offers is each due put once in the order of the declaration, and again a period on;
     # a loop that was late makes up its puts a round at a time, as a session's publisher does; a
     # body made for each put is refused on the group and the round goes on; and the members follow
     # the arrivals and departures and never go below none.
-    _runci_guarded_test "C1m mcu slot group" \
-        cargo test -p wz-session-mcu --features group --lib slot_group:: --quiet || return 1
+    _runci_leg mcu-slot-group -- _runci_guarded_test "C1m mcu slot group" \
+        cargo test -p wz-session-mcu --features group --lib slot_group:: --quiet
     # The replay of a node's declarations on a session (`slot_client`, the slot profile with
     # `client-slot`): each entry is offered once in order, a refused send resumes at the entry it
     # failed on and never again at the start, a burst bounds a turn and the turns cover the list, an
     # empty list is finished at once, an unpaced node sends the whole list and a paced one its
     # burst, and a paced replay waits the interval until it has told the peer everything.
-    _runci_guarded_test "C1m mcu slot declaration replay" \
-        cargo test -p wz-session-mcu --features client-slot --lib slot_client::tests:: --quiet || return 1
+    _runci_leg mcu-slot-declaration-replay -- _runci_guarded_test "C1m mcu slot declaration replay" \
+        cargo test -p wz-session-mcu --features client-slot --lib slot_client::tests:: --quiet
     # Fixed-memory step S6, the exhaustion cases of the N-session pool (R1, R2, R6):
     # a node holds at most the generated MAX_SESSIONS sessions, and every table a
     # session needs is claimed before it can speak. The acceptor's side
@@ -13918,15 +13919,15 @@ layer_c1m_session_lwip() {
     # peer, and no window allocates; and a flood of datagrams that are not an InitSyn
     # fills the shared queue, is dropped and counted, and takes no cell.
     wz_test_args wz-session-lwip session_pool_exhaustion
-    _runci_guarded_test "C1m session pool exhaustion" \
+    _runci_leg session-pool-exhaustion -- _runci_guarded_test "C1m session pool exhaustion" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,session-slot \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-session-lwip session_pool_exhaustion
-    _runci_guarded_test "C1m session pool exhaustion reassembly" \
+    _runci_leg session-pool-exhaustion-reassembly -- _runci_guarded_test "C1m session pool exhaustion reassembly" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,session-slot,reassembly \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # The dialler's side (`tests/session_dial_exhaustion.rs`), on the node's real
     # profile with the socket pool as well: N dials succeed, the N+1th is refused as
     # a typed error naming the full table (the socket pool, the session table, the
@@ -13934,120 +13935,119 @@ layer_c1m_session_lwip() {
     # gives back what it took and costs the heap nothing, and succeeds again once a
     # session is released.
     wz_test_args wz-session-lwip session_dial_exhaustion
-    _runci_guarded_test "C1m session dial exhaustion" \
+    _runci_leg session-dial-exhaustion -- _runci_guarded_test "C1m session dial exhaustion" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,codec-close,session-slot,static-link-storage \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # S9c -- the stack handle of a node on the slot profile is a reference to a
     # `static` (`LwipLink::init_static`), not an `Rc`, and the shell crates do not
     # link `alloc` at all there: the handle costs the heap nothing, and an `Rc` round
     # a zero-sized handle is the instrument's control.
     wz_test_args wz-session-lwip static_link_handle
-    _runci_guarded_test "C1m static link handle" \
+    _runci_leg static-link-handle -- _runci_guarded_test "C1m static link handle" \
         cargo test -p wz-session-lwip --features session-slot \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # S9c -- the multicast pump on the slot profile: a reply queue that refuses and
     # counts what it has no room for, a pump claimed from a table of cells (a claim on
     # a full table refused, counted, its group socket given back) and run as a task of
     # a static runtime.
     wz_test_args wz-session-lwip multicast_slot
-    _runci_guarded_test "C1m multicast slot" \
+    _runci_leg multicast-slot -- _runci_guarded_test "C1m multicast slot" \
         cargo test -p wz-session-lwip \
         --features transport-multicast,codec-push,codec-response-final,session-slot,static-link-storage \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # S9c -- the admin node of the slot profile, whole: two nodes on one lwIP
     # loopback, a written endpoint dialled, a remote write that makes the other node
     # dial back, a node with fewer slots than endpoints, and the size the task cell
     # has to hold, with the heap counted by the crate that asks for each allocation
     # (none by the shell; what remains is the codec owned mirrors').
     wz_test_args wz-session-lwip admin_node_slot
-    _runci_guarded_test "C1m admin node slot" \
+    _runci_leg admin-node-slot -- _runci_guarded_test "C1m admin node slot" \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,codec-close,session-slot,static-link-storage,adminspace-core,adminspace-write \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # Step 6.2b-5 -- a node opened by its zid, on the same lwIP loopback: the build declares a
     # hint, the open is asked, and the session the node holds is dialled for the zid, has the
     # admin space declared on it and is reported by both nodes. A build states no node by
     # default (`MAX_PEER_NODES` is 0) and the test then asserts the refusal for want of room and
     # returns, so this leg states two.
     wz_test_args wz-session-lwip admin_node_slot a_node_opened_by_its_zid
-    _runci_guarded_test "C1m admin node slot nodes" \
+    _runci_leg admin-node-slot-nodes -- _runci_guarded_test "C1m admin node slot nodes" \
         env WZ_LIMIT_MAX_PEER_NODES=2 \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,codec-close,session-slot,static-link-storage,adminspace-core,adminspace-write \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
-    (cd crates \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features session-unicast-open,session-unicast-accept,pubsub-put,codec-close,session-slot,static-link-storage,adminspace-core,adminspace-write \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features transport-multicast,codec-push,codec-response-final,session-slot,static-link-storage \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features session-unicast-open,session-unicast-accept,pubsub-put,codec-close,session-slot,static-link-storage \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,session-slot \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,session-slot,reassembly \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,declare-subscriber,codec-response-final,session-slot \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features transport-multicast,codec-push,session-slot \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-mcu --all-targets \
-            --features adminspace-core,adminspace-write,session-slot \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-mcu --all-targets \
-            --features adminspace-fixed,session-slot \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-coop --all-targets \
-            --features alloc,wz-session-core/alloc,session-slot,reassembly \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-coop --all-targets \
-            --features alloc,wz-session-core/alloc,session-slot \
-            --quiet -- -D warnings) || return 1
-    (cd crates \
-        && cargo clippy -p wz-session-mcu --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-session-mcu --all-targets \
-            --features query-queryable,codec-response,codec-response-final,pubsub-put \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-mcu --all-targets --features adminspace-write --quiet -- -D warnings \
-        && cargo clippy -p wz-session-mcu --all-targets --features adminspace-core --quiet -- -D warnings \
-        && cargo clippy -p wz-session-mcu --all-targets \
-            --features adminspace-core,adminspace-write --quiet -- -D warnings \
-        && cargo clippy -p wz-session-mcu --all-targets \
-            --features client-verbs,lifecycle-close,lifecycle-reset,lifecycle-status --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets --features reassembly --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features query-queryable,codec-response,codec-response-final,pubsub-put \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets --features adminspace-write --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets --features adminspace-core --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features adminspace-core,adminspace-write --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets --features transport-multicast --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets --features transport-multicast,codec-push --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets --features transport-multicast,liveliness-token --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features transport-multicast,query-queryable,codec-response,codec-response-final \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features transport-multicast,codec-push,codec-response,codec-response-final,liveliness-token,query-queryable \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets --features transport-multicast,reassembly --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features transport-multicast,transport-fragmentation,codec-push --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features transport-multicast,session-unicast-open,session-unicast-accept,codec-push \
-            --quiet -- -D warnings \
-        && cargo clippy -p wz-session-lwip --all-targets \
-            --features transport-keepalive,session-unicast-open,session-unicast-accept \
-            --quiet -- -D warnings)
+        "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg session-lwip.clippy.8 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,codec-close,session-slot,static-link-storage,adminspace-core,adminspace-write \
+        --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.9 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features transport-multicast,codec-push,codec-response-final,session-slot,static-link-storage \
+        --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.10 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,codec-close,session-slot,static-link-storage \
+        --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.11 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,session-slot \
+        --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.12 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,session-slot,reassembly \
+        --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.13 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,declare-subscriber,codec-response-final,session-slot \
+        --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.14 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features transport-multicast,codec-push,session-slot \
+        --quiet -- -D warnings
+    _runci_leg session-mcu.clippy.1 -- _c1m_in_crates cargo clippy -p wz-session-mcu --all-targets \
+        --features adminspace-core,adminspace-write,session-slot \
+        --quiet -- -D warnings
+    _runci_leg session-mcu.clippy.2 -- _c1m_in_crates cargo clippy -p wz-session-mcu --all-targets \
+        --features adminspace-fixed,session-slot \
+        --quiet -- -D warnings
+    _runci_leg runtime-coop.clippy.2 -- _c1m_in_crates cargo clippy -p wz-runtime-coop --all-targets \
+        --features alloc,wz-session-core/alloc,session-slot,reassembly \
+        --quiet -- -D warnings
+    _runci_leg runtime-coop.clippy.3 -- _c1m_in_crates cargo clippy -p wz-runtime-coop --all-targets \
+        --features alloc,wz-session-core/alloc,session-slot \
+        --quiet -- -D warnings
+    _runci_leg session-mcu.clippy.3 -- _c1m_in_crates cargo clippy -p wz-session-mcu --all-targets --quiet -- -D warnings
+    _runci_leg session-mcu.clippy.4 -- _c1m_in_crates cargo clippy -p wz-session-mcu --all-targets \
+        --features query-queryable,codec-response,codec-response-final,pubsub-put \
+        --quiet -- -D warnings
+    _runci_leg session-mcu.clippy.5 -- _c1m_in_crates cargo clippy -p wz-session-mcu --all-targets --features adminspace-write --quiet -- -D warnings
+    _runci_leg session-mcu.clippy.6 -- _c1m_in_crates cargo clippy -p wz-session-mcu --all-targets --features adminspace-core --quiet -- -D warnings
+    _runci_leg session-mcu.clippy.7 -- _c1m_in_crates cargo clippy -p wz-session-mcu --all-targets \
+        --features adminspace-core,adminspace-write --quiet -- -D warnings
+    _runci_leg session-mcu.clippy.8 -- _c1m_in_crates cargo clippy -p wz-session-mcu --all-targets \
+        --features client-verbs,lifecycle-close,lifecycle-reset,lifecycle-status --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.15 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.16 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets --features reassembly --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.17 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features query-queryable,codec-response,codec-response-final,pubsub-put \
+        --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.18 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets --features adminspace-write --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.19 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets --features adminspace-core --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.20 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features adminspace-core,adminspace-write --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.21 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets --features transport-multicast --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.22 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets --features transport-multicast,codec-push --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.23 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets --features transport-multicast,liveliness-token --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.24 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features transport-multicast,query-queryable,codec-response,codec-response-final \
+        --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.25 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features transport-multicast,codec-push,codec-response,codec-response-final,liveliness-token,query-queryable \
+        --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.26 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets --features transport-multicast,reassembly --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.27 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features transport-multicast,transport-fragmentation,codec-push --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.28 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features transport-multicast,session-unicast-open,session-unicast-accept,codec-push \
+        --quiet -- -D warnings
+    _runci_leg session-lwip.clippy.29 -- _c1m_in_crates cargo clippy -p wz-session-lwip --all-targets \
+        --features transport-keepalive,session-unicast-open,session-unicast-accept \
+        --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1n — MCU session profile: acceptor e2e + its library + clippy ──
