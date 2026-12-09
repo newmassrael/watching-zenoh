@@ -641,35 +641,49 @@ declarations in any run.
 
 ### 17.2 What W does with each Declare
 
-Read on the open runs of `56ef247d45`, per Declare record: `EventSink::record` 2,215 inclusive,
-`DirectSink::declare` 2,115, `dispatch_declare_record` 870, `read_declare` 378.
+Read on the open runs of `56ef247d45` (279 Declares in the larger run: a key expression, the
+subscriber and the Final, 93 each), per Declare record: the walk's hand of it
+(`EventSink::walk_lent`) 2,819 inclusive, of which `DirectSink::declare` 2,117, and its read
+(`read_declare`) 378. Of `declare`: the planes' writes (`dispatch_declare_record`) 871, the
+hold's let-go 851 and `tell_declaration`'s own and its news the rest.
 
-1. **Two hold transitions a record.** `DirectSink::record` lets go of the step's hold before it
-   hands any record but a Push and takes it again after, and the declaration's hand takes the core
-   once more (`declare`, a `LiveCore`) and drops it in `tell_declaration`: each let-go runs the
-   bookkeeping of section 15.2 item 1 (`left_dues`, `publish_verdicts`). zenoh-pico takes its lock
-   once a declaration and calls the interests it matched after the unlock
-   (`vendor/zenoh-pico/src/session/interest.c` @
-   `_Z_CLEAN_RETURN_IF_ERR(_z_session_mutex_lock_if_open(zn), _z_keyexpr_clear(&key));`).
-2. **Every plane reads every Declare.** `dispatch_declare_record` hands the record to the
-   subscriber plane (`take_declare_of_record`) and to `declarations_of_record`, and the token
-   plane reads each body (`read_token_view` is called once a record whatever its kind), each
-   matching the body's variant again. zenoh-pico switches on the declaration's kind once and calls
-   its one handler (`vendor/zenoh-pico/src/session/rx.c` @
+1. **The hold's let-go after a declaration costs three times an average one.** The read takes the
+   session once a record (`Session::live` in `DirectSink::on_record`; the step itself holds
+   nothing in the form a host's locks make, `wz_one_lock` off) and lets it go in
+   `tell_declaration`: 851 a Declare, against 263 for the average let-go of the same runs
+   (1,032,391 over 3,920). A declaration moves what the verdicts are read off
+   (`VerdictInputs`: the matching tables' write count), so the let-go runs the whole
+   re-derivation of every write filter's verdict (`publish_verdicts`), whatever the declaration's
+   key; zenoh-pico calls only the interests whose key the declaration's intersects, after its
+   unlock (`vendor/zenoh-pico/src/session/interest.c` @
+   `__unsafe_z_get_interest_by_key_and_flags(zn, flags, &key, decl->_interest_id);`).
+2. **Two tables and every plane read every Declare.** `dispatch_record_with_local` is called twice
+   a record (558 calls for 279), the subscriber plane takes every record
+   (`take_declare_of_record`), and the token plane reads each body (`read_token_view`, once a
+   record whatever its kind), each matching the body's variant again. zenoh-pico switches on the
+   declaration's kind once and calls its one handler (`vendor/zenoh-pico/src/session/rx.c` @
    `return _z_interest_process_declares(zn, decl, peer);`).
-3. **A Final is handed as a declaration.** It takes the same path as a subscriber, holds and planes
-   included, where zenoh-pico hands it to `_z_interest_process_declare_final` alone.
+3. **A Final is handed as a declaration.** It takes the same hold and the same planes as a
+   subscriber, where zenoh-pico hands it to `_z_interest_process_declare_final` alone. In W the
+   planes that asked an Interest (the liveliness get and subscriber, the remote declarations'
+   completeness) each read it for their own id.
+
+The subscriber's own row (`bind` 588, its key text from the heap 540) and the key expression's
+alias (`bind_within` 412) are the work zenoh-pico does too (a key resolved and copied, a
+declaration node allocated) and are not read as a difference until the cell measures both.
 
 ### 17.3 Steps
 
 | step | layer | structure | expected |
 |---|---|---|---:|
-| 16 | every control record | the records of a step are handed under the step's one hold; what they tell the program (a matching change, a token) is kept in the step and told after its let-go, as zenoh-pico tells its interests after its unlock | -1,500 a declaration |
-| 17 | declarations | a Declare is handed by its kind to the plane that keeps that kind, one match, and no other plane reads it | -700 a declaration |
-| 18 | interests | a Final goes to the interest plane alone | about -2,000 a Final |
+| 16 | the let-go after a declaration | a told declaration marks the write filters whose key its key intersects, and the let-go re-derives those rows alone; one that intersects none moves no verdict | -600 a declaration |
+| 17 | declarations | a Declare is handed by its kind to the table and the plane that keep that kind, one match, and no other plane reads it | -300 a declaration |
+| 18 | interests | a Final is handed by its Interest's id to the plane that asked it, under the hold, and to no other | about -1,500 a Final |
 
-Step 16 shares its saving with step 9 (one word for the let-go's inputs): whichever lands first
+Step 16 and step 9 (one word for the let-go's inputs) both cut the let-go: whichever lands first
 takes the part of the other that reads the same bookkeeping, and the second is measured against it.
+The let-go's re-derivation is inlined into `publish_verdicts`, so its parts are not read apart in
+these files; the first `declare-recv` run sets whether step 16 is worth its figure.
 Each is one commit, measured with `opprofile declare-recv,open,none` against the tip before it, and
 reverted where it does not reduce; the figures are of the readings above, not measurements, and
 the order among them and against section 16.3 is set by the first measured `declare-recv`.
