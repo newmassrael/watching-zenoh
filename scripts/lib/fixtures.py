@@ -71,14 +71,19 @@ COMPLETE = ".fixture-complete"
 MANIFEST = "fixture.json"
 #: The variables a recipe sees besides those its fixture names.
 BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME")
-FIELDS = ("name", "store", "recipe", "inputs", "sources", "tools", "env", "products")
+FIELDS = ("name", "store", "requires", "recipe", "inputs", "sources", "tools", "env", "products")
 #: Where a fixture's product is kept. `fixtures`: this program's store, under the key of its inputs.
 #: `oracle`: the zenohd oracle store (scripts/lib/oracle_store.py), which its recipe, build-zenohd.sh,
 #: reads and fills itself under a lock and a key of its own (the pinned version and the recipe's
 #: digest) and copies into the tree: copied and not linked, because the hosted jobs cache and archive
 #: those directories with tar. Ensuring such a fixture runs its recipe in the tree and holds the tree
 #: to its products; a second key over the same build would be a second statement of what decides it.
-STORES = ("fixtures", "oracle")
+#: `cargo`: a build of this tree's own programs (scripts/build-wz-fixture.sh), kept where the lanes
+#: that build it keep it, a cargo target directory, whose fingerprint is the key and whose lock
+#: serializes two builds; ensuring it runs its recipe in the tree like an `oracle` one.
+STORES = ("fixtures", "oracle", "cargo")
+#: The stores whose recipe keeps the product itself and puts it in the tree.
+SELF_KEPT = ("oracle", "cargo")
 REQUIRED = ("name", "recipe", "inputs", "products")
 
 
@@ -90,6 +95,7 @@ class FixtureError(Exception):
 class Fixture:
     name: str
     store: str
+    requires: tuple[str, ...]
     recipe: tuple[str, ...]
     inputs: tuple[str, ...]
     sources: tuple[str, ...]
@@ -143,10 +149,10 @@ def parse(text: str) -> dict[str, Fixture]:
             raise FixtureError(f"fixture {name!r} has an empty recipe")
         if not lists["products"]:
             raise FixtureError(f"fixture {name!r} has no product")
-        if store == "oracle" and (lists["sources"] or lists["tools"] or lists["env"]):
+        if store in SELF_KEPT and (lists["sources"] or lists["tools"] or lists["env"]):
             raise FixtureError(
-                f"fixture {name!r} is kept in the oracle store, whose key is its own: sources, tools "
-                "and env would key nothing"
+                f"fixture {name!r} is kept in the {store} store, whose key is its own: sources, "
+                "tools and env would key nothing"
             )
         for field in ("inputs", "sources", "products"):
             for path in lists[field]:
@@ -156,7 +162,25 @@ def parse(text: str) -> dict[str, Fixture]:
                 raise FixtureError(f"{product} is a product of both {owner[product]!r} and {name!r}")
             owner[product] = name
         out[name] = Fixture(name=name, store=store, **lists)
+    for fx in out.values():
+        for needed in fx.requires:
+            if needed not in out:
+                raise FixtureError(f"fixture {fx.name!r} requires {needed!r}, which is not declared")
+    for fx in out.values():
+        _requirement_order(fx.name, out, ())
     return out
+
+
+def _requirement_order(name: str, fixtures: dict[str, Fixture], path: tuple[str, ...]) -> list[str]:
+    """The fixtures `name` requires, each before what requires it; a cycle is refused by name."""
+    if name in path:
+        raise FixtureError(f"the fixtures require each other: {' -> '.join(path + (name,))}")
+    order: list[str] = []
+    for needed in fixtures[name].requires:
+        for each in _requirement_order(needed, fixtures, path + (name,)) + [needed]:
+            if each not in order:
+                order.append(each)
+    return order
 
 
 def load(decl: Path = DECL) -> dict[str, Fixture]:
@@ -380,10 +404,12 @@ def _present(path: Path) -> bool:
     return path.exists() or (os.name == "nt" and path.with_name(path.name + ".exe").exists())
 
 
-def ensure_in_oracle_store(fx: Fixture, checkout: Path, environ: dict[str, str], log, out) -> Path:
-    """A fixture whose recipe keeps it in the oracle store: the recipe copies the store's product
-    into the tree, or builds it there under the store's lock first. It sees the caller's whole
-    environment, as a direct call would; the store keys what in it decides the product."""
+def ensure_in_tree(fx: Fixture, checkout: Path, environ: dict[str, str], log, out) -> Path:
+    """A fixture whose recipe keeps the product itself (`SELF_KEPT`): the oracle store's recipe
+    copies the store's product into the tree, or builds it there under the store's lock first;
+    cargo's builds it in the target directory the lanes read, or finds it fresh there. It sees the
+    caller's whole environment, as a direct call would; that store keys what in it decides the
+    product."""
     env = {**environ, "WZ_FIXTURE_RECIPE": fx.name}
     try:
         rc = subprocess.run(list(fx.recipe), cwd=checkout, env=env, stdin=subprocess.DEVNULL,
@@ -399,7 +425,7 @@ def ensure_in_oracle_store(fx: Fixture, checkout: Path, environ: dict[str, str],
             f"the recipe of {fx.name} exited 0 and the tree lacks {missing}: the declaration "
             "(scripts/lib/fixtures.toml) and the recipe disagree"
         )
-    log(f"fixtures: {fx.name} is in the tree, from the oracle store")
+    log(f"fixtures: {fx.name} is in the tree, from the {fx.store} store")
     return paths[0]
 
 
@@ -412,8 +438,14 @@ def ensure(name: str, checkout: Path = CHECKOUT, environ: dict[str, str] | None 
     if name not in fixtures:
         raise FixtureError(f"no fixture is named {name!r}; {decl} declares {sorted(fixtures)}")
     fx = fixtures[name]
-    if fx.store == "oracle":
-        return ensure_in_oracle_store(fx, checkout, environ, log, sys.stderr if out is None else out)
+    for needed in _requirement_order(name, fixtures, ()):
+        _ensure_one(fixtures[needed], checkout, environ, log, out)
+    return _ensure_one(fx, checkout, environ, log, out)
+
+
+def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out) -> Path:
+    if fx.store in SELF_KEPT:
+        return ensure_in_tree(fx, checkout, environ, log, sys.stderr if out is None else out)
     manifest = manifest_of(fx, checkout, environ)
     key = key_of(manifest)
     base = store_root(environ) / fx.name
@@ -452,8 +484,9 @@ def check(decl: Path = DECL, checkout: Path = CHECKOUT) -> list[str]:
             if f"path = {source}\n" not in gitmodules + "\n":
                 problems.append(f"{fx.name}: source {source} is not a submodule of .gitmodules")
         for product in fx.products:
-            if not product.startswith("target/"):
-                problems.append(f"{fx.name}: product {product} is not under target/, the tree's products")
+            if not product.startswith(("target/", "crates/target/")):
+                problems.append(f"{fx.name}: product {product} is not under target/ or "
+                                "crates/target/, the tree's products")
     return problems
 
 
@@ -651,6 +684,26 @@ def selftest() -> int:
         except FixtureError:
             expect(True, "")
 
+        # A fixture's requirements are made first, each once, in order; a requirement that is not
+        # declared, or two fixtures that require each other, are refused by name.
+        rdecl = tree / "requires.toml"
+        rdecl.write_text(odecl.read_text().replace('store = "oracle"', 'store = "cargo"\nrequires = ["fx"]')
+                         + "\n" + _DECL.split("\n", 2)[2])
+        made.unlink()
+        before = n_runs()
+        ensure("or", tree, env, rdecl, log=messages.append, out=quiet)
+        expect(made.is_symlink() and n_runs() == before + 1,
+               "a required fixture was not made before the fixture that requires it")
+        for bad, what in (
+            (rdecl.read_text().replace('requires = ["fx"]', 'requires = ["absent"]'), "an undeclared requirement"),
+            (rdecl.read_text().replace('name = "fx"', 'name = "fx"\nrequires = ["or"]'), "a cycle"),
+        ):
+            try:
+                parse(bad)
+                expect(False, f"a declaration with {what} was accepted")
+            except FixtureError as e:
+                expect("absent" in str(e) or "->" in str(e), f"{what} is not named: {e}")
+
         # A directory at a product's path that another worktree of the repository reads at its own
         # path (both trees' `target` link one build directory) is that tree's too: refused, and
         # nothing in it or beside it is touched. Once no other tree reads it, it is replaced.
@@ -730,9 +783,8 @@ def main() -> int:
             fx = load(args.decl).get(args.name)
             if fx is None:
                 raise FixtureError(f"no fixture is named {args.name!r}")
-            if fx.store == "oracle":
-                raise FixtureError(f"{fx.name} is kept in the oracle store, which keys it "
-                                   "(scripts/lib/oracle_store.py paths)")
+            if fx.store in SELF_KEPT:
+                raise FixtureError(f"{fx.name} is kept in the {fx.store} store, which keys it itself")
             manifest = manifest_of(fx, args.checkout, dict(os.environ))
             print(key_of(manifest))
             print(json.dumps(manifest, indent=2, sort_keys=True))

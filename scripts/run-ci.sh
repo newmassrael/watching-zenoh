@@ -483,6 +483,11 @@ source scripts/lib/guarded-test.sh || exit 2
 # tail. `build_evidence_lint` refuses a bare `tail` of a build's log.
 # shellcheck source=scripts/lib/build-evidence.sh
 source scripts/lib/build-evidence.sh
+# The builds of this tree's programs a test also reads as a fixture (the pico C library's forms,
+# the `hold_a_listener` node, a workspace binary): stated once, for the lanes here and for
+# scripts/build-wz-fixture.sh, the fixtures' recipe.
+# shellcheck source=scripts/lib/wz-builds.sh
+source scripts/lib/wz-builds.sh
 
 # ─── Artefact collection (R311y736, N28) ────────────────────────────
 #
@@ -10776,130 +10781,6 @@ layer_c1bl_cargo_test_router_failfast() {
 }
 
 # ─── Layer C1bm — pico admits a multi-client unixpipe listen (R311y392) ─────
-#
-# The pico twin of C1bl. R311y391 made pico's `z_open(listen=unixpipe/..)` REJECT at
-# bind (a single-connection acceptor cannot feed the mesh loop); R311y392 made the
-# acceptor multi-client, so `BoundListener::supports_mesh_multi_peer` flipped `true`
-# and `drive_listen`'s guard no longer rejects -> z_open returns Z_OK, a listening pico
-# session over unixpipe. This lane's discriminator flipped with it (now asserts Z_OK;
-# RED if the guard's verdict is reverted). `transport-link-unixpipe` is a SUPERSET
-# feature (not a zenoh-pico-native link -- real pico has no unixpipe; the north star is
-# a composable superset of zenoh-full + zenoh-pico), off-default: without it the
-# `unixpipe/` scheme still parses but bind_locator returns a feature-gated Unsupported
-# at bind. This is the ONLY lane compiling the unixpipe_listen_multiclient
-# discriminator + reaching a real BoundListener::Unixpipe through the pico C ABI. Step
-# 1 runs it under an EXPLICIT transport-link-unixpipe; step 2 clippy-gates the same
-# feature `--all-targets`. R311y406 — steps 3+4 are the pico quic-listen cert twin:
-# `quic_listen_cert` (z_open(listen=quic/) + the native Z_CONFIG_TLS_LISTEN_* cert keys
-# binds) under transport-link-quic + clippy gate.
-#
-# R311y413 — HOSTED on ci.yml's feature-gates job.
-#
-# R2275 (item 615): the two test arms used to end in `| grep -qE`, which threw the run's output
-# away on success AND on failure — the lane printed nothing at all (SILENT in hosted run
-# 33568402673, jobs 6 and 22, and at every local observation), and a red gave the reader a bare
-# rc with no libtest line to look at. The words of the cooperative engine's reference build of
-# the pico drop-in, from the reference header `$1`: its features (`wz_config.py --features pico
-# --engine coop`) with the host's secure channel, rustls (`transport-link-tls`), in the place of
-# the Mbed TLS one that the header's `Z_FEATURE_LINK_TLS` maps to (`tls-mbedtls`, the channel of
-# the MCU images): a host's tls/ link is rustls's (docs/design/tokio-engine-exit.md, decision 3).
-# Layers E and Z build one artifact path from it, so the two name one channel; a header without
-# the link names neither.
-pico_coop_reference_features() {
-    local words head feature
-    # Not `features`: shellcheck reads one name across every function, and other lanes hold the
-    # feature list in a string of that name.
-    local -a listed kept=()
-    words="$(python3 scripts/lib/wz_config.py --features pico --engine coop "$1")" || return 1
-    head="${words%%--features *}"
-    if [[ "$head" == "$words" ]]; then
-        echo "$words"
-        return 0
-    fi
-    IFS=, read -ra listed <<< "${words#*--features }"
-    for feature in "${listed[@]}"; do
-        [[ "$feature" == tls-mbedtls ]] && feature=transport-link-tls
-        kept+=("$feature")
-    done
-    local IFS=,
-    echo "${head}--features ${kept[*]}"
-}
-
-# The pico C library of zenoh-pico's reference header, the build the drop-in legs of Layers E, E5,
-# E10, M, S and Z link (`PicoLibraryForm::Reference` in wz-integration-tests), in its own directory
-# (`pico_library_dir reference`): its features with the host's secure channel
-# (`pico_coop_reference_features`), the policies zenoh-pico built from the header runs
-# (`--env pico`), and the C library's crate without `std` (`pico_nostd_args`). The lanes build
-# one artifact path from this one line, so none replaces the build another links with one at
-# another feature set. Run from the checkout's root.
-pico_build_coop_reference() {
-    local reference_header coop_features reference_env nostd_args
-    local -a coop_lib_args
-    nostd_args="$(pico_nostd_args)" || return 1
-    reference_header="$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/zenoh-pico/config.h"
-    coop_features="$(pico_coop_reference_features "$reference_header")" || return 1
-    reference_env="$(python3 scripts/lib/wz_config.py --env pico "$reference_header")" || return 1
-    read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features")"
-    # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
-    (cd crates && env $reference_env cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
-        $nostd_args --target-dir "$(pico_library_dir reference)" --quiet)
-}
-
-# The directory under the artifact root a form of the pico C library is built into, by the word a
-# lane states it with (`WZ_PICO_LIBRARY_FORM`, `PicoLibraryForm` in wz-integration-tests, which
-# reads the same directories): `reference`, the build of the reference header
-# (`pico_build_coop_reference`), and `default`, the C library's crate with its default features
-# (`pico_build_default`). Each its own, so a leg never reads one where its lane built the other.
-pico_library_dir() {
-    case "$1" in
-        reference) echo "$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop" ;;
-        default) echo "$WZ_ARTIFACTS/crates/target/wz-capi-pico-default-nostd" ;;
-        *)
-            echo "pico_library_dir: '$1' names no form of the pico C library" >&2
-            return 1
-            ;;
-    esac
-}
-
-# The pico C library with its default features, the build a program that names no feature gets,
-# into its own directory (`pico_library_dir default`). It has no `std` form: the C library's crate
-# without `std` (`pico_nostd_args`). Run from the checkout's root.
-pico_build_default() {
-    local nostd_args target
-    nostd_args="$(pico_nostd_args)" || return 1
-    target="$(pico_library_dir default)" || return 1
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-pico-lib $nostd_args --target-dir "$target" --quiet)
-}
-
-# The cargo words that build the pico C library (`wz-capi-pico-lib`) from the words of a build of
-# the ABI crate (`--no-default-features --features a,b`, as `wz_config.py --features pico`
-# prints them): each feature named through the library's dependency on the ABI crate (`abi/`).
-pico_lib_args() {
-    local word next="" out=()
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    for word in $1; do
-        if [[ "$next" == features ]]; then
-            word="abi/${word//,/,abi/}"
-            next=""
-        elif [[ "$word" == --features ]]; then
-            next=features
-        fi
-        out+=("$word")
-    done
-    echo "${out[*]}"
-}
-
-# The cargo words that build the cooperative engine's pico C library, which has no `std` form
-# (docs/win-budget/std-heap.md, S1): the `capi-nostd` profile and its configuration, for the
-# host's own target, so it lands in `<target dir>/<host>/capi-nostd/`, where
-# wz-integration-tests looks for it (`pico_cdylib_candidates`).
-# A profile that unwinds cannot build it. Run from `crates/`.
-pico_nostd_args() {
-    local host
-    host="$(rust_host_triple)" || return 1
-    echo "--profile capi-nostd --config .cargo/capi-nostd.toml --target $host"
-}
 
 # The cargo words of the same library's debug build, which no package ships (`pico_windows_package.py`,
 # `NOSTD_BUILDS`) and Layer C1st reads for the compiler's messages a release image drops: the dev
@@ -10912,17 +10793,6 @@ pico_nostd_debug_args() {
     echo "--config .cargo/capi-nostd.toml --target $host"
 }
 
-# The host's own target triple, as rustc names it: the directory under a target directory that a
-# build naming the host as its target (`--target`) puts its products in.
-rust_host_triple() {
-    local host
-    host="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
-    if [[ -z "$host" ]]; then
-        echo "  rustc named no host target" >&2
-        return 1
-    fi
-    echo "$host"
-}
 
 layer_c1bm_cargo_test_pico_failfast() {
     local link suite link_features
@@ -13076,29 +12946,17 @@ layer_zpu_pico_upstream_linux() {
 # Two legs against the listener: with the answering end and without it. The leg without it is
 # not a repeat: a querier still has to hear the listener's queryable there.
 layer_c1co_pico_client_dials_a_listener() {
-    # The node is the example of a build that listens, in the multi-threaded arm so its read task
-    # accepts. The node is the one its clients dial, so it answers their Interests: a client's
-    # publisher sends only once the node has answered its write filter's Interest, and
-    # zenoh-pico's `z_pub` waits on that answer for ever. The answer is the session's
-    # `interest-answer` policy, off in zenoh-pico's own session
-    # (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`), so the build
-    # states it on (`WZ_POLICY_INTEREST_ANSWER`) with the `interest-answer` feature that carries it.
-    local examples="$WZ_ARTIFACTS/crates/target/debug/examples"
-    _c1co_build_listener() {
-        (cd crates && WZ_POLICY_INTEREST_ANSWER=on cargo build -p wz-capi-pico --no-default-features \
-            --features os-host,peer,multi-thread,link-udp,query,queryable,liveliness,interest-answer \
-            --example hold_a_listener)
-    }
-    _c1co_cargo() {
-        (cd crates && cargo "$@")
-    }
+    # The node is the `hold_a_listener` fixture (scripts/lib/fixtures.toml), the example of a
+    # build that listens (`wz_build_hold_a_listener` in scripts/lib/wz-builds.sh), in the fixture's
+    # own target directory: the build a test of it run by itself asks for too.
+    local fixtures="$WZ_ARTIFACTS/crates/target/fixtures"
     _runci_legs_open C1co || return 1
-    _runci_leg build-hold-a-listener -- _c1co_build_listener
+    _runci_leg build-hold-a-listener -- _runci_fixture wz-hold-a-listener
     # The real zenoh-pico dials each listener too: upstream's own `z_pub`, `z_sub` and `z_get`
     # against the node, so the accepting side's handshake is read by a foreign implementation
     # and not only by this tree's codec (`crates/wz-integration-tests/tests/pico_dials_a_wz_listener.rs`).
     _runci_leg build-zenoh-pico-cli -- _runci_fixture zenoh-pico
-    local listener="$examples/hold_a_listener" answering admin
+    local listener="$fixtures/hold-a-listener/debug/examples/hold_a_listener" answering admin
     wz_test_args wz-integration-tests pico_dials_a_wz_listener
     _runci_leg zenoh-pico-dials-a-listener --after build-hold-a-listener,build-zenoh-pico-cli -- \
         _runci_guarded_test "C1co zenoh-pico dials a listener" \
@@ -13138,15 +12996,12 @@ layer_c1co_pico_client_dials_a_listener() {
     # CLI run as `-m peer -l` (`z_sub`, `z_pub`, `z_queryable`), so the dial role's handshake is
     # read by a foreign implementation
     # (`crates/wz-integration-tests/tests/wz_pico_abi_dials_a_pico_listener.rs`). The dialer is
-    # the `dial_a_listener` example, in the multi-threaded arm so its read task advances the
-    # session.
-    _runci_leg build-dial-a-listener -- _c1co_cargo build -p wz-capi-pico --no-default-features \
-        --features os-host,multi-thread,link-udp,query \
-        --example dial_a_listener
+    # the `wz-dial-a-listener` fixture (`wz_build_dial_a_listener` in scripts/lib/wz-builds.sh).
+    _runci_leg build-dial-a-listener -- _runci_fixture wz-dial-a-listener
     wz_test_args wz-integration-tests wz_pico_abi_dials_a_pico_listener
     _runci_leg a-dialer-reaches-a-zenoh-pico-listener --after build-dial-a-listener,build-zenoh-pico-cli -- \
         _runci_guarded_test "C1co a dialer reaches a zenoh-pico listener" \
-        env WZ_PICO_DIALER_BIN="$examples/dial_a_listener" \
+        env WZ_PICO_DIALER_BIN="$fixtures/dial-a-listener/debug/examples/dial_a_listener" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         -- --ignored
     # Two nodes that are each other's dialler end with one transport on each side

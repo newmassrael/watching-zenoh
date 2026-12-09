@@ -64,16 +64,22 @@ consequences:
 | sce-codegen | oracle store (`sce_codegen_store_entry`) | `build-sce.sh` | the store entry | codegen build scripts; already per machine |
 | RocksDB engine | `rocksdb_engine.py` store | `build-rocksdb-engine.sh` | the store entry | the non-default test legs; already per machine |
 | zenoh-c | not yet a fixture | `install-zenoh-c.sh` (`WZ_ZENOH_C_PREFIX`, examples dir) | a prefix outside the tree | C1cc, C1cd: still decline on absence |
-| wz-ap-demo and the example cdylibs | cargo | `cargo build -p ...` with per-lane features | `crates/target/<profile>/...` | `wz_ap_demo_binary` panics "run cargo build first"; `built_fixture.rs` builds its own |
+| `wz-ap-demo`, `wz-e2e-*` | cargo store | `build-wz-fixture.sh package <package>` (default features) | `crates/target/fixtures/<package>/debug/<package>` | `workspace_binary` (a lane's build in `crates/target/{debug,release}` first) |
+| `wz-hold-a-listener`, `wz-dial-a-listener` | cargo store | `build-wz-fixture.sh hold-a-listener|dial-a-listener` | `crates/target/fixtures/{hold,dial}-a-listener/debug/examples/...` | the two C1co listener tests (a named `WZ_PICO_*_BIN` first); lane C1co |
+| `wz-capi-pico-reference`, `-default` | cargo store, the reference form requires `zenoh-pico` | `build-wz-fixture.sh pico-library <form>` | `crates/target/wz-capi-pico-coop`, `crates/target/wz-capi-pico-default-nostd` | `wz_capi_pico_cdylib_of`; an unstated `WZ_PICO_LIBRARY_FORM` reads the reference form |
+| the example cdylibs of `built_fixture.rs` | cargo | builds its own | `crates/target/...` | not yet a fixture |
 
 ## What is left, in order
 
 1. **zenoh-c** as a fixture of the fixture store, keyed by its pinned release and checksum. This
    removes the C1cc and C1cd declines.
-2. **Binaries cargo builds** (wz-ap-demo with a lane's feature set, the e2e helpers). These are a
-   fixture kind of their own: the recipe is a cargo build of the crate with the lane's feature set, and the key
-   is cargo's own fingerprint, so the store is cargo's target directory. The helper runs the build
-   itself, as `built_fixture.rs` does, instead of naming the command in a panic.
+2. **Binaries cargo builds.** Done for the default-feature binaries, the C1co examples and the two
+   pico library forms (store `cargo`): the recipe is `scripts/build-wz-fixture.sh`, which runs the
+   build `scripts/lib/wz-builds.sh` states and `run-ci.sh` sources, so a lane and a test build one
+   thing in one target directory and cargo's fingerprint is the key. Each fixture has a target
+   directory of its own, so a test's build never waits on the `cargo test` that runs it. Left: a
+   test that needs a binary at a non-default feature set declares that form as a fixture of its
+   own, and `built_fixture.rs` moves onto the store.
 3. **Decline classes.** Every `_runci_skip` and `_*_unavailable` gets one of two classes:
    - environment: hardware, a kernel module, a privilege, a host tool of the machine;
    - unprovisioned: something the tree can build.
