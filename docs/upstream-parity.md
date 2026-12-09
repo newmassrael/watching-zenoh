@@ -595,7 +595,7 @@ derived from the declaration and never chosen by hand:
      so, and fails once the reference measures it again.
   5. **The population.** A cell with no row fails, and a null row fails with the row the run
      writes, so no cell joins the matrix unjudged. The committed table's rows are exactly the
-     default matrix's, held in Layer C0 with the gate's selftest.
+     default matrix's, held in Layer C0hb with the gate's selftest.
   6. **Two pairs, one mechanism.** W over P is committed (`deploy/pico_perf_ceiling.json`). W
      over X, the external library, is measured when the environment names that library, and
      judged against a table the environment names outside the repository, because its figures
@@ -672,13 +672,13 @@ derived from the declaration and never chosen by hand:
      bootstrap interval over at least three repetitions, D1's verdict, and `perf_matrix.py`'s judge: a
      null row is NOT-MEASURED until a run measures it and then fails with the row to write, a WIN locks, a
      ratchet only tightens, a repetition wz lost fails. A size is exact. A completeness row is a shortfall
-     held toward 0, and its figure is read from the tree, so Layer C0 holds a filled one on every run.
+     held toward 0, and its figure is read from the tree, so Layer C0hb holds a filled one on every run.
   4. **Every cell starts null, and every row that is not locked names its debt** (D5): an id of the
      store's inventory, or `debt-TBD` until one is filed, which a filled row may not keep. A cell with no
      harness yet (the thousand keys, queries, churn, the plugins) is NOT-MEASURED in every run and listed
      as a debt; it is never a pass, so a full run exits 3 until each has its harness.
   5. **Where it runs.** The measuring run on a quiet host chosen at that moment (`bx --explain-choice`),
-     never on a hosted runner, for D10's reason; the selftest and the table in Layer C0.
+     never on a hosted runner, for D10's reason; the selftest and the table in Layer C0hb.
 
 ## 5. Steps
 

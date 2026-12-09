@@ -85,7 +85,7 @@ run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.night && 'CI night' || 'C
 #                         every committed lock (L)
 #   validate-codegen      the store and the gates that read it (Layers A to A5, C0i, U, C0b
 #                         to C0g)
-#   gate-provenance       the static gates of Layer C0, and the perf matrix gate (C0pm)
+#   gate-provenance       the static gates of Layer C0, and the host benches' gates (C0hb)
 #   feature-gates-peel-2  clippy over the workspace (C2), and C4, C4b, C1i, C1bo, C1cj
 #   pico-dll-windows      the x64 DLL packages of host-peer-all, every pico extension on, in
 #                         both threading arms, built and tested on Windows, and zenoh-pico's
@@ -1948,15 +1948,17 @@ jobs:
           bash scripts/provision-kconfiglib.sh
           bash scripts/run-ci.sh --layer C0
 
-      - name: Layer C0pm — the gate of the pico ABI performance matrix
+      - name: Layer C0hb — the gates of the host benches
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        # The perf matrix gate's selftest and its committed tables, once legs of C0. A lane of its own
-        # so that it is presubmit, judged for every branch that moves it, where C0 is judged after the
-        # landing. HERE because its readers resolve zenoh-pico's preset through kconfiglib, which this
-        # job provisions for C0 (the step above, which installs it once for the job).
+        # The host benches' readers and rules (the perf, MCU speed and AP superiority matrices and the
+        # committed tables of each, the parity, batch, fan-in, stage and heap readers, the readiness wait),
+        # once legs of C0. A lane of its own so that it is presubmit, judged for every branch that moves it,
+        # where C0 is judged after the landing. HERE because the perf matrix's readers resolve zenoh-pico's
+        # preset through kconfiglib, which this job provisions for C0 (the step above, which installs it
+        # once for the job).
         env:
           WZ_KCONFIG_REQUIRE: "1"
-        run: bash scripts/run-ci.sh --layer C0pm
+        run: bash scripts/run-ci.sh --layer C0hb
 
       - name: Budget margin — this job's own clock
         if: always()
@@ -7688,7 +7690,7 @@ jobs:
           set -o pipefail
           source scripts/lib/guarded-test.sh
           _runci_guarded_test "portability wz-session-core on ${{ runner.os }}" \
-            cargo test -p wz-session-core 2>&1 | tee "$RUNNER_TEMP/session-core.log"
+            cargo test --no-fail-fast -p wz-session-core 2>&1 | tee "$RUNNER_TEMP/session-core.log"
           grep -E 'skip: WZ_DEPLOY_REPORT_REQUIRE' "$RUNNER_TEMP/session-core.log" || true
 
       - name: cargo test — wz-runtime-tokio AP surface (unit)

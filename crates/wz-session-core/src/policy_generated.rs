@@ -1250,6 +1250,49 @@ impl Default for HeldRepliesAtDeadline {
     }
 }
 
+/// `redeclared-key-announce`: What a session sends when its program declares a key the
+/// session declared already, for another publisher, subscriber, queryable or token, or for
+/// a part of an advanced publisher or subscriber. `once` is upstream's: the key's
+/// declaration gains one more holder and nothing is sent. `again`, as zenoh-pico does,
+/// sends the key's declaration once more under the id it already has, so a peer reads the
+/// bytes zenoh-pico's session sends. Either way the key keeps one id and one declaration in
+/// the session.
+/// Upstream: Counts one more holder of a key expression the session declared already and
+/// sends no declaration of it again (`zenoh/src/api/session.rs` @
+/// `Some((expr_id, res)) if force || res.declared => {`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RedeclaredKeyAnnounce {
+    /// `once`.
+    Once,
+    /// `again`.
+    Again,
+}
+
+impl RedeclaredKeyAnnounce {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Once => "once",
+            Self::Again => "again",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["once", "again"];
+    const ALL: [Self; 2] = [Self::Once, Self::Again];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_REDECLARED_KEY_ANNOUNCE");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Once)
+    }
+}
+
+impl Default for RedeclaredKeyAnnounce {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
 /// that implementation's own behaviour ([`SessionPolicy::of_original`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1305,6 +1348,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("tls-empty-roots-refused", Original::ZenohPico, "on"),
     ("declare-qos-ext", Original::ZenohPico, "implied"),
     ("held-replies-at-deadline", Original::ZenohPico, "discard"),
+    ("redeclared-key-announce", Original::ZenohPico, "again"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -1632,6 +1676,10 @@ pub struct SessionPolicy {
     /// the timeout reply (`zenoh/src/api/session.rs` @
     /// `tracing::debug!("Timeout on query {}! Send error and close.", qid);`).
     held_replies_at_deadline: HeldRepliesAtDeadlineBound,
+    /// `redeclared-key-announce`. Upstream: Counts one more holder of a key expression the
+    /// session declared already and sends no declaration of it again
+    /// (`zenoh/src/api/session.rs` @ `Some((expr_id, res)) if force || res.declared => {`).
+    redeclared_key_announce: RedeclaredKeyAnnounceBound,
 }
 
 impl SessionPolicy {
@@ -1709,6 +1757,7 @@ impl SessionPolicy {
             tls_empty_roots_refused: Bound::build_default(),
             declare_qos_ext: Bound::build_default(),
             held_replies_at_deadline: Bound::build_default(),
+            redeclared_key_announce: Bound::build_default(),
         }
     }
 
@@ -1743,6 +1792,7 @@ impl SessionPolicy {
             tls_empty_roots_refused: Bound::inside(TlsEmptyRootsRefused::of_original(original)),
             declare_qos_ext: Bound::inside(DeclareQosExt::of_original(original)),
             held_replies_at_deadline: Bound::inside(HeldRepliesAtDeadline::of_original(original)),
+            redeclared_key_announce: Bound::inside(RedeclaredKeyAnnounce::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -2721,6 +2771,20 @@ impl SessionPolicy {
         value: HeldRepliesAtDeadline,
     ) -> Result<(), OutsideDomain<HeldRepliesAtDeadline>> {
         self.held_replies_at_deadline = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `redeclared-key-announce` as this snapshot holds it.
+    pub const fn redeclared_key_announce(&self) -> RedeclaredKeyAnnounce {
+        self.redeclared_key_announce.get()
+    }
+
+    /// Selects `redeclared-key-announce`, when the build's domain holds `value`.
+    pub fn select_redeclared_key_announce(
+        &mut self,
+        value: RedeclaredKeyAnnounce,
+    ) -> Result<(), OutsideDomain<RedeclaredKeyAnnounce>> {
+        self.redeclared_key_announce = Bound::select(value)?;
         Ok(())
     }
 }
@@ -10066,6 +10130,93 @@ impl PolicyField for HeldRepliesAtDeadline {
     }
 }
 
+/// How `redeclared-key-announce` is held: in no byte when its domain is one value.
+type RedeclaredKeyAnnounceBound = Bound<RedeclaredKeyAnnounce, { RedeclaredKeyAnnounce::HELD }>;
+
+impl PolicyValue for RedeclaredKeyAnnounce {
+    const POLICY: &'static str = "redeclared-key-announce";
+    const ALL: &'static [Self] = &[Self::Once, Self::Again];
+    const IDS: &'static [&'static str] = &["once", "again"];
+    const NAMES: &'static str = "redeclared-key-announce\0once\0again";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ALLOWS_ONCE"),
+            option_env!("WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ALLOWS_AGAIN"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ALLOWS_AGAIN"),
+        Self::Again as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Once,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl RedeclaredKeyAnnounce {
+    /// Whether the build's environment states `redeclared-key-announce` (`WZ_POLICY_REDECLARED_KEY_ANNOUNCE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_REDECLARED_KEY_ANNOUNCE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::Again,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ALLOWS_AGAIN"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    RedeclaredKeyAnnounce::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<RedeclaredKeyAnnounce>(RedeclaredKeyAnnounce::DEFAULT as usize),
+    "the default of redeclared-key-announce is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for RedeclaredKeyAnnounce {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_redeclared_key_announce(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.redeclared_key_announce.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
 const CARRIED: [bool; 30] = [
@@ -10117,7 +10268,7 @@ const fn count_set(flags: &[bool]) -> usize {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 40 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 41 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -10222,6 +10373,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<TlsEmptyRootsRefused>(),
     PolicyEntry::of::<DeclareQosExt>(),
     PolicyEntry::of::<HeldRepliesAtDeadline>(),
+    PolicyEntry::of::<RedeclaredKeyAnnounce>(),
 ];
 
 /// The profile `standard`: Every policy at upstream's behaviour, stated explicitly, so a
@@ -10330,11 +10482,12 @@ const PROFILE_STANDARD: Profile = Profile {
         #[cfg(feature = "carries-tls-empty-roots-refused")]
         Statement::new("tls-empty-roots-refused", "off"),
         Statement::new("declare-qos-ext", "stamped"),
+        Statement::new("redeclared-key-announce", "once"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 39 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 40 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -10445,11 +10598,12 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         #[cfg(feature = "carries-tls-empty-roots-refused")]
         Statement::new("tls-empty-roots-refused", "off"),
         Statement::new("declare-qos-ext", "stamped"),
+        Statement::new("redeclared-key-announce", "once"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 39 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 40 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -10556,11 +10710,12 @@ const PROFILE_EXTENDED: Profile = Profile {
         #[cfg(feature = "carries-tls-empty-roots-refused")]
         Statement::new("tls-empty-roots-refused", "off"),
         Statement::new("declare-qos-ext", "stamped"),
+        Statement::new("redeclared-key-announce", "once"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 39 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 40 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

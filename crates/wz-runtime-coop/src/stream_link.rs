@@ -87,14 +87,17 @@ use wz_session_core::runtime_cell::FlagCell;
 pub const STREAM_RX_CAPACITY: usize = u16::MAX as usize + STREAM_BATCH_LENGTH_BYTES;
 
 /// Whether a link over a stream names its peer by the certificate it presented
-/// ([`StreamSocket::peer_common_name`], the subject's `cert_common_name`): a build that names
-/// them (`peer-cert-names`) over a secure channel. Where it does, a stream whose
+/// ([`StreamSocket::peer_common_name`], the subject's `cert_common_name`): a build of the heap
+/// profile that names them (`peer-cert-names`) over a secure channel. The name is owned text and
+/// the slot profile links no allocator (`session-slot`), so a build of that profile names none,
+/// whichever crate turned the switch on. Where it does, a stream whose
 /// peer's end certificate cannot be read as one is refused at its handshake's end, before a link
 /// is made of it, as upstream's links refuse it; a build that names no peer reads no certificate.
 pub const NAMES_PEERS_BY_CERTIFICATE: bool = cfg!(all(
     feature = "peer-cert-names",
     feature = "secure-stream",
-    feature = "alloc"
+    feature = "alloc",
+    not(feature = "session-slot")
 ));
 
 /// A wall clock: the seconds and nanoseconds since the Unix epoch, `None` when it reads no time.
@@ -1992,7 +1995,8 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         #[cfg(all(
             feature = "peer-cert-names",
             feature = "secure-stream",
-            feature = "alloc"
+            feature = "alloc",
+            not(feature = "session-slot")
         ))]
         let subject = subject.map(|mut subject| {
             socket.peer_common_name(&mut |name| {

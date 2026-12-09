@@ -206,7 +206,7 @@ use wz_session_core::named_key::NamedKey;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::policy::{
-    DeclarationSyncPacing, SessionPolicy, SnResolution, WriteFilterScope,
+    DeclarationSyncPacing, RedeclaredKeyAnnounce, SessionPolicy, SnResolution, WriteFilterScope,
 };
 use wz_session_core::policy_binding::OutsideDomain;
 use wz_session_core::publish_options::{PlainPutParams, PublishError, PublishOptions};
@@ -10223,10 +10223,10 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// declares nothing to a node it holds no change of, and its declarations were retracted
     /// here when it was let go of.
     #[cfg(feature = "group")]
-    fn ask_filters_of<P: group::GroupPush + ?Sized>(
+    fn ask_filters_of(
         &self,
         group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
-        push: &P,
+        push: &dyn group::GroupPush,
     ) where
         C: Clone;
 
@@ -10246,10 +10246,10 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// and told in the group's own words (`GroupFace::tell`): what a join again owes the group. A
     /// subscriber limited to a set asks the groups whose slots it names alone.
     #[cfg(all(feature = "group", feature = "liveliness"))]
-    fn ask_liveliness_of<P: group::GroupPush + ?Sized>(
+    fn ask_liveliness_of(
         &self,
         group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
-        push: &P,
+        push: &dyn group::GroupPush,
     ) where
         C: Clone;
 
@@ -10637,10 +10637,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 
     #[cfg(feature = "group")]
-    fn ask_filters_of<P: group::GroupPush + ?Sized>(
+    fn ask_filters_of(
         &self,
         group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
-        push: &P,
+        push: &dyn group::GroupPush,
     ) where
         C: Clone,
     {
@@ -10695,10 +10695,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 
     #[cfg(all(feature = "group", feature = "liveliness"))]
-    fn ask_liveliness_of<P: group::GroupPush + ?Sized>(
+    fn ask_liveliness_of(
         &self,
         group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
-        push: &P,
+        push: &dyn group::GroupPush,
     ) where
         C: Clone,
     {
@@ -11548,8 +11548,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             false,
             usable,
         )?;
-        // A declaration held once more is told no one again. A new one is told each link from
-        // its row, as every declaration is; one made while a link is down, that a replay has
+        // A declaration held once more is told again only where the session's
+        // `redeclared-key-announce` says so, as zenoh-pico's session sends it whenever its program
+        // declares the key. A new one is told each link from its row, as every declaration is; one made while a link is down, that a replay has
         // not reached, or that a link refuses, is told by that link's replay in its turn. It is
         // not made, and nothing of it is sent, when no link could carry it: the outbound key
         // gate judges the key as the tables keep it, so every link would refuse it alike. A
@@ -11570,6 +11571,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 self.take_back_keyexpr(declared.handle, legs);
                 return Err(Declined::ExceedsCapacity);
             }
+        } else if self.engine.policy.redeclared_key_announce() == RedeclaredKeyAnnounce::Again {
+            self.announce_again(DeclaredRow::of(declared.handle), legs);
         }
         Ok(declared)
     }

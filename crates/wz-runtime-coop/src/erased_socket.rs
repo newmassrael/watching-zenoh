@@ -161,7 +161,8 @@ pub struct SocketOps {
     #[cfg(all(
         feature = "peer-cert-names",
         feature = "secure-stream",
-        feature = "alloc"
+        feature = "alloc",
+        not(feature = "session-slot")
     ))]
     peer_common_name: PeerCommonName,
     writes_now: bool,
@@ -201,7 +202,8 @@ type InterfacesOf = unsafe fn(&SocketPlace, IpAddr, &mut dyn FnMut(&str)) -> boo
 #[cfg(all(
     feature = "peer-cert-names",
     feature = "secure-stream",
-    feature = "alloc"
+    feature = "alloc",
+    not(feature = "session-slot")
 ))]
 type PeerCommonName = unsafe fn(&SocketPlace, &mut dyn FnMut(&str));
 
@@ -287,7 +289,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             #[cfg(all(
                 feature = "peer-cert-names",
                 feature = "secure-stream",
-                feature = "alloc"
+                feature = "alloc",
+                not(feature = "session-slot")
             ))]
             peer_common_name: stream_peer_common_name::<S>,
             writes_now: S::WRITES_NOW,
@@ -370,7 +373,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             #[cfg(all(
                 feature = "peer-cert-names",
                 feature = "secure-stream",
-                feature = "alloc"
+                feature = "alloc",
+                not(feature = "session-slot")
             ))]
             peer_common_name: no_common_name,
             writes_now: false,
@@ -458,7 +462,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         #[cfg(all(
             feature = "peer-cert-names",
             feature = "secure-stream",
-            feature = "alloc"
+            feature = "alloc",
+            not(feature = "session-slot")
         ))]
         peer_common_name: no_common_name,
         // A line's write takes what it has room for and returns (`SerialDevice::write`).
@@ -822,7 +827,8 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
     #[cfg(all(
         feature = "peer-cert-names",
         feature = "secure-stream",
-        feature = "alloc"
+        feature = "alloc",
+        not(feature = "session-slot")
     ))]
     pub(crate) fn peer_common_name(&self, read: &mut dyn FnMut(&str)) {
         // SAFETY: as in `Self::wait_readable`.
@@ -1152,7 +1158,8 @@ unsafe fn stream_peer_credential_zid<S: StreamSocket>(
 #[cfg(all(
     feature = "peer-cert-names",
     feature = "secure-stream",
-    feature = "alloc"
+    feature = "alloc",
+    not(feature = "session-slot")
 ))]
 unsafe fn stream_peer_common_name<S: StreamSocket>(
     place: &SocketPlace,
@@ -1407,7 +1414,8 @@ unsafe fn no_credential(_: &SocketPlace) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
 #[cfg(all(
     feature = "peer-cert-names",
     feature = "secure-stream",
-    feature = "alloc"
+    feature = "alloc",
+    not(feature = "session-slot")
 ))]
 unsafe fn no_common_name(_: &SocketPlace, _: &mut dyn FnMut(&str)) {}
 

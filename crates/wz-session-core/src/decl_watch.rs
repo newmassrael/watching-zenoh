@@ -250,8 +250,11 @@ mod tests {
     }
 
     /// A watch with no key admits every key; one with a key admits a key that intersects it and
-    /// no other, and never a key the engine does not know. Turned red by a key compared for
-    /// equality (`demo/*` admits `demo/a`) or an unknown key admitted.
+    /// no other, and never a key the engine does not know. What intersects is the build's
+    /// matcher's answer: `*` and `**` are wildcards only where their features are on and literal
+    /// chunks elsewhere, as zenoh-pico built without them reads them. Turned red by a key
+    /// compared for equality (`demo/*` admits `demo/a` where `*` is a wildcard), a wildcard
+    /// read where the build has none, or an unknown key admitted.
     #[test]
     fn a_watch_key_admits_what_intersects_it() {
         let every = DeclWatchKey::default();
@@ -260,8 +263,30 @@ mod tests {
         let narrowed = DeclWatchKey {
             keyexpr: Some("demo/*"),
         };
-        assert!(narrowed.admits("demo/a"));
-        assert!(narrowed.admits("demo/**"), "a pattern that intersects");
+        assert_eq!(
+            narrowed.admits("demo/a"),
+            cfg!(feature = "keyexpr-wildcard-single"),
+            "`*` takes a chunk only where it is a wildcard"
+        );
+        assert!(
+            narrowed.admits("demo/*"),
+            "the watch's own key, in every build"
+        );
+        if cfg!(all(
+            feature = "keyexpr-wildcard-single",
+            feature = "keyexpr-wildcard-double"
+        )) {
+            assert!(narrowed.admits("demo/**"), "a pattern that intersects");
+        }
+        if cfg!(not(any(
+            feature = "keyexpr-wildcard-single",
+            feature = "keyexpr-wildcard-double"
+        ))) {
+            assert!(
+                !narrowed.admits("demo/**"),
+                "two literal chunks that differ"
+            );
+        }
         assert!(!narrowed.admits("other/a"));
         assert!(!narrowed.admits(""), "an unknown key is not admitted");
         let unkeyed = DeclWatchEvent::Undeclared {

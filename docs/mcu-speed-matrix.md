@@ -222,7 +222,7 @@ Every rule is the host matrix's (docs/pico-perf-matrix.md section 5), from the s
   `{"reference_lost": "..."}` or null, and `debt` the register item a row that is not a WIN is filed under
   (decision D5, `debt-mcu-speed-behind-pico` until a row is split off), which such a row may not leave out. A
   run on another platform is
-  refused against it: an instruction count of one core or shift is not another's. Layer C0 holds the table's
+  refused against it: an instruction count of one core or shift is not another's. Layer C0hb holds the table's
   shape and population (`--check-table`) with the gate's selftest on every hosted run.
 - **What it prints:** every row that did not simply pass, the rows to write (a null row filled from the
   reading, a WIN locked, a ratchet tightened), and the rows that are not WIN, largest upper end first: the
@@ -244,7 +244,7 @@ gives three.
 
 ## 6. Where it runs
 
-By hand, through `bx` (section 3), until the table is filled from a first good run; Layer C0 holds the
+By hand, through `bx` (section 3), until the table is filled from a first good run; Layer C0hb holds the
 gate's selftest and the table's population on every hosted run meanwhile. What a run builds is held on
 every hosted run already: Layer Qzp builds arm W's two images with `scripts/mcu-speed.sh --images-only
 --arms W` (the stack gate of arm W included) and boots the single-threaded one under QEMU against a

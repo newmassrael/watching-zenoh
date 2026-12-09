@@ -646,15 +646,56 @@ struct PlaceState {
 #[derive(Debug, Clone, Copy)]
 struct KeptChain {
     sender: u64,
+    // The lane and the digest are asked only by the sender that comes back with a message
+    // (`PlaceState::resume_chain`), which a build without a body codec has none of.
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    ))]
     lane: Lane,
     plan: crate::frame_encode::FragmentPlan,
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    ))]
     digest: u64,
 }
 
 /// The digest of the bytes `body` writes (FNV-1a, 64 bits), zero for a body that refuses its
 /// message: what a kept chain tells its message by (`KeptChain`), taken once as it is kept and
 /// once as its sender comes back.
-#[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+#[cfg(all(
+    feature = "alloc",
+    feature = "transport-fragmentation",
+    any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    )
+))]
 // Out of line: the chain that keeps its message and the return that asks for it each take the
 // digest, and the encode inlined at both cost more than the call.
 #[inline(never)]
@@ -682,11 +723,41 @@ fn message_digest(body: &dyn WireWrite) -> u64 {
 }
 
 /// The digest of no bytes (`message_digest`).
-#[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+#[cfg(all(
+    feature = "alloc",
+    feature = "transport-fragmentation",
+    any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    )
+))]
 const DIGEST_START: u64 = 0xcbf2_9ce4_8422_2325;
 
 /// `digest` gone on over `bytes` (`message_digest`).
-#[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+#[cfg(all(
+    feature = "alloc",
+    feature = "transport-fragmentation",
+    any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    )
+))]
 fn digest_on(digest: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(digest, |digest, byte| {
         (digest ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
@@ -701,7 +772,19 @@ fn digest_on(digest: u64, bytes: &[u8]) -> u64 {
 #[cfg(all(
     feature = "alloc",
     feature = "transport-fragmentation",
-    feature = "transport-tx-lend"
+    feature = "transport-tx-lend",
+    any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    )
 ))]
 struct MessageDigest {
     /// Bytes digested so far: the message position the encoder reads back.
@@ -712,7 +795,19 @@ struct MessageDigest {
 #[cfg(all(
     feature = "alloc",
     feature = "transport-fragmentation",
-    feature = "transport-tx-lend"
+    feature = "transport-tx-lend",
+    any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    )
 ))]
 impl crate::tx_buf::TxBuf for MessageDigest {
     type Error = CodecError;

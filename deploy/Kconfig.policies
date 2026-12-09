@@ -2720,4 +2720,43 @@ config WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD
 	  Whether `discard` is allowed beside the chosen value. Nothing after the build
 	  selects this policy, so only the chosen value is allowed unless this is set here.
 
+choice WZ_POLICY_REDECLARED_KEY_ANNOUNCE
+	prompt "redeclared-key-announce"
+	default WZ_POLICY_REDECLARED_KEY_ANNOUNCE_AGAIN
+	help
+	  What a session sends when its program declares a key the session declared
+	  already, for another publisher, subscriber, queryable or token, or for a part
+	  of an advanced publisher or subscriber. `once` is upstream's: the key's
+	  declaration gains one more holder and nothing is sent. `again`, as zenoh-pico
+	  does, sends the key's declaration once more under the id it already has, so a
+	  peer reads the bytes zenoh-pico's session sends. Either way the key keeps one
+	  id and one declaration in the session.
+	  Upstream: Counts one more holder of a key expression the session declared
+	  already and sends no declaration of it again (`zenoh/src/api/session.rs` @
+	  `Some((expr_id, res)) if force || res.declared => {`).
+
+config WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ONCE
+	bool "once"
+
+config WZ_POLICY_REDECLARED_KEY_ANNOUNCE_AGAIN
+	bool "again"
+
+endchoice
+
+config WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ALLOWS_ONCE
+	bool "redeclared-key-announce allows once" if !WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ONCE
+	default y
+	help
+	  Whether `once` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ALLOWS_AGAIN
+	bool "redeclared-key-announce allows again" if !WZ_POLICY_REDECLARED_KEY_ANNOUNCE_AGAIN
+	default y
+	help
+	  Whether `again` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 endmenu

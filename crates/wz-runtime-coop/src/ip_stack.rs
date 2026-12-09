@@ -543,9 +543,7 @@ impl<N: CountKind> LinkShape<N> {
     }
 
     /// The receive side `rx` asks for and the outbound storage of one link, from the session's
-    /// tables when it lent some. Out of line: a body that opens links of several protocols and
-    /// picks the protocol's arm again after the claim had a copy of the claim inlined in each arm.
-    #[inline(never)]
+    /// tables when it lent some.
     fn claim(&self, rx: RxAsk) -> Result<LinkBuffers<N>, LinkOpenError> {
         match rx {
             RxAsk::Own(bytes) => self.lent.buffers_for(bytes, self.tx),

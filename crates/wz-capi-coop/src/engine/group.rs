@@ -2305,7 +2305,7 @@ impl<
 
     /// Tell the group `change` in its own words ([`tell_group`]), through `push`, as its
     /// declarations say. A group whose session ended is told nothing.
-    pub(super) fn tell<P: GroupPush + ?Sized>(&self, push: &P, change: &Delta<'_>) {
+    pub(super) fn tell(&self, push: &dyn GroupPush, change: &Delta<'_>) {
         if !self.has_ended() {
             tell_group(self.declarations, push, change);
         }
@@ -4229,15 +4229,15 @@ fn sent_literal(key: &str) -> JudgedKey<'_> {
 /// (`SessionLinkActions`'s `declaration_refused`, `interest_refused`): a refused one is told
 /// nowhere, as a link's is not sent.
 #[cfg(feature = "access-acl-multicast")]
-fn told_refused<P: GroupPush + ?Sized>(push: &P, kind: JudgedKind, key: Option<&str>) -> bool {
+fn told_refused(push: &dyn GroupPush, kind: JudgedKind, key: Option<&str>) -> bool {
     push.egress(&JudgedFacts::of_sent(kind, key.map(sent_literal), true)) == EgressVerdict::Refuse
 }
 
 /// Ask the group by `interest_id` for its members' declarations of `kinds` on `key`: the ones
 /// that stand now when `current`, the ones to come when `future`. Best effort: an Interest the
 /// codec cannot write is asked nowhere.
-fn ask<P: GroupPush + ?Sized>(
-    push: &P,
+fn ask(
+    push: &dyn GroupPush,
     interest_id: u64,
     kinds: InterestKinds,
     current: bool,
@@ -4277,7 +4277,10 @@ fn ask<P: GroupPush + ?Sized>(
 /// as a put on the group is: a key past the codec's bound is told nowhere. The group keeps no list of what it was asked: a member told
 /// the end of an Interest it was not asked (one asked before this join of the group) has
 /// nothing to end.
-fn tell_group<P: GroupPush + ?Sized>(told: GroupDeclarations, push: &P, change: &Delta<'_>) {
+// Out of line and over the send part as a trait object: a change told now and one a plan's leg
+// writes run this one body.
+#[inline(never)]
+fn tell_group(told: GroupDeclarations, push: &dyn GroupPush, change: &Delta<'_>) {
     let declare_form = push.declare_form();
     match *change {
         Delta::Keyexpr(id, keyexpr) => {
