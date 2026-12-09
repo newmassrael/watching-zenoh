@@ -49,7 +49,10 @@ pub const READS: Reads = Reads {
         "out/wz-codecs",
     ],
     env: &[],
-    outside: &["the location of the tree"],
+    outside: &[
+        "a file the argument names outside the tree's files",
+        "the location of the tree",
+    ],
 };
 
 const DISSECT: &str = "crates/wz-session-core/src/dissect.rs";

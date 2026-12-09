@@ -47,7 +47,11 @@ pub const READS: Reads = Reads {
         "scripts/lib/c1cs_case_weights.tsv",
     ],
     env: &[],
-    outside: &["the location of the tree", "the standard input"],
+    outside: &[
+        "the location of the tree",
+        "the standard input",
+        "the weights file --weights names",
+    ],
 };
 
 const WEIGHTS: &str = "scripts/lib/c1cn_census_weights.tsv";
