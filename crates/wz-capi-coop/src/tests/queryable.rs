@@ -821,6 +821,7 @@ fn two_sessions_that_fill_each_others_stream_with_answers_both_finish() {
     use super::get::{ask, remote_get, Leg};
     use super::sim::IpEngine;
     use std::net::{IpAddr, Ipv4Addr};
+    use wz_session_core::query_mode::ConsolidationMode;
     use wz_session_core::WhatAmI;
     /// The most a stream end holds unread: a few of the sessions' batches.
     const WINDOW: usize = 4096;
@@ -832,9 +833,12 @@ fn two_sessions_that_fill_each_others_stream_with_answers_both_finish() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         sim.bound_streams(WINDOW);
-        let open = |last: u8, id: u8, dial: Option<String>| {
+        let made: [Arc<Mutex<usize>>; 2] = Default::default();
+        // Each session is handed to the world once its queryable is declared, so the second's open,
+        // which dials the first, turns the first through the handshake.
+        let open = |last: u8, id: u8, dial: Option<String>, key: &str, made: &Arc<Mutex<usize>>| {
             let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
-            sim.open_ip_on(
+            let engine = sim.open_ip_on(
                 at,
                 CoopConfig {
                     whatami: WhatAmI::Peer,
@@ -843,35 +847,31 @@ fn two_sessions_that_fill_each_others_stream_with_answers_both_finish() {
                     endpoints: dial.into_iter().collect(),
                     ..super::client_config()
                 },
-            )
-        };
-        let a = open(2, 0xa1, None);
-        let a_at = a.listening().pop().expect("one port is bound");
-        let b = open(3, 0xb2, Some(a_at));
-        let made: [Arc<Mutex<usize>>; 2] = Default::default();
-        for (engine, key, made) in [
-            (&a, "demo/mutual/a/**", &made[0]),
-            (&b, "demo/mutual/b/**", &made[1]),
-        ] {
+            );
             let made = made.clone();
-            declare(engine, key, move |engine, query, row| {
+            declare(&engine, key, move |engine, query, row| {
                 for _ in 0..REPLIES {
                     if reply_own(engine, query, row, &[0x5a; PAYLOAD]).is_ok() {
                         *made.lock().unwrap() += 1;
                     }
                 }
             });
-        }
-        let (a, b) = (sim.hand(a), sim.hand(b));
+            sim.hand(engine)
+        };
+        let a = open(2, 0xa1, None, "demo/mutual/a/**", &made[0]);
+        let a_at = a.listening().pop().expect("one port is bound");
+        let b = open(3, 0xb2, Some(a_at), "demo/mutual/b/**", &made[1]);
         sim.turns_until("each session to hold its face to the other", || {
             a.faces_up() == 1 && b.faces_up() == 1
         });
         sim.turns_to_rest();
         let (of_a, of_b): (&IpEngine, &IpEngine) = (&a, &b);
+        // Every reply is handed as it comes: each query's replies share its key.
+        let opts = remote_get().with_consolidation(ConsolidationMode::None);
         let mut legs: [Vec<Arc<Mutex<Leg>>>; 2] = Default::default();
         for _ in 0..GETS {
-            legs[0].push(ask(of_a, "demo/mutual/b/x", &remote_get(), None).1);
-            legs[1].push(ask(of_b, "demo/mutual/a/x", &remote_get(), None).1);
+            legs[0].push(ask(of_a, "demo/mutual/b/x", &opts, None).1);
+            legs[1].push(ask(of_b, "demo/mutual/a/x", &opts, None).1);
         }
         sim.turns_until("every get to end", || {
             legs.iter().flatten().all(|leg| leg.lock().unwrap().ended)
