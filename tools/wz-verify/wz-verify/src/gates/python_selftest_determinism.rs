@@ -22,11 +22,12 @@
 //! runs as `python3 <file> --selftest` from the root, twice: with `PYTHONHASHSEED=0` and `TMPDIR` a
 //! fresh directory, then with `PYTHONHASHSEED=1` and another. The runs are compared on their exit
 //! codes and both texts, each run's `TMPDIR` written as one token and each entry below it by its
-//! order of appearance: SAME, NONDETERMINISTIC (the first line that differs is shown), FAILING
-//! (both exit non-zero) or STALLED (a run passed the stall guard, which judges nothing).
+//! order of appearance: SAME, NONDETERMINISTIC (the first line that differs is shown), NOT-MEASURED
+//! (both exit 2, the status by which a selftest says it gives no verdict on this machine), FAILING
+//! (both exit non-zero otherwise) or STALLED (a run passed the stall guard, which judges nothing).
 //! `docs/deterministic-tests/python-nondeterministic.tsv` holds a row, with its reason, for each
-//! member known to differ; an untabled difference, a stale row, a row that does not read, a failing
-//! or stalled member and a population of none are findings.
+//! member known to differ; an untabled difference, a stale row, a row that does not read, a member
+//! not measured, a failing or stalled member and a population of none are findings.
 //!
 //! # Differences from the script
 //!
@@ -709,11 +710,17 @@ const RUNNER: &str = "python3, the selftests it runs and the kill that ends a st
 /// How long a stalled run's group has to let go of its pipes once it is killed.
 const DRAIN: Duration = Duration::from_secs(10);
 
+/// The exit status by which a selftest says it gives no verdict on this machine: what its
+/// judgement needs is absent (a tool, a source it reads), so it ran nothing it could compare
+/// (`api_trace_check.py` without TLC, `capi_manual.py` without zenoh-pico's headers).
+const NO_VERDICT: i32 = 2;
+
 /// What two runs of one member came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Verdict {
     Same,
     Nondeterministic,
+    NotMeasured,
     Failing,
     Stalled,
 }
@@ -723,6 +730,7 @@ impl Verdict {
         match self {
             Verdict::Same => "SAME",
             Verdict::Nondeterministic => "NONDETERMINISTIC",
+            Verdict::NotMeasured => "NOT-MEASURED",
             Verdict::Failing => "FAILING",
             Verdict::Stalled => "STALLED",
         }
@@ -1011,6 +1019,12 @@ fn run_twice(
         detail,
         receipt: None,
     };
+    if one.rc == Some(NO_VERDICT) && two.rc == Some(NO_VERDICT) {
+        return Ok(judged(
+            Verdict::NotMeasured,
+            format!("exit {NO_VERDICT} and {NO_VERDICT}: {}", last_line(one)),
+        ));
+    }
     if one.rc != Some(0) && two.rc != Some(0) {
         return Ok(judged(
             Verdict::Failing,
@@ -1179,6 +1193,12 @@ fn judge(
             Verdict::Same if tabled => found.push(format!(
                 "`{}` ran the same twice and has a row: the row is stale, take it out",
                 r.path
+            )),
+            Verdict::NotMeasured => found.push(format!(
+                "`{}` is NOT-MEASURED on this machine, both runs giving no verdict ({}): a \
+                 member that cannot run here is no pass; give the machine what it lacks (a \
+                 tool of bx.toml)",
+                r.path, r.detail
             )),
             Verdict::Failing => found.push(format!(
                 "`{}` is FAILING, outside the determinism judgement ({})",
@@ -1365,12 +1385,13 @@ fn check(cx: &Context, guard: f64) -> Report {
     report.out(slowest(&results, SLOWEST));
     report.out(format!(
         "python-selftest-determinism: {} member(s): ran {} ({unkeyed} with no key), {inherited} \
-         judged by a receipt; same {}, different {} ({different_tabled} tabled), failing {}, \
-         stalled {}",
+         judged by a receipt; same {}, different {} ({different_tabled} tabled), not measured \
+         {}, failing {}, stalled {}",
         results.len(),
         results.len() - inherited,
         n(Verdict::Same),
         n(Verdict::Nondeterministic),
+        n(Verdict::NotMeasured),
         n(Verdict::Failing),
         n(Verdict::Stalled)
     ));
@@ -1550,7 +1571,9 @@ fn file_receipts(
         let (verdict, why) = match result.verdict {
             Verdict::Same => ("pass", J::Null),
             Verdict::Nondeterministic => ("fail", J::Null),
-            Verdict::Failing | Verdict::Stalled => ("unmeasured", J::s(result.detail.clone())),
+            Verdict::NotMeasured | Verdict::Failing | Verdict::Stalled => {
+                ("unmeasured", J::s(result.detail.clone()))
+            }
         };
         let receipt = J::Dict(vec![
             ("schema".into(), J::Int(ledger::SCHEMA)),
@@ -1626,6 +1649,10 @@ const FIXTURES: &[(&str, &str)] = &[
     (
         "always_fails.py",
         "import sys\n\nprint(\"broken\", file=sys.stderr)\nsys.exit(3)\n",
+    ),
+    (
+        "no_verdict.py",
+        "import sys\n\nprint(\"no tool here\")\nsys.exit(2)\n",
     ),
     ("spins.py", "while True:\n    pass\n"),
 ];
@@ -1780,6 +1807,11 @@ fn selftest(cx: &Context) -> Report {
         Some(Verdict::Failing),
     );
     rows.expect(
+        "two runs that give no verdict are NOT-MEASURED, not FAILING",
+        verdict("no_verdict.py"),
+        Some(Verdict::NotMeasured),
+    );
+    rows.expect(
         "a run past the guard is STALLED",
         verdict("spins.py"),
         Some(Verdict::Stalled),
@@ -1820,6 +1852,12 @@ fn selftest(cx: &Context) -> Report {
     rows.expect(
         "FAILING is a finding of its own",
         has("`always_fails.py` is FAILING", &found),
+        true,
+    );
+    rows.expect(
+        "NOT-MEASURED is a finding of its own, naming what the run said",
+        has("`no_verdict.py` is NOT-MEASURED on this machine", &found)
+            && has("(exit 2 and 2: no tool here)", &found),
         true,
     );
     rows.expect(
@@ -2085,6 +2123,20 @@ mod tests {
         assert_eq!(
             (failed.verdict, failed.detail.as_str()),
             (Verdict::Failing, "exit 3 and 3: broken")
+        );
+        let no_tool = |_: &str, _: &[(&str, String)], _: f64| -> Result<Run, String> {
+            Ok(Run {
+                rc: Some(2),
+                stdout: "no java\n".to_string(),
+                stderr: String::new(),
+                seconds: 0.0,
+            })
+        };
+        let tmp = wz_corpus::scratch::TempDir::new("psd-test-").unwrap();
+        let unmeasured = run_twice("x.py", &no_tool, 5.0, &tmp.path, &itself).unwrap();
+        assert_eq!(
+            (unmeasured.verdict, unmeasured.detail.as_str()),
+            (Verdict::NotMeasured, "exit 2 and 2: no java")
         );
     }
 
