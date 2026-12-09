@@ -521,20 +521,47 @@ impl<N: CountKind> LinkShape<N> {
     /// the session's tables when it lent some, and [`LinkOpenError::Exhausted`] when they have none
     /// left, so a session whose tables are full opens no link; allocated otherwise.
     fn buffers(&self, rx: usize) -> Result<LinkBuffers<N>, LinkOpenError> {
-        self.lent.buffers_for(rx, self.tx)
+        self.claim(RxAsk::Own(rx))
     }
 
-    /// The buffers of a datagram link over a socket of `U` that opens now: [`Self::buffers`] of
-    /// the stack's datagram receive length, or, over a socket that lends each datagram where it
-    /// queued it ([`DatagramSocket::LENT_CAPACITY`], which the link socket of a build that
-    /// listens on `udp/` answers as its socket does), no receive buffer, which the link would not
-    /// read into, as the slot profile's stack claims none (`IpStack`).
+    /// The buffers of a datagram link over a socket of `U` that opens now: [`Self::claim`] of
+    /// what such a link reads into ([`Self::datagram_rx_ask`]).
     fn datagram_buffers<U: DatagramSocket>(&self) -> Result<LinkBuffers<N>, LinkOpenError> {
+        self.claim(self.datagram_rx_ask::<U>())
+    }
+
+    /// What a datagram link over a socket of `U` reads into: a receive buffer of its own of the
+    /// stack's datagram receive length, or, over a socket that lends each datagram where it
+    /// queued it ([`DatagramSocket::LENT_CAPACITY`], which the link socket of a build that
+    /// listens on `udp/` answers as its socket does), none, which the link would not read into,
+    /// as the slot profile's stack claims none (`IpStack`).
+    fn datagram_rx_ask<U: DatagramSocket>(&self) -> RxAsk {
         match U::LENT_CAPACITY {
-            Some(lent) => self.lent.lending_buffers(lent, self.tx),
-            None => self.buffers(self.datagram_rx),
+            Some(lent) => RxAsk::Lent(lent),
+            None => RxAsk::Own(self.datagram_rx),
         }
     }
+
+    /// The receive side `rx` asks for and the outbound storage of one link, from the session's
+    /// tables when it lent some. Out of line: a body that opens links of several protocols and
+    /// picks the protocol's arm again after the claim had a copy of the claim inlined in each arm.
+    #[inline(never)]
+    fn claim(&self, rx: RxAsk) -> Result<LinkBuffers<N>, LinkOpenError> {
+        match rx {
+            RxAsk::Own(bytes) => self.lent.buffers_for(bytes, self.tx),
+            RxAsk::Lent(lent) => self.lent.lending_buffers(lent, self.tx),
+        }
+    }
+}
+
+/// What a link opening now reads into ([`LinkShape::claim`]).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[derive(Clone, Copy)]
+enum RxAsk {
+    /// A receive buffer of its own, this many bytes long.
+    Own(usize),
+    /// None: its socket lends each datagram, of at most this many bytes, where it queued it.
+    Lent(usize),
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -793,10 +820,11 @@ where
         if !Self::carries(proto) {
             return Err(LinkOpenError::Unsupported);
         }
-        match proto {
-            LinkProto::Udp => self.shape.datagram_buffers::<U>(),
-            LinkProto::Tcp | LinkProto::Tls => self.shape.buffers(STREAM_RX_CAPACITY),
-        }
+        let rx = match proto {
+            LinkProto::Udp => self.shape.datagram_rx_ask::<U>(),
+            LinkProto::Tcp | LinkProto::Tls => RxAsk::Own(STREAM_RX_CAPACITY),
+        };
+        self.shape.claim(rx)
     }
 
     /// The link of a dial to `ip` over the buffers claimed for it, made before this returns: a
@@ -3551,7 +3579,7 @@ mod tests {
     /// stream link holds the one receive buffer. CONTROL: a stack of sockets that lend nothing
     /// gives its datagram links frames as long as their receive buffer. Turned red by a heap stack
     /// that sizes a datagram link's buffers by its receive length whatever its socket is
-    /// (`LinkShape::datagram_buffers`); the tables' half only where a dial claims its receive
+    /// (`LinkShape::datagram_rx_ask`); the tables' half only where a dial claims its receive
     /// buffer as it opens (a build with no `session-unicast-accept`). A build that listens on
     /// `udp/` holds the socket as a link socket (`LinkSocket`), which lends as the socket does.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
