@@ -81,7 +81,8 @@
       "wz_runtime_coop::kept": "driver",
       "wz_runtime_coop::link_cells": "driver",
       "wz_capi_pico::process_pool": "doors",
-      "wz_capi_pico::object_slot": "doors"
+      "wz_capi_pico::object_slot": "doors",
+      "wz_heap": null
     },
     "pico": {
       "allocator": null
