@@ -198,6 +198,10 @@ Invariants the step keeps, each a behaviour a test holds today:
 
 ### 3.8 One reader per link, legs written from a plan (the owner's ruling of 2026-12-01)
 
+Scope (2026-12-09): the ruling holds in a build that names `face-send-places`. A build of the
+zenoh-pico preset takes zenoh-pico's structure, its sends under one lock
+(`docs/design/session-pico-preset.md`, stage 1).
+
 The owner ruled, delegated as the textbook long-term form, against one transport-wide send lock
 (one lock for every face's sends would put each face behind every other face's congestion:
 head-of-line blocking across faces). Each face keeps its own locks and the order stays one fixed

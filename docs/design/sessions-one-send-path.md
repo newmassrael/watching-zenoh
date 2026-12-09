@@ -1,5 +1,10 @@
 # Sessions: one send path
 
+**Superseded for the zenoh-pico preset** by `docs/design/session-pico-preset.md` (2026-12-09): a
+build of the preset compiles no lock form (its stage 1). What this note says of the lock form
+(sections 2 and 4a) holds only in a build that names `face-send-places`; its stages on the bodies
+both forms share continue as stage 3 of that note.
+
 The design of the sessions lane that sends every message the session originates by one path: a
 put, a get, a reply, a declaration and the replay of the declarations to a new face. It is the
 first row of section 6 of `docs/design/c01-size-path.md` for the send half; the read half (one
