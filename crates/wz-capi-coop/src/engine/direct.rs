@@ -2237,11 +2237,11 @@ pub(super) struct FaceGate(RowGate<LinkWord>);
 // thread (no `threads`), whose every reader and writer of it is that thread.
 unsafe impl Sync for FaceGate {}
 
-#[cfg(wz_plans)]
+#[cfg(any(wz_plans, wz_finals_kept))]
 impl FaceGate {
-    /// The generation of the face's link, the low bits a plan's leg keeps (`plan::Leg::is_on`):
-    /// the face's one count of its links, which moves as the read retires a link and as the next
-    /// is placed.
+    /// The generation of the face's link, the low bits a plan's leg keeps (`plan::Leg::is_on`)
+    /// and a Request kept while its link owed answers is held by: the face's one count of its
+    /// links, which moves as the read retires a link and as the next is placed.
     fn link(&self) -> u16 {
         self.0.generation() as u16
     }
