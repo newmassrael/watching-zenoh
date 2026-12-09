@@ -154,10 +154,11 @@ build in that arm on Windows, by its row of `deploy/pico_host_ceiling.json` (`CE
 docs/upstream-parity.md D9), the table and the rule of a row the Linux size gate holds its pico cases
 by (`pico_host_ceiling.py`). The release DLL carries wz's own doors, which zenoh-pico has no switch
 of, so it has no win target: its row is a ratchet that only refuses growth (`CASE_TARGETS`, D9 rule
-10). The reading states the digest of the package's build statement and the row the landing whose
-statement it measures (`pico_host_ceiling.py`): a DLL of another statement, a profile that turns a
-door on among them, is another product, and its row is locked again from it, naming that landing,
-in place of a size verdict. Three steps, so that a host with no Python can build the reference:
+10). The reading states the digest of what the package's build statement says the DLL compiles
+(`wz_config.build_digest`) and the row the landing whose build it measures (`pico_host_ceiling.py`):
+a DLL of another build, a profile that turns a door on among them, is another product, and its row
+is locked again from it, naming that landing, in place of a size verdict; an entry the catalogue
+gains off is no other build. Three steps, so that a host with no Python can build the reference:
 `--size-plan` derives, from a package zip, zenoh-pico's switches for the package's features (the
 derivation the size gate and the host performance matrix use) and the rest of the same build
 (`REFERENCE_CMAKE`, the width's CMake platform), and refuses a package of another form than the one a
@@ -3894,9 +3895,9 @@ def ceiling_grade(case: str, point: dict, where: str, remeasure: str) -> tuple[l
     budget = row.get("budget") if isinstance(row, dict) else None
     target = CASE_TARGETS[case]
     then = row.get("reading") if isinstance(row, dict) else None
-    # A reading of the row's own statement keeps the row's landing; one of another has it unnamed.
+    # A reading of the row's own build keeps the row's landing; one of another has it unnamed.
     landing = (row.get(ceiling.LANDING) if isinstance(then, dict) and
-               then.get(ceiling.STATEMENT_DIGEST) == point.get(ceiling.STATEMENT_DIGEST) else None)
+               then.get(ceiling.BUILD_DIGEST) == point.get(ceiling.BUILD_DIGEST) else None)
     sets = ceiling.ceiling_row(point, debt if isinstance(debt, str) else None, target,
                                budget if type(budget) is int else None, landing)
     say(f"{where}: the row this reading sets: {ceiling.format_row(case, sets)}")
@@ -3934,7 +3935,7 @@ def size_judge(package: pathlib.Path, reading_dir: pathlib.Path) -> int:
     say(f"{where}: wz text {wz_text} against {pico_text}, {wz_text / pico_text:.4f} times it ({toolchain})")
     if not findings:
         point = ceiling.ceiling_reading(wz_text, pico_text, pin, toolchain, date,
-                                        statement_digest=statement["digest"])
+                                        build_digest=wz_config.build_digest(statement))
         graded, more = ceiling_grade(case, point, where,
                                      f"`pico_windows_package.py --size-judge` on a reading of {arch}")
         findings += graded
@@ -6754,20 +6755,20 @@ def selftest() -> int:
     release_row = committed_rows[release_case]
     then = release_row["reading"]
 
-    def release_reading(wz_text: int, digest: str | None = then.get(ceiling.STATEMENT_DIGEST)) -> dict:
+    def release_reading(wz_text: int, digest: str | None = then.get(ceiling.BUILD_DIGEST)) -> dict:
         return ceiling.ceiling_reading(wz_text, then["pico_text"], then["pico_pin"], then["toolchain"],
-                                       "2026-11-28", statement_digest=digest)
+                                       "2026-11-28", build_digest=digest)
 
     expect("the release DLL's row of each width in the multi-threaded arm, which the Platform job "
-           "grades, states the build statement it was read from and the landing it measures",
-           all(ceiling.STATEMENT_DIGEST in committed_rows[ceiling_case(arch, True)]["reading"]
+           "grades, states the build it was read from and the landing it measures",
+           all(ceiling.BUILD_DIGEST in committed_rows[ceiling_case(arch, True)]["reading"]
                and ceiling.landing_findings(ceiling_case(arch, True), committed_rows[ceiling_case(arch, True)]) == []
                for arch in ARCHES))
-    moved_statement, _ = ceiling.grade_ceiling(release_case, release_row,
-                                               release_reading(then["wz_text"], "sha256:" + "f" * 64))
-    expect("a release DLL of another build statement is not graded by its size: its row is to be "
-           "locked again from it",
-           len(moved_statement) == 1 and "another product" in moved_statement[0])
+    moved_build, _ = ceiling.grade_ceiling(release_case, release_row,
+                                           release_reading(then["wz_text"], "sha256:" + "f" * 64))
+    expect("a release DLL of another build is not graded by its size: its row is to be locked again "
+           "from it",
+           len(moved_build) == 1 and "another product" in moved_build[0])
 
     expect("the release DLL's row states no debt and is held to no WIN",
            release_row.get("target") == ceiling.TARGET_RATCHET

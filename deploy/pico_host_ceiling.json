@@ -191,34 +191,34 @@
     },
     "pico-release-windows-x64": {
       "target": "ratchet",
-      "ratio_at_most": 4.8452,
+      "ratio_at_most": 4.8666,
       "reading": {
-        "date": "2026-12-08",
-        "wz_text": 2081465,
+        "date": "2026-12-09",
+        "wz_text": 2090677,
         "pico_text": 429598,
         "pico_pin": "6a881c21dad1",
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x64; cmake version 4.5.1; generator Visual Studio 18 2026 x64; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)",
-        "statement_digest": "sha256:4c8aeebd84fd6a025631874b7ac53aee74cf790f2bd608e6266df5f974c6e235"
+        "build_digest": "sha256:1ae4db1265e5e596d0d7c0d0daa92df47dbd149e64927bd3b7f18a168edb286a"
       },
       "landing": {
-        "commit": "a724fba5e0",
-        "why": "the release profile turned config-e2e, log-sink and session-groups on (merge 4f1e2e40ac): the statement states 103 capabilities on where it stated 99; read by Platform run 48121151063 at 04501dcc43"
+        "commit": "4670bc5540",
+        "why": "serialize-quota entered the catalogue on in the release profiles (host-peer-ext-admin among them): the build compiles one capability more, +9,212 B of text; read by Platform run 48194602401 at bdb818ed19"
       }
     },
     "pico-release-windows-x86": {
       "target": "ratchet",
-      "ratio_at_most": 5.7343,
+      "ratio_at_most": 5.7537,
       "reading": {
-        "date": "2026-12-08",
-        "wz_text": 1901208,
+        "date": "2026-12-09",
+        "wz_text": 1907656,
         "pico_text": 331555,
         "pico_pin": "6a881c21dad1",
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x86; cmake version 4.5.1; generator Visual Studio 18 2026 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)",
-        "statement_digest": "sha256:4c8aeebd84fd6a025631874b7ac53aee74cf790f2bd608e6266df5f974c6e235"
+        "build_digest": "sha256:1ae4db1265e5e596d0d7c0d0daa92df47dbd149e64927bd3b7f18a168edb286a"
       },
       "landing": {
-        "commit": "a724fba5e0",
-        "why": "the release profile turned config-e2e, log-sink and session-groups on (merge 4f1e2e40ac): the statement states 103 capabilities on where it stated 99; read by Platform run 48121151063 at 04501dcc43"
+        "commit": "4670bc5540",
+        "why": "serialize-quota entered the catalogue on in the release profiles (host-peer-ext-admin among them): the build compiles one capability more, +6,448 B of text; read by Platform run 48194602401 at bdb818ed19"
       }
     },
     "pico-release-st-windows-x64": {
