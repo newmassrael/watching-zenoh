@@ -40,6 +40,8 @@ authors.workspace = true
 repository.workspace = true
 readme.workspace = true
 description = "watching-zenoh top-level facade — composable Zenoh feature catalog with v0.1.0 preset contracts."
+# The build states its features to the crates that depend on it directly (`build.rs`).
+links = "wz-facade"
 
 [lib]
 name = "wz"

@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-footprint-probe — the binary Layer F (scripts/measure-codec-footprint.sh) measures the codec
+# catalog on. It opens a client session through the facade's public API and makes, under each
+# feature of the facade's build, the calls that feature serves, so it compiles under every
+# exclusion of the catalog and its size differs between two profiles by what they differ by.
+# Why the demo binary is not the subject: docs/design/footprint-probe.md.
+
+[package]
+name = "wz-footprint-probe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Measurement binary of the wz facade's codec catalog: its public API under the facade's own features."
+publish = false
+
+[[bin]]
+name = "wz-footprint-probe"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+# No default features: a measurement names every facade feature it builds with
+# (`--no-default-features --features wz/<feature>,...`). Named here is what the probe's client
+# session needs in every profile of the catalog, each kept by the handshake-only one: the engine,
+# the unicast session and the TCP link it dials.
+wz = { path = "../wz", default-features = false, features = [
+    "runtime-tokio",
+    "transport-unicast",
+    "transport-link-tcp",
+] }
+# The runtime the session's futures run on; the facade re-exports no runtime of tokio's.
+tokio = { version = "1", features = ["rt-multi-thread"] }
