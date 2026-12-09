@@ -71,6 +71,27 @@ passes = ["WZ_ZENOH_C_ARCHIVE", "WZ_ZENOH_C_SOURCE", "https_proxy", "HTTPS_PROXY
           "HTTP_PROXY", "no_proxy", "NO_PROXY"]
 products = ["target/zenoh-c", "target/zenoh-c-ref"]
 
+# The `unstable` arm of the zenoh-c oracle, built from the published oracle's source tree with
+# upstream's pinned toolchain (scripts/install-zenoh-c-arm.sh): the oracle Layer C1ce holds wz's
+# unstable-API build to. The store stages `zenoh-c`'s products in the entry before the recipe runs,
+# and `zenoh-c`'s key is in this one's, so what it was built from is keyed there.
+[[fixture]]
+name = "zenoh-c-unstable"
+requires = ["zenoh-c"]
+recipe = ["bash", "scripts/install-zenoh-c-arm.sh", "unstable"]
+inputs = [
+    "scripts/install-zenoh-c-arm.sh",
+    "scripts/lib/zenoh-c-oracle-arm.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/upstream_release_distance.py",
+    "scripts/lib/upstream_releases.json",
+]
+tools = ["cc --version", "cmake --version", "rustup --version"]
+env = ["CC", "CFLAGS", "LDFLAGS"]
+passes = ["RUSTUP_HOME", "CARGO_HOME", "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY",
+          "no_proxy", "NO_PROXY"]
+products = ["target/zenoh-c-unstable"]
+
 # The reference router at the pin, with the plugins and examples its source build installs beside
 # it. Only the router is a product: a build from crates.io (ZENOHD_FORCE_CRATES_IO=1) makes no
 # plugin and no example, and the resolver of each says so when it is absent.

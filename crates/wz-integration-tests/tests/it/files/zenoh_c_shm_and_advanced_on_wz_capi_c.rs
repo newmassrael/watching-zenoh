@@ -74,10 +74,10 @@
 //!
 //! Both are asserted below, so neither can regress silently.
 //!
-//! ## The oracle is machine-local
+//! ## The oracle is a test fixture
 //!
-//! Absence is reported LOUDLY and the leg returns — a silent skip is a green
-//! test that proved nothing. `WZ_C1CE_REQUIRE=1` makes Layer C1ce fail instead.
+//! The `zenoh-c` fixture, which each leg makes present itself; one that cannot
+//! be made fails the leg, since a skip is a green test that proved nothing.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};

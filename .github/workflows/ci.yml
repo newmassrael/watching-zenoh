@@ -3309,13 +3309,11 @@ jobs:
         # builds on THIS job only. In the `ci` job it would skip forever, and a
         # skip is green.
         #
-        # WZ_C1CD_REQUIRE=1 because this job provisions all three oracles above.
-        # The leg is the only cross-impl witness `z_sample_attachment`'s PRESENT
+        # Each of its oracles is a test fixture the lane asks for, so an absent one
+        # fails it. The leg is the only cross-impl witness `z_sample_attachment`'s PRESENT
         # arm has: pico's attachment publisher goes through a declared publisher,
         # which needs a router in the path, so the C1cc legs structurally cannot
         # carry it.
-        env:
-          WZ_C1CD_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer C1cd
 
       - name: Layer Epico — the pico LIBRARY oracles (differential decode + parity)

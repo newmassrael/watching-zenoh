@@ -320,6 +320,64 @@ def helper_bodies(runci: str) -> dict[str, list[str]]:
     return found
 
 
+# A decline printed by `_runci_skip` names its class first (run-ci.sh says what each one means).
+# What the tree can make has no class, so it cannot be written as a decline: it is a test fixture
+# the lane asks for. The classes are held here AND read off the helper's own `case` line, so the
+# gate and the helper cannot come to disagree about them.
+DECLINE_CLASSES = ("environment", "not-asked", "legs")
+SKIP_HELPER = re.compile(r"^_runci_skip\(\)\s*\{\s*$")
+SKIP_CALL = re.compile(r"(?<![\w-])_runci_skip(?!\(\))(?:[ \t]+(\S+))?")
+CLASS_CASE = re.compile(r"^\s*([a-z][a-z-]*(?:\s*\|\s*[a-z][a-z-]*)*)\)\s*;;\s*$")
+
+
+def skip_classes(runci: str) -> tuple[str, ...] | None:
+    """The class words `_runci_skip` accepts, read off its body's `case` line; None when it has none."""
+    lines = runci.split("\n")
+    for i, line in enumerate(lines):
+        if not SKIP_HELPER.match(line):
+            continue
+        for body in lines[i + 1 :]:
+            if re.match(r"^\}\s*$", body):
+                break
+            if m := CLASS_CASE.match(body):
+                return tuple(w.strip() for w in m.group(1).split("|"))
+        return None
+    return None
+
+
+def skip_calls(runci: str) -> list[tuple[int, str]]:
+    """`(line, the word after _runci_skip)` for every call outside a comment."""
+    calls = []
+    for n, line in enumerate(runci.split("\n"), 1):
+        if line.lstrip().startswith("#") or SKIP_HELPER.match(line):
+            continue
+        calls.extend((n, m.group(1) or "") for m in SKIP_CALL.finditer(line))
+    return calls
+
+
+def class_findings(runci: str) -> list[str]:
+    """Every decline carries one of the classes, and the helper accepts exactly those."""
+    accepted = skip_classes(runci)
+    if accepted is None:
+        return [
+            "`_runci_skip` states no classes (no `case` line of class words in its body), "
+            "so a decline would carry none"
+        ]
+    bad = []
+    if sorted(accepted) != sorted(DECLINE_CLASSES):
+        bad.append(
+            f"`_runci_skip` accepts {sorted(accepted)}, and the decline classes are "
+            f"{sorted(DECLINE_CLASSES)}"
+        )
+    for n, word in skip_calls(runci):
+        if word not in DECLINE_CLASSES:
+            bad.append(
+                f"line {n}: a decline without a class ({word or 'nothing'} where environment, "
+                "not-asked or legs goes); what the tree can make is a fixture, not a decline"
+            )
+    return bad
+
+
 def audit(runci_text: str) -> list[str]:
     """Findings; empty means the vocabulary still matches what run-ci.sh says."""
     bad: list[str] = []
@@ -328,7 +386,7 @@ def audit(runci_text: str) -> list[str]:
         return [
             "no `_*_unavailable` helper found in run-ci.sh -- the decline "
             "vocabulary has lost its subject, which is not a pass"
-        ]
+        ] + class_findings(runci_text)
     for name, body in sorted(fam.items()):
         # The REQUIRE arm is the part guarded by `if [[ -n "${WZ_*_REQUIRE" ]]`;
         # everything after its `fi` is the decline arm. Derived from the body's
@@ -355,7 +413,7 @@ def audit(runci_text: str) -> list[str]:
         for msg in require_arm:
             if DECLINE.search(msg):
                 bad.append(f"{name}: its REQUIRE (FAIL) line reads as a DECLINE: {msg!r}")
-    return bad
+    return bad + class_findings(runci_text)
 
 
 # ── selftest ────────────────────────────────────────────────────────────────
@@ -480,40 +538,57 @@ def _selftest_slice() -> list[str]:
     return bad
 
 
+# Each mutation of the real run-ci.sh and a finding it must raise.
+AUDIT_MUTATIONS = [
+    (
+        "renamed decline token",
+        lambda t: t.replace('echo "  Qz SKIP ($1)"', 'echo "  Qz SKIPPED ($1)"', 1),
+        "decline line is not in the decline vocabulary",
+    ),
+    (
+        "FAIL line drifts into the vocabulary",
+        lambda t: t.replace(
+            'echo "  Qz FAIL — required (WZ_QZ_REQUIRE set) but $1" >&2',
+            'echo "  Qz FAIL — SKIP required (WZ_QZ_REQUIRE set) but $1" >&2',
+            1,
+        ),
+        "reads as a DECLINE",
+    ),
+    (
+        "decline arm prints nothing",
+        lambda t: t.replace('echo "  Qz SKIP ($1)"', ": # nothing", 1),
+        "prints nothing",
+    ),
+    (
+        "family removed",
+        lambda t: re.sub(r"^_[a-z0-9_]*unavailable\(\)", "_gone()", t, flags=re.M),
+        "lost its subject",
+    ),
+    (
+        "a decline without a class",
+        lambda t: t.replace('_runci_skip environment "', '_runci_skip "', 1),
+        "a decline without a class (\"",
+    ),
+    (
+        "a decline of the tree's own making",
+        lambda t: t.replace('_runci_skip environment "', '_runci_skip unprovisioned "', 1),
+        "a decline without a class (unprovisioned",
+    ),
+    (
+        "the helper drops a class",
+        lambda t: t.replace("environment | not-asked | legs) ;;", "environment | not-asked) ;;", 1),
+        "`_runci_skip` accepts",
+    ),
+]
+
+
 def _selftest_audit(root: Path) -> list[str]:
     bad = []
     runci = (root / "scripts" / "run-ci.sh").read_text()
     live = audit(runci)
     if live:
         bad.append(f"audit is RED on the real run-ci.sh: {live}")
-    # Four mutations, each RED, plus the empty-population arm.
-    muts = [
-        (
-            "renamed decline token",
-            lambda t: t.replace('echo "  Qz SKIP ($1)"', 'echo "  Qz SKIPPED ($1)"', 1),
-            "decline line is not in the decline vocabulary",
-        ),
-        (
-            "FAIL line drifts into the vocabulary",
-            lambda t: t.replace(
-                'echo "  Qz FAIL — required (WZ_QZ_REQUIRE set) but $1" >&2',
-                'echo "  Qz FAIL — SKIP required (WZ_QZ_REQUIRE set) but $1" >&2',
-                1,
-            ),
-            "reads as a DECLINE",
-        ),
-        (
-            "decline arm prints nothing",
-            lambda t: t.replace('echo "  Qz SKIP ($1)"', ": # nothing", 1),
-            "prints nothing",
-        ),
-        (
-            "family removed",
-            lambda t: re.sub(r"^_[a-z0-9_]*unavailable\(\)", "_gone()", t, flags=re.M),
-            "lost its subject",
-        ),
-    ]
-    for label, mutate, needle in muts:
+    for label, mutate, needle in AUDIT_MUTATIONS:
         text = mutate(runci)
         if text == runci:
             bad.append(f"mutation {label!r} changed nothing -- it is not a probe")
@@ -686,7 +761,7 @@ def selftest(root: Path) -> int:
         "  lane decline read: selftest OK "
         f"({len(CASES)} classification fixture(s) over {len(CLASSES)} classes, "
         f"{len(FINDINGS)} of them findings, slice + collision + refusal, "
-        "4 audit mutations, run-ci.sh --layer Qz driven with its oracle "
+        f"{len(AUDIT_MUTATIONS)} audit mutations, run-ci.sh --layer Qz driven with its oracle "
         "removed, and a run-ci.sh mutated to make that lane print NOTHING, "
         "which must go red)"
     )
@@ -716,7 +791,9 @@ def main() -> int:
                 print(f"    - {f}", file=sys.stderr)
             return 1
         n = len(helper_bodies(runci))
-        print(f"  lane decline vocabulary: OK ({n} decline helper(s), pinned both ways)")
+        k = len(skip_calls(runci))
+        print(f"  lane decline vocabulary: OK ({n} decline helper(s), {k} classed decline(s), "
+              "pinned both ways)")
         return 0
 
     if not args.log or not args.lane:

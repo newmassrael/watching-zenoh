@@ -42,13 +42,17 @@ consequences:
     unfinished build is started over.
   - Its products are linked into the tree, at the artifact root, at the paths the consumers
     already read.
+  - A fixture built from another's products (`requires`) carries that one's key in its manifest,
+    as an action carries its inputs' digests, and the store links that one's products into the
+    entry at their paths before the recipe runs and removes the links after it. A store fixture
+    cannot require one its store does not key (oracle, cargo).
 - **C. A test asks.** `wz_codegen_build::ensure_fixture(name)` runs
   `python3 scripts/lib/fixtures.py ensure <name>` once per process and name. Every resolver of a
   fixture's product calls it first. A fixture that cannot be made fails the test with the reason;
   it is never a skip.
 - **D. A lane asks through the same program.**
   - `run-ci.sh` calls `_runci_fixture` at the head of each lane that reads a fixture, and
-    `_runci_zenohd_fixture` where a variable may name the caller's own router.
+    `_runci_fixture_unless_named` where a variable may name the caller's own copy.
   - A product still absent after that is a failure (`_pico_fixture_lacks`,
     `_zenohd_fixture_lacks`), not a decline.
   - `build-zenoh-pico-cli.sh` and `install-mbedtls.sh` hand a direct call to the store, so no
@@ -64,6 +68,7 @@ consequences:
 | sce-codegen | oracle store (`sce_codegen_store_entry`) | `build-sce.sh` | the store entry | codegen build scripts; already per machine |
 | RocksDB engine | `rocksdb_engine.py` store | `build-rocksdb-engine.sh` | the store entry | the non-default test legs; already per machine |
 | `zenoh-c` | fixture store | `install-zenoh-c.sh` (the published archive, arm `unstable-shm`, and the tag's source, each held to the pin's SHA-256), `zenoh-c-oracle.pin`, `artifact-root.sh`; the version and checksum overrides keyed, a handed-in archive or source and the proxies passed unkeyed (`passes`) | `target/zenoh-c` (headers, `libzenohc.so`), `target/zenoh-c-ref` (the source tree and examples) | `zenoh_c_oracle`, `zenoh_c_prefix` and `zenoh_c_shared_library` (a named `WZ_ZENOH_C_PREFIX` with `WZ_ZENOH_C_EXAMPLES` or `WZ_ZENOH_C_REF` first); `zenoh-c-fixture.sh` for lanes M, C1cc, C1cd, C1ce, `install-zenoh-c-arm.sh`, `check-capi-c-opaque-arms.sh`, `pico-compare.sh`; the Python readers through `zenoh_c_archive_arm.oracle_prefix`/`oracle_source` |
+| `zenoh-c-unstable` | fixture store, requires `zenoh-c` | `install-zenoh-c-arm.sh unstable` (built from the `zenoh-c` fixture's source, staged in the entry), `zenoh-c-oracle-arm.sh`, `artifact-root.sh`, `upstream_release_distance.py`, `upstream_releases.json`; the `zenoh-c` key; cc, cmake, rustup; CC, CFLAGS, LDFLAGS | `target/zenoh-c-unstable` | lane C1ce (a named `WZ_ZENOH_C_UNSTABLE_PREFIX` first); a direct `install-zenoh-c-arm.sh unstable` asks the store |
 | `wz-ap-demo`, `wz-e2e-*` | cargo store | `build-wz-fixture.sh package <package>` (default features) | `crates/target/fixtures/<package>/debug/<package>` | `workspace_binary` (a lane's build in `crates/target/{debug,release}` first) |
 | `wz-hold-a-listener`, `wz-dial-a-listener` | cargo store | `build-wz-fixture.sh hold-a-listener|dial-a-listener` | `crates/target/fixtures/{hold,dial}-a-listener/debug/examples/...` | the two C1co listener tests (a named `WZ_PICO_*_BIN` first); lane C1co |
 | `wz-capi-pico-reference`, `-default` | cargo store, the reference form requires `zenoh-pico` | `build-wz-fixture.sh pico-library <form>` | `crates/target/wz-capi-pico-coop`, `crates/target/wz-capi-pico-default-nostd` | `wz_capi_pico_cdylib_of`; an unstated `WZ_PICO_LIBRARY_FORM` reads the reference form |
@@ -75,7 +80,8 @@ consequences:
    that move what it unpacks. `install-zenoh-c.sh` with neither location named asks the store for
    it, and the lanes M, C1cc, C1cd and C1ce ask before reading, so their declines on an absent
    oracle are failures now. The hosted jobs cache the store entry, not a home-directory install.
-   Left: the tests that still print a skip on a `None` oracle (folded into item 3).
+   The tests read the oracle through `zenoh_c_oracle` and fail on an absent one; the `unstable`
+   arm C1ce measures against is the `zenoh-c-unstable` fixture.
 2. **Binaries cargo builds.** Done for the default-feature binaries, the C1co examples and the two
    pico library forms (store `cargo`): the recipe is `scripts/build-wz-fixture.sh`, which runs the
    build `scripts/lib/wz-builds.sh` states and `run-ci.sh` sources, so a lane and a test build one
@@ -83,12 +89,18 @@ consequences:
    directory of its own, so a test's build never waits on the `cargo test` that runs it. Left: a
    test that needs a binary at a non-default feature set declares that form as a fixture of its
    own, and `built_fixture.rs` moves onto the store.
-3. **Decline classes.** Every `_runci_skip` and `_*_unavailable` gets one of two classes:
+3. **Decline classes.** Done for `_runci_skip`: its first word is the class, and the helper and
+   `lane_decline_read --audit` (the static gate, script and port) both refuse any other word.
    - environment: hardware, a kernel module, a privilege, a host tool of the machine;
-   - unprovisioned: something the tree can build.
+   - not-asked: the caller did not ask for the work (an opt-in, a resume, `--skip-codegen`);
+   - legs: the lane's own legs said they ran nothing.
 
-   `lane_decline_read.py --audit` (the static gate) then allows only the environment class, each
-   with its reason. An unprovisioned decline is a fixture that has not been declared yet.
+   There is no class for what the tree can build: that is a fixture the lane asks for, and its
+   absence afterwards is a failure. So M's absent zenohd, C1ce's absent `unstable` arm and FM's
+   absent formal tools (the lane now always runs the pinned, idempotent installer) fail. Left: the
+   `_*_unavailable` helpers, which decline on host tools under a `WZ_*_REQUIRE` arming, state
+   their class the same way; a test's own skip of a counterparty the tree builds
+   (`pico_additional_split_wire.rs`, the SCE oracle of `link_emitter_b6.rs`) becomes a fixture.
 
 ## E. Choosing less than a lane (design)
 
