@@ -207,14 +207,15 @@ tier = "presubmit"
 reason = "its hosted job (validate-codegen) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
-id = "C0pm"
-fn = "layer_c0pm_perf_matrix_gate"
+id = "C0hb"
+fn = "layer_c0hb_host_bench_gates"
 class = "E"
 tier = "presubmit"
-reason = "its hosted job (gate-provenance) provisions kconfiglib, which the build configuration's readers the selftest reaches run, and which the key does not hold"
-# The selftest reads the probe's source, the Windows runner, the bench script's build lines and the
-# run-text script, and resolves zenoh-pico's preset through the build configuration.
-decl = ["scripts/host-bench/perf_probe.c", "scripts/host-bench/windows/perf_matrix.ps1", "scripts/pico-compare.sh", "crates/wz-capi-pico/link/run-text.ld", "configs/zenoh-pico_defconfig", "deploy/Kconfig", "deploy/Kconfig.*", "deploy/wz-config.toml"]
+reason = "its hosted job (gate-provenance) provisions kconfiglib, which the build configuration's readers the perf matrix selftest reaches run, and the parity selftest builds its launcher with the machine's cc; the key holds neither"
+# The perf matrix selftest reads the probe's source, the Windows runner, the bench script's build lines
+# and the run-text script, and resolves zenoh-pico's preset through the build configuration; the parity
+# selftest builds the launcher's source and the stages selftest reads the committed rules table.
+decl = ["scripts/host-bench/perf_probe.c", "scripts/host-bench/windows/perf_matrix.ps1", "scripts/pico-compare.sh", "crates/wz-capi-pico/link/run-text.ld", "configs/zenoh-pico_defconfig", "deploy/Kconfig", "deploy/Kconfig.*", "deploy/wz-config.toml", "scripts/host-bench/fork_rss.c", "scripts/host-bench/op_stages.tsv"]
 
 [[lane]]
 id = "C1"

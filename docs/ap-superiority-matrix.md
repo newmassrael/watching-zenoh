@@ -108,7 +108,7 @@ inventory, or `debt-TBD` until one is filed. A row that is filled and not locked
 placeholder, as the pico host ceiling does (`capability_cost_gate.py`). A lock drops the placeholder.
 
 Every cell starts null. The rows are exactly the population of the matrix, and a cell added to the matrix
-without its row fails (`--check-table`, Layer C0, with the selftest). `--check-table` also holds each
+without its row fails (`--check-table`, Layer C0hb, with the selftest). `--check-table` also holds each
 filled completeness row to the figure the tree states at that commit, since those figures need no run.
 
 | command | does |
@@ -197,9 +197,10 @@ that, it does not assume it.
   workflow (`unwired_lane_lint.py`, and `runci_plan.py` refuses a lane no hosted step runs), and the
   figures of this matrix are a quiet host's, which a hosted runner is not (D10 item 7). The measuring run
   is therefore a command run through `bx` on a host chosen for it, as `scripts/pico-compare.sh perf` is;
-  the selftest and the table run in Layer C0 on every hosted run.
+  the selftest and the table run in Layer C0hb on every hosted run and before a branch that moves them
+  lands.
 - **Not in the pre-push round-fed list.** That list runs `scripts/lib/<name>` only, and its twin
-  `perf_matrix.py` is held in Layer C0 alone; the same holds here.
+  `perf_matrix.py` is held in Layer C0hb alone; the same holds here.
 - **One load program of wz's own, generated into upstream's package.** The flows, query and churn
   workloads need programs upstream does not ship. Written against the zenoh API and compiled in the
   generated examples package of each arm, the program is the same source over either crate, with

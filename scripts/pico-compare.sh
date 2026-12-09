@@ -888,10 +888,13 @@ nodrop() {
 
 # profile [size] [rate]: the system calls of the PUBLISHER of scripts/host-bench/paced_pub.c for 3 seconds at
 # a stated rate, counted by `strace -f -c`, for each library. strace slows the process, so no rate is read
-# from it: what it says is how many calls of each kind one put costs (the sent count is the divisor).
+# from it: what it says is how many calls of each kind one put costs (the sent count is the divisor). With
+# PICO_CMP_BATCH=1 the publisher batches (paced_pub -b: one window a 1 ms slot, a full batch leaving inside
+# it), so the calls a put costs are those of a batched put: a batch's send and each hand-off between threads.
 profile() {
-    local size="${1:-1024}" rate="${2:-50000}" variant port dir sub sub_gate
-    echo "system calls of the publisher, $size B at $rate msg/s for 3 s; publisher on $pub_cpus, subscriber on $sub_cpus; wz engine: $wz_engine"
+    local size="${1:-1024}" rate="${2:-50000}" variant port dir sub sub_gate batch=()
+    [ "${PICO_CMP_BATCH:-0}" = 1 ] && batch=(-b)
+    echo "system calls of the publisher, $size B at $rate msg/s for 3 s${batch:+, batching}; publisher on $pub_cpus, subscriber on $sub_cpus; wz engine: $wz_engine"
     for variant in P W; do
         port="$(bench_port)"
         dir="$(mktemp -d)"
@@ -906,7 +909,7 @@ profile() {
         sub="$BENCH_PID"
         sub_gate="$BENCH_GATE_FD"
         compose "$variant" "$pub_cpus" strace -f -c -o "$dir/strace" "$out/bin/paced_pub_$variant" -m peer \
-            -e "tcp/127.0.0.1:$port" -s "$size" -r "$rate" -t 3 ${PICO_CMP_DROP:+-d}
+            -e "tcp/127.0.0.1:$port" -s "$size" -r "$rate" -t 3 ${PICO_CMP_DROP:+-d} "${batch[@]}"
         "${CMD[@]}" >"$dir/pub" 2>&1
         # The publisher has ended: the subscriber's end line lets it count what reached it and leave.
         printf 'end\n' >&"$sub_gate"
@@ -920,12 +923,14 @@ profile() {
     done
 }
 
-# tids [size] [rate]: the calls of `sendto`, `futex` and `epoll_wait` of the publisher for 2 seconds, counted
+# tids [size] [rate]: the calls that send, receive, wait and wake of the publisher for 2 seconds, counted
 # per THREAD (`strace -f -o`, then the thread ids of its own lines): which thread sends, and which threads
-# hand work to each other. The first thread listed is the one that runs `main`.
+# hand work to each other. The first thread listed is the one that runs `main`. PICO_CMP_BATCH=1 batches the
+# puts, as profile does.
 tids() {
-    local size="${1:-1024}" rate="${2:-5000}" variant port dir sub sub_gate
-    echo "calls per thread of the publisher, $size B at $rate msg/s for 2 s; wz engine: $wz_engine"
+    local size="${1:-1024}" rate="${2:-5000}" variant port dir sub sub_gate batch=()
+    [ "${PICO_CMP_BATCH:-0}" = 1 ] && batch=(-b)
+    echo "calls per thread of the publisher, $size B at $rate msg/s for 2 s${batch:+, batching}; wz engine: $wz_engine"
     for variant in P W; do
         port="$(bench_port)"
         dir="$(mktemp -d)"
@@ -939,8 +944,9 @@ tids() {
         fi
         sub="$BENCH_PID"
         sub_gate="$BENCH_GATE_FD"
-        compose "$variant" "$pub_cpus" strace -f -e trace=sendto,futex,epoll_wait,pselect6,poll,recvfrom -o "$dir/strace" \
-            "$out/bin/paced_pub_$variant" -m peer -e "tcp/127.0.0.1:$port" -s "$size" -r "$rate" -t 2 ${PICO_CMP_DROP:+-d}
+        compose "$variant" "$pub_cpus" strace -f -e trace=sendto,sendmsg,write,writev,futex,epoll_wait,pselect6,poll,ppoll,recvfrom,recvmsg,read -o "$dir/strace" \
+            "$out/bin/paced_pub_$variant" -m peer -e "tcp/127.0.0.1:$port" -s "$size" -r "$rate" -t 2 ${PICO_CMP_DROP:+-d} \
+            "${batch[@]}"
         "${CMD[@]}" >"$dir/pub" 2>&1
         # The publisher has ended: the subscriber's end line lets it count what reached it and leave.
         printf 'end\n' >&"$sub_gate"
