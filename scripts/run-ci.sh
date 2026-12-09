@@ -10636,7 +10636,11 @@ rust_host_triple() {
 }
 
 layer_c1bm_cargo_test_pico_failfast() {
-    local link suite total=0 link_features
+    local link suite link_features
+    _c1bm_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1bm || return 1
     for link in unixpipe quic; do
         # The default build with the link; quic's connections link `std`, so its build is the
         # host's explicit `host-std` one (`crates/wz-capi-pico/Cargo.toml`).
@@ -10649,13 +10653,12 @@ layer_c1bm_cargo_test_pico_failfast() {
                 link_features="host-std,transport-link-quic" ;;
         esac
         wz_test_args wz-capi-pico "$suite"
-        _runci_guarded_test "C1bm $suite under transport-link-$link" cargo test -p wz-capi-pico \
-            --features "$link_features,object-pool" "${WZ_TEST_ARGS[@]}" --quiet || return 1
-        total=$((total + _RUNCI_GUARDED_RAN))
-        (cd crates && cargo clippy -p wz-capi-pico --all-targets \
-            --features "$link_features" --quiet -- -D warnings) || return 1
+        _runci_leg "listen-$link" -- _runci_guarded_test "C1bm $suite under transport-link-$link" cargo test -p wz-capi-pico \
+            --features "$link_features,object-pool" "${WZ_TEST_ARGS[@]}" --quiet
+        _runci_leg "clippy-capi-pico-alltargets.$link" -- \
+            _c1bm_cargo clippy -p wz-capi-pico --all-targets --features "$link_features" --quiet -- -D warnings
     done
-    _runci_lane_did C1bm "$total" "fail-fast listen test(s) over 2 link(s), each clippy-gated"
+    _runci_legs_close
 }
 
 # ─── Layer C1pc — wz-capi-pico on its own ─────────────────────────────────
