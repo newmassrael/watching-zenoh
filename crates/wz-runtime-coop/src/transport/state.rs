@@ -236,7 +236,7 @@ pub trait TransportFaces {
         + crate::session_drive::MakeRouter<Self::LinkStage>
         + 'static;
     /// The storage of the transport's own rows, the texts of the session's endpoints, the rows of
-    /// its ports (`crate::faces::PortTables`) and the buffers its reassembly chains stage into:
+    /// its ports (`crate::faces::ListenRows`) and the buffers its reassembly chains stage into:
     /// the rows and the table its open lent, or, where the session's tables take their memory on
     /// use, rows of the allocator counted to the endpoints it names and taken at the first text
     /// written, and a buffer of each chain's own taken at its first fragment ([`ChainStore`]).
@@ -1337,7 +1337,7 @@ impl<T: TransportFaces> TransportState<T> {
     /// with the endpoint its port is stated for and the port's row in the list the session listens
     /// on, which names the link whatever ports broke before it. A port that had no socket or buffer
     /// for one just now is passed, and looked at again on the next step; one that is broken for
-    /// good is let go of, and the port after it is at `*at` then. A port whose open, under way
+    /// good is let go of, its row left free, and passed. A port whose open, under way
     /// when the session listened, was refused is let go of too, and answered as the
     /// [`TransportRefusal::Listen`] of its endpoint, which the session judges as its open judges a
     /// port it could not listen on. `None` once every port was looked at.
@@ -1351,8 +1351,7 @@ impl<T: TransportFaces> TransportState<T> {
         while let Some(accepted) = self.links.accept_at(*at) {
             match accepted {
                 Accepted::Link(opened, endpoint, row) => return Some(Ok((opened, endpoint, row))),
-                Accepted::Idle => *at = at.saturating_add(1),
-                Accepted::Broken => {}
+                Accepted::Idle | Accepted::Broken => *at = at.saturating_add(1),
                 Accepted::Refused(row, why) => {
                     return Some(Err(TransportRefusal::Listen(EndpointRefusal::new(
                         EndpointAt::Listen(row),

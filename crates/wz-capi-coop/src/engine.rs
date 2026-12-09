@@ -147,7 +147,7 @@ use wz_runtime_coop::faces::{
 };
 // The rows of the session's ports, lent by the open or taken on use.
 #[cfg(feature = "listen")]
-use wz_runtime_coop::faces::PortTables;
+use wz_runtime_coop::faces::ListenRows;
 // A link is its own gate, read by a reference on it (`LinkCalls::Gate`).
 use wz_runtime_coop::link_cells::CellRef;
 #[cfg(feature = "reassembly-router")]
@@ -5787,7 +5787,7 @@ pub(crate) type SinkOf<L> = <<L as SessionLinks<LinkCount>>::Pump as SharedPump<
 pub(crate) type GroupOf<L> = <L as SessionLinks<LinkCount>>::Group;
 
 /// The port the stack `L` listens on (`SessionLinks::Listener`), a row of the session's ports'
-/// table holding one by value (`wz_runtime_coop::faces::PortTables`).
+/// table holding one by value (`wz_runtime_coop::faces::ListenRows`).
 #[cfg(feature = "listen")]
 pub(crate) type ListenerOf<L> = <L as SessionLinks<LinkCount>>::Listener;
 
@@ -9621,11 +9621,11 @@ pub(crate) struct OpenHolds {
     /// allocator at its open.
     #[cfg(all(feature = "group", not(wz_on_use)))]
     pub(crate) group_row: usize,
-    /// The bytes of one port's row of each table of the session's ports (`listen`), tables the
-    /// arena lends (`wz_runtime_coop::faces::PortTables::ROW_BYTES`): a session whose tables
-    /// take their memory on use takes them of the allocator at its first port.
+    /// The bytes of one port's row of the session's ports (`listen`), rows the arena lends
+    /// (`wz_runtime_coop::faces::ListenRows::ROW_BYTES`): a session whose tables take their
+    /// memory on use takes them of the allocator at its first port.
     #[cfg(all(feature = "listen", not(wz_on_use)))]
-    pub(crate) port_rows: [usize; 2],
+    pub(crate) port_rows: usize,
     /// The place of one face of the session's table of faces, the face's row, its told column and
     /// the engine's record of it, a row of the table where the arena lends it
     /// (`ArenaPlan::lay_face_rows`): a session of its dial role's face alone keeps its one place in
@@ -13885,7 +13885,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(feature = "group", not(wz_on_use)))]
             group_row: Self::GROUP_ROW_BYTES,
             #[cfg(all(feature = "listen", not(wz_on_use)))]
-            port_rows: PortTables::<ListenerOf<L>, wz_session_core::bounded::Lent>::ROW_BYTES,
+            port_rows: ListenRows::<ListenerOf<L>, wz_session_core::bounded::Lent>::ROW_BYTES,
             #[cfg(wz_face_spans)]
             face_row: Self::FACE_ROW_BYTES,
             // The lookup's place is a region's where its shape looks up (`Self::open_region_over`),
@@ -14293,7 +14293,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The rows of the ports the config lists, kept there for the session's life: the arena's,
         // or, where the tables take their memory on use, the allocator's, taken at the first.
         #[cfg(feature = "listen")]
-        let ports = held.port_tables()?;
+        let ports = held.listen_rows()?;
         let wait_room = read_wait_room(&config);
         // The session's waits, taken once for its life (`SessionLinks::waits`): its wake is made of
         // them, and its rooms wait with them, so a stack whose waits are made anew at each ask
