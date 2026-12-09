@@ -513,6 +513,21 @@ struct Seen {
     /// queryable is complete, in the order they arrived (`tests::link_interest` reads it).
     #[cfg(all(feature = "listen", feature = "interest-answer", feature = "queryable"))]
     queryable_answers: Vec<(u64, bool)>,
+    /// Each token declaration the router was told: the Interest it answers (`None` for none) and
+    /// its id, in the order they arrived (`tests::link_interest` reads it).
+    #[cfg(all(
+        feature = "listen",
+        feature = "interest-answer",
+        feature = "liveliness"
+    ))]
+    tokens_told: Vec<(Option<u64>, u64)>,
+    /// The id of each token the router was told went, in the order the retractions arrived.
+    #[cfg(all(
+        feature = "listen",
+        feature = "interest-answer",
+        feature = "liveliness"
+    ))]
+    undeclared_tokens: Vec<u64>,
     pushes: usize,
     /// The key each subscriber declaration names whole on the wire, in the order they arrived
     /// (`tests::namespace` reads what a namespace put the keys under, `tests::aggregation` what
@@ -1077,6 +1092,23 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
                                 seen.undeclared_keyexprs.push(gone.id);
+                            }
+                            #[cfg(all(
+                                feature = "listen",
+                                feature = "interest-answer",
+                                feature = "liveliness"
+                            ))]
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclToken(token) => {
+                                seen.tokens_told
+                                    .push((declare.interest_id.as_option().copied(), token.id));
+                            }
+                            #[cfg(all(
+                                feature = "listen",
+                                feature = "interest-answer",
+                                feature = "liveliness"
+                            ))]
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclToken(gone) => {
+                                seen.undeclared_tokens.push(gone.id);
                             }
                             _ => {}
                         }
@@ -5263,43 +5295,53 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
     let _ = engine.under_the_lock(|| engine.give_back_place(place));
 }
 
-/// A session of the `advanced-cache` build keeps a ring of `ADVANCED_CACHE_BYTES` for its caches,
-/// zeroed at its open and its own: what one call writes the next reads, and another session's
-/// ring is another span.
+/// A session of the `advanced-cache` build keeps a table of its own for its caches, laid by its open
+/// over as many chunks as `ADVANCED_CACHE_BYTES` holds and, in a build with advanced subscribers,
+/// a share for each it holds at once, every one free: what one call takes the next
+/// sees taken, and another session's table is another, whose takes leave this one's chunks free.
+/// Turned red by a table laid at each call (a take lost), one of another count of chunks, or two
+/// sessions sharing chunks.
 #[cfg(feature = "advanced-cache")]
 #[test]
-fn an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches() {
+fn an_open_lays_a_table_of_its_own_for_its_caches() {
+    use wz_session_core::cache_chunk::class_of;
     use wz_session_core::caps::ADVANCED_CACHE_BYTES;
 
     let (router, other_router) = (Router::start(CatchAll::None), Router::start(CatchAll::None));
     let (one, other) = (open(&router), open(&other_router));
-    let ring = one.cache_bytes().expect("the session keeps a ring");
-    let mut seen = (0, false);
-    ring.with_cache_bytes(&mut |bytes| {
-        seen = (bytes.len(), bytes.iter().all(|byte| *byte == 0));
-        if let Some(first) = bytes.first_mut() {
-            *first = 7;
-        }
+    let chunks = one.cache_chunks().expect("the session keeps a table");
+    let mut seen = (0, 0, false);
+    chunks.with_cache_table(&mut |table| {
+        seen = (table.capacity(), table.free(), table.take().is_some());
     });
+    let subscribers = if cfg!(feature = "advanced") {
+        wz_session_core::caps::MAX_ADVANCED_SUBSCRIBERS
+    } else {
+        0
+    };
+    let count = class_of(ADVANCED_CACHE_BYTES).count
+        + subscribers * wz_session_core::cache_chunk::HOLD_BACK_CHUNKS;
+    assert!(count > 0, "the build's default holds a chunk");
     assert_eq!(
         seen,
-        (ADVANCED_CACHE_BYTES, true),
-        "the ring is the limit's, zeroed"
+        (count, count, true),
+        "the limit's chunks, every one free"
     );
+    let mut other_free = 0;
     other
-        .cache_bytes()
-        .expect("the other session keeps a ring")
-        .with_cache_bytes(&mut |bytes| {
-            if let Some(first) = bytes.first_mut() {
-                *first = 9;
-            }
+        .cache_chunks()
+        .expect("the other session keeps a table")
+        .with_cache_table(&mut |table| {
+            let _ = table.take();
+            other_free = table.free();
         });
-    let mut first = None;
-    ring.with_cache_bytes(&mut |bytes| first = bytes.first().copied());
+    assert_eq!(other_free, count - 1);
+    let mut free = None;
+    chunks.with_cache_table(&mut |table| free = Some(table.free()));
     assert_eq!(
-        first,
-        Some(7),
-        "a session's ring is its own and keeps what was written"
+        free,
+        Some(count - 1),
+        "a session's table is its own and keeps what was taken"
     );
 }
 

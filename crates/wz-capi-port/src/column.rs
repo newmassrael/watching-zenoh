@@ -4,12 +4,10 @@
 //! sources), held by the engine as a column of the subscriber's row ([`Column`]): every way into
 //! the machine ([`Entry`]: a sample of its subscription or of a side subscription, a liveliness
 //! token, a reply or the end of one of its gets, a run of one of its jobs) is walked by the engine
-//! under the lock its deliveries to the row are serialized by (the session's lock on the
-//! cooperative engine, the row's own elsewhere), so the machine keeps no lock of its own. What the
-//! walk hands the program, the holes it reports and the gets it asks the machine keeps, in order,
-//! and the engine has it hand them on after that lock ([`Column::hand_out`]), so a callback that
-//! calls its own session runs with no lock of it held and the samples keep their order across
-//! every entry.
+//! in the column's turn, one thread at a time, with no lock of the session held, so the machine
+//! keeps no lock of its own. A walk hands the program its samples, tells the holes and asks the
+//! gets as it goes, in one pass, so a callback that calls its own session runs with no lock of it
+//! held and the samples keep their order across every entry.
 
 use core::ffi::c_void;
 use core::ptr::NonNull;
@@ -64,17 +62,15 @@ pub enum Entry<'a> {
     Tick(Job),
 }
 
-// What a walk keeps for its hand-out: a held record, a hole, a get, a job's start or stop.
-pub use wz_session_core::column_out::{Ask, AskOn, ColumnOut, JobOut, SnRange};
+// What a walk asks of its engine: a get, a source's job to start or stop.
+pub use wz_session_core::column_out::{Ask, AskOn, JobOut, SnRange};
 
-/// A subscriber's machine as its row holds it: where it lies, how it is walked under the engine's
-/// lock and how what a walk kept is handed on after it, type-erased so the engine stores one column
-/// whatever the machine.
+/// A subscriber's machine as its row holds it: where it lies and how it is walked, type-erased so
+/// the engine stores one column whatever the machine.
 #[derive(Clone, Copy)]
 pub struct Column {
     at: NonNull<c_void>,
     walk: unsafe fn(at: *mut c_void, entry: Entry<'_>, now_ms: u64),
-    hand: unsafe fn(at: *mut c_void, lent: Option<&SampleRef<'_>>),
 }
 
 // SAFETY: made only by `Column::new`, whose caller promises the machine may be walked and handed
@@ -84,19 +80,17 @@ unsafe impl Send for Column {}
 unsafe impl Sync for Column {}
 
 impl Column {
-    /// The machine at `at`, walked by `walk` and handed on by `hand`.
+    /// The machine at `at`, walked by `walk`.
     ///
     /// # Safety
     /// `at` stands while the column is attached to a row. `walk(at, ..)` may be called on any
-    /// thread, never by two at once; `hand(at, ..)` on any thread with no lock of the engine held,
-    /// its walks and hand-outs made one at a time, save a walk made from inside a hand-out on its
-    /// own thread, and hands on what the machine's walks kept.
+    /// thread with no lock of the engine held, by one thread at a time, and from inside one of its
+    /// own calls on that thread, as a callback it calls walks the column again.
     pub const unsafe fn new(
         at: NonNull<c_void>,
         walk: unsafe fn(at: *mut c_void, entry: Entry<'_>, now_ms: u64),
-        hand: unsafe fn(at: *mut c_void, lent: Option<&SampleRef<'_>>),
     ) -> Self {
-        Self { at, walk, hand }
+        Self { at, walk }
     }
 
     /// Where the machine lies: what an engine finds a column of an owner by.
@@ -104,28 +98,17 @@ impl Column {
         self.at.as_ptr().cast_const()
     }
 
-    /// Walk the machine with `entry` at the engine's time `now_ms`, read under the lock the walk
-    /// is made under, what it hands on kept by the machine, in order, for [`Self::hand_out`]. A
-    /// walk's sample is lent for the walk alone: one the walk hands on is copied into the
-    /// machine's span and handed as held, or, where the span has no room, its place is kept and
-    /// the walk's own hand-out hands it from the sample it is lent.
+    /// Walk the machine with `entry` at the engine's time `now_ms`: it hands on what the entry
+    /// lets go on as it goes, the entry's sample lent for the walk alone, and asks its gets once it
+    /// let go of its own state, all before this returns.
     ///
     /// # Safety
-    /// Under the lock the engine serializes this column's walks by, with the column attached.
+    /// In the column's turn, with no lock of the engine held and the column attached, as a
+    /// delivery of the engine: the walks are made one at a time, save one made from inside a walk
+    /// on its own thread.
     pub unsafe fn walk(&self, entry: Entry<'_>, now_ms: u64) {
         // SAFETY: the caller's, and `Self::new`'s.
         unsafe { (self.walk)(self.at.as_ptr(), entry, now_ms) }
-    }
-
-    /// Hand on what the machine kept of the walks made since the last hand-out, in the order kept,
-    /// `lent` the sample of the walk just made where it was one of [`Entry::Sample`], still lent.
-    ///
-    /// # Safety
-    /// With no lock of the engine held and the column attached, the column's walks and hand-outs
-    /// made one at a time, save a walk made from inside this hand-out on its own thread.
-    pub unsafe fn hand_out(&self, lent: Option<&SampleRef<'_>>) {
-        // SAFETY: the caller's, and `Self::new`'s.
-        unsafe { (self.hand)(self.at.as_ptr(), lent) }
     }
 }
 
@@ -312,79 +295,42 @@ mod tests {
     use super::*;
     use alloc::vec::Vec;
 
-    /// A machine that counts its walks and keeps by its entry: a job's run keeps a get, a get's
-    /// end a held record.
-    unsafe fn walk_counting(at: *mut c_void, entry: Entry<'_>, _now_ms: u64) {
+    /// A machine that records each entry it is walked with, and the time it was walked at.
+    unsafe fn walk_counting(at: *mut c_void, entry: Entry<'_>, now_ms: u64) {
         // SAFETY: the column's place is the test's machine.
         let machine = unsafe { &mut *at.cast::<Counting>() };
-        machine.walks += 1;
-        match entry {
-            Entry::Tick(_) => machine.kept.push(ColumnOut::Ask(Ask {
-                tag: 7,
-                on: AskOn::History,
-                range: None,
-            })),
-            Entry::GetEnd { .. } => machine.kept.push(ColumnOut::Held(3)),
-            _ => {}
-        }
+        machine.walked.push((
+            match entry {
+                Entry::Tick(_) => "tick",
+                Entry::GetEnd { .. } => "end",
+                _ => "other",
+            },
+            now_ms,
+        ));
     }
 
-    /// The hand of the test's column: what its walks kept, handed in the order kept, and whether
-    /// it was lent a sample.
-    unsafe fn hand_counting(at: *mut c_void, lent: Option<&SampleRef<'_>>) {
-        // SAFETY: as `walk_counting`'s.
-        let machine = unsafe { &mut *at.cast::<Counting>() };
-        if lent.is_some() {
-            machine.handed.push("lent");
-        }
-        for out in machine.kept.drain(..) {
-            machine.handed.push(match out {
-                ColumnOut::Ask(_) => "ask",
-                ColumnOut::Held(_) => "held",
-                ColumnOut::Miss { .. } => "miss",
-                ColumnOut::Job(_) => "job",
-            });
-        }
-    }
-
-    /// The test's machine: its walks, what they kept and what its hand-outs handed.
+    /// The test's machine: the entries it was walked with, in order.
     #[derive(Default)]
     struct Counting {
-        walks: u32,
-        kept: Vec<ColumnOut>,
-        handed: Vec<&'static str>,
+        walked: Vec<(&'static str, u64)>,
     }
 
-    /// A column walks the machine it was made over, at its place, and its hand-out hands on what
-    /// the walks kept in the walks' own order, once. Turned red by a walk that reaches another
-    /// place, or a hand-out that reorders what was kept, hands it twice, or is told of a sample
-    /// it was not lent.
+    /// A column walks the machine it was made over, at its place, with each entry and the time it
+    /// is handed, once each, in the order walked. Turned red by a walk that reaches another place,
+    /// drops or reorders an entry, or hands the machine another time.
     #[test]
-    fn a_column_walks_its_machine_and_hands_on_in_the_walks_order() {
+    fn a_column_walks_its_machine_with_each_entry_in_order() {
         let mut machine = Counting::default();
-        // SAFETY: the machine stands for the test, and the walks and hand-outs are made one at a
-        // time.
-        let column = unsafe {
-            Column::new(
-                NonNull::from(&mut machine).cast::<c_void>(),
-                walk_counting,
-                hand_counting,
-            )
-        };
-        // SAFETY: one walk or hand-out at a time, on this thread.
+        // SAFETY: the machine stands for the test, and the walks are made one at a time.
+        let column =
+            unsafe { Column::new(NonNull::from(&mut machine).cast::<c_void>(), walk_counting) };
+        // SAFETY: one walk at a time, on this thread.
         unsafe {
-            column.walk(Entry::Tick(Job::Periodic), 0);
-            column.walk(Entry::GetEnd { tag: 7 }, 0);
-            column.hand_out(None);
-            column.hand_out(None);
+            column.walk(Entry::Tick(Job::Periodic), 5);
+            column.walk(Entry::GetEnd { tag: 7 }, 9);
         }
         assert_eq!(column.at(), core::ptr::from_ref(&machine).cast::<c_void>());
-        assert_eq!(machine.walks, 2);
-        assert_eq!(
-            machine.handed,
-            ["ask", "held"],
-            "kept in order, handed once"
-        );
+        assert_eq!(machine.walked, [("tick", 5), ("end", 9)]);
     }
 
     /// What the test's finisher counts: its runs, and the let-go's.

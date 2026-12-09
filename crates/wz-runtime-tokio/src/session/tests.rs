@@ -4511,9 +4511,12 @@ fn declare_adminspace_answers_root_get_with_local_data_json() {
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
                 *p.lock().unwrap() = Some(reply.payload.to_vec());
-                *e.lock().unwrap() = reply
-                    .encoding
-                    .map(|(id, s)| (id, s.map(|s| String::from_utf8_lossy(s).into_owned())));
+                *e.lock().unwrap() = reply.encoding.map(|(id, s)| {
+                    (
+                        id,
+                        s.map(|s| String::from_utf8_lossy(&s.as_cow()).into_owned()),
+                    )
+                });
             },
             |_| {},
         )
@@ -5102,9 +5105,12 @@ fn declare_adminspace_config_get_returns_typed_config_json() {
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
                 *p.lock().unwrap() = Some(reply.payload.to_vec());
-                *e.lock().unwrap() = reply
-                    .encoding
-                    .map(|(id, s)| (id, s.map(|s| String::from_utf8_lossy(s).into_owned())));
+                *e.lock().unwrap() = reply.encoding.map(|(id, s)| {
+                    (
+                        id,
+                        s.map(|s| String::from_utf8_lossy(&s.as_cow()).into_owned()),
+                    )
+                });
             },
             |_| {},
         )
@@ -5154,9 +5160,12 @@ fn declare_adminspace_metrics_get_returns_openmetrics_text() {
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
                 *p.lock().unwrap() = Some(reply.payload.to_vec());
-                *e.lock().unwrap() = reply
-                    .encoding
-                    .map(|(id, s)| (id, s.map(|s| String::from_utf8_lossy(s).into_owned())));
+                *e.lock().unwrap() = reply.encoding.map(|(id, s)| {
+                    (
+                        id,
+                        s.map(|s| String::from_utf8_lossy(&s.as_cow()).into_owned()),
+                    )
+                });
             },
             |_| {},
         )
@@ -5353,9 +5362,12 @@ fn declare_adminspace_surface_document_arrives_over_the_query_path() {
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
                 *b.lock().unwrap() = Some(reply.payload.to_vec());
-                *e.lock().unwrap() = reply
-                    .encoding
-                    .map(|(id, s)| (id, s.map(|s| String::from_utf8_lossy(s).into_owned())));
+                *e.lock().unwrap() = reply.encoding.map(|(id, s)| {
+                    (
+                        id,
+                        s.map(|s| String::from_utf8_lossy(&s.as_cow()).into_owned()),
+                    )
+                });
             },
             |_| {},
         )

@@ -772,6 +772,20 @@ impl DeclaredKeyexpr {
         Self::kept_with(self.lent(), self.literal())
     }
 
+    /// Another key sharing this one's literal and holding none of its declaration: what reads the
+    /// key's text alone keeps, so the declaration goes when its own holders let it go. Refused,
+    /// making nothing, as the literal's share is.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn text_share(&self) -> Result<Self, ZResult> {
+        Self::kept_with(
+            Lent {
+                covering: None,
+                ..self.lent()
+            },
+            self.literal(),
+        )
+    }
+
     /// The set of links the key's declaration was told to ([`Self::declare_on`]), every link for
     /// one on no set; `None` for a key that holds no declaration. The set is kept wherever
     /// `switch-doors` is built: the cooperative engine keeps sets in the session core's rows

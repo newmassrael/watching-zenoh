@@ -66,6 +66,8 @@ pub mod advanced_subscriber;
 pub mod group;
 // zenoh-pico's reading of a `_time` selector, for the build that carries zenoh-pico's behaviour.
 pub mod pico_time_range;
+#[cfg(any(feature = "std", feature = "host-sync"))]
+mod sample_head;
 pub mod time_range;
 
 #[cfg(all(test, feature = "advanced-recovery"))]

@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What became of each send of one get, link by link: the caller's report, which the engine that
+//! sends the get notes an entry in for each face or group a send of it was decided for, in the
+//! order it decides them. Upstream reports no link apart; a get that states no report is
+//! upstream's get.
+//!
+//! The report is the caller's and lives for the call alone: options kept past their call
+//! (`QueryOptionsOf::into_owned`) keep none, and an engine that cannot say what became of a send
+//! link by link refuses a report by name rather than leave it empty. Nothing here allocates.
+
+use crate::link_restriction::LinkSlot;
+use crate::session_zid::SessionZid;
+
+/// What became of one send on one link or group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkOutcome {
+    /// The link or the group took it.
+    Sent,
+    /// The link was gone when its send was made: nothing sent.
+    NoRoute,
+    /// The link had no room for it, or the operation's row on the face had none: nothing sent.
+    Dropped,
+    /// The link refused it, or its egress gate did: nothing sent.
+    Refused,
+}
+
+/// A report of what became of each send of one operation, link by link.
+///
+/// The engine notes one entry for each face or group a send was decided for: a face by its link's
+/// slot and the node at its far end, a group by its slot alone. A send whose end the engine learns
+/// only later (written after the decision) is noted as decided and settled once its end is known,
+/// so the entry holds the last outcome. Both take `&self`: the report is filled while the
+/// operation's own state is borrowed. `Sync`, as the options that lend it are sent and shared by
+/// the engines that run a call apart from its caller's thread.
+pub trait LinkReport: core::fmt::Debug + Sync {
+    /// Note the send decided for the link in `slot` (`None` for a link no slot names) to `node`
+    /// (`None` for a group, or a peer that announced no identity), as `outcome`: the entry's
+    /// index, or `None` once the report has no room left, which the report counts.
+    fn note(
+        &self,
+        slot: Option<LinkSlot>,
+        node: Option<&SessionZid>,
+        outcome: LinkOutcome,
+    ) -> Option<usize>;
+
+    /// The send of entry `entry`, which `Self::note` answered, came to `outcome`.
+    fn settle(&self, entry: usize, outcome: LinkOutcome);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    type Entry = (Option<LinkSlot>, Option<SessionZid>, LinkOutcome);
+
+    /// A report of two entries, as a caller's array of two would be, and the notes past them.
+    #[derive(Debug, Default)]
+    struct Two {
+        entries: Mutex<([Option<Entry>; 2], usize, usize)>,
+    }
+
+    impl LinkReport for Two {
+        fn note(
+            &self,
+            slot: Option<LinkSlot>,
+            node: Option<&SessionZid>,
+            outcome: LinkOutcome,
+        ) -> Option<usize> {
+            let mut held = self.entries.lock().unwrap();
+            let (entries, count, past) = &mut *held;
+            let at = *count;
+            let Some(entry) = entries.get_mut(at) else {
+                *past += 1;
+                return None;
+            };
+            *entry = Some((slot, node.copied(), outcome));
+            *count = at + 1;
+            Some(at)
+        }
+
+        fn settle(&self, entry: usize, outcome: LinkOutcome) {
+            if let Some(Some(noted)) = self.entries.lock().unwrap().0.get_mut(entry) {
+                noted.2 = outcome;
+            }
+        }
+    }
+
+    /// A report is reached through the trait alone, as an engine holds it: an entry noted then
+    /// settled holds the settled outcome, the other entry keeps its own, and a note past the room
+    /// is counted and given no index. Turned red by a trait whose settle cannot reach the entry
+    /// its note answered.
+    #[test]
+    fn a_noted_entry_holds_the_outcome_it_was_last_settled_with() {
+        let two = Two::default();
+        let report: &dyn LinkReport = &two;
+        let node = SessionZid::from_array([0xc1]);
+        let first = report.note(LinkSlot::new(1), Some(&node), LinkOutcome::Sent);
+        let group = report.note(LinkSlot::new(32), None, LinkOutcome::Sent);
+        assert_eq!((first, group), (Some(0), Some(1)));
+        assert_eq!(report.note(None, None, LinkOutcome::Sent), None);
+        report.settle(0, LinkOutcome::Refused);
+        let held = two.entries.lock().unwrap();
+        let (entries, _, past) = &*held;
+        assert_eq!(
+            entries[0],
+            Some((LinkSlot::new(1), Some(node), LinkOutcome::Refused))
+        );
+        assert_eq!(
+            entries[1],
+            Some((LinkSlot::new(32), None, LinkOutcome::Sent))
+        );
+        assert_eq!(*past, 1, "the note past the room is counted");
+    }
+}

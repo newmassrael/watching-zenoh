@@ -194,6 +194,11 @@ pub struct QueryOptionsOf<'a> {
     /// [`crate::peer_target::NodeFallback::Nothing`] (the default) asks nobody. Read only with a
     /// node named.
     pub node_fallback: crate::peer_target::NodeFallback,
+    /// The caller's report of what became of each send of the query, link by link
+    /// ([`crate::link_report`]): `None` (the default, and upstream's behaviour) reports nothing.
+    /// Lent for the call: options kept past it ([`Self::into_owned`]) keep none.
+    #[cfg(feature = "link-report")]
+    pub link_report: Option<&'a dyn crate::link_report::LinkReport>,
     /// Reply target hint propagated to the peer. `None` (default)
     /// elides the wire byte → zenoh-pico decodes
     /// `Z_QUERY_TARGET_DEFAULT` = `BEST_MATCHING`. `Some(target)`
@@ -338,6 +343,8 @@ impl<'a> QueryOptionsOf<'a> {
             links,
             target_peer,
             node_fallback,
+            #[cfg(feature = "link-report")]
+                link_report: _,
             target,
             consolidation,
             payload,
@@ -363,6 +370,8 @@ impl<'a> QueryOptionsOf<'a> {
             links,
             target_peer,
             node_fallback,
+            #[cfg(feature = "link-report")]
+            link_report: None,
             target,
             consolidation,
             payload: payload.map(|payload| Cow::Owned(payload.into_owned())),
@@ -489,6 +498,27 @@ impl<'a> QueryOptionsOf<'a> {
     pub fn with_node_fallback(mut self, fallback: crate::peer_target::NodeFallback) -> Self {
         self.node_fallback = fallback;
         self
+    }
+
+    /// Have the engine note in `report` what became of each send of the query, link by link.
+    #[cfg(feature = "link-report")]
+    pub fn with_link_report(mut self, report: &'a dyn crate::link_report::LinkReport) -> Self {
+        self.link_report = Some(report);
+        self
+    }
+
+    /// Whether the query states a report of its sends, link by link: never in a build without
+    /// `link-report`, whose options hold none. What an engine that cannot say what became of a
+    /// send link by link refuses by name.
+    pub fn states_link_report(&self) -> bool {
+        #[cfg(feature = "link-report")]
+        {
+            self.link_report.is_some()
+        }
+        #[cfg(not(feature = "link-report"))]
+        {
+            false
+        }
     }
 
     /// Set the whole packed Request QoS byte at once. The escape hatch for a
@@ -1310,6 +1340,45 @@ impl OwnQuery<'_> {
 #[cfg(all(test, feature = "query-get"))]
 mod tests {
     use super::*;
+
+    /// A report is the call's: options state one while they hold one, and every copy an engine
+    /// keeps past the call holds none, as the caller's report does not outlive the call. Turned red
+    /// by `into_owned` keeping the field, or by `states_link_report` reading anything else.
+    #[cfg(feature = "link-report")]
+    #[test]
+    fn a_link_report_is_stated_for_the_call_and_never_kept_past_it() {
+        use crate::link_report::{LinkOutcome, LinkReport};
+        use crate::link_restriction::LinkSlot;
+        #[derive(Debug)]
+        struct Nothing;
+        impl LinkReport for Nothing {
+            fn note(
+                &self,
+                _: Option<LinkSlot>,
+                _: Option<&SessionZid>,
+                _: LinkOutcome,
+            ) -> Option<usize> {
+                None
+            }
+            fn settle(&self, _: usize, _: LinkOutcome) {}
+        }
+        let report = Nothing;
+        assert!(
+            !QueryOptionsOf::get().states_link_report(),
+            "CONTROL: none stated"
+        );
+        let stated = QueryOptionsOf::get().with_link_report(&report);
+        assert!(stated.states_link_report());
+        assert!(!stated.to_owned_options().states_link_report());
+        assert!(!stated.into_owned().states_link_report());
+    }
+
+    /// A build without `link-report` holds no report, so its options state none.
+    #[cfg(not(feature = "link-report"))]
+    #[test]
+    fn a_build_without_link_report_states_no_report() {
+        assert!(!QueryOptionsOf::get().states_link_report());
+    }
 
     /// Options that say nothing tell a deadline by reply, and how a get tells it survives the copy
     /// an engine keeps past the call, whether the options were lent or owned. Turned red by

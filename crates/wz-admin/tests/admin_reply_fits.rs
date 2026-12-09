@@ -218,7 +218,7 @@ impl Written {
     fn keep(&mut self, parts: ReplyParts<'_>) {
         let (payload, err) = match parts.kind {
             PartsKind::Reply {
-                body: PartsBody::Put(payload),
+                body: PartsBody::Put(wz_session_core::byte_run::RunRef::of(payload)),
                 ..
             } => (payload, None),
             PartsKind::Err { encoding, payload } => (payload, Some(encoding.is_some())),

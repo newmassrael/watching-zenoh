@@ -413,18 +413,23 @@ def fold(verdicts: list[str]) -> str:
 
 #: A checkout of this repository in a workflow of a candidate: the commit the dispatch names.
 CHECKOUT_REF = "${{ inputs.sha }}"
+#: The one job whose checkout is the workflow's own revision: the plan's, which holds the planner
+#: and judges the candidate's commit by name (scripts/lib/lane_verdicts.py, `check_plan_job`), so
+#: a candidate older than the workflow never runs a planner that does not know its call.
+PLANNER_JOB, PLANNER_REF = "plan", "${{ github.workflow_sha }}"
 
 
 def unpinned_checkouts(doc: dict) -> list[str]:
     """The jobs of a workflow with a checkout of this repository that does not check out the
-    candidate's commit."""
+    candidate's commit, but the plan's checkout of its planner."""
     out = []
     for name, job in (doc.get("jobs") or {}).items():
         for step in (job or {}).get("steps") or []:
             uses = str((step or {}).get("uses", ""))
             given = (step or {}).get("with") or {}
-            if uses.startswith("actions/checkout@") and "repository" not in given \
-                    and given.get("ref") != CHECKOUT_REF:
+            ref = given.get("ref")
+            if uses.startswith("actions/checkout@") and "repository" not in given and ref != CHECKOUT_REF \
+                    and not (str(name) == PLANNER_JOB and ref == PLANNER_REF):
                 out.append(str(name))
     return out
 
@@ -886,7 +891,8 @@ def selftest() -> int:
                                                                                  **sha_in}}},
                            "run-name": "${{ inputs.sha && format('{0} @ {1}', inputs.night && 'CI night' || 'CI', "
                                        "inputs.sha) || (inputs.night && 'CI night' || ' ') }}",
-                           "jobs": {"j": pinned}}}
+                           "jobs": {"j": pinned, PLANNER_JOB: {"steps": [
+                                    {"uses": "actions/checkout@v4", "with": {"ref": PLANNER_REF}}]}}}}
     pair = (nightly, ci)
     check("workflows that take their runs as the table says pass", findings(pair, agreeing) == [],
           findings(pair, agreeing))
@@ -914,6 +920,10 @@ def selftest() -> int:
                                                                                   "|| ' ' }}"}),
          "does not name a candidate's run"),
         ("a checkout of the branch's head", with_ci({"jobs": {"k": {"steps": [{"uses": "actions/checkout@v4"}]}}}),
+         "job(s) k check out"),
+        # Red if the planner's revision is taken by a job that judges what it checks out.
+        ("a checkout of the workflow's revision outside the plan",
+         with_ci({"jobs": {"k": {"steps": [{"uses": "actions/checkout@v4", "with": {"ref": PLANNER_REF}}]}}}),
          "job(s) k check out"),
         ("a rust-cache a candidate's run would save",
          with_ci({"jobs": {"k": {"steps": [{"uses": "Swatinem/rust-cache@v2",

@@ -729,6 +729,11 @@
 # the doors ask through (one datagram socket of the engine's stack, for an image).
 "off_axis wz-capi-pico scout-mcu" = ""
 
+# `scout-storage` gates, inside `pub mod scout`, wz's own doors `zext_scout_storage_size` and
+# `zext_scout_in`, each `#[no_mangle] extern "C"` and declared in `zext.h`, which take the
+# types of pico's scout doors beside them; off by default, as upstream has no such doors.
+"off_axis wz-capi-pico scout-storage" = ""
+
 # `segment-sender` gates `pub mod segment_sender`, whose public items are wz's own doors
 # `zext_segment_sender_new`, `_put`, `_split`, `_next`, `_set`, `_loan`, `_move`,
 # `_drop`, `zext_segment_put_options_default` and the two `zext_internal_*` doors,
