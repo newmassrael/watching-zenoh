@@ -6012,11 +6012,14 @@ mod facts_lock {
     /// link writes declarations at all; and a router is declared and retracted the dictionary's
     /// key too. Turned red by a declaration or a retraction of a dictionary key written to a peer
     /// that holds the dictionary, by one withheld from a router, or by a withheld declaration the
-    /// session no longer resolves by its id.
+    /// link no longer resolves by its id. A build whose session keeps its declarations off the
+    /// link (`session-keeps-keyexprs`) has the link resolve none, withheld or written. The link
+    /// is one that lends no slot, so a build that sends only into lent slots has no such test.
     #[cfg(all(
         feature = "shared-key-ids",
         feature = "declare-keyexpr",
-        feature = "declare-undeclare"
+        feature = "declare-undeclare",
+        not(feature = "tx-lend-only")
     ))]
     #[test]
     fn a_shared_link_declares_and_retracts_no_key_of_the_dictionary() {
@@ -6036,10 +6039,11 @@ mod facts_lock {
         assert_eq!(actions.send_declare_keyexpr(4, "lab/mark"), Ok(()));
         assert!(written() > before, "CONTROL: a key outside it is declared");
 
+        let kept = (!cfg!(feature = "session-keeps-keyexprs")).then_some("lab/rig");
         assert_eq!(
             actions.resolve_outbound_mapping(3).as_deref(),
-            Some("lab/rig"),
-            "only the frame is withheld: the session resolves its declaration by its id"
+            kept,
+            "only the frame is withheld: the link resolves its declaration by its id"
         );
 
         let before = written();
