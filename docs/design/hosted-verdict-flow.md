@@ -425,7 +425,16 @@ argument its tree's planner did not know, the plan job failed and its 31 jobs we
 commit got no verdict. So the plan step reads the planner's exit rather than failing the job (an
 error annotation and a summary line say it), and each output of the plan job falls back when the
 step wrote none: `jobs` to every job of the workflow, `reuse` to none, `matrices` to none (a
-dynamic matrix's job then fails, a red and not a skip). `lane_verdicts.py --check` holds every
+dynamic matrix's job then fails, a red and not a skip). The planner the plan job runs is its
+workflow's own revision (`github.workflow_sha`), not the commit the run judges: it fetches that
+commit and plans it by `--rev "$WZ_JUDGED_SHA"` (a dispatch's `sha`, else the run's own). On
+2026-12-09 Nightly (run 48257677096) and Platform (run 48267323899), dispatched at a commit older
+than their workflow file, checked that commit out; its planner refused the file's call (exit 2),
+the plan job failed and 21 jobs were skipped. Mutation (run 48283960434) fell back to every job,
+but its dynamic matrix had no row and the run ended with one job. A table key and a plan of the
+judged commit are the workflow's planner's, so they agree with each other whatever the judged
+commit is. `lane_verdicts.py --check` (`check_plan_job`) holds each plan job to that shape, and
+`night_dispatch.py` lets that one checkout be the workflow's revision. `lane_verdicts.py --check` holds every
 job to the plan's guard and every lane step to its own, each output to its fallback, and every
 call a workflow makes to the planner to the planner's own parser (`parse_call`), at each choice
 of an expression in it. One job does not wait for the plan: ci.yml's
@@ -527,7 +536,8 @@ no restore prefix: a table of another tree or another reader's code is never res
 job of a run that reads lanes (each `plan` job) restores it by that key, which
 `lane_verdicts.py --table-key` prints without reading any lane; on a miss the plan makes the table
 where it would have read it (`--table <file>`), plans from it, and a later step saves it. As with the manifest, only `main`'s runs save where `main`'s runs read, so a pull
-request cannot place a table `main` reads. No ref and no commit holds it: a derived reading kept
+request cannot place a table `main` reads; and of those only a run that judges no dispatched `sha`
+(`night_dispatch.py`, a candidate's run saves no cache). No ref and no commit holds it: a derived reading kept
 in the tree would be an input of the lanes that read the tree, and could disagree with it.
 
 **How it is read.** The plan's `keyer` and `parts_reader` take their units and each `D` from
