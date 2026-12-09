@@ -1472,6 +1472,56 @@ impl<'t, Abi: EngineCallbacks> Scan<'t, Abi> {
 /// transfer build each kind's message there alone.
 pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 
+/// A change kept under a take (`super::kept`), written as the operation that kept it sends:
+/// named by its `sender`, so a chain of fragments its link keeps for that sender comes back to
+/// it, and asked for room as `ask` says; whether the link had no room for it is read after its
+/// send (`Self::no_room`). The one write of a kept change, after the take and ahead of a send
+/// made under one (`Legs::now`).
+#[cfg(wz_send_lock)]
+pub(super) struct KeptSend<'d, 't> {
+    delta: &'d Delta<'t>,
+    sender: u64,
+    ask: wz_session_core::session_actions::RoomAsk,
+    no_room: core::cell::Cell<bool>,
+}
+
+#[cfg(wz_send_lock)]
+impl<'d, 't> KeptSend<'d, 't> {
+    /// The write of `delta`, kept by the operation whose sends are named `sender`.
+    pub(super) fn new(
+        delta: &'d Delta<'t>,
+        sender: u64,
+        ask: wz_session_core::session_actions::RoomAsk,
+    ) -> Self {
+        Self {
+            delta,
+            sender,
+            ask,
+            no_room: core::cell::Cell::new(false),
+        }
+    }
+
+    /// Whether the link had no room for the change at its send.
+    pub(super) fn no_room(&self) -> bool {
+        self.no_room.get()
+    }
+}
+
+#[cfg(wz_send_lock)]
+impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for KeptSend<'_, '_> {
+    fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
+        let before = actions.set_room_ask(self.ask);
+        let named = actions.set_chain_sender(self.sender);
+        // A refusal before this send was another send's.
+        let _ = actions.take_room_refused();
+        let took = ControlMsg::Change(self.delta).send_to(actions);
+        self.no_room.set(actions.take_room_refused());
+        actions.set_chain_sender(named);
+        actions.set_room_ask(before);
+        took
+    }
+}
+
 /// The one write of every message of the control plane, a change of the fan-out's and the
 /// transfer's alike, a link-state list and a keep-alive, reached through the send's table
 /// (`send_through`), so its body is made once for each link's actions.
@@ -2539,6 +2589,10 @@ pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi
     /// of (`super::kept`).
     #[cfg(wz_send_lock)]
     keeping: Option<super::kept::Keeping<'a>>,
+    /// Where the faces share the session's send lock and sends are made now, the changes the keep
+    /// owes each face, written ahead of a send to it (`Self::ahead_written`).
+    #[cfg(wz_send_lock)]
+    ahead: Option<super::kept::Ahead<'a>>,
     /// Whether the faces and the groups are told anything ([`Self::untold`]). Where the dial
     /// role's face is the only one and an operation holds its place, a hold of no wire says it
     /// alone.
@@ -2562,9 +2616,19 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             own,
             #[cfg(wz_send_lock)]
             keeping: None,
+            #[cfg(wz_send_lock)]
+            ahead: None,
             #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
             tells: true,
         }
+    }
+
+    /// These sends made now, each to a face written behind what `ahead` says the keep owes it,
+    /// where the faces share the session's send lock.
+    #[cfg(wz_send_lock)]
+    pub(super) fn behind_kept(mut self, ahead: super::kept::Ahead<'a>) -> Self {
+        self.ahead = Some(ahead);
+        self
     }
 
     /// Sends kept through `keeping` and written once the take is let go of, where the faces share
@@ -2576,6 +2640,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             abi: core::marker::PhantomData,
             own: None,
             keeping: Some(keeping),
+            ahead: None,
             #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
             tells: true,
         }
@@ -2602,6 +2667,8 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             own: None,
             #[cfg(wz_send_lock)]
             keeping: None,
+            #[cfg(wz_send_lock)]
+            ahead: None,
             #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
             tells: false,
         }
@@ -2639,6 +2706,11 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         }
         let _ = entry;
         let own = self.own?;
+        #[cfg(wz_send_lock)]
+        if !self.ahead_written(at, wire) {
+            own.told(at, false);
+            return Some(false);
+        }
         let took = super::send_through(wire, self.tx, own)?;
         own.told(at, took);
         Some(took)
@@ -2792,8 +2864,35 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             }
             return keeping.keep(at, row, delta, entry);
         }
-        let _ = (at, row, entry);
+        let _ = (row, entry);
+        #[cfg(wz_send_lock)]
+        if !self.ahead_written(at, wire) {
+            return Some(false);
+        }
+        #[cfg(not(wz_send_lock))]
+        let _ = at;
         super::send_through(wire, self.tx, &ControlMsg::Change(delta))
+    }
+
+    /// Write what the keep owes the face at `at`, whose link is `wire`, ahead of a send made now
+    /// to it (`super::kept::Ahead`), each change asked for room once: whether it is owed nothing
+    /// more. A face still owed a change takes no send made now, as a link with no room does, so
+    /// no send reaches a face before a change kept for it ahead of the send.
+    #[cfg(wz_send_lock)]
+    fn ahead_written(&mut self, at: usize, wire: &super::FaceLink<'_, C, L, Abi>) -> bool {
+        let tx = self.tx;
+        let Some(ahead) = self.ahead.as_mut() else {
+            return true;
+        };
+        ahead.written(at, |delta, sender| {
+            let send = KeptSend::new(
+                delta,
+                sender,
+                wz_session_core::session_actions::RoomAsk::Tries,
+            );
+            let took = super::send_through(wire, tx, &send)?;
+            Some((took, send.no_room()))
+        })
     }
 }
 

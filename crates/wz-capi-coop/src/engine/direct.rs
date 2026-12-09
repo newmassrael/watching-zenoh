@@ -11944,9 +11944,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The turn of the replay the look owed the face at `at` (`Self::turn_replay`), made once the
     /// look let go of the session's lock, through the hold every operation takes. `None` once the
     /// session is closed.
-    #[cfg(not(wz_plans))]
+    #[cfg(not(any(wz_plans, wz_send_lock)))]
     fn replay_face(&self, at: usize, now_us: u64) -> Option<TurnEnd> {
         self.live_on_link(|core, tx| self.turn_replay(core, at, now_us, &mut Legs::now(tx, None)))
+    }
+
+    /// [`Self::replay_face`] where the faces share the session's send lock: the turn's sends to
+    /// the face made behind the changes kept for it (`Legs::behind_kept`).
+    #[cfg(wz_send_lock)]
+    fn replay_face(&self, at: usize, now_us: u64) -> Option<TurnEnd> {
+        self.live_on_link_kept(|core, tx, keep, links| {
+            let ahead = super::kept::Ahead::new(keep, links);
+            self.turn_replay(
+                core,
+                at,
+                now_us,
+                &mut Legs::now(tx, None).behind_kept(ahead),
+            )
+        })
     }
 
     /// The turn of the replay the look owed the face at `at` (`Self::turn_replay`), decided into a

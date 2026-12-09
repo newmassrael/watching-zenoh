@@ -16081,8 +16081,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::planned`] of an operation with a message of its own, `own`, which `decide` tells
     /// the faces it chooses (`Legs::own`): sent now under the take, as is every change it tells,
     /// the operation first standing behind the sends that wait for their room
-    /// (`Self::behind_waiting_sends`), whose room a send under the take would take. One with none
-    /// is [`Self::planned`].
+    /// (`Self::behind_waiting_sends`), whose room a send under the take would take, and each
+    /// send to a face behind the changes kept for it (`Legs::behind_kept`). One with none is
+    /// [`Self::planned`].
     #[cfg(wz_send_lock)]
     #[inline(always)]
     fn planned_with<U>(
@@ -16095,7 +16096,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(wz_behind_waiters)]
         self.behind_waiting_sends();
-        self.live_on_link(|core, tx| decide(core, &mut Legs::now(tx, Some(own))))
+        self.live_on_link_kept(|core, tx, keep, links| {
+            decide(
+                core,
+                &mut Legs::now(tx, Some(own)).behind_kept(kept::Ahead::new(keep, links)),
+            )
+        })
     }
 
     /// [`Self::planned`] of an operation whose declaration fails whole where a link refuses it
@@ -16229,15 +16235,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 let _sending =
                     SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
-                let before = actions.set_room_ask(ask);
-                let named = actions.set_chain_sender(sender);
-                // A refusal before this send was another send's.
-                let _ = actions.take_room_refused();
-                let took = ControlMsg::Change(&read.delta(index)).send_to(actions);
-                let no_room = actions.take_room_refused();
-                actions.set_chain_sender(named);
-                actions.set_room_ask(before);
-                Some((took, no_room))
+                let delta = read.delta(index);
+                let send = replay::KeptSend::new(&delta, sender, ask);
+                let took = send.send_to(actions);
+                Some((took, send.no_room()))
             });
             match wrote {
                 None => {
@@ -22910,10 +22911,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let told = self.redeclare_faces();
         #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
         self.behind_waiting_sends();
-        #[cfg(not(wz_plans))]
+        #[cfg(not(any(wz_plans, wz_send_lock)))]
         let told = self.live_on_link(|core, tx| {
             let now_ms = core.engine.clock.now_us() / 1000;
             core.redeclare(now_ms, &mut Legs::now(tx, None))
+        });
+        // Each face told behind the changes kept for it.
+        #[cfg(wz_send_lock)]
+        let told = self.live_on_link_kept(|core, tx, keep, links| {
+            let now_ms = core.engine.clock.now_us() / 1000;
+            let ahead = kept::Ahead::new(keep, links);
+            core.redeclare(now_ms, &mut Legs::now(tx, None).behind_kept(ahead))
         });
         told.ok_or(wz_capi_port::RedeclareRefusal::Closed)
     }

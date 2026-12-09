@@ -565,6 +565,51 @@ impl<'a> Keeping<'a> {
     }
 }
 
+/// The changes the keep owes a face ahead of a send made under the take (`Legs::now`): written
+/// first, so no send reaches a face before a change kept for it ahead of the send.
+pub(super) struct Ahead<'a> {
+    keep: &'a mut KeptChanges,
+    links: &'a dyn LinksOf,
+}
+
+impl<'a> Ahead<'a> {
+    /// What `keep` owes the faces whose links `links` reads.
+    pub(super) fn new(keep: &'a mut KeptChanges, links: &'a dyn LinksOf) -> Self {
+        Self { keep, links }
+    }
+
+    /// Write what the keep owes the face at `at`, in the order it was kept, each change through
+    /// `write` named by the sender that kept it, which answers whether the link took it and
+    /// whether it had no room for it, `None` where the face's place lends no link: whether the
+    /// face is owed nothing more. A change the link had no room for stays owed, and so does every
+    /// one after it; a face whose place holds another link than the one the changes were kept for,
+    /// or none, is owed nothing, as at their write after the take (`Session::write_kept_on`).
+    pub(super) fn written(
+        &mut self,
+        at: usize,
+        mut write: impl FnMut(&Delta<'_>, u64) -> Option<(bool, bool)>,
+    ) -> bool {
+        match self.links.link_of(at) {
+            Some(link) => self.keep.on_link(at, link),
+            None => self.keep.forget(at),
+        }
+        while let Some(index) = self.keep.head(at) {
+            let Some((_, sender)) = self.keep.owner(index) else {
+                break;
+            };
+            match write(&self.keep.delta(index), sender) {
+                None => {
+                    self.keep.forget(at);
+                    break;
+                }
+                Some((_, true)) => return false,
+                Some((took, false)) => self.keep.written(index, at, took),
+            }
+        }
+        true
+    }
+}
+
 #[cfg(all(test, feature = "std"))]
 mod tests {
     extern crate std;
@@ -719,6 +764,55 @@ mod tests {
             Keep::NoRoom,
             "every entry held"
         );
+    }
+
+    /// The links of one face, its link `link`.
+    struct OneLink(Option<u16>);
+
+    impl LinksOf for OneLink {
+        fn link_of(&self, _at: usize) -> Option<u16> {
+            self.0
+        }
+    }
+
+    /// A send made under the take has the changes owed to its face written first, in the order
+    /// they were kept, and stops at the first its link has no room for, which stays owed with the
+    /// ones after it; a refused one is written as refused. The CONTROL is a face owed nothing.
+    /// Turned red by `Ahead::written` writing out of order, going past a change that found no
+    /// room, or answering a face still owed as clear.
+    #[test]
+    fn a_send_under_the_take_has_its_faces_kept_changes_written_first() {
+        let mut keep = empty();
+        let links = OneLink(Some(1));
+        assert!(
+            Ahead::new(&mut keep, &links).written(0, |_, _| panic!("nothing is owed")),
+            "CONTROL"
+        );
+        kept(&mut keep, 0, 0, &subscriber(5, "demo/a"));
+        kept(&mut keep, 1, 0, &subscriber(6, "demo/b"));
+        kept(&mut keep, 2, 0, &subscriber(7, "demo/c"));
+        let mut seen = std::vec::Vec::new();
+        let clear = Ahead::new(&mut keep, &links).written(0, |delta, _| {
+            let id = match *delta {
+                Change::Entity { id, .. } => id,
+                _ => 0,
+            };
+            seen.push(id);
+            match id {
+                5 => Some((false, false)),
+                6 => Some((false, true)),
+                _ => Some((true, false)),
+            }
+        });
+        assert!(!clear, "the face is still owed what had no room");
+        assert_eq!(seen, [5, 6], "in order, up to the one with no room");
+        assert_eq!(id_at(&keep, keep.head(0).unwrap()), Some((true, 6)));
+        assert!(
+            keep.collect(0, None).refused.contains(0),
+            "5 written as refused"
+        );
+        assert!(Ahead::new(&mut keep, &links).written(0, |_, _| Some((true, false))));
+        assert!(keep.head(0).is_none());
     }
 
     /// An operation takes its changes out of the keep and reads what came of them: a face that did
