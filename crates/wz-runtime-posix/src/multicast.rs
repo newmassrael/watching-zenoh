@@ -48,7 +48,7 @@ use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::sent_by_own;
 use wz_session_core::text_out::AddrText;
 
-#[cfg(feature = "group-destinations")]
+#[cfg(feature = "host-multicast")]
 use crate::group::Arrival;
 use crate::group::MulticastSocket;
 use crate::interfaces::{self, IfaceResolveError, Kept, LinkInterface};
@@ -466,15 +466,19 @@ impl<'a> Plan<'a> {
         SocketAddr::new(self.group(), port)
     }
 
-    /// What a scouting window's group socket binds: the group itself where the platform lets a
-    /// socket be bound to one. Windows binds the IPv4 wildcard whatever the family, as upstream's
-    /// scouting socket does there.
+    /// What a scouting socket binds: the group itself where the platform lets a socket be bound
+    /// to one, and the family's wildcard on Windows, which binds no multicast address; a socket so
+    /// bound keeps its group's datagrams by their destinations ([`ScoutGroupSocket`]).
+    ///
+    /// Upstream's scouting socket binds the IPv4 wildcard on Windows whatever the family
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `std::net::Ipv4Addr::UNSPECIFIED.into()`), which
+    /// an IPv6 group cannot be joined on; the family's own wildcard receives the group in either.
     #[cfg(feature = "host-multicast")]
     fn scout_bind_addr(&self, port: u16) -> SocketAddr {
         if cfg!(unix) {
             self.peer(port)
         } else {
-            SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))
+            self.wildcard(port)
         }
     }
 
@@ -743,12 +747,12 @@ pub struct LinkSockets<S> {
 /// What a joined socket is asked to tell of each datagram it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Told {
-    /// Nothing beside the bytes and the source: a scouting socket's, which reads one group alone,
-    /// and a blocking holder's, which reads its link's socket as it is.
+    /// Nothing beside the bytes and the source: a scouting socket's bound to its group, which the
+    /// bind keeps to that group, and a blocking holder's, which reads its link's socket as it is.
     Nothing,
-    /// The address each datagram was sent to and the interface it arrived on: a link's, which
-    /// keeps its own group's datagrams by them.
-    #[cfg(feature = "group-destinations")]
+    /// The address each datagram was sent to and the interface it arrived on: a link's, and a
+    /// scouting socket's bound to the wildcard, which keep their own groups' datagrams by them.
+    #[cfg(feature = "host-multicast")]
     Destination,
 }
 
@@ -761,39 +765,31 @@ impl Told {
                 let _ = socket;
                 Ok(())
             }
-            #[cfg(feature = "group-destinations")]
+            #[cfg(feature = "host-multicast")]
             Told::Destination => socket.receive_destination(),
         }
     }
 }
 
-/// The datagrams a group link's reader keeps, by where each was sent: with `group-destinations`,
-/// those sent to its group or one of its `#join=` groups (`wz_dgram_dest::Destinations`); without
-/// it, every datagram its joined socket is handed, as zenoh-pico's link keeps them, the one value
-/// the type then has. One type in both forms, so what lays a link and what reads it agree whatever
-/// a build unifies.
+/// The datagrams a joined socket's reader keeps, by where each was sent (`wz_dgram_dest::Destinations`,
+/// the rule both engines' readers keep by): a group link's, with `group-destinations`, those sent to
+/// its group or one of its `#join=` groups, and without it every datagram its socket is handed, as
+/// zenoh-pico's link keeps them; a scouting socket's bound to the wildcard, those sent to its
+/// group ([`ScoutGroupSocket`]). One type in every form, so what lays a socket and what reads it
+/// agree whatever a build unifies.
 #[cfg(feature = "host-multicast")]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Destinations(DestinationRule);
-
-/// What [`Destinations`] holds: the rule a datagram is kept by.
-#[cfg(feature = "group-destinations")]
-type DestinationRule = wz_dgram_dest::Destinations;
-
-/// What [`Destinations`] holds where no destination is read: nothing, every datagram kept.
-#[cfg(all(feature = "host-multicast", not(feature = "group-destinations")))]
-type DestinationRule = ();
+pub struct Destinations(wz_dgram_dest::Destinations);
 
 #[cfg(feature = "host-multicast")]
 impl Destinations {
     /// Every datagram kept: the reader of sockets whose destinations are not read.
     pub fn unjudged() -> Self {
-        unjudged_destinations()
+        Self(wz_dgram_dest::Destinations::unjudged())
     }
 
     /// The datagrams sent to one of `kept` kept, and, with `interface`, only those that arrived on
     /// it where the host says which.
-    #[cfg(feature = "group-destinations")]
     pub(crate) fn of_groups(
         kept: impl IntoIterator<Item = IpAddr>,
         interface: Option<u32>,
@@ -801,23 +797,22 @@ impl Destinations {
         Self(wz_dgram_dest::Destinations::of_groups(kept, interface))
     }
 
-    /// Whether the datagram `arrival` tells of is this link's.
-    #[cfg(feature = "group-destinations")]
+    /// Whether the datagram `arrival` tells of is this socket's.
     pub(crate) fn keeps(&self, arrival: &Arrival) -> bool {
         self.0.keeps(arrival)
     }
-}
 
-/// [`Destinations::unjudged`] where the destinations are read: the rule that keeps every datagram.
-#[cfg(feature = "group-destinations")]
-fn unjudged_destinations() -> Destinations {
-    Destinations(wz_dgram_dest::Destinations::unjudged())
-}
-
-/// [`Destinations::unjudged`] where no destination is read: no rule to hold, every datagram kept.
-#[cfg(all(feature = "host-multicast", not(feature = "group-destinations")))]
-fn unjudged_destinations() -> Destinations {
-    Destinations(())
+    /// The datagram `arrival` tells of as its reader takes it, `None` when it was sent to no
+    /// group this keeps: a socket bound to the wildcard is handed every datagram of its port the
+    /// host takes for it, another group's and one sent to an address of the host alike, and its
+    /// reader reads past them.
+    pub fn judge(&self, arrival: Arrival) -> Option<Received> {
+        self.keeps(&arrival).then_some(Received {
+            len: arrival.len,
+            from: arrival.from,
+            cut: arrival.cut,
+        })
+    }
 }
 
 /// What a group link's reader keeps of the datagrams its joined socket reads, and how many it
@@ -1135,6 +1130,48 @@ fn joined_on<S: MulticastSocket>(
     })
 }
 
+/// A scouting socket joined to its group: the socket, the group and port it writes to, and the
+/// datagrams its reader keeps of those it is handed. Bound to its group, the socket is handed that
+/// group's datagrams alone and its reader keeps every one; bound to the wildcard (Windows), it is
+/// handed every datagram of its port the host takes for it, and its reader keeps those sent to its
+/// group by each one's destination ([`Destinations::judge`] of [`MulticastSocket::try_recv_to`]),
+/// so it hears what a socket bound to the group hears on every other host.
+#[cfg(feature = "host-multicast")]
+pub struct ScoutGroupSocket<S> {
+    /// The socket.
+    pub socket: S,
+    /// The group and port a datagram is sent to: the group itself.
+    pub peer: SocketAddr,
+    /// The datagrams its reader keeps.
+    pub keeps: Destinations,
+}
+
+/// The scouting socket of `plan`'s group bound at `at` and joined (`skip_refused_v4`, `hops` as
+/// [`joined_on`] reads them), non-blocking. Bound to the wildcard on a host that tells each
+/// datagram's destination, it asks for the destinations before it joins and keeps its group's.
+#[cfg(feature = "host-multicast")]
+fn scout_joined<S: MulticastSocket>(
+    plan: &Plan,
+    at: SocketAddr,
+    hops: Option<u8>,
+) -> Result<ScoutGroupSocket<S>, S::Error> {
+    let (told, keeps) = if at.ip().is_unspecified() && S::GIVES_DESTINATION {
+        (
+            Told::Destination,
+            Destinations::of_groups([plan.group()], None),
+        )
+    } else {
+        (Told::Nothing, Destinations::unjudged())
+    };
+    let bound = joined_on::<S>(plan, at, true, Loopback::OsDefault, hops, told)?;
+    bound.socket.make_nonblocking()?;
+    Ok(ScoutGroupSocket {
+        socket: bound.socket,
+        peer: bound.peer,
+        keeps,
+    })
+}
+
 /// The socket a scouting window reads `group` on `port` by: bound on the group itself where the
 /// platform lets a socket bind one, joined on the system's choice of interface, a refused IPv4
 /// membership passed over, as upstream's scouting socket goes on past a join it is refused, and
@@ -1143,18 +1180,9 @@ fn joined_on<S: MulticastSocket>(
 pub fn bind_scout_group<S: MulticastSocket>(
     group: IpAddr,
     port: u16,
-) -> Result<Bound<S>, S::Error> {
+) -> Result<ScoutGroupSocket<S>, S::Error> {
     let plan = Plan::unpinned(group);
-    let bound = joined_on::<S>(
-        &plan,
-        plan.scout_bind_addr(port),
-        true,
-        Loopback::OsDefault,
-        None,
-        Told::Nothing,
-    )?;
-    bound.socket.make_nonblocking()?;
-    Ok(bound)
+    scout_joined::<S>(&plan, plan.scout_bind_addr(port), None)
 }
 
 /// Where a node that answers Scouts hears its group ([`bind_scout_answer`]), by an IPv4 address
@@ -1183,7 +1211,7 @@ pub fn bind_scout_answer<S: MulticastSocket>(
     port: u16,
     on: AnswerOn<'_>,
     hops: Option<u8>,
-) -> Result<Bound<S>, S::Error> {
+) -> Result<ScoutGroupSocket<S>, S::Error> {
     let (plan, beside) = match (group, on) {
         (IpAddr::V4(_), AnswerOn::Named([first, rest @ ..])) => (
             Plan::pinned_v4(group, *first).unwrap_or_else(|_| Plan::unpinned(group)),
@@ -1192,23 +1220,15 @@ pub fn bind_scout_answer<S: MulticastSocket>(
         (_, AnswerOn::Named(_)) => (Plan::unpinned(group), &[][..]),
         (_, AnswerOn::Every(all)) => (Plan::unpinned(group), all),
     };
-    let bound = joined_on::<S>(
-        &plan,
-        plan.scout_bind_addr(port),
-        true,
-        Loopback::OsDefault,
-        hops,
-        Told::Nothing,
-    )?;
+    let joined = scout_joined::<S>(&plan, plan.scout_bind_addr(port), hops)?;
     if let IpAddr::V4(group) = group {
         for iface in beside {
-            let _ = bound
+            let _ = joined
                 .socket
                 .join_group(IpAddr::V4(group), GroupInterface::V4(*iface));
         }
     }
-    bound.socket.make_nonblocking()?;
-    Ok(bound)
+    Ok(joined)
 }
 
 /// The socket a scouting window asks `group` on `port` from by the interface that holds

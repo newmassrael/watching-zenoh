@@ -333,10 +333,14 @@ impl Plan {
     }
 
     /// R3126 -- the local address a joined socket binds: the wildcard, or the group itself where
-    /// the caller reads on it and the platform lets a socket be bound to one. Windows binds the
-    /// IPv4 wildcard whatever the family, as upstream does
-    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `std::net::Ipv4Addr::UNSPECIFIED.into()`), and
-    /// that is the one bind a Windows socket can use to receive a group.
+    /// the caller reads on it and the platform lets a socket be bound to one. Windows binds no
+    /// multicast address, so a scouting socket there binds its family's wildcard and keeps its
+    /// group's datagrams by each one's destination instead ([`bind_joined`]).
+    ///
+    /// Upstream binds the IPv4 wildcard on Windows whatever the family
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `std::net::Ipv4Addr::UNSPECIFIED.into()`), on a
+    /// socket made for the group's family, which an IPv6 group's socket cannot bind; the family's
+    /// own wildcard is the bind that receives the group in either.
     fn rx_bind_addr(&self, port: u16, rx_bind: RxBind) -> SocketAddr {
         match rx_bind {
             RxBind::Wildcard => self.wildcard(port),
@@ -344,7 +348,7 @@ impl Plan {
                 if cfg!(unix) {
                     self.peer(port)
                 } else {
-                    SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, port))
+                    self.wildcard(port)
                 }
             }
         }
@@ -680,10 +684,12 @@ pub struct Bound {
     /// The group and port a datagram is sent to (`LinkDriver::send` writes here in the tokio
     /// runtime): the group itself.
     pub peer: SocketAddr,
-    /// For a LINK's joined socket on a host that tells each datagram's destination: what reads
-    /// them, and which datagrams the link keeps by them (its group and `#join=` groups, on its
-    /// interface), so a group that shares the port is not read as the link's own. `None` for a
-    /// scouting socket, a sender, and a host that tells none.
+    /// For a joined socket bound to the wildcard (a link's on every host, a scouting socket's on
+    /// Windows) on a host that tells each datagram's destination: what reads them, and which
+    /// datagrams the socket keeps by them (its group and `#join=` groups, on its interface), so a
+    /// datagram the wildcard bind is handed for another group or address of the host is not read as
+    /// the socket's own. `None` for a socket bound to its group, which the bind already keeps to its
+    /// group, for a sender, and on a host that tells none.
     #[cfg(any(
         target_os = "linux",
         target_os = "android",
@@ -747,22 +753,25 @@ pub fn bind_joined(
     // Egress interface: `IP_MULTICAST_IF` is independent of the bind address (the wildcard
     // below), because the multicast interface chooses the egress path, not the local name.
     plan.pin_egress(&raw)?;
-    raw.bind(&plan.rx_bind_addr(port, rx_bind).into())?;
-    // A link asks for each datagram's destination before it joins, so none of its group's
-    // datagrams is read without one.
+    let at = plan.rx_bind_addr(port, rx_bind);
+    raw.bind(&at.into())?;
+    // A socket bound to the wildcard is handed every datagram of the port the host takes for it,
+    // so it keeps its own groups' by their destinations, asked before it joins, so none of its
+    // group's datagrams is read without one. One bound to its group is kept to it by the bind.
     #[cfg(any(
         target_os = "linux",
         target_os = "android",
         target_os = "macos",
         windows
     ))]
-    let told = match rx_bind {
-        RxBind::Wildcard => Some((
+    let told = if at.ip().is_unspecified() {
+        Some((
             wz_dgram_dest::ask_destination(raw_socket(&raw), plan.domain() == Domain::IPV6)
                 .map_err(io::Error::from_raw_os_error)?,
             plan.destinations(),
-        )),
-        RxBind::Group => None,
+        ))
+    } else {
+        None
     };
 
     // Every family-specific step stays on the `socket2` handle, so the two families share one

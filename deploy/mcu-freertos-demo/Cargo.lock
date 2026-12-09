@@ -1203,6 +1203,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "windows-sys",
+ "wz-dgram-dest",
  "wz-host-sync",
  "wz-runtime-coop",
  "wz-session-core",

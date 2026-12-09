@@ -58,15 +58,15 @@ impl MulticastSocket for WindowsUdpSocket {
         WindowsUdpSocket::make_nonblocking(self)
     }
 
-    #[cfg(feature = "group-destinations")]
+    #[cfg(feature = "host-multicast")]
     const GIVES_DESTINATION: bool = true;
 
-    #[cfg(feature = "group-destinations")]
+    #[cfg(feature = "host-multicast")]
     fn receive_destination(&self) -> Result<(), WindowsNetError> {
         WindowsUdpSocket::receive_destination(self)
     }
 
-    #[cfg(feature = "group-destinations")]
+    #[cfg(feature = "host-multicast")]
     fn try_recv_to(
         &self,
         buf: &mut [u8],
@@ -74,7 +74,7 @@ impl MulticastSocket for WindowsUdpSocket {
         self.receive_to(buf, false)
     }
 
-    #[cfg(feature = "group-destinations")]
+    #[cfg(feature = "host-multicast")]
     fn recv_waiting_to(
         &self,
         buf: &mut [u8],
@@ -127,6 +127,13 @@ impl crate::scouting::ReadableAmong for WindowsUdpSocket {
 
     fn ignore_entry(entry: &mut ws::WSAPOLLFD) {
         WindowsUdpSocket::ignore_entry(entry)
+    }
+
+    fn try_recv_told(
+        &self,
+        buf: &mut [u8],
+    ) -> Result<Option<crate::group::Arrival>, WindowsNetError> {
+        self.receive_to(buf, false)
     }
 }
 
