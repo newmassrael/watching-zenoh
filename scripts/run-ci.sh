@@ -2203,57 +2203,35 @@ layer_0_preflight_lints() {
     # gates come in by `include!` from OUT_DIR) is never formatted or checked,
     # and its drift passed this lane. Every tracked source the population of
     # scripts/lib/rust-fmt-scope.sh holds, outside an owed workspace, that no
-    # run above reached is checked by path with the same rustfmt; the
-    # population is pre-commit Check 2's too, so the two cannot disagree.
+    # run above reached (`wz_fmt_unreached`) is graded file by file with the
+    # same rustfmt by `wz_fmt_grade`, the function pre-commit Check 2 grades
+    # with, so the two cannot disagree; its selftest holds both over a fixture.
     # shellcheck disable=SC1091  # constant path, resolved at run time
     if ! source scripts/lib/rust-fmt-scope.sh || ! wz_fmt_scope_load '' 'Layer0 FAIL'; then
         echo "  Layer0 FAIL: scripts/lib/rust-fmt-scope.sh could not place the sources" >&2
         rm -f "$fmt_reached"
         return 1
     fi
-    local repo_phys reached rs place unreached_pkg unreached_ws unreached_ed blind_list="" blind_n=0
-    repo_phys="$(cd "$repo_root" && pwd -P)"
-    local reached_sorted tracked_sorted
-    reached_sorted="$(mktemp)"
-    tracked_sorted="$(mktemp)"
-    while IFS= read -r reached; do
-        reached="${reached#"${repo_root}"/}"
-        printf '%s\n' "${reached#"${repo_phys}"/}"
-    done <"$fmt_reached" | LC_ALL=C sort -u >"$reached_sorted"
-    for rs in "${index_files[@]}"; do
-        if [[ "$rs" == *.rs ]]; then printf '%s\n' "$rs"; fi
-    done | LC_ALL=C sort -u >"$tracked_sorted"
-    while IFS= read -r rs; do
-        place="$(wz_fmt_place "$rs")"
-        [[ -n "$place" ]] || continue
-        IFS=$'\t' read -r unreached_pkg unreached_ws <<<"$place"
-        owed_here=0
-        for owed in "${fmt_owed[@]}"; do
-            if [[ "$unreached_ws" == "$owed" ]]; then owed_here=1; fi
-        done
-        (( owed_here == 0 )) || continue
-        if ! unreached_ed="$(wz_fmt_edition '' "$unreached_pkg" "$unreached_ws")"; then
-            echo "  Layer0 FAIL: no edition resolves for ${rs} ($(wz_fmt_manifest_of "$unreached_pkg"))" >&2
-            fmt_rc=1
-            continue
-        fi
-        [[ "$unreached_ed" != - ]] || continue
-        blind_list="${blind_list}${unreached_ed}"$'\t'"${rs}"$'\n'
-        blind_n=$((blind_n + 1))
-    done < <(LC_ALL=C comm -23 "$tracked_sorted" "$reached_sorted")
-    rm -f "$fmt_reached" "$reached_sorted" "$tracked_sorted"
-    local blind_ed
-    local -a blind_paths
-    for blind_ed in $(printf '%s' "$blind_list" | cut -f1 | LC_ALL=C sort -u); do
-        blind_paths=()
-        while IFS=$'\t' read -r unreached_ed rs; do
-            if [[ "$unreached_ed" == "$blind_ed" ]]; then blind_paths+=("$rs"); fi
-        done <<<"$blind_list"
-        if ! rustfmt "+${fmt_channel}" --check --color=never --edition "$blind_ed" "${blind_paths[@]}"; then
-            echo "  Layer0 FAIL: fmt --check of the sources cargo fmt does not reach (edition ${blind_ed}) — run \`rustfmt +${fmt_channel} --edition ${blind_ed} <path>\` on each file named above" >&2
-            fmt_rc=1
-        fi
-    done
+    local blind blind_n=0 rs WZ_FMT_SKIP_WORKSPACES
+    if ! blind="$(wz_fmt_unreached "$fmt_reached")"; then
+        echo "  Layer0 FAIL: the tracked sources cargo fmt does not reach could not be listed" >&2
+        rm -f "$fmt_reached"
+        return 1
+    fi
+    rm -f "$fmt_reached"
+    WZ_FMT_SKIP_WORKSPACES="$(printf '%s\n' ${fmt_owed[@]+"${fmt_owed[@]}"})"
+    if ! wz_fmt_grade '' 'Layer0 FAIL' rustfmt "+${fmt_channel}" --color=never <<<"$blind"; then
+        fmt_rc=1
+    elif [[ -n "$WZ_FMT_UNFORMATTED" ]]; then
+        printf '%s' "$WZ_FMT_REPORT" >&2
+        echo "  Layer0 FAIL: fmt --check of the sources cargo fmt does not reach — run" \
+             "\`rustfmt +${fmt_channel} --edition <edition> <path>\` on each:" >&2
+        while IFS= read -r rs; do
+            [[ -z "$rs" ]] || echo "    ${rs}" >&2
+        done <<<"$WZ_FMT_UNFORMATTED"
+        fmt_rc=1
+    fi
+    blind_n="$WZ_FMT_GRADED"
     (( fmt_rc == 0 )) || return 1
     echo "  fmt --check OK (${fmt_dirs[*]}; ${blind_n} source(s) cargo fmt does not reach, by path)"
 
@@ -3695,6 +3673,8 @@ layer_c0_test_discipline() {
     _runci_leg zephyr_cargo_lines.selftest -- python3 scripts/lib/zephyr_cargo_lines.py --selftest
     _runci_leg capture_anonymise.selftest -- python3 scripts/lib/capture_anonymise.py --selftest
     _runci_leg capture_provenance_gate.selftest -- bash scripts/lib/capture_provenance_gate.sh --selftest
+    # The grading Layer 0 and the commit hook share, over a fixture with an `include!` module.
+    _runci_leg rust_fmt_scope.selftest -- bash scripts/lib/rust-fmt-scope.sh --selftest
     _runci_leg changed_crate_packages.selftest -- python3 scripts/lib/changed_crate_packages.py --selftest
     _runci_leg merge_tests.selftest -- python3 scripts/lib/merge_tests.py --selftest
     # The landing flow's phases and the hooks' sections, read from the queue's log and from bash's
