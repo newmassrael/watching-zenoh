@@ -264,6 +264,25 @@ _netns_sandbox_host_side() {
     return 1
 }
 
+# The sandbox's own sysfs on `/sys`: a sysfs shows the network devices of the namespace that
+# mounted it, so the host's, bound in with `/`, would name devices this stack does not have and
+# none it does. `ip netns exec` remounts `/sys` the same way on the sudo path. `mount(8)` refuses
+# a caller whose uid is not 0 even when it holds CAP_SYS_ADMIN, so the system call is made
+# directly.
+_netns_sandbox_sysfs() {
+    local why
+    if why="$(python3 -I -c '
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.mount(b"sysfs", b"/sys", b"sysfs", 0, None) != 0:
+    sys.exit(os.strerror(ctypes.get_errno()))
+' 2>&1)"; then
+        return 0
+    fi
+    NETNS_TOPOLOGY_WHY="the sandbox could not mount its own sysfs on /sys: ${why}"
+    return 1
+}
+
 # Can this host build a topology in a sandbox? The same measurement as the
 # direct probe, taken inside one: 0 = yes, 2 = no `bwrap`, or this host's policy
 # does not let one make its namespaces (the AppArmor profile is a provisioning
@@ -424,6 +443,13 @@ netns_fixture_exec() {
 if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--sandbox-init" ]]; then
     shift
     _netns_sandbox_host_side || true
+    if ! _netns_sandbox_sysfs; then
+        if [[ "${1:-}" == --net ]]; then
+            echo "netns-topology: the $2 network is not this stack's: $NETNS_TOPOLOGY_WHY" >&2
+            exit 4
+        fi
+        echo "netns sandbox: $NETNS_TOPOLOGY_WHY; /sys/class/net names the host's devices" >&2
+    fi
     if [[ "${1:-}" == --net ]]; then
         _netns_build_network "$2" || exit 4
         export WZ_NET_FIXTURE="$2"
