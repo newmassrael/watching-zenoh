@@ -9080,9 +9080,15 @@ layer_c1ay_cargo_test_router_hat() {
 # stream over two TCP sessions) never compile under C1. This lane turns the
 # feature ON: runs the SSE unit + wire-e2e tests and clippy-gates the SSE cfg.
 layer_c1az_cargo_test_rest_sse() {
-    (cd crates \
-        && cargo test -p wz-rest --features rest-sse-subscribe --quiet \
-        && cargo clippy -p wz-rest --all-targets --features rest-sse-subscribe --quiet -- -D warnings)
+    _c1az_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1az || return 1
+    _runci_leg test-rest.rest-sse-subscribe -- \
+        _c1az_cargo test -p wz-rest --features rest-sse-subscribe --no-fail-fast --quiet
+    _runci_leg clippy-rest-alltargets.rest-sse-subscribe -- \
+        _c1az_cargo clippy -p wz-rest --all-targets --features rest-sse-subscribe --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1af — SHM transport (R3a+R3b): provider + live swap + e2e ─
