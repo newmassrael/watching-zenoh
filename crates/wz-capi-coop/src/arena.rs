@@ -281,6 +281,7 @@ pub enum ArenaPart {
     UdpPortQueue,
     DirectFaces,
     GroupRows,
+    PortRows,
     LinkRooms,
     ReassemblyRecord,
     ReassemblyBuffers,
@@ -345,6 +346,7 @@ impl ArenaPart {
             Self::UdpPortQueue => ("udp port queue", "UDP_PORT_SLOTS"),
             Self::DirectFaces => ("direct faces", "MAX_FACES"),
             Self::GroupRows => ("group rows", "MAX_TASKS"),
+            Self::PortRows => ("port rows", "MAX_ADMIN_LOCATORS"),
             Self::LinkRooms => ("link rooms", ""),
             Self::ReassemblyRecord => ("reassembly record", "REASSEMBLY_CHAINS"),
             Self::ReassemblyBuffers => ("reassembly buffers", "REASSEMBLY_CHAINS"),
@@ -410,6 +412,10 @@ const GROUP_RX_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use))) as
 /// ([`ArenaPlan::lay_group_rows`]): none where the tables take their memory on use, whose table
 /// of groups the open takes of the allocator.
 const GROUP_ROW_ROWS: usize = cfg!(all(feature = "group", not(wz_on_use))) as usize;
+/// The rows of the ports the session listens on, laid out at the open
+/// ([`ArenaPlan::lay_port_rows`]): none where the tables take their memory on use, whose ports
+/// take their rows of the allocator at the first.
+const PORT_TABLE_ROWS: usize = cfg!(all(feature = "listen", not(wz_on_use))) as usize;
 /// The slots of the datagrams the udp ports of a session that listens hold and their record, and the
 /// rows of the peers the ports took and of the datagrams sorted for them (`udp-listen`): none
 /// where the tables take their memory on use, whose ports take theirs of the heap.
@@ -500,6 +506,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + DIRECT_FACE_ROWS
     + GROUP_RX_ROWS
     + GROUP_ROW_ROWS
+    + PORT_TABLE_ROWS
     + PORT_RX_ROWS
     + HANDED_ROWS
     + ROOM_ROWS
@@ -2824,6 +2831,19 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         let (groups, _) = self.transport.group_rx;
         if groups > 0 {
             self.put(ArenaPart::GroupRows, groups, bytes);
+        }
+    }
+
+    /// Lay out the tables of the ports the session listens on where the arena lends them, a row of
+    /// each table of `row_bytes` for each port the plan counts
+    /// (`wz_runtime_coop::faces::PortTables`): each holds its port for the session's life. A plan
+    /// that counts no port lays none out. Laid out once, at the open, the plan not settled.
+    #[cfg(all(feature = "listen", not(wz_on_use)))]
+    pub(crate) const fn lay_port_rows(&mut self, row_bytes: [usize; 2]) {
+        let (_, listens) = self.transport.endpoint_rows;
+        if listens > 0 {
+            let bytes = self.sized(wz_runtime_coop::faces::lent_port_bytes(listens, row_bytes));
+            self.put(ArenaPart::PortRows, 1, bytes);
         }
     }
 

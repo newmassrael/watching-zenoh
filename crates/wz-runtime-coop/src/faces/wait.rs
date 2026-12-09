@@ -214,8 +214,12 @@ impl WaitRoom {
     }
 }
 
-impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: CountKind>
-    LinkSupervisor<L, F, N>
+impl<
+        L: SessionLinks<N>,
+        F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>,
+        N: CountKind,
+        S: SeqsGrow,
+    > LinkSupervisor<L, F, N, S>
 {
     /// What a read waits for, for at most `most_us` microseconds of the session's clock, the
     /// unit every bound it is read off is in: the input of every link that

@@ -314,6 +314,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::counted(rows, self.chains())
     }
 
+    /// The tables of the ports the config lists, a row of each for each port, taken of the
+    /// allocator at the first port kept in either.
+    #[cfg(feature = "listen")]
+    pub(in crate::engine) fn port_tables(
+        &mut self,
+    ) -> Result<PortTables<ListenerOf<L>, crate::StatePolicy>, ArenaRefused> {
+        Ok(PortTables::counted(self.endpoints().listens()))
+    }
+
     /// The session's runtime and its local set, made with `tables` over `clock` of the
     /// allocator. Refused when the allocator has no room for them.
     pub(in crate::engine) fn runtime(

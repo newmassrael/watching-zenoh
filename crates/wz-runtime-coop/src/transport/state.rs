@@ -15,7 +15,7 @@ use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
 use wz_runtime_core::TimeSource;
-use wz_session_core::bounded::Storage;
+use wz_session_core::bounded::SeqsGrow;
 #[cfg(feature = "group")]
 use wz_session_core::group_locator::{parse_group_locator, GroupLocator};
 use wz_session_core::link::SessionRuntime;
@@ -235,12 +235,12 @@ pub trait TransportFaces {
     type LinkStage: wz_session_core::unicast_rx::RxReassembly
         + crate::session_drive::MakeRouter<Self::LinkStage>
         + 'static;
-    /// The storage of the transport's own rows, the texts of the session's endpoints and the
-    /// buffers its reassembly chains stage into: the rows and the table its open lent, or, where
-    /// the session's tables take their memory on use, rows of the allocator counted to the
-    /// endpoints it names and taken at the first text written, and a buffer of each chain's own
-    /// taken at its first fragment ([`ChainStore`]).
-    type Policy: Storage + ChainStore;
+    /// The storage of the transport's own rows, the texts of the session's endpoints, the rows of
+    /// its ports (`crate::faces::PortTables`) and the buffers its reassembly chains stage into:
+    /// the rows and the table its open lent, or, where the session's tables take their memory on
+    /// use, rows of the allocator counted to the endpoints it names and taken at the first text
+    /// written, and a buffer of each chain's own taken at its first fragment ([`ChainStore`]).
+    type Policy: SeqsGrow + ChainStore;
 }
 
 /// The Router a transport holds of its session ([`TransportFaces::Router`]): what the transport
@@ -327,7 +327,7 @@ pub struct TransportState<T: TransportFaces> {
     /// under way, the ports listened on and a read's waits are the driver's
     /// (`wz_runtime_coop::faces`). What is declared is declared over each face, and a get is
     /// asked of each.
-    pub links: LinkSupervisor<T::Links, T::Face, CountOf<T>>,
+    pub links: LinkSupervisor<T::Links, T::Face, CountOf<T>, T::Policy>,
     /// The texts of the endpoints the session dials and listens on, written once when it opened
     /// into rows of the transport's storage (`TransportFaces::Policy`): a dial and a port name
     /// their endpoint by its row, and the config's copies went with the open.
@@ -971,8 +971,6 @@ impl<T: TransportFaces> TransportState<T> {
     /// does not parse, that the network opens no listener for, or whose port is taken; a build
     /// without `listen` answers every endpoint so.
     pub fn listen_on_config(&mut self) -> Result<(), TransportRefusal> {
-        #[cfg(feature = "listen")]
-        self.links.count_ports(self.endpoints.listens());
         #[cfg(feature = "listen")]
         for row in 0..self.endpoints.listens() {
             self.listen_row(row)?;
