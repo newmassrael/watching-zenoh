@@ -387,18 +387,23 @@ measuring build linked without that script; step 1 is decided from the code.
 
 ### 12.3 The record and its contract
 
-The link's send record is `TxLimits`'s word of each class, which held the budget and the ring and
-now holds the transport modes the handshake negotiated beside them: whether the link's frames carry
+The step tried: the link's send record as `TxLimits`'s word of each class, which holds the budget
+and the ring, holding the transport modes the handshake negotiated beside them: whether the link's frames carry
 their priority (the conduit a message of a priority rides) and whether its messages leave lean. A
-send read both off the session's facts, each a hold of the facts' lock, on every message; it reads
-them now in the one load of the word that answers the gate (`SendTerms`). The word is settled
+send reads both off the session's facts, each a hold of the facts' lock, on every message; it read
+them in the one load of the word that answers the gate (`SendTerms`). The word is settled
 where it was, at the link's establishment (`settle_tx_limits`), read only behind the data-send
 gate, and withdrawn with it at a reopen; a word withdrawn between the gate and the read is the
 gate's refusal. Every writer of a mode (the offer, the merge of the peer's, the cookie's restore)
-writes the settled word after the facts (`restate_send_modes`), so the copy never differs from
-what it was taken from; an unsettled word stays unsettled and takes the modes when it settles.
+wrote the settled word after the facts (`restate_send_modes`), so the copy never differed from
+what it was taken from.
 
-What the record does not take, and why:
+Measured and reverted: the step left the instructions where they were (put 3,832.3 to 3,830.2,
+the get 14,880.0 to 14,880.7, the peer's answer 12,966.2 to 12,967.9, host opprofile against the
+tip before it). The two holds of the facts it removed are short holds no one contends, and cost
+next to nothing; the send record stays the budget and ring `TxLimits` held before.
+
+What the record was not to take either, and why:
 
 - the reassembly bound: its owner sets it at any time, and it is one atomic load already;
 - the waits of a droppable and of a blocking message: the session's parameters, which do not move,
@@ -412,7 +417,8 @@ What the record does not take, and why:
 Each a commit, measured with `put`, `get` and `declare-qbl` on the host against the tip before it,
 and the shipped library's text; one that does not lower the instructions is reverted.
 
-1. The send record settled at establishment carries the negotiated modes, read in the gate's load.
+1. The send record settled at establishment carries the negotiated modes, read in the gate's load
+   (measured: no change, reverted).
 2. The room and the slot asked as one reservation, and the batch's hand-over as one call.
 3. The ring's holds of a frame that leads, as few as its reservation and its hand-back need.
 
