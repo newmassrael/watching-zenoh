@@ -1528,7 +1528,9 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for KeptSend<'_
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for ControlMsg<'_> {
     /// Send it over `actions`: whether the link took it. A retraction, a Final and a keep-alive
     /// count as taken once they are handed to the link, as one always has here. Every kind's
-    /// message is built by the session's one send of that kind.
+    /// message is built by the session's one send of that kind. Out of line: the kept write's
+    /// send (`KeptSend`) calls it beside the send's table.
+    #[inline(never)]
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
         let change = match *self {
             ControlMsg::Change(change) => change,

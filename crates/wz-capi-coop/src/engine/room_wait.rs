@@ -21,6 +21,15 @@ const NAMED_SENDER: u64 = 1 << 63;
 /// past the names the count gives under `NAMED_SENDER` and every plan leg's.
 const PROGRAM_SENDER: u64 = u64::MAX;
 
+/// How the passes of a send that waits for its links' room ended (`Session::passes_until_room`):
+/// with the last pass's outcome as it is, or with it handed to the answer of a sender that waits
+/// for no room and found none.
+#[derive(Clone, Copy)]
+enum PassesEnded {
+    Done,
+    ToReader,
+}
+
 /// How long a send waits for its links' room with nothing held (`Session::until_room`): its
 /// message's own deadline (`PushDeadline`). A message that may not be dropped waits its
 /// `wait_before_close`, within the lease (`blocking_wait_us`), and under
@@ -214,6 +223,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut pass: impl FnMut(bool, Option<&Again>, &mut DroppedOn) -> O,
         to_reader: impl FnOnce(O) -> O,
     ) -> O {
+        let pass: &mut dyn FnMut(bool, Option<&Again>, &mut DroppedOn) -> O = &mut pass;
+        let mut out = None;
+        let ended = self.passes_until_room(mark, wait, &mut |spent, again, no_room| {
+            out = Some(pass(spent, again, no_room));
+        });
+        // The passes make their first before anything ends them; a send that made none makes its
+        // last, its wait spent.
+        let out = match out {
+            Some(out) => out,
+            None => pass(true, None, &mut DroppedOn::none(mark)),
+        };
+        match ended {
+            PassesEnded::Done => out,
+            PassesEnded::ToReader => to_reader(out),
+        }
+    }
+
+    /// The passes of [`Self::until_room`], each handed to `pass`: how they ended. One body for
+    /// every send that waits for its links' room.
+    #[inline(never)]
+    fn passes_until_room(
+        &self,
+        mark: u64,
+        wait: &SendWait,
+        pass: &mut dyn FnMut(bool, Option<&Again>, &mut DroppedOn),
+    ) -> PassesEnded {
         let mut spent = false;
         #[cfg(wz_behind_waiters)]
         let mut again: Option<WaitingOnSet<'_, L::Waits>> = None;
@@ -228,7 +263,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let handed = again.as_deref();
             #[cfg(not(wz_behind_waiters))]
             let handed = again.as_ref();
-            let out = pass(spent, handed, &mut no_room);
+            pass(spent, handed, &mut no_room);
             #[cfg(wz_behind_waiters)]
             let behind = match again.as_mut() {
                 Some(waiting) => {
@@ -238,14 +273,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None => 0,
             };
             if no_room.is_empty() || spent {
-                return out;
+                return PassesEnded::Done;
             }
             if self.waits_for_no_room() {
                 if wait.droppable() {
                     self.count_unsent_drop();
-                    return out;
+                    return PassesEnded::Done;
                 }
-                return to_reader(out);
+                return PassesEnded::ToReader;
             }
             #[cfg(all(test, feature = "listen"))]
             if _counted.is_none() {
@@ -260,7 +295,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .behind_on(&no_room)
             };
             let Some(core) = self.live() else {
-                return out;
+                return PassesEnded::Done;
             };
             let now_us = core.0.now_us();
             let config = &core.0.engine.config;
@@ -284,7 +319,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.look_for_room(&no_room, &owing, left_us);
             }
             let Some(core) = self.live() else {
-                return out;
+                return PassesEnded::Done;
             };
             core.0.engine.transport.links.write_owed_now(&core.0.faces);
             spending.spend_to(core.0.now_us());
