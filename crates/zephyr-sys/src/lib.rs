@@ -60,6 +60,9 @@ pub mod socket {
     /// returns at once when nothing is queued, a send that takes only what the
     /// stack has room for.
     pub const MSG_DONTWAIT: c_int = 0x40;
+    /// `ZSOCK_MSG_TRUNC` (`include/zephyr/net/socket.h`): a datagram socket's read answers the
+    /// datagram's whole length, even where the buffer held only the head of it.
+    pub const MSG_TRUNC: c_int = 0x20;
     /// `ZSOCK_SHUT_WR`: end a connection's sending direction.
     pub const SHUT_WR: c_int = 1;
     /// `ZSOCK_SHUT_RDWR`: end a connection in both directions.

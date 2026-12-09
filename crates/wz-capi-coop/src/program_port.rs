@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A transport a C program supplies, as every C ABI over this engine makes it: the program's
-//! function pointers as the port the engine's links call ([`ProgramCalls`],
-//! `wz_session_core::app_transport::AppPort`), and its table held under the platform's lock.
+//! A transport a program supplies, as every ABI over this engine makes it: a C program's function
+//! pointers as the port the engine's links call ([`ProgramCalls`],
+//! `wz_session_core::app_transport::AppPort`), or a Rust program's port itself
+//! ([`transport_over`]), and its table held under the platform's lock.
 //!
 //! Each C ABI names the calls and their answers in its own vocabulary (the pico ABI's
 //! `zext_transport_*`, the zenoh-c ABI's `wz_capi_c_transport_*`), with the same numbers, and
@@ -74,11 +75,22 @@ pub fn transport(
     facts: DatagramFacts,
     thread: Option<fn() -> usize>,
 ) -> AppTransport {
+    transport_over(Box::new(calls), facts, thread)
+}
+
+/// [`transport`] over `port`, the calls of a program written against the port itself rather
+/// than through C: the Rust ABI's, under the same lock and table as a C program's, so every ABI
+/// holds one behaviour for the program's transport.
+pub fn transport_over(
+    port: Box<dyn AppPort>,
+    facts: DatagramFacts,
+    thread: Option<fn() -> usize>,
+) -> AppTransport {
     let mut table = AppLinkTable::new();
     table.state_datagram_facts(facts);
     let transport = AppTransport::new(
         Box::new(PortLock(wz_platform::sync::Lock::new(table))),
-        Box::new(calls),
+        port,
     );
     match thread {
         Some(thread) => transport.with_thread_reader(thread),
@@ -298,5 +310,34 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         drop(transport(calls(None), DatagramFacts::default(), None));
         assert_eq!(drops.load(Ordering::SeqCst), 1, "no drop, nothing run");
+    }
+    /// A program's port of its own: each open answered up, each send taken whole.
+    struct TakingPort;
+
+    impl AppPort for TakingPort {
+        fn open(&self, _: LinkHandle, _: AppLinkKind, _: &str) -> ProgramOpen {
+            ProgramOpen::Up
+        }
+
+        fn send(&self, _: LinkHandle, bytes: &[u8]) -> ProgramSend {
+            ProgramSend::Wrote(bytes.len())
+        }
+
+        fn close(&self, _: LinkHandle) {}
+    }
+
+    /// A transport over a Rust program's port calls that port, and holds the datagram facts it
+    /// was made with, as one over a C program's calls does. Turned red by a transport that
+    /// drops the port it was given for another, or the facts.
+    #[test]
+    fn a_transport_over_a_port_calls_that_port() {
+        let made = transport_over(Box::new(TakingPort), DatagramFacts::DESTINATION, None);
+        assert_eq!(made.datagram_facts(), DatagramFacts::DESTINATION);
+        let answer = made.call(|port| port.open(1, AppLinkKind::StreamDial, "tcp/192.0.2.1:7447"));
+        assert_eq!(answer, ProgramOpen::Up);
+        assert_eq!(
+            made.call(|port| port.send(1, b"abc")),
+            ProgramSend::Wrote(3)
+        );
     }
 }

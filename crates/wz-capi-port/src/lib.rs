@@ -128,7 +128,7 @@ pub use engine::{
     RedeclareRefusal, Retraction, SessionApi, Tickers, TokenState,
 };
 pub use entity_place::{keeps_place, CacheBytes, EntityPlace, PlaceLender};
-pub use link_facts::{LinkFacts, LinkRole};
+pub use link_facts::{LinkFacts, LinkRole, SessionLinkCounts};
 pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
 };

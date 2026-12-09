@@ -412,6 +412,46 @@ fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
     SessionDrive::close(&*first);
 }
 
+/// A member of a group reports the messages its group's link lost in the join's life, a count the
+/// session keeps (the test's network loses none), and no frames, which the group's link counts for
+/// no member; the session counts the group's link once beside the walk of its rows. Turned red by
+/// a member read as the port's unstated facts, or an engine that answers the port's provided
+/// counts, which keep none.
+#[cfg(feature = "link-facts")]
+#[test]
+fn lost_messages_of_a_group_member_are_its_group_links() {
+    use wz_capi_port::{LinkRole, SessionApi};
+
+    let network = Arc::new(Network::default());
+    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+    let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+    until_members_know_each_other(&first, &second);
+
+    let (row, _, facts) = SessionApi::face_link_facts_at(&*first, 0).expect("the member's row");
+    assert!(row.is_multicast, "CONTROL: the row is the member's");
+    assert_eq!(facts.role, LinkRole::Group);
+    assert_eq!(facts.lost_frames, None, "no member's frames are counted");
+    assert_eq!(
+        facts.messages_lost_this_life,
+        Some(0),
+        "the group's link's count, kept and nothing lost"
+    );
+    assert_eq!(
+        SessionApi::session_link_counts(&*first).groups_messages_lost_this_life,
+        Some(0),
+        "the group's link counted by the session"
+    );
+    SessionDrive::close(&*second);
+    SessionDrive::close(&*first);
+    assert_eq!(
+        SessionApi::session_link_counts(&*first),
+        wz_capi_port::SessionLinkCounts::default(),
+        "a closed session counts nothing"
+    );
+}
+
 /// A session told to join a group past its task cells is refused for want of a task cell, as its
 /// spawn would be, whether a face set is left for the group or not: `max_faces` of none leaves
 /// none past the groups the cells hold, one leaves a set and the spawn refuses. The CONTROL is the

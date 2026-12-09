@@ -17,143 +17,224 @@
 // derivative and a modified one: what is here are this crate's own tests of a router's admin
 // space; upstream has no file of them, and none of them is upstream's.
 
-//! The admin space a router answers, byte for byte, whichever engine runs it: every document under
-//! `@/<zid>/router/**` a router holding one client answers its own query with, as (key, encoding,
-//! payload), against the bytes the tokio engine answered (`admin_bytes.expected`). The test runs
-//! in a build of either engine, so both are held to the same bytes.
+//! The admin space a router answers, byte for byte: every document under `@/<zid>/router/**` a
+//! router holding one client answers its own query with, as (key, encoding, payload), against the
+//! fixed bytes of `admin_bytes.expected`. The bytes are the reference, never another engine's
+//! answer: each engine is judged against them alone, the cooperative engine's router here in the
+//! simulated world (`crate::api::sim_world`), and the tokio engine's over the host's loopback
+//! (`admin_bytes_host`), so either half goes with its engine and the reference stays.
 //!
-//! The router asks its own space, so no reply waits on a link. The ports the stack hands out are
-//! the only bytes no engine chooses, and they and the crate's version are named before the
-//! comparison.
-
-use std::time::{Duration, Instant};
+//! The router asks its own space, so no reply waits on a link. The locators are bytes no engine
+//! chooses, the world's or the host stack's, as is the default count of sending threads, which the
+//! host's processors choose; they and the crate's version are named before the comparison.
 
 use super::*;
 
 /// The router's id, as zenoh prints it.
-const ROUTER: &str = "a1b2c3d4e5f60718";
+pub(super) const ROUTER: &str = "a1b2c3d4e5f60718";
 /// The client's id.
-const CLIENT: &str = "f1e2d3c4b5a69788";
-/// The bytes the tokio engine's router answers, the ports and the version named.
-const EXPECTED: &str = include_str!("admin_bytes.expected");
-/// How long the router is given to hold what the client declared: a guard against a hang.
-const WAIT: Duration = Duration::from_secs(10);
+pub(super) const CLIENT: &str = "f1e2d3c4b5a69788";
+/// The bytes a router answers, its locators and the crate's version named.
+pub(super) const EXPECTED: &str = include_str!("admin_bytes.expected");
+/// The legs of the client's three declarations in the router's space.
+pub(super) const DECLARED: [&str; 3] = [
+    "subscriber/demo/admin/sub",
+    "queryable/demo/admin/qbl",
+    "token/demo/admin/token",
+];
 
-fn router(port: u16) -> Session {
-    open(
-        Config::from_json5(&format!(
-            r#"{{ id: "{ROUTER}", mode: "router",
-                  listen: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                  scouting: {{ multicast: {{ enabled: false }} }},
-                  adminspace: {{ enabled: true }} }}"#
-        ))
-        .expect("a configuration zenoh reads"),
-    )
-    .wait()
-    .expect("the router opens")
+/// The router that listens on `locator` and answers its admin space.
+pub(super) fn router_config(locator: &str) -> Config {
+    Config::from_json5(&format!(
+        r#"{{ id: "{ROUTER}", mode: "router",
+              listen: {{ endpoints: ["{locator}"] }},
+              scouting: {{ multicast: {{ enabled: false }} }},
+              adminspace: {{ enabled: true }} }}"#
+    ))
+    .expect("a configuration zenoh reads")
 }
 
-fn client(port: u16) -> Session {
-    open(
-        Config::from_json5(&format!(
-            r#"{{ id: "{CLIENT}", mode: "client",
-                  connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                  scouting: {{ multicast: {{ enabled: false }} }} }}"#
-        ))
-        .expect("a configuration zenoh reads"),
-    )
-    .wait()
-    .expect("the client opens")
+/// The client that dials `locator`.
+pub(super) fn client_config(locator: &str) -> Config {
+    Config::from_json5(&format!(
+        r#"{{ id: "{CLIENT}", mode: "client",
+              connect: {{ endpoints: ["{locator}"] }},
+              scouting: {{ multicast: {{ enabled: false }} }} }}"#
+    ))
+    .expect("a configuration zenoh reads")
 }
 
-/// Each document the router answers its own query on its whole space with, one line each,
-/// `key`, encoding and payload separated by a tab, sorted, the ports and the crate's version named.
-fn answered(session: &Session, router_port: u16) -> String {
-    let space = format!("@/{ROUTER}/router/**");
-    let replies = session.get(space.as_str()).wait().expect("the router asks");
-    let mut lines = Vec::new();
-    while let Ok(Some(reply)) = replies.recv_timeout(Duration::from_secs(2)) {
-        let Ok(sample) = reply.result() else {
-            continue;
-        };
-        lines.push(format!(
-            "{}\t{}\t{}",
-            sample.key_expr(),
-            sample.encoding(),
-            String::from_utf8_lossy(&sample.payload().to_bytes()),
-        ));
-    }
+/// What the client declares, which the router's space lists: a subscriber, a queryable and a
+/// token, held for as long as the value is.
+pub(super) type Declared = (
+    crate::pubsub::Subscriber<()>,
+    crate::query::Queryable<()>,
+    crate::liveliness::LivelinessToken,
+);
+
+/// Declare the client's three entities.
+pub(super) fn declare_three(client: &Session) -> Declared {
+    let subscriber = client
+        .declare_subscriber("demo/admin/sub")
+        .callback(|_| {})
+        .wait()
+        .expect("the client subscribes");
+    let queryable = client
+        .declare_queryable("demo/admin/qbl")
+        .callback(|_| {})
+        .wait()
+        .expect("the client declares a queryable");
+    let token = client
+        .liveliness()
+        .declare_token("demo/admin/token")
+        .wait()
+        .expect("the client declares a token");
+    (subscriber, queryable, token)
+}
+
+/// The space the router asks its own query of.
+pub(super) fn space() -> String {
+    format!("@/{ROUTER}/router/**")
+}
+
+/// One line of a reply's document: `key`, encoding and payload separated by a tab. A compressed
+/// payload is written as the document it carries, read back with the one codec of its content
+/// encoding, while its encoding still names the compression.
+pub(super) fn line_of(reply: &crate::query::Reply) -> Option<String> {
+    let sample = reply.result().ok()?;
+    let encoding = sample.encoding().to_string();
+    let payload = sample.payload().to_bytes();
+    let document = wz_admin::content_encoding::decoded(&encoding, &payload)
+        .expect("a reply whose encoding claims gzip carries a gzip stream");
+    Some(format!(
+        "{}\t{}\t{}",
+        sample.key_expr(),
+        encoding,
+        String::from_utf8_lossy(&document),
+    ))
+}
+
+/// `lines`, sorted, one each, with the router's locator `router_at` named `tcp/<router>`, every
+/// other `tcp/` locator `tcp/<client>`, the default count of sending threads named, and the
+/// crate's version named: the router listens on the one, the client's link comes from a locator
+/// the world or the host's stack chose, and the count is the host's processors' (upstream's
+/// `commons/zenoh-config/src/defaults.rs` @ `let num = 1 + ((num_cpus::get() - 1) / 4);`).
+pub(super) fn named(mut lines: Vec<String>, router_at: &str) -> String {
     lines.sort();
-    name_ports(&(lines.join("\n") + "\n"), router_port)
+    let threads = *zenoh_config::Config::default()
+        .transport()
+        .link()
+        .tx()
+        .threads();
+    name_locators(&(lines.join("\n") + "\n"), router_at)
         .replace(env!("CARGO_PKG_VERSION"), "<version>")
+        .replace(&format!("\"threads\":{threads},"), "\"threads\":<threads>,")
+        .replace(
+            &format!("\"threads\":{threads}}}"),
+            "\"threads\":<threads>}",
+        )
 }
 
-/// `text` with the router's port named `<router>` and every other loopback port `<client>`:
-/// the router listens on the one, and the client's link comes from a port the stack chose.
-fn name_ports(text: &str, router_port: u16) -> String {
-    const LOOPBACK: &str = "127.0.0.1:";
+/// `text` with `router_at` named `tcp/<router>` and every other `tcp/` locator `tcp/<client>`.
+fn name_locators(text: &str, router_at: &str) -> String {
+    const SCHEME: &str = "tcp/";
+    let router = router_at.strip_prefix(SCHEME).unwrap_or(router_at);
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find(LOOPBACK) {
-        let (before, after) = rest.split_at(at + LOOPBACK.len());
+    while let Some(at) = rest.find(SCHEME) {
+        let (before, after) = rest.split_at(at + SCHEME.len());
         out.push_str(before);
-        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
-        match after[..digits].parse::<u16>() {
-            Ok(port) if port == router_port => out.push_str("<router>"),
-            Ok(_) => out.push_str("<client>"),
-            Err(_) => {}
-        }
-        rest = &after[digits..];
+        let address = after
+            .bytes()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || b".:[]".contains(byte))
+            .count();
+        out.push_str(if &after[..address] == router {
+            "<router>"
+        } else {
+            "<client>"
+        });
+        rest = &after[address..];
     }
     out.push_str(rest);
     out
 }
 
-/// A router holding one client that declared a subscriber, a queryable and a token answers the
-/// bytes the tokio engine's router answers: its root with the client's session, its metrics, its
+/// What makes `answered` other bytes than `expected`, or `None` for the same bytes: the one
+/// judge both halves read.
+pub(super) fn differs(answered: &str, expected: &str) -> Option<String> {
+    (answered != expected)
+        .then(|| format!("--- answered ---\n{answered}--- expected ---\n{expected}--- end ---"))
+}
+
+/// `expected` with one byte changed: the CONTROL each half shows its judge red on.
+pub(super) fn one_byte_changed(expected: &str) -> String {
+    let at = expected.len() / 2;
+    let mut bytes = expected.as_bytes().to_vec();
+    bytes[at] = if bytes[at] == b'x' { b'y' } else { b'x' };
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// `text` names its locators as the router's and the client's, and the client's declarations
+/// are in it.
+pub(super) fn holds_the_declarations(text: &str) -> bool {
+    DECLARED.iter().all(|leg| text.contains(leg))
+}
+
+/// A router of the cooperative engine holding one client that declared a subscriber, a queryable
+/// and a token answers the expected bytes: its root with the client's session, its metrics, its
 /// configuration, each entity with its sources, its graph, its tables' limits and its surface.
-/// Turned red by an engine that answers a document the other does not, or another byte of one.
+/// CONTROL: the same answer against the expected bytes with one byte changed is judged other bytes.
+/// Turned red by an answer that adds or drops a document, or another byte of one.
+#[cfg(all(
+    feature = "engine-coop",
+    not(feature = "engine-tokio"),
+    feature = "app-transport",
+    feature = "program-driver",
+    feature = "time-base"
+))]
 #[test]
-fn a_router_answers_its_admin_space_in_the_bytes_of_the_tokio_engine() {
-    let port = unautoselected_port();
-    let router = router(port);
-    let client = client(port);
-    let _subscriber = client
-        .declare_subscriber("demo/admin/sub")
-        .callback(|_| {})
+fn a_router_answers_its_admin_space_in_the_expected_bytes() {
+    use crate::api::sim_world::World;
+
+    let world = World::new();
+    let router_at = World::locator(0);
+    let router = world
+        .open(router_config(&router_at))
+        .expect("the router opens");
+    let client = world
+        .open(client_config(&router_at))
+        .expect("the client opens");
+    let _declared = declare_three(&client);
+    world.turns_to_rest();
+    let replies = router
+        .get(space().as_str())
         .wait()
-        .expect("the client subscribes");
-    let _queryable = client
-        .declare_queryable("demo/admin/qbl")
-        .callback(|_| {})
-        .wait()
-        .expect("the client declares a queryable");
-    let _token = client
-        .liveliness()
-        .declare_token("demo/admin/token")
-        .wait()
-        .expect("the client declares a token");
-    // The router holds the three once their legs answer; what it answers then is compared.
-    let deadline = Instant::now() + WAIT;
-    let mut text = answered(&router, port);
-    while [
-        "subscriber/demo/admin/sub",
-        "queryable/demo/admin/qbl",
-        "token/demo/admin/token",
-    ]
-    .iter()
-    .any(|leg| !text.contains(leg))
-    {
-        assert!(
-            Instant::now() < deadline,
-            "the router never held the client's declarations:\n{text}"
-        );
-        std::thread::sleep(Duration::from_millis(200));
-        text = answered(&router, port);
+        .expect("the router asks");
+    world.turns_to_rest();
+    let mut lines = Vec::new();
+    let mut replies_read = 0;
+    let ended = loop {
+        match replies.try_recv() {
+            Ok(Some(reply)) => {
+                replies_read += 1;
+                lines.extend(line_of(&reply));
+            }
+            Ok(None) => break "the channel is empty",
+            Err(_) => break "the channel is closed",
+        }
+    };
+    let text = named(lines, &router_at);
+    assert!(
+        holds_the_declarations(&text),
+        "the router did not hold the client's declarations once the world rested ({replies_read} \
+         replies, then {ended}; {}):\n{text}",
+        world.reading()
+    );
+    if let Some(difference) = differs(&text, EXPECTED) {
+        panic!("the router answered other bytes than the expected.\n{difference}");
     }
     assert!(
-        text == EXPECTED,
-        "the router answered other bytes than the tokio engine's.\n--- answered ---\n{text}--- \
-         expected ---\n{EXPECTED}--- end ---"
+        differs(&text, &one_byte_changed(EXPECTED)).is_some(),
+        "CONTROL: one byte of the expected changed is judged other bytes"
     );
 }

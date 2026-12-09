@@ -408,6 +408,8 @@ mod sessions {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
+    use wz_host_test_support::stream_relay::StreamRelay;
+
     use super::*;
     use crate::abi::{z_loaned_keyexpr_t, z_owned_bytes_t};
     use crate::encoding::{z_encoding_from_str, z_encoding_move, z_owned_encoding_t};
@@ -699,6 +701,138 @@ mod sessions {
             );
 
             z_publisher_drop(z_publisher_move(&mut with_encoding));
+            z_publisher_drop(z_publisher_move(&mut publisher));
+            close(dialler);
+            z_subscriber_drop(z_subscriber_move(&mut subscriber));
+            close(listener);
+        }
+    }
+
+    /// zenoh's framing on a stream link: each batch after its length, two bytes little-endian.
+    /// The transport id of each batch's first message, and the bytes the batch took on the link.
+    fn batches(mut stream: &[u8]) -> Vec<(u8, usize)> {
+        let mut out = Vec::new();
+        while let [low, high, rest @ ..] = stream {
+            let len = usize::from(u16::from_le_bytes([*low, *high]));
+            assert!(
+                rest.len() >= len,
+                "a batch cut short: an offset is not a batch's end"
+            );
+            // The id is the low five bits of a transport message's header.
+            out.push((rest.first().map_or(0, |header| header & 0x1f), len + 2));
+            stream = &rest[len..];
+        }
+        assert!(
+            stream.is_empty(),
+            "a length cut short: an offset is not a batch's end"
+        );
+        out
+    }
+
+    /// The bytes of the batches other than keep-alives that the link carried between two offsets
+    /// of the relay, the dialler's and then the listener's.
+    fn spoken(relay: &StreamRelay, from: (usize, usize), to: (usize, usize)) -> (usize, usize) {
+        let (up, down) = relay.between(from, to);
+        let said = |stream: &[u8]| -> usize {
+            batches(stream)
+                .into_iter()
+                .filter(|(id, _)| *id != wz_session_core::wire_const::T_MID_KEEP_ALIVE)
+                .map(|(_, bytes)| bytes)
+                .sum()
+        };
+        (said(&up), said(&down))
+    }
+
+    /// Read from outside both sessions, at a relay on the link between them: a live change of a
+    /// publisher's priority sends nothing either way, while the same change made by undeclaring
+    /// the publisher and declaring it again sends what the two cost. A put after the live change
+    /// is the control that the relay counts what the dialler sends, and is heard with the new
+    /// priority. Turned red by a change of settings that tells the peer anything.
+    #[test]
+    fn a_live_settings_change_sends_nothing_where_declaring_again_does() {
+        let listen_port = wz_host_test_support::free_port();
+        let heard = Mutex::new(Vec::<(String, c_int)>::new());
+        let ctx = core::ptr::from_ref(&heard).cast_mut().cast::<c_void>();
+        let heard_with = |priority: c_int| {
+            heard
+                .lock()
+                .expect("the list")
+                .iter()
+                .any(|(key, heard)| key == "demo/pubwire/a" && *heard == priority)
+        };
+        // SAFETY: every pointer is to a live value of this frame; each owned block starts null
+        // and is let go before the frame ends.
+        unsafe {
+            let listener = open(Z_CONFIG_LISTEN_KEY, &format!("tcp/127.0.0.1:{listen_port}"));
+            let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+            assert_eq!(z_closure_sample(&mut closure, Some(hear), None, ctx), Z_OK);
+            let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+            let all = key("demo/pubwire/**");
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(&listener),
+                    &mut subscriber,
+                    &all,
+                    z_closure_sample_move(&mut closure),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+            let relay = StreamRelay::start(listen_port);
+            let dialler = open(
+                Z_CONFIG_CONNECT_KEY,
+                &format!("tcp/127.0.0.1:{}", relay.port()),
+            );
+            let zs = z_session_loan(&dialler);
+            let mut options: z_publisher_options_t = core::mem::zeroed();
+            z_publisher_options_default(&mut options);
+            options.priority = 3;
+            let at = key("demo/pubwire/a");
+            let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+            assert_eq!(z_declare_publisher(zs, &mut publisher, &at, &options), Z_OK);
+            until_heard("the declared priority", &publisher, || heard_with(3));
+            let settle = || relay.settled(Duration::from_millis(300), Duration::from_secs(10));
+
+            let before = settle();
+            let change = zext_publisher_settings_t {
+                struct_size: core::mem::size_of::<zext_publisher_settings_t>(),
+                stated: ZEXT_QOS_PRIORITY,
+                priority: 6,
+                ..zext_publisher_settings_t::default()
+            };
+            assert_eq!(
+                zext_publisher_set_settings(z_publisher_loan(&publisher), &change),
+                Z_OK
+            );
+            let changed = settle();
+            let live = spoken(&relay, before, changed);
+
+            put(&publisher);
+            let sent = settle();
+            let control = spoken(&relay, changed, sent);
+
+            z_publisher_drop(z_publisher_move(&mut publisher));
+            options.priority = 6;
+            assert_eq!(z_declare_publisher(zs, &mut publisher, &at, &options), Z_OK);
+            let declared = settle();
+            let again = spoken(&relay, sent, declared);
+            std::eprintln!(
+                "bytes on the link, dialler then listener: live change {live:?}, \
+                 one put {control:?}, undeclared and declared again {again:?}"
+            );
+
+            assert_eq!(
+                live,
+                (0, 0),
+                "a live change of settings is silent on the link"
+            );
+            assert_ne!(control.0, 0, "the relay counts what the dialler sends");
+            assert_ne!(
+                again.0, 0,
+                "declaring again tells the link the publisher's undeclaration and declaration"
+            );
+            until_heard("the changed priority", &publisher, || heard_with(6));
+
             z_publisher_drop(z_publisher_move(&mut publisher));
             close(dialler);
             z_subscriber_drop(z_subscriber_move(&mut subscriber));

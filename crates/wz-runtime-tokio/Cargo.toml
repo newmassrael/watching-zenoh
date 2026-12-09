@@ -294,6 +294,10 @@ adminspace-metrics = [
     "wz-admin/adminspace-metrics",
     "query-selector-parameters",
 ]
+# metrics-gzip — the metrics leg compressed as upstream's is, gzipped unless a GET states
+# `compression=false` (wz-admin's feature of the same name, which says why). The zenoh preset
+# alone turns it on.
+metrics-gzip = ["adminspace-metrics", "wz-admin/metrics-gzip"]
 # adminspace-introspection-handlers (§5.23) — the per-entity subscriber/queryable
 # admin introspection. Composes adminspace-core (the reply machinery) + the
 # wz-admin reply legs, and the caller-side live materialization: the

@@ -34,6 +34,9 @@ inputs:
   minutes:
     description: The calling step's `timeout-minutes`, counted from this action's first step
     required: true
+  save:
+    description: "`false` on a candidate's run (`sha`), which is dispatched on main to judge another commit and saves nothing. Each save is also held to main's own runs here, as every save states it (workflow_cache_budget_gate). The caller passes `!inputs.sha`, its own input; an action reads only its own (scripts/lib/night_dispatch.py --check holds that)"
+    required: true
 runs:
   using: composite
   steps:
@@ -43,9 +46,11 @@ runs:
         WZ_PACKAGE_ARCH: ${{ inputs.arch }}
         WZ_PACKAGE_DIR: ${{ inputs.package }}
         WZ_PROGRAMS_MINUTES: ${{ inputs.minutes }}
+        WZ_PROGRAMS_SAVE: ${{ inputs.save }}
       run: |
         echo "WZ_PROGRAMS_START=$(date +%s)" >> "$GITHUB_ENV"
         [[ "$WZ_PROGRAMS_MINUTES" =~ ^[1-9][0-9]*$ ]] || { echo "::error::\`minutes\` is a whole number of minutes, not '$WZ_PROGRAMS_MINUTES'"; exit 1; }
+        [[ "$WZ_PROGRAMS_SAVE" == true || "$WZ_PROGRAMS_SAVE" == false ]] || { echo "::error::\`save\` is true or false, not '$WZ_PROGRAMS_SAVE'"; exit 1; }
         set -- "$(cygpath -u "$WZ_PACKAGE_DIR")"/*-windows-"$WZ_PACKAGE_ARCH"-nostd-*.zip
         if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
           line="pico-upstream on Windows $WZ_PACKAGE_ARCH: no verdict, its prerequisite failed: $WZ_PACKAGE_DIR holds no single nostd package of this width"
@@ -90,7 +95,8 @@ runs:
     # The router is a function of its version, its channel and the runner, so a run takes the one an
     # earlier run built rather than building it again inside its own deadline: on a push run of
     # 2026-12-08 the build took 307 s of the 28 minutes the programs had. `cargo install` finds a
-    # restored router installed and returns; on a miss it builds, and a run on main saves the build.
+    # restored router installed and returns; on a miss it builds, and a run of main's own head saves
+    # the build (`save`; a candidate's run, dispatched on main to judge another commit, does not).
     - name: Restore the router an earlier run built at this pin
       id: zenohd-cache
       uses: actions/cache/restore@v4
@@ -111,12 +117,68 @@ runs:
           exit 1
         fi
 
-    - name: Save the router for the next run (a miss on main only)
-      if: github.ref == 'refs/heads/main' && steps.zenohd-cache.outputs.cache-hit != 'true'
+    - name: Save the router for the next run (a miss, on a run that saves)
+      if: github.ref == 'refs/heads/main' && inputs.save == 'true' && steps.zenohd-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
       with:
         path: ${{ runner.temp }}/zenohd
         key: ${{ steps.zenohd-cache.outputs.cache-primary-key }}
+
+    # A pin moves in two landings, declare then move (scripts/lib/router_pin_warm.py): while a move
+    # is declared, a run that saves builds the declared router once and saves it under the key the
+    # moved pin reads, so no run after the move builds it inside its deadline. The build is taken
+    # from this run's programs, once per declaration; pre-push gate 0w holds the move back until
+    # the key is saved.
+    - name: Read the release the router pin is declared to move to (a run that saves)
+      if: github.ref == 'refs/heads/main' && inputs.save == 'true'
+      shell: bash
+      run: |
+        next="$(python scripts/lib/router_pin_warm.py --next | tr -d '\r')" \
+          || { echo "::error::scripts/lib/router_pin_warm.py does not answer which release the pin moves to"; exit 1; }
+        if [ -z "$next" ]; then
+          echo "router pin: no move declared"
+          exit 0
+        fi
+        channel="$(python scripts/lib/upstream_release_distance.py --toolchain "eclipse-zenoh/zenoh@${next}" | tr -d '\r')" \
+          || { echo "::error::the release record does not answer for zenoh ${next}, which the pin is declared to move to"; exit 1; }
+        [ -n "$channel" ] || { echo "::error::the release record holds no channel for zenoh ${next}"; exit 1; }
+        echo "ZENOHD_NEXT_VERSION=${next}" >> "$GITHUB_ENV"
+        echo "ZENOHD_NEXT_CHANNEL=${channel}" >> "$GITHUB_ENV"
+        echo "router pin: declared to move to zenohd ${next} on channel ${channel}"
+
+    - name: Look for the declared router a run of main saved
+      id: zenohd-next-cache
+      if: github.ref == 'refs/heads/main' && inputs.save == 'true' && env.ZENOHD_NEXT_VERSION != ''
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/zenohd-next
+        key: pico-upstream-zenohd-${{ env.ZENOHD_NEXT_VERSION }}-${{ env.ZENOHD_NEXT_CHANNEL }}-${{ runner.os }}-${{ runner.arch }}
+        lookup-only: true
+
+    - name: Build the declared router (no run of main saved it yet)
+      id: zenohd-next-build
+      if: github.ref == 'refs/heads/main' && inputs.save == 'true' && env.ZENOHD_NEXT_VERSION != '' && steps.zenohd-next-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        temp="$(cygpath -u "$RUNNER_TEMP")"
+        started=$(date +%s)
+        rustup toolchain install "$ZENOHD_NEXT_CHANNEL" --profile minimal
+        if cargo "+$ZENOHD_NEXT_CHANNEL" install zenohd --version "$ZENOHD_NEXT_VERSION" --locked --root "$temp/zenohd-next"; then
+          echo "built=true" >> "$GITHUB_OUTPUT"
+          line="zenohd $ZENOHD_NEXT_VERSION, which the pin is declared to move to, built in $(( $(date +%s) - started )) s of this run's programs"
+        else
+          line="zenohd $ZENOHD_NEXT_VERSION, which the pin is declared to move to, did not build: the move stays held (pre-push gate 0w)"
+          echo "::warning::$line"
+        fi
+        echo "$line"
+        echo "$line" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Save the declared router for the landing that moves the pin
+      if: github.ref == 'refs/heads/main' && inputs.save == 'true' && steps.zenohd-next-build.outputs.built == 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ runner.temp }}/zenohd-next
+        key: pico-upstream-zenohd-${{ env.ZENOHD_NEXT_VERSION }}-${{ env.ZENOHD_NEXT_CHANNEL }}-${{ runner.os }}-${{ runner.arch }}
 
     - name: zenoh-pico's own programs on the package
       shell: bash

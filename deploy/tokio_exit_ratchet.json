@@ -97,6 +97,7 @@
         "declaration-watch",
         "shared-key-ids",
         "shared-memory",
+        "stats",
         "tracing-instrument",
         "transport_quic",
         "transport_serial",

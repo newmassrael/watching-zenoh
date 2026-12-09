@@ -7,7 +7,7 @@
 //! Upstream's storage service declares a subscriber on the storage's key and a complete queryable
 //! on the same key, and routes each sample to the newer-wins gate and each query to the stored set
 //! (`plugins/zenoh-plugin-storage-manager/src/storages_mgt/service.rs` @
-//! `let storage_sub = match self.session.declare_subscriber(&self.key_expr).await {`). Those two
+//! `let storage_sub = match self.session.declare_subscriber(storage_key_expr).await {`). Those two
 //! declarations, the clock an unstamped sample is stamped with and the reading of a declaration the
 //! transport could not carry are all this asks of the session it is hosted on; the gate and the
 //! answer are [`StorageState`]'s. So the service is written once here and every host (the tokio

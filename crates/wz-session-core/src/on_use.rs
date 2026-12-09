@@ -1246,6 +1246,10 @@ impl KeyMaker<HeapKey> for BudgetKeys {
     fn lookup<'t>(&self, text: &'t str) -> &'t str {
         text
     }
+
+    fn key_found(&self, found: &str) -> Result<HeapKey, KeyUnkept> {
+        self.key(found)
+    }
 }
 
 #[cfg(test)]

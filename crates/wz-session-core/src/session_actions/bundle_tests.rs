@@ -307,6 +307,8 @@ struct CountingLink {
     writer_only: AtomicUsize,
     /// Whether the link drops each write as past what one write holds, writing nothing.
     oversize: AtomicBool,
+    /// Whether the link answers that it has no room for a frame.
+    full: AtomicBool,
     /// The bytes of each write the link took, in order.
     frames: std::sync::Mutex<alloc::vec::Vec<alloc::vec::Vec<u8>>>,
 }
@@ -334,6 +336,19 @@ impl BoxedLinkDriver for CountingLink {
 
     fn tx_writer_only(&self) {
         self.writer_only.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn wait_for_room_for(
+        &self,
+        _class: Reliability,
+        _priority: crate::qos::Priority,
+        _wait: crate::link::RoomWait,
+    ) -> crate::link::RoomAnswer {
+        crate::link::RoomAnswer::at_once(if self.full.load(Ordering::SeqCst) {
+            crate::link::LinkRoom::Congested
+        } else {
+            crate::link::LinkRoom::Free
+        })
     }
 }
 
@@ -701,6 +716,66 @@ fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
     assert!(
         !actions.link.tx.transport_available.is_open(),
         "the writer gone closed the send gate"
+    );
+}
+
+/// A message the session answered as sent and its link did not carry is counted lost on the link
+/// for the link's life: one in a frame the driver dropped, and one dropped for want of room before
+/// it entered a frame. A reconnect's placement starts the count again, and leaves the frames the
+/// link lost as they were. The CONTROL is the message written, which is not counted. Turned red
+/// by a given-up frame or a congestion drop left out of the count, or a count the placement keeps.
+#[cfg(all(
+    feature = "link-loss-count",
+    feature = "codec-push",
+    not(feature = "tx-lend-only"),
+    not(feature = "transport-batching")
+))]
+#[test]
+fn lost_messages_the_link_did_not_carry_are_counted_for_its_life() {
+    let (actions, link) = bundle();
+    actions.open_without_handshake();
+    assert_eq!(actions.send_push_literal("a/b", b"x", true), Ok(()));
+    assert_eq!(
+        actions.link_messages_lost_at(0),
+        Some(0),
+        "CONTROL: a message written is not lost"
+    );
+    assert_eq!(actions.link_messages_lost_at(1), None, "one link");
+
+    link.oversize.store(true, Ordering::SeqCst);
+    assert_eq!(actions.send_push_literal("a/b", b"x", true), Ok(()));
+    assert_eq!(actions.link_lost_frames_at(0), Some(1), "its frame lost");
+    assert_eq!(
+        actions.link_messages_lost_at(0),
+        Some(1),
+        "the message of the frame the driver dropped"
+    );
+
+    link.oversize.store(false, Ordering::SeqCst);
+    link.full.store(true, Ordering::SeqCst);
+    assert_eq!(actions.send_push_literal("a/b", b"x", true), Ok(()));
+    assert_eq!(
+        actions.link_lost_frames_at(0),
+        Some(1),
+        "no frame was handed over"
+    );
+    assert_eq!(
+        actions.link_messages_lost_at(0),
+        Some(2),
+        "the message dropped for want of room"
+    );
+
+    let next = Arc::new(CountingLink::default());
+    place_next(&actions, &next);
+    assert_eq!(
+        actions.link_messages_lost_at(0),
+        Some(0),
+        "the next life counts from zero"
+    );
+    assert_eq!(
+        actions.link_lost_frames_at(0),
+        Some(1),
+        "the frames lost are kept"
     );
 }
 
@@ -9671,6 +9746,90 @@ mod lease_expiry {
         );
         let frames = link.frames.lock().expect("no write panicked");
         frames[before..].to_vec()
+    }
+
+    /// A step in a state with a handshake deadline holds the link's due it read, as a step outside
+    /// one does: a driver that waits on the link's word with the handshake's deadline beside it
+    /// waits for the earlier of the two, not for a word left to be read anew, which it would find
+    /// due at every step until a time that then never comes. The CONTROL is the word before the
+    /// step: to be read. Turned red by a step in a handshake that reads the deadlines and holds
+    /// nothing, at the opening's step or at the wait's reading.
+    #[test]
+    fn a_step_in_a_handshake_holds_the_links_due() {
+        let (actions, _link) = bundle();
+        let mut engine =
+            crate::drive::new_session_engine::<PlainRuntime, StillClock>(&actions, NoEntropy);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        for event in [E::OutboundStart, E::LinkOpened] {
+            step_session(&mut engine, event);
+        }
+        assert!(
+            engine.get_current_state() == S::SentInitSyn,
+            "CONTROL: the session waits for its InitAck"
+        );
+        assert_eq!(
+            actions.link.held_due_ms(),
+            None,
+            "CONTROL: the word is to be read"
+        );
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        let opening_ms = SessionTimeouts::spec_defaults().opening_ms;
+        assert_eq!(
+            timers.next_due_ms(&engine, &*actions, 10),
+            Some(10 + 1 + opening_ms),
+            "the wait is the opening's deadline"
+        );
+        assert_eq!(
+            actions.link.held_due_ms(),
+            Some(u64::MAX),
+            "and the wait's reading held the link's due: no duty armed"
+        );
+        actions.link.rearm();
+        timers.fire_due(&mut engine, &*actions, 20, &mut |_: IterationEvent<
+            '_,
+            '_,
+        >| {});
+        assert_eq!(
+            actions.link.held_due_ms(),
+            Some(u64::MAX),
+            "the step held the link's due it read"
+        );
+    }
+
+    /// A session the lease's expiry left in Closing holds its link's due, which has no duty armed
+    /// once Established is left: its driver waits for the closing's deadline. Turned red by a step
+    /// in Closing that leaves the word to be read anew, which a driver that reads the word finds
+    /// due at once, at every step, while the closing's time never comes.
+    #[cfg(feature = "lease-expiry-close")]
+    #[test]
+    fn a_closing_session_holds_its_links_due() {
+        let (actions, link, mut engine) = established();
+        let _ = expire(&actions, &link, &mut engine);
+        assert!(
+            engine.get_current_state() == S::Closing,
+            "CONTROL: the expiry closes the session"
+        );
+        let now = actions
+            .link
+            .fact_established_at(|slot| *slot)
+            .expect("CONTROL: Established stamped its instant")
+            + 1
+            + actions.adopted_lease_ms();
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        timers.fire_due(&mut engine, &*actions, now, &mut |_: IterationEvent<
+            '_,
+            '_,
+        >| {});
+        assert_eq!(
+            actions.link.held_due_ms(),
+            Some(u64::MAX),
+            "the step held the link's due: nothing is armed in Closing"
+        );
+        assert_eq!(
+            timers.next_due_ms(&engine, &*actions, now),
+            Some(now + 1 + SessionTimeouts::spec_defaults().closing_ms),
+            "the wait is the closing's deadline"
+        );
     }
 
     /// Established's exit ran once: the lease was stopped, and the keep-alive in a build that has

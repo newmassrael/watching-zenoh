@@ -98,6 +98,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("config-verdict", &["core", "c"]),
     ("identity-make", &["core", "c"]),
     ("lifecycle-doors", &["core", "c"]),
+    ("layout-doors", &["core", "c"]),
     ("segment-sender", &["core", "pico", "c"]),
     ("transfer-receiver", &["core", "pico"]),
     ("transfer-sender", &["core", "pico"]),
@@ -151,9 +152,10 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("udp-listen", &["core", "pico"]),
     ("link-admission", &["core", "pico", "c"]),
     ("accept-cookie", &["core", "pico"]),
+    ("interface-list-no-heap", &["core", "pico"]),
     ("face-send-places", &["core", "pico"]),
     ("concurrent-reads", &["core", "pico", "c"]),
-    ("reassembly-router", &["core", "pico"]),
+    ("reassembly-router", &["core", "pico", "c"]),
     ("handshake-regions", &["core", "pico"]),
     ("lease-expiry-close", &["core", "pico", "c"]),
     ("ext-body-rules", &["core", "pico"]),
@@ -1004,6 +1006,24 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["once", "again"],
         "once",
     ),
+    (
+        "declared-key-announce",
+        "WZ_POLICY_DECLARED_KEY_ANNOUNCE",
+        &["at-declare", "at-first-entity"],
+        "at-declare",
+    ),
+    (
+        "declared-key-retire",
+        "WZ_POLICY_DECLARED_KEY_RETIRE",
+        &["at-undeclare", "at-close"],
+        "at-undeclare",
+    ),
+    (
+        "link-refusal",
+        "WZ_POLICY_LINK_REFUSAL",
+        &["close-with-reason", "fin"],
+        "close-with-reason",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
@@ -1095,6 +1115,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
         "discard",
     ),
     ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh-pico", "again"),
+    ("WZ_POLICY_LINK_REFUSAL", "zenoh-pico", "fin"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.

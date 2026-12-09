@@ -46,7 +46,16 @@ pub const READS: Reads = Reads {
 const RUN_CI: &str = "scripts/run-ci.sh";
 static FUNCTION: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^([A-Za-z_][A-Za-z0-9_]*)\(\) \{", pyre::NONE));
-static BUILD: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bcargo build\b", pyre::NONE));
+/// A function opened on a line of its own, at any depth: a lane's helper is opened inside it.
+static WRAPPER_OPEN: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"^([A-Za-z_][A-Za-z0-9_]*)\(\) \{$", pyre::NONE));
+/// A body that runs cargo with the caller's words and nothing else, in a directory or not.
+static CARGO_FORWARD: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r#"^(?:\(cd [^\s()&;|]+ && cargo "\$@"\)|cargo "\$@")$"#,
+        pyre::NONE,
+    )
+});
 /// Where one command of a shell line ends.
 static COMMAND_END: LazyLock<Re> = LazyLock::new(|| Re::new(r"&&|\|\||\)|;|\||`", pyre::NONE));
 /// The flags that pick which artifact a build writes; one that takes a value ends in `=`.
@@ -177,7 +186,8 @@ scraper reads the literal line, so a shell variable there would drop the whole s
 closure); what can be removed is the silence.
 
 THE POPULATION, derived. Every function of `scripts/run-ci.sh`, every `cargo build` in it (a
-continued line is one line, and one line may hold several builds), grouped by package and by
+continued line is one line, and one line may hold several builds; a build spelled through a
+function whose whole body is `cargo "$@"`, in a directory or not, is a cargo build too), grouped by package and by
 what selects the artifact (`--target`, `--bin`, `--example`, `--release`, `--target-dir`, ...).
 A build that makes a feature statement (`--features`, `--no-default-features`) is one of the
 group's builds; a build that makes none is the crate's own default, restates nothing and cannot
@@ -311,8 +321,31 @@ fn parse_build(command: &str) -> (Vec<String>, String, Option<Statement>) {
 }
 
 /// Every stating build, grouped.
+/// The functions of the script whose whole body runs cargo with the caller's words, as a lane's
+/// `_c1ay_cargo() { (cd crates && cargo "$@") }` does: a build spelled through one is a cargo
+/// build, and the lane that spells it so builds the artifact all the same.
+fn cargo_wrappers(text: &str) -> BTreeSet<String> {
+    let lines: Vec<&str> = text.split('\n').map(str::trim).collect();
+    lines
+        .windows(3)
+        .filter_map(|w| {
+            let name = WRAPPER_OPEN.match_(w[0])?.g(1).to_string();
+            (CARGO_FORWARD.match_(w[1]).is_some() && w[2] == "}").then_some(name)
+        })
+        .collect()
+}
+
+/// `cargo build`, or `<wrapper> build` for each of `wrappers`.
+fn build_re(wrappers: &BTreeSet<String>) -> Re {
+    let names: Vec<&str> = std::iter::once("cargo")
+        .chain(wrappers.iter().map(String::as_str))
+        .collect();
+    Re::new(&format!(r"\b(?:{}) build\b", names.join("|")), pyre::NONE)
+}
+
 fn builds(text: &str) -> Groups {
     let mut found = Groups::new();
+    let build = build_re(&cargo_wrappers(text));
     let mut function: Option<String> = None;
     for (number, line) in logical_lines(text) {
         if let Some(opened) = FUNCTION.match_(&line) {
@@ -329,7 +362,7 @@ fn builds(text: &str) -> Groups {
         if line.trim_start_matches(is_space).starts_with('#') {
             continue;
         }
-        let starts: Vec<usize> = BUILD.finditer(&line).iter().map(|m| m.start()).collect();
+        let starts: Vec<usize> = build.finditer(&line).iter().map(|m| m.start()).collect();
         for (i, &start) in starts.iter().enumerate() {
             let end = starts.get(i + 1).copied().unwrap_or(line.len());
             let piece = &line[start..end];
@@ -777,6 +810,28 @@ mod tests {
             .stderr
             .contains("layer_z_zenohd_interop / wz-ap-demo opens with one feature statement"));
         assert!(report.stderr.contains("declared but builds no two"));
+    }
+
+    #[test]
+    fn lane_build_restore_gate_reads_a_build_spelled_through_a_cargo_wrapper() {
+        let script = "layer_x() {\n    \
+            _x_cargo() {\n        (cd crates && cargo \"$@\")\n    }\n    \
+            _x_quiet() {\n        (cd crates && cargo \"$@\" --quiet)\n    }\n    \
+            _runci_leg a -- _x_cargo build -p p --features a --quiet\n    \
+            _runci_leg b --after a -- _x_cargo build -p p --features b\n    \
+            _x_quiet build -p q --features a\n    \
+            _x_quiet build -p q --features b\n}\n";
+        // Red if a wrapper that forwards cargo is not read, or one that adds words is.
+        assert_eq!(
+            cargo_wrappers(script).into_iter().collect::<Vec<_>>(),
+            ["_x_cargo"]
+        );
+        let found = builds(script);
+        let keys: Vec<(&str, &str, usize)> = found
+            .iter()
+            .map(|((f, p, _), seq)| (f.as_str(), p.as_str(), distinct(seq)))
+            .collect();
+        assert_eq!(keys, [("layer_x", "p", 2)]);
     }
 
     #[test]

@@ -239,6 +239,10 @@ const CAPABILITIES: &[Capability] = &[
         doors: &["wz_capi_c_identity_make"],
     },
     Capability {
+        name: "layout-doors",
+        doors: &["wz_capi_c_layout", "wz_capi_c_layout_name"],
+    },
+    Capability {
         name: "lifecycle-doors",
         doors: &["wz_capi_c_lifecycle_key", "wz_capi_c_lifecycle_read"],
     },
@@ -332,8 +336,6 @@ const DOORS_OF_NO_CAPABILITY: &[&str] = &[
     "wz_capi_c_config_disposition",
     "wz_capi_c_config_honoured",
     "wz_capi_c_config_honoured_count",
-    "wz_capi_c_layout",
-    "wz_capi_c_layout_name",
 ];
 
 /// The prefix of the library's wz-own doors.
@@ -877,6 +879,12 @@ fn a_wz_capi_c_library_without_group_exports_none_of_its_doors() {
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_identity_make_exports_none_of_its_doors() {
     the_default_library_exports_none_of("identity-make");
+}
+
+#[test]
+#[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
+fn a_wz_capi_c_library_without_layout_doors_exports_none_of_its_doors() {
+    the_default_library_exports_none_of("layout-doors");
 }
 
 #[test]

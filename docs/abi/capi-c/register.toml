@@ -1,14 +1,14 @@
 # The numbers of wz-capi-c's own C ABI: each revision with its major and what it changed, and
-# each wz_capi_c_* door with the revision that brought it. Written by the landing of each
-# change (scripts/lib/abi_register.py), never by hand; the revision the library and its header
-# state is generated from it (docs/design/abi-revision-at-landing.md).
+# each wz_capi_c_* function with the revision that brought it. Written by the landing of
+# each change (scripts/lib/abi_register.py), never by hand; the revision the library and its
+# header state is generated from it (docs/design/abi-revision-at-landing.md).
 #
-# The doors are the functions crates/wz-capi-c/include/wz_capi_c.h declares with the prefix
+# The rows are the functions crates/wz-capi-c/include/wz_capi_c.h declares with the prefix
 # its include guard names (capi_c_wz_door_header.declared), read with no compiler. That the
 # built library exports exactly these, in every profile, and answers this revision from
 # wz_capi_c_abi_version is held by scripts/lib/capi_c_abi_pin.py, which reads the library
-# with nm and loads it. The z_* / zc_* / ze_* doors are upstream zenoh-c's contract and have
-# no row; a change of what one does, as wz_capi_c.h states it, is a revision of meaning.
+# with nm and loads it. The z_* / zc_* / ze_* functions are upstream zenoh-c's contract and
+# have no row; a change of what one does, as wz_capi_c.h states it, is a revision of meaning.
 family = "capi-c"
 released_majors = []
 
@@ -376,6 +376,20 @@ with no thread of the session's own; `session-step` adds `wz_capi_c_session_step
 report. The codes `WZ_CAPI_C_E_UNSUPPORTED` (-105) through `WZ_CAPI_C_E_STEP_REENTERED` (-113)
 come with them. The pico ABI's `zext_transport_*`, `zext_config_set_drive` and
 `zext_session_step` are the same doors, with the same numbers.
+'''
+
+[[revision]]
+revision = 28
+major = 1
+records = ["layout-doors"]
+summary = '''
+The layout report (`wz_capi_c_layout`, `wz_capi_c_layout_name`) is exported by a build with
+`layout-doors`, off by default, and no longer by every build: a library built with no feature
+named lacks both functions.
+A break, approved by the coordinator, 2026-12-09: the default export set loses them, a break: Extension functions with no counterpart in upstream zenoh-c, moved behind the default-off
+`layout-doors`: a program reads a type's size from zenoh_opaque.h at compile time, and the report
+is for the gates that hold this library's types to upstream's, which build with it on. The functions'
+signatures and answers are unchanged.
 '''
 
 [[symbol]]

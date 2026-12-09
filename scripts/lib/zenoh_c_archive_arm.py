@@ -290,6 +290,9 @@ CAPABILITY_FEATURES = frozenset({
     # A node's lifecycle verbs from a client (`wz_capi_c_lifecycle_*`): two wz-own doors and the
     # structs they take, no zenoh-c type; off in the default and in every arm.
     "lifecycle-doors",
+    # The layout report (`wz_capi_c_layout`, `wz_capi_c_layout_name`): two wz-own doors that read
+    # the types' footprints and move none; off in the default and in every arm.
+    "layout-doors",
     # The statements of a call beyond the zenoh-c options (`wz_capi_c_*_ext`): seven wz-own doors
     # and the structs they take, no zenoh-c type; off in the default and in every arm.
     "switch-doors",
@@ -306,6 +309,16 @@ CAPABILITY_FEATURES = frozenset({
     # take, no zenoh-c type; a config holds it beside its document, which no footprint carries.
     # Off in the default and in every arm.
     "time-base",
+    # A transport the program supplies (`wz_capi_c_transport_*`, `wz_capi_c_config_transport`), how
+    # a session is driven (`wz_capi_c_config_drive`) and one step of it on the program's thread
+    # (`wz_capi_c_session_step`): wz-own doors and the structs they take, no zenoh-c type, a config
+    # holding its choice beside its document. Off in the default and in every arm.
+    "app-transport",
+    "config-drive",
+    "session-step",
+    # A link's messages rejoined in the cooperative engine's reassembly Router: a behaviour of the
+    # receive, no door and no type, so no footprint moves. Off in the default and in every arm.
+    "reassembly-router",
     # An advanced subscriber's periodic gets run as one job from its declaration: a behaviour of
     # the subscriber, no door and no type, so no footprint moves. On in the default, off in the
     # zenoh-c preset, which runs one job for each source as zenoh does.

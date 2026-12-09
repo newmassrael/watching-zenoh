@@ -61,7 +61,7 @@ impl DatagramSocket for Udp {
 
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
         match self.0.recv_from(buf) {
-            Ok(received) => Ok(Some(received)),
+            Ok((len, from)) => Ok(Some(Received::whole(len, from))),
             Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(None),
             Err(_) => Err(()),
         }
@@ -124,12 +124,13 @@ fn tls(identity: Option<&'static Identity>, roots: Option<&'static Roots>) -> Qu
 }
 
 /// What the sockets of a [`Lossy`] host did: how many datagrams they sent and took in, and
-/// whether the next one that comes in is lost.
+/// whether the next one that comes in is lost, or told cut to the buffer.
 #[derive(Default)]
 struct Tally {
     sent: AtomicUsize,
     received: AtomicUsize,
     lose_next: AtomicBool,
+    cut_next: AtomicBool,
 }
 
 impl Tally {
@@ -188,6 +189,9 @@ impl DatagramSocket for Lossy {
                 return Ok(None);
             };
             self.tally.received.fetch_add(1, Ordering::SeqCst);
+            if self.tally.cut_next.swap(false, Ordering::SeqCst) {
+                return Ok(Some(Received::cut_to(received.len, received.from)));
+            }
             if !self.tally.lose_next.swap(false, Ordering::SeqCst) {
                 return Ok(Some(received));
             }
@@ -608,6 +612,22 @@ fn an_end_let_go_once_delivered_is_read_whole_then_closed_at_once() {
 /// the dialler never sends), or one whose ask runs no timer that came due.
 #[test]
 fn a_listener_sends_its_lost_answer_again_when_its_timer_comes_due() {
+    answer_sent_again_when_its_first_datagram_is(|tally| &tally.lose_next);
+}
+
+/// A datagram the dialler's socket tells cut is handed to the connection no more than a lost one
+/// is: the listener sends its answer again on its timer as it does for a lost one. Turned red by
+/// a drive that hands a cut datagram in, which lets the handshake go on with nothing sent again
+/// and the dialler's reply coming in on the port.
+#[test]
+fn a_datagram_told_cut_is_lost_to_the_connection() {
+    answer_sent_again_when_its_first_datagram_is(|tally| &tally.cut_next);
+}
+
+/// The listener's answer, whose first datagram the dialler's socket spoils by the flag `spoiled`
+/// names, is sent again when the listener's timer comes due, with nothing come in on its port
+/// meanwhile, and the handshake ends on the flight sent again.
+fn answer_sent_again_when_its_first_datagram_is(spoiled: fn(&Tally) -> &AtomicBool) {
     let pki = Pki::new();
     let (server, client) = (Arc::new(Tally::default()), Arc::new(Tally::default()));
     let (listener, dialler) = (lossy_host(&pki, &server), lossy_host(&pki, &client));
@@ -619,7 +639,7 @@ fn a_listener_sends_its_lost_answer_again_when_its_timer_comes_due() {
         None,
         "CONTROL: no handshake, no timer"
     );
-    client.lose_next.store(true, Ordering::SeqCst);
+    spoiled(&client).store(true, Ordering::SeqCst);
     let mut dial = dialler
         .dial(
             listening.local(),
@@ -635,7 +655,7 @@ fn a_listener_sends_its_lost_answer_again_when_its_timer_comes_due() {
     });
     until(|| {
         assert_eq!(dial.connected(), Ok(false));
-        (!client.lose_next.load(Ordering::SeqCst)).then_some(())
+        (!spoiled(&client).load(Ordering::SeqCst)).then_some(())
     });
     // What the dialler sent back, if anything, is taken in before the count.
     assert!(listening.accept().expect("a sound listener").is_none());

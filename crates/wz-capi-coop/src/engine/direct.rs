@@ -3838,8 +3838,12 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> MessageCount for KernelCount
     }
 
     #[cfg(feature = "link-facts")]
-    fn lost_frames(&self) -> u64 {
-        self.0.link.tx.lost_frames()
+    fn loss(&self) -> wz_runtime_coop::faces::LinkLoss {
+        let tx = &self.0.link.tx;
+        wz_runtime_coop::faces::LinkLoss {
+            frames: tx.lost_frames(),
+            messages_this_life: tx.messages_lost_this_life(),
+        }
     }
 }
 
@@ -4547,7 +4551,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// Where the pump of this row's own link ended, not asked to, while links of other rows hold
     /// the face's kernel: the link leaves the kernel's links, its pump goes, and the face goes on
     /// over the joined links, as upstream's transport goes on while a link of it is left
-    /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `if guard.is_empty() {`). The
+    /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `if is_last {`). The
     /// face's actions stay where they lie, for its sends. Under the session's lock and the row's
     /// read slot, as every reach of a link's values is. Whether the face went on so now.
     fn carry_over(&self, slot: &mut RowRead<L, C, Abi>) -> bool {
@@ -4754,13 +4758,11 @@ unsafe impl Sync for ReadHalf {}
 
 /// A face as the engine's router reaches it (`router`): its row, and the actions of its link lent
 /// through its send place, as a publish's leg reaches them.
-#[cfg(feature = "router")]
+// A router's messages to a face, and a put's legs written after the take that decided them where
+// the faces share the session's send lock (`Session::legs_after_take`), reach the face's link
+// with its place waited for.
+#[cfg(any(feature = "router", wz_send_lock))]
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
-    /// The face's row in the session's table of faces.
-    pub(super) fn row(&self) -> usize {
-        self.at()
-    }
-
     /// `f` on the actions of the face's link, the send place waited for, what the lend left owed
     /// on the link told to the place as it lets go; `None` while the place holds no link.
     pub(super) fn lend_actions<U: Send>(
@@ -4775,6 +4777,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             lent
         })
         .flatten()
+    }
+}
+
+#[cfg(feature = "router")]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
+    /// The face's row in the session's table of faces.
+    pub(super) fn row(&self) -> usize {
+        self.at()
     }
 
     /// [`Self::lend_actions`] that waits for nothing: [`Lend::Held`] while another holder has the
@@ -6141,6 +6151,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.install_key_gates();
             #[cfg(wz_interest_future)]
             core.keep_peer_interests();
+            // When the program's declarations go on the wire, and whether they leave it before the
+            // close, is the session's, stated before anything is declared.
+            tables_mut(&mut core.app).rule_keyexprs(
+                core.engine.policy.declared_key_announce(),
+                core.engine.policy.declared_key_retire(),
+            );
             core.open_ports()?;
             #[cfg(not(feature = "group"))]
             core.join_groups()?;
@@ -11632,7 +11648,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Take the connections that wait on the ports the session listens on, each as a face of its
     /// own: a free row of the face table under the session's lock (`AddedFaces::take_face`), then the
     /// link's session made in that row's place (`Self::take_link`). Called with no face's slot
-    /// held. A connection the session takes no face for is closed unread; none is taken while the
+    /// held. A connection the session has no room for is closed, told why first under the
+    /// session's `link-refusal` policy (`refuse_with_reason`); none is taken while the
     /// handshakes under way are as many as the session takes at once, and those wait on their
     /// port (`AddedFaces::hold_ports_while_handshaking`). The ports whose time to be listened on again
     /// came are listened on first (`LinkPlan::listen_again`). A port whose open under way was refused
@@ -11671,11 +11688,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 // Where the tables take their memory on use, the face's row is made at its place's
                 // first face, before the place takes it: a link the allocator has no room for is
-                // closed unread, as one past `max_faces` is.
-                let Some(at) = core.take_face(row, |core, at| self.make_row(core, at)) else {
-                    continue;
-                };
-                (opened, endpoint, at)
+                // refused as one past `max_faces` is.
+                match core.take_face(row, |core, at| self.make_row(core, at)) {
+                    Ok(at) => (opened, endpoint, at),
+                    Err(faces_added::Untaken::Full)
+                        if core.engine.policy.link_refusal()
+                            == wz_session_core::policy::LinkRefusal::CloseWithReason =>
+                    {
+                        refuse_with_reason(&opened);
+                        continue;
+                    }
+                    Err(_) => continue,
+                }
             };
             self.take_link(at, opened, endpoint);
         }
@@ -12748,7 +12772,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// while it is sent. A session that closed sends nothing. The row `row` is then left due
     /// where the send left a frame held (`Self::group_sent`), so each hold of the place makes one
     /// call.
-    #[cfg(all(wz_face_places, feature = "group"))]
+    #[cfg(all(any(wz_face_places, wz_send_lock), feature = "group"))]
     fn group_leg_held(
         &self,
         row: &DirectFace<L, C, Abi>,
@@ -12766,6 +12790,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         self.group_sent(row, group);
         sent
+    }
+
+    /// `put` on each group's row `reached` names (the groups the take that decided the put read it
+    /// reaches, `None` for every group), where the faces share the session's send lock, which the
+    /// caller holds with the session's lock let go of (`Session::fan_out_after_take`): each row's
+    /// send place waited for, which no other holder has under that lock, and the put sent through
+    /// the group's send part (`Self::group_leg_held`), as zenoh-pico writes its multicast
+    /// transport under its transmit lock alone. A row whose place holds no group's send part is
+    /// passed over. What the last group that failed came to, else `Ok(0)`.
+    #[cfg(all(wz_send_lock, feature = "group"))]
+    pub(super) fn put_on_group_rows_after_take(
+        &self,
+        put: GroupPut<'_>,
+        reached: Option<super::filter_scope::GroupPlaces>,
+    ) -> Result<usize, FanoutError> {
+        let mut outcome = Ok(0);
+        #[cfg(feature = "multicast-beside-unicast")]
+        let rows = self.direct.group_rows();
+        #[cfg(not(feature = "multicast-beside-unicast"))]
+        let rows = self
+            .direct
+            .get(super::GROUP_PLACE)
+            .map(|row| (super::GROUP_PLACE, row))
+            .into_iter();
+        for (at, row) in rows {
+            if reached.is_some_and(|reached| !reached.contains(at)) {
+                continue;
+            }
+            // SAFETY: the leg reaches the send part only as a shared borrow of the hold, which ends
+            // before it, and puts nothing into the parts.
+            let Some(mut send) = (unsafe { row.site.hold_send() }) else {
+                continue;
+            };
+            let Some(group) = send.tx().and_then(|tx| tx.group()) else {
+                continue;
+            };
+            if let Err(error) = self.group_leg_held(row, group, at, put) {
+                outcome = Err(error);
+            }
+        }
+        outcome
     }
 
     /// `put` on each group's row where the faces share one send place, the session's lock,
@@ -12803,6 +12868,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What the group's send came to, else `Ok(0)`.
     #[cfg(all(
         wz_one_send_place,
+        not(wz_send_lock),
         feature = "group",
         not(feature = "multicast-beside-unicast")
     ))]
@@ -12826,7 +12892,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// group whose session ended, nor to one `reached` leaves out (`Groups::groups_reached`), nor to
     /// one a kept publish dropped on, or that joined after the drop, passes over (`skip`). What
     /// the send came to, else `Ok(0)`.
-    #[cfg(all(wz_one_send_place, feature = "group"))]
+    #[cfg(all(
+        wz_one_send_place,
+        feature = "group",
+        any(not(wz_send_lock), feature = "multicast-beside-unicast")
+    ))]
     fn group_row_held(
         &self,
         core: &EngineState<L, C, Abi>,
@@ -14349,4 +14419,42 @@ mod given_up_for_room {
         assert!(plan.holds_final(0b10));
         assert_eq!(plan.replayed(0b11), 0b10);
     }
+}
+
+/// Tell the peer of `opened`, a link taken off a port that the session has no room for, why it
+/// goes before it goes (`link-refusal` `close-with-reason`): a Close of the link with the reason
+/// upstream gives a link past the count it holds (`io/zenoh-transport/src/unicast/universal/transport.rs`
+/// @ `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`), which a peer's handshake reads
+/// in place of its answer. What the peer sent first is read away before, so that the link ends
+/// with the Close readable and not with the reset a socket closed over unread bytes answers with.
+#[cfg(feature = "listen")]
+fn refuse_with_reason<P: SharedPump<N>, N: wz_runtime_coop::link_cells::CountKind>(
+    opened: &OpenedLink<P, N>,
+) {
+    use wz_session_core::link::BoxedLinkDriver as _;
+    use wz_session_core::tx_buf::TxBuf as _;
+    // A peer that dials writes its first message and waits: a few reads take what it sent.
+    const READS: usize = 4;
+    for _ in 0..READS {
+        if !opened.pump().recv_with(&mut |_| {}) {
+            break;
+        }
+    }
+    let mut storage = [0u8; 4];
+    let mut close = wz_session_core::tx_buf::SliceTxBuf::new(&mut storage);
+    if wz_session_core::handshake_encode::encode_close_into(
+        &mut close,
+        wz_session_core::close_reason::CloseReason::MaxLinks as u8,
+        false,
+    )
+    .is_err()
+    {
+        return;
+    }
+    let _ = opened.sink().tx_last(
+        close.as_slice(),
+        wz_session_core::reliability::Reliability::Reliable,
+        true,
+    );
+    opened.pump().service();
 }

@@ -73,11 +73,11 @@ fn drain_socket<U: DatagramSocket>(
     let mut any = false;
     loop {
         match socket.try_recv(buffer) {
-            Ok(Some((len, _from))) => {
-                // Cut to the buffer, as the stack cuts a datagram longer than the read.
-                let len = len.min(buffer.len());
+            // A datagram longer than the buffer was read, and none of it is handed on.
+            Ok(Some(got)) if got.cut => any = true,
+            Ok(Some(got)) => {
                 any = true;
-                on_datagram(buffer.get(..len).unwrap_or_default());
+                on_datagram(buffer.get(..got.len).unwrap_or_default());
             }
             Ok(None) => break,
             Err(_) => {
@@ -189,6 +189,74 @@ pub fn scout_window<U: DatagramSocket<Net = ()>, C: ClockSource>(
 mod tests {
     use super::*;
     use core::net::{Ipv4Addr, Ipv6Addr};
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::vec::Vec;
+    use wz_runtime_coop::udp_link::Received;
+
+    /// A socket that hands out what the test queued, each copied into the buffer it is given.
+    #[derive(Default)]
+    struct Queued(RefCell<VecDeque<Vec<u8>>>);
+
+    impl DatagramSocket for Queued {
+        type Error = ();
+
+        type Waits = wz_runtime_coop::session_drive::NoWaits;
+
+        type Net = ();
+
+        fn bind(_net: &(), _at: SocketAddr) -> Result<Self, ()> {
+            Ok(Self::default())
+        }
+
+        fn local(&self) -> SocketAddr {
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 7446))
+        }
+
+        fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+
+        fn times_out(&self) -> bool {
+            false
+        }
+
+        fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+            self.try_recv(buf)
+        }
+
+        fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+            let Some(bytes) = self.0.borrow_mut().pop_front() else {
+                return Ok(None);
+            };
+            let got = Received::copied(bytes.len(), buf.len(), self.local());
+            buf[..got.len].copy_from_slice(&bytes[..got.len]);
+            Ok(Some(got))
+        }
+    }
+
+    /// A datagram longer than the buffer, which the socket tells cut, is read and handed to
+    /// nobody, and the socket is not lost for it: the whole one behind it is handed on. Turned red
+    /// by a drain that hands on the head of a cut datagram, or stops at it.
+    #[test]
+    fn a_cut_datagram_is_read_and_handed_to_nobody() {
+        let socket = Queued::default();
+        socket.0.borrow_mut().push_back(b"longer".to_vec());
+        socket.0.borrow_mut().push_back(b"ok".to_vec());
+        let mut lost = false;
+        let mut buffer = [0u8; 4];
+        let mut seen = Vec::new();
+        assert!(drain_socket(
+            &socket,
+            &mut lost,
+            &mut buffer,
+            &mut |datagram| { seen.push(datagram.to_vec()) }
+        ));
+        assert_eq!(seen, [b"ok".to_vec()]);
+        assert!(!lost, "a cut datagram is no failed read");
+    }
 
     /// The window's socket is of the group's family, unbound to any one address of it, and on a
     /// port the stack picks.

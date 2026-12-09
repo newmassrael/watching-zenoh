@@ -81,8 +81,10 @@
   <sce:feature name="deferred-fire" requires="alloc"/>
   <sce:feature name="dissect" requires="alloc codec-close codec-declare codec-fragment codec-frame codec-init-body codec-join codec-keep-alive codec-open-body codec-push codec-request codec-response codec-response-final"/>
   <sce:feature name="dissect-serde" requires="dissect"/>
+  <sce:feature name="e2e-sender-demux"/>
   <sce:feature name="e2e-supervision"/>
   <sce:feature name="egress-qos-overwrite" requires="codec-push pubsub-qos reply-egress-gate storage-profile"/>
+  <sce:feature name="event-ring"/>
   <sce:feature name="ext-body-rules"/>
   <sce:feature name="ext-listeners" requires="alloc"/>
   <sce:feature name="ext-listeners-reentrant" requires="ext-listeners"/>
@@ -96,6 +98,7 @@
   <sce:feature name="held-tick" requires="alloc"/>
   <sce:feature name="host-address-text"/>
   <sce:feature name="initial-sn-compact"/>
+  <sce:feature name="instance-key"/>
   <sce:feature name="interest-answer"/>
   <sce:feature name="interest-future" requires="interest-answer"/>
   <sce:feature name="key-matching-listener"/>
@@ -166,6 +169,7 @@
   <sce:feature name="resource-snapshot"/>
   <sce:feature name="retry-schedule" requires="session-unicast"/>
   <sce:feature name="routing-namespace" requires="alloc keyexpr-prefix"/>
+  <sce:feature name="row-said-at"/>
   <sce:feature name="rx-control"/>
   <sce:feature name="rx-in-place" requires="codec-frame"/>
   <sce:feature name="rx-lent-only"/>
@@ -179,6 +183,7 @@
   <sce:feature name="scouting-static"/>
   <sce:feature name="sealed-commands" requires="query-attachment"/>
   <sce:feature name="secure-channel"/>
+  <sce:feature name="serialize-quota"/>
   <sce:feature name="session-close-ingress"/>
   <sce:feature name="session-extauth" requires="alloc"/>
   <sce:feature name="session-extcompression" requires="codec-frame session-unicast transport-compression"/>

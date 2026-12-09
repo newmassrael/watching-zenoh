@@ -709,6 +709,10 @@ pub struct LinkTx<R: SessionRuntime> {
     /// transport's: an aggregate's links lose apart, and a program asks of one link.
     #[cfg(feature = "link-loss-count")]
     lost: R::Word,
+    /// The network messages the session accepted for this link that did not reach the wire in
+    /// the link's current life ([`Self::messages_lost_this_life`]).
+    #[cfg(feature = "link-loss-count")]
+    lost_messages: R::Word,
 }
 
 /// What a link keeps as a sender of shared memory ([`LinkTx::shm_handoff`]).
@@ -773,6 +777,8 @@ impl<R: SessionRuntime> LinkTx<R> {
             batch_slots: core::array::from_fn(|_| LentRecord::new()),
             #[cfg(feature = "link-loss-count")]
             lost: <R::Word as crate::runtime_cell::WordCell>::new(0),
+            #[cfg(feature = "link-loss-count")]
+            lost_messages: <R::Word as crate::runtime_cell::WordCell>::new(0),
         }
     }
 
@@ -784,6 +790,40 @@ impl<R: SessionRuntime> LinkTx<R> {
     #[cfg(feature = "link-loss-count")]
     pub fn lost_frames(&self) -> u64 {
         crate::runtime_cell::WordCell::load(&self.lost, core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The network messages the session accepted for this link that did not reach the wire in
+    /// the link's current life: every message of a batch its send place gave up (a frame the
+    /// link did not write among them), the one message of a chain of fragments once any of them
+    /// was lost, and a message dropped for want of room before it entered a frame. Unlike
+    /// [`Self::lost_frames`] it starts again at zero where a reconnect places the next link in
+    /// this half's place ([`Self::begin_life`]).
+    #[cfg(feature = "link-loss-count")]
+    pub fn messages_lost_this_life(&self) -> u64 {
+        crate::runtime_cell::WordCell::load(
+            &self.lost_messages,
+            core::sync::atomic::Ordering::Relaxed,
+        )
+    }
+
+    /// Count `messages` more lost in this link's life ([`Self::messages_lost_this_life`]).
+    #[cfg(feature = "link-loss-count")]
+    pub(crate) fn count_lost_messages(&self, messages: u64) {
+        crate::runtime_cell::WordCell::fetch_add(
+            &self.lost_messages,
+            messages,
+            core::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// A new life of the link in this half's place: its lost messages start again at zero.
+    #[cfg(feature = "link-loss-count")]
+    pub(crate) fn begin_life(&self) {
+        crate::runtime_cell::WordCell::store(
+            &self.lost_messages,
+            0,
+            core::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     /// The link this half sends by, resolved under its place's hold, which the answer keeps until

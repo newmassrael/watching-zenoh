@@ -36,6 +36,9 @@ pub struct Arrival {
     pub len: usize,
     /// Where it came from.
     pub from: SocketAddr,
+    /// Whether the datagram was longer than the buffer, which the host cut it to: what the buffer
+    /// holds is only its head, and a link reads none of it.
+    pub cut: bool,
     /// The address it was sent to: `None` where the host gave none or cut its control messages
     /// short, which a group link reads as a datagram of no group of its own.
     pub to: Option<IpAddr>,
@@ -44,11 +47,13 @@ pub struct Arrival {
 }
 
 impl Arrival {
-    /// A datagram of `len` bytes from `from`, of which the host told nothing more.
-    pub const fn untold(len: usize, from: SocketAddr) -> Self {
+    /// A datagram of `len` bytes from `from`, cut to the buffer where `cut`, of which the host
+    /// told nothing more.
+    pub const fn untold(len: usize, from: SocketAddr, cut: bool) -> Self {
         Self {
             len,
             from,
+            cut,
             to: None,
             interface: None,
         }
@@ -145,6 +150,7 @@ mod tests {
         Arrival {
             len: 1,
             from: SocketAddr::new(HERE, 9),
+            cut: false,
             to,
             interface,
         }

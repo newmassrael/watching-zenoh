@@ -1531,12 +1531,14 @@ pub(crate) enum GetFrom {
         querier: *const crate::querier::z_loaned_querier_t,
         options: *mut crate::querier::z_querier_get_options_t,
     },
-    /// A liveliness snapshot of the tokens alive under the key, on the session `zs` names.
+    /// A liveliness snapshot of the tokens alive under the key, on the session `zs` names, asked
+    /// on the links of `links` (`zext_liveliness_get`), every link for the upstream door.
     #[cfg(feature = "liveliness-get")]
     Liveliness {
         zs: *const z_loaned_session_t,
         keyexpr: *const z_loaned_keyexpr_t,
         options: *mut crate::liveliness::z_liveliness_get_options_t,
+        links: DoorLinks,
     },
 }
 
@@ -1660,7 +1662,8 @@ pub(crate) unsafe fn get_family(
             zs,
             keyexpr,
             options,
-        } => crate::liveliness::source_of(zs, keyexpr, options, closure),
+            links,
+        } => crate::liveliness::source_of(zs, keyexpr, options, links, closure),
     };
     // A refusal drops the closure adopted above, or the callback made of it, so the get is
     // reported over with nothing sent.
@@ -1683,7 +1686,8 @@ pub(crate) unsafe fn get_family(
     } = asked_for;
     let token = moved.token.take().map(TokenRef::shared);
     let mut request;
-    let (kind, of) = match asks {
+    // The set a snapshot is asked on: a query carries its own in its options.
+    let (kind, of, snapshot_links) = match asks {
         Asks::Query { shape, fallback } => {
             // A get on a session the application drives while no link of it is up is refused and
             // counted, as a put is (`wz_capi_coop::Session::write_unlinked`).
@@ -1710,6 +1714,7 @@ pub(crate) unsafe fn get_family(
             (
                 crate::object_slot::Kind::Get,
                 wz_capi_port::GetOf::Query(&request),
+                LinkRestriction::Any,
             )
         }
         // A snapshot is asked as a declaration-plane Interest, not as a query: it carries none of
@@ -1724,6 +1729,7 @@ pub(crate) unsafe fn get_family(
                 // never hands an error reply: the deadline wz keeps ends it with the drop alone.
                 told: wz_session_core::reply_sink::DeadlineTold::Silent,
             },
+            links,
         ),
     };
     fan_get_told(
@@ -1745,6 +1751,10 @@ pub(crate) unsafe fn get_family(
             };
             match filter {
                 Some(filter) => engine.get_through_filter(filter, ask, token, leg),
+                // Read as a constant first, so a build whose doors state no set keeps no branch.
+                None if cfg!(feature = "switch-doors") && snapshot_links.is_restricted() => {
+                    engine.get_on_link_set(ask, snapshot_links, token, leg)
+                }
                 None => engine.get(ask, token, leg),
             }
         },

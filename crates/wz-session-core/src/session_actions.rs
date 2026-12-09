@@ -4476,6 +4476,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn link_placed(&self) {
         self.link.tx.place_facts();
         self.link.tx.ask_placed();
+        #[cfg(feature = "link-loss-count")]
+        self.link.tx.begin_life();
     }
 
     /// Carry out what this link's machine asked of the link in the step just ended, its open and
@@ -4608,6 +4610,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
         }
         (at == 0).then(|| self.link.tx.lost_frames())
+    }
+
+    /// The messages the session accepted for its link `at` that did not reach the wire in that
+    /// link's current life ([`crate::transport_tx::LinkTx::messages_lost_this_life`]), the links
+    /// taken in the order [`Self::visit_link_ends`] walks them; `None` past the last.
+    #[cfg(feature = "link-loss-count")]
+    pub fn link_messages_lost_at(&self, at: usize) -> Option<u64> {
+        #[cfg(feature = "transport-multilink")]
+        {
+            let links = self
+                .links
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !links.is_empty() {
+                return links.get(at).map(|link| link.tx.messages_lost_this_life());
+            }
+        }
+        (at == 0).then(|| self.link.tx.messages_lost_this_life())
     }
 
     /// `resource-snapshot` — what this session's receive path has counted: the
@@ -4959,6 +4979,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.tx.conduits.frame_lend_counts()
     }
 
+    /// One message the session answered as sent that no frame carried, counted lost on the link
+    /// its conduit routes to ([`crate::transport_tx::LinkTx::messages_lost_this_life`]).
+    #[cfg(all(feature = "link-loss-count", wz_data_send))]
+    fn count_lost_message(&self, reliability: crate::reliability::Reliability, route: Priority) {
+        self.route()
+            .with_conduit_link(reliability, route, |link| link.count_lost_messages(1));
+    }
+
     /// R2952 — a congestion drop, counted: upstream's `tx_n_dropped` is the
     /// congestion reason's dropped-payload observations
     /// (`commons/zenoh-stats/src/stats.rs` @ `(Tx, ReasonLabel::Congestion) => {`),
@@ -5042,6 +5070,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if !granted {
             #[cfg(feature = "transport-stats")]
             self.count_congestion_drop(wire_reliability, route, count.class());
+            #[cfg(feature = "link-loss-count")]
+            self.count_lost_message(wire_reliability, route);
             return Ok(true);
         }
         let mut body = Vec::with_capacity(worst_case_payload);
@@ -10655,7 +10685,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // message is not lost behind a frame the link is still writing. Upstream's lean
         // link writes each message under its own lock and waits for the write
         // (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @
-        // `pub(super) async fn send_with_link(`). The gate above lets a data send through
+        // `pub(crate) async fn send_with_link(`). The gate above lets a data send through
         // only once the link is established, by when the capability is final (negotiated
         // at the Init exchange), so reading `is_lowlatency()` here needs no guard of its own.
         #[cfg(feature = "transport-lowlatency")]
@@ -10970,6 +11000,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 if !droppable && self.settle_blocking_expiry() == TxExpiry::Kept {
                     return Err(SendWireError::Expired);
                 }
+                // Answered as sent and on no wire: lost on the link it was for. A sender told of
+                // its drop above holds no message the session accepted.
+                #[cfg(feature = "link-loss-count")]
+                self.count_lost_message(wire_reliability, priority);
                 Ok(Dispatched::Sent)
             }
             // A blocking chain cut once some of it left, past the message's wait, is its expiry. A
@@ -10980,6 +11014,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 if self.settle_blocking_expiry() == TxExpiry::Kept {
                     return Err(SendWireError::Expired);
                 }
+                #[cfg(feature = "link-loss-count")]
+                self.count_lost_message(wire_reliability, priority);
                 Ok(Dispatched::Sent)
             }
             // A probe met a chain of fragments and sent nothing (see `Pushed::ChainPutDown`):

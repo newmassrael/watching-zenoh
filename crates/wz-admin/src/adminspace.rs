@@ -1310,6 +1310,31 @@ pub fn admin_config_key(zid_hex: &str, whatami: &str) -> String {
 #[cfg(feature = "adminspace-metrics")]
 pub const METRICS_ENCODING: &str = "application/openmetrics-text; version=1.0.0; charset=utf-8";
 
+/// The metrics leg's encoding when its document is gzipped: [`METRICS_ENCODING`] with
+/// [`crate::content_encoding::GZIP_SUFFIX`] after it, as upstream appends it. A literal, because
+/// the parts of a leg's encoding are borrowed from constants;
+/// `the_gzip_encoding_is_the_metrics_encoding_with_the_suffix` holds it to the two it is made of.
+#[cfg(feature = "metrics-gzip")]
+pub const METRICS_GZIP_ENCODING: &str =
+    "application/openmetrics-text; version=1.0.0; charset=utf-8;content-encoding=gzip";
+
+/// The encoding the metrics leg answers a query of selector parameters `parameters` in: gzipped
+/// unless the query states `compression=false` where the build compresses (`metrics-gzip`), and
+/// the document as it is written otherwise.
+#[cfg(feature = "adminspace-metrics")]
+fn metrics_encoding_for(parameters: Option<&[u8]>) -> AdminLegEncoding {
+    #[cfg(feature = "metrics-gzip")]
+    if crate::content_encoding::compresses(wz_session_core::selector_params::param_value_bytes(
+        parameters,
+        crate::content_encoding::COMPRESSION_PARAMETER,
+    )) {
+        return AdminLegEncoding::MetricsGzip;
+    }
+    #[cfg(not(feature = "metrics-gzip"))]
+    let _ = parameters;
+    AdminLegEncoding::Metrics
+}
+
 /// R2413 (open-debt item 676) — the admin SURFACE keyexpr
 /// `@/<zid>/<whatami>/zext/surface`: the key under which this node describes its own
 /// adminspace.
@@ -1429,6 +1454,10 @@ pub enum AdminLegEncoding {
     /// The OpenMetrics type, [`METRICS_ENCODING`].
     #[cfg(feature = "adminspace-metrics")]
     Metrics,
+    /// The OpenMetrics type gzipped, [`METRICS_GZIP_ENCODING`]: the document written is
+    /// compressed when it is sent.
+    #[cfg(feature = "metrics-gzip")]
+    MetricsGzip,
 }
 
 impl AdminLegEncoding {
@@ -1451,6 +1480,10 @@ impl AdminLegEncoding {
             ),
             #[cfg(feature = "adminspace-metrics")]
             Self::Metrics => wz_session_core::encoding::encoding_parts_from_mime(METRICS_ENCODING),
+            #[cfg(feature = "metrics-gzip")]
+            Self::MetricsGzip => {
+                wz_session_core::encoding::encoding_parts_from_mime(METRICS_GZIP_ENCODING)
+            }
         }
     }
 
@@ -1550,7 +1583,9 @@ pub fn visit_admin_legs<K: AdminBuffer>(
         write_admin_root_key(k, zid_hex, whatami)
     })?;
     #[cfg(feature = "adminspace-metrics")]
-    leg(key, visit, AdminLegEncoding::Metrics, Single, |k| {
+    // The encoding a GET that states no parameter is answered in.
+    #[cfg(feature = "adminspace-metrics")]
+    leg(key, visit, metrics_encoding_for(None), Single, |k| {
         write_admin_leg_key(k, zid_hex, whatami, "metrics")
     })?;
     leg(key, visit, Json, Single, |k| {
@@ -2640,13 +2675,31 @@ fn reply_leg(
     body: &str,
     encoding: AdminLegEncoding,
 ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+    // An encoding that carries a content encoding is applied here, where every leg is sent, so
+    // the document a leg writes is the same text whether the reply compresses it or not.
+    #[cfg(feature = "metrics-gzip")]
+    if encoding == AdminLegEncoding::MetricsGzip {
+        return send_leg(
+            out,
+            key,
+            &crate::content_encoding::gzip(body.as_bytes()),
+            encoding,
+        );
+    }
+    send_leg(out, key, body.as_bytes(), encoding)
+}
+
+/// [`reply_leg`] of a payload already in the form it is sent in.
+fn send_leg(
+    out: &mut dyn wz_session_core::query_sink::ReplyOut,
+    key: &str,
+    payload: &[u8],
+    encoding: AdminLegEncoding,
+) -> Result<(), wz_session_core::query_sink::ReplyError> {
     let (packed_id, schema) = encoding.parts();
     let staged = out.send(
         wz_session_core::query_sink::AnswerParts::keyed_encoded_parts(
-            key,
-            body.as_bytes(),
-            packed_id,
-            schema,
+            key, payload, packed_id, schema,
         ),
     );
     if let Err(e) = &staged {
@@ -3172,7 +3225,7 @@ where
         // an allocator holds none); it is the only leg here that allocates.
         let parameters = view.parameters;
         run.serve(
-            AdminLegEncoding::Metrics,
+            metrics_encoding_for(parameters),
             |k| write_admin_leg_key(k, zid_hex, whatami, "metrics"),
             |b, _| {
                 let param = |key: &str| {
@@ -3573,7 +3626,7 @@ pub fn answer_router_admin_query(
 }
 
 /// The region a peer's hat holds its graph for, as upstream's `Region` displays it
-/// (`commons/zenoh-protocol/src/core/region.rs` @ `Region::North => write!(f, "north"),`).
+/// (`commons/zenoh-protocol/src/core/region.rs` @ `Region::North => f.write_str("north"),`).
 #[cfg(feature = "alloc")]
 const NORTH_REGION: &str = "north";
 
@@ -7170,86 +7223,104 @@ mod tests {
     /// gauge, which is where upstream appends its own
     /// (`zenoh/src/net/runtime/adminspace.rs` @ `.stats()`). Pinned on the
     /// ANSWERER, not on the
-    /// R2494 (open-debt item 677) — `descriptors=false` strips the `# HELP` and
-    /// `# TYPE` lines, which is the ONE of upstream's six metrics parameters
-    /// that is honourable against wz's body today. The other five quantify over
-    /// structure wz does not emit (no per-transport / per-link / per-key
-    /// breakdown, no disconnected reporting) or need a compressor this tree has
-    /// no dependency for, so implementing them would be five no-ops and a
-    /// manifest decision -- measured, not assumed.
+    /// A build without the compressor answers the metrics leg uncompressed, and the encoding it
+    /// sends never claims a content encoding.
     ///
-    /// ⚠ THE TERMINATOR IS NOT A DESCRIPTOR. Upstream strips every `#` line and
-    /// re-appends `# EOF` with `.chain(["# EOF\n"])` because its terminator sits
-    /// INSIDE the filtered text; wz appends `metrics_eof()` after the filter's
-    /// subject, so copying that re-append here would be cargo-culting a step
-    /// wz's assembly already gives for free. The assertion below pins that.
-    /// R2533 (open-debt item 677) — wz DOES NOT COMPRESS ITS METRICS, and this
-    /// pins that the encoding it sends never claims otherwise.
+    /// Upstream gzips by default, appending `;content-encoding=gzip` to the encoding:
+    /// `zenoh/src/net/runtime/adminspace.rs` @ `if query.parameters().get("compression") != Some("false") {`
+    /// The owner's decision of 2026-12-09 takes that compressor for the zenoh preset alone
+    /// (`metrics-gzip`, tested below) where the one of 2026-09-10 took none; every other build
+    /// still has none, and a consumer reads the encoding to decide whether to inflate, so an
+    /// encoding that claimed gzip over a plain document would break every such consumer while the
+    /// body stayed valid OpenMetrics text.
     ///
-    /// # The decision, and why it needs a guard rather than a comment
-    ///
-    /// Upstream gzips by DEFAULT — `zenoh/src/net/runtime/adminspace.rs` @ `if query.parameters().get("compression") != Some("false") {`
-    /// wraps the body in a `GzEncoder` and then appends `;content-encoding=gzip`
-    /// to the encoding string. The owner's decision (2026-09-10) is that wz does
-    /// NOT take a compressor: this tree has no gzip dependency anywhere, and
-    /// acquiring one would reach the no-alloc tier and the footprint lanes'
-    /// absolute pins for a metrics nicety.
-    ///
-    /// That is a parity DIVERGENCE, and a declined feature is only safe while
-    /// the wire stays honest about it. R2414 made wz send the pin's real
-    /// `METRICS_ENCODING` instead of `text/plain`, so the encoding string is now
-    /// load-bearing: a consumer reads it to decide whether to inflate. If a
-    /// later round ever copies upstream's suffix without copying its compressor,
-    /// every such consumer breaks on wz — and nothing else in this tree would
-    /// notice, because the body would still be valid OpenMetrics text.
-    ///
-    /// # What it grades
-    ///
-    /// The encoding wz ACTUALLY PUT ON THE REPLY, read back off the recorder
-    /// rather than re-derived from the constant — a test that compared
-    /// `METRICS_ENCODING` with itself would pass on any tree. The anti-vacuity
-    /// arm asserts the leg answered with the openmetrics encoding at all, so a
-    /// build that replies with nothing (or drops the encoding) cannot satisfy
-    /// the claim by emitting less.
-    #[cfg(feature = "adminspace-metrics")]
+    /// The encoding graded is the one put on the reply, read back off the recorder, and the leg
+    /// is first shown to answer as OpenMetrics at all, so a build that drops the encoding cannot
+    /// pass by emitting less.
+    #[cfg(all(feature = "adminspace-metrics", not(feature = "metrics-gzip")))]
     #[test]
     fn metrics_encoding_never_claims_a_content_encoding() {
-        let mut out = RecordingReply::default();
-        let view = admin_view("@/a1b2/peer/metrics");
-        let registry = registry_with_traffic();
-        let _ = answer_admin_query(
-            &view,
-            &mut out,
-            &admin_ctx_with_stats(&registry),
-            &[],
-            &[],
-            &[],
-            "{}",
-        );
-        let (_, encoding) = out
-            .replies
-            .iter()
-            .zip(out.encodings.iter())
-            .find(|((k, _), _)| k == "@/a1b2/peer/metrics")
-            .expect("the metrics leg replied");
-        let hint = encoding
-            .as_ref()
-            .expect("the metrics leg carries an encoding");
-        let mime = wz_session_core::encoding::encoding_to_mime(hint);
-
-        // ANTI-VACUITY FIRST: the leg really is answering as openmetrics, so a
-        // build that dropped the encoding cannot pass the claim below.
+        let out = metrics_answer(&registry_with_traffic(), None);
+        let (_, mime) = metrics_reply(&out);
         assert!(
             mime.starts_with("application/openmetrics-text"),
             "the metrics leg must answer as openmetrics; got {mime:?}"
         );
         assert!(
             !mime.contains("content-encoding") && !mime.contains("gzip"),
-            "wz does not compress metrics, so its encoding must not claim a \
-             content-encoding (owner decision, item 677); got {mime:?}"
+            "a build without `metrics-gzip` does not compress metrics, so its encoding must \
+             not claim a content-encoding; got {mime:?}"
         );
     }
 
+    /// The zenoh preset's build compresses the metrics leg as upstream does (the owner's decision
+    /// of 2026-12-09): a GET that states no `compression` is answered with a gzip stream under the
+    /// encoding that says so, and the stream inflates to the very document the uncompressed reply
+    /// carries. Turned red by a leg that compresses without claiming it, claims it without
+    /// compressing, or compresses another document.
+    #[cfg(feature = "metrics-gzip")]
+    #[test]
+    fn metrics_reply_is_gzipped_and_its_encoding_says_so() {
+        let registry = registry_with_traffic();
+        let out = metrics_answer(&registry, None);
+        let (payload, mime) = metrics_reply(&out);
+        assert_eq!(
+            mime,
+            "application/openmetrics-text; version=1.0.0; charset=utf-8;content-encoding=gzip"
+        );
+        assert_eq!(&payload[..2], &[0x1f, 0x8b], "the payload is a gzip stream");
+        let mut expected = String::new();
+        registry.encode_metrics(
+            &mut expected,
+            wz_session_core::stats_registry::MetricsQuery::default(),
+        );
+        assert_eq!(metrics_reply_text(&out), expected);
+    }
+
+    /// `compression=false` is answered with the document as written, under the OpenMetrics
+    /// encoding alone, in every build: the plain path a client that reads no content encoding
+    /// asks for. Turned red, in a build that compresses, by a leg that ignores the parameter.
+    #[cfg(feature = "adminspace-metrics")]
+    #[test]
+    fn metrics_compression_false_answers_the_document_uncompressed() {
+        let registry = registry_with_traffic();
+        let out = metrics_answer(&registry, Some("compression=false"));
+        let (payload, mime) = metrics_reply(&out);
+        assert_eq!(
+            mime,
+            "application/openmetrics-text; version=1.0.0; charset=utf-8"
+        );
+        let mut expected = String::new();
+        registry.encode_metrics(
+            &mut expected,
+            wz_session_core::stats_registry::MetricsQuery::default(),
+        );
+        assert_eq!(payload, expected.as_bytes());
+    }
+
+    /// The gzip encoding is the metrics encoding with upstream's suffix after it, the two
+    /// constants it is written out from. Turned red by an edit of either one alone.
+    #[cfg(feature = "metrics-gzip")]
+    #[test]
+    fn the_gzip_encoding_is_the_metrics_encoding_with_the_suffix() {
+        assert_eq!(
+            METRICS_GZIP_ENCODING,
+            alloc::format!("{METRICS_ENCODING}{}", crate::content_encoding::GZIP_SUFFIX)
+        );
+    }
+
+    /// R2494 (open-debt item 677) — `descriptors=false` strips the `# HELP` and
+    /// `# TYPE` lines, which is the ONE of upstream's six metrics parameters
+    /// that is honourable against wz's body today. The other five quantify over
+    /// structure wz does not emit (no per-transport / per-link / per-key
+    /// breakdown, no disconnected reporting) or, for `compression`, a compressor
+    /// a build carries only with `metrics-gzip` (its own tests below).
+    ///
+    /// ⚠ THE TERMINATOR IS NOT A DESCRIPTOR. Upstream strips every `#` line and
+    /// re-appends `# EOF` with `.chain(["# EOF\n"])` because its terminator sits
+    /// INSIDE the filtered text; wz appends `metrics_eof()` after the filter's
+    /// subject, so copying that re-append here would be cargo-culting a step
+    /// wz's assembly already gives for free. The assertion below pins that.
     #[cfg(feature = "adminspace-metrics")]
     #[test]
     fn metrics_descriptors_false_strips_help_and_type_but_not_eof() {
@@ -7392,12 +7463,7 @@ mod tests {
         let mut out = RecordingReply::default();
         let view = admin_view("@/a1b2/peer/metrics");
         let _ = answer_admin_query(&view, &mut out, &admin_ctx(true), &[], &[], &[], "{}");
-        let body = out
-            .replies
-            .iter()
-            .find(|(k, _)| k == "@/a1b2/peer/metrics")
-            .map(|(_, p)| String::from_utf8_lossy(p).into_owned())
-            .expect("the metrics leg replied");
+        let body = metrics_reply_text(&out);
         assert_eq!(body, metrics_text("a1b2", "peer", "0.1.0") + metrics_eof());
     }
 
@@ -7590,14 +7656,19 @@ mod tests {
     /// This test is the outside check. It names the expected media type as a
     /// LITERAL rather than deriving it, deliberately: a derivation here would go
     /// through the same renderer and inherit whatever it says.
+    ///
+    /// The row names what a GET that states no parameter is answered in: the build that
+    /// compresses names the gzip content encoding too.
     #[cfg(feature = "adminspace-metrics")]
     #[test]
     fn the_document_names_the_metrics_media_type_literally() {
         let doc = admin_surface_json("a1b2", "peer");
+        #[cfg(not(feature = "metrics-gzip"))]
+        let row = r#""key":"@/a1b2/peer/metrics","encoding":"application/openmetrics-text; version=1.0.0; charset=utf-8""#;
+        #[cfg(feature = "metrics-gzip")]
+        let row = r#""key":"@/a1b2/peer/metrics","encoding":"application/openmetrics-text; version=1.0.0; charset=utf-8;content-encoding=gzip""#;
         assert!(
-            doc.contains(
-                r#""key":"@/a1b2/peer/metrics","encoding":"application/openmetrics-text; version=1.0.0; charset=utf-8""#
-            ),
+            doc.contains(row),
             "the metrics row must carry the OpenMetrics media type verbatim — a \
              renderer that collapses unknown encodings to `application/json` \
              passes its own sibling gate and lies here:\n{doc}"
@@ -8404,12 +8475,62 @@ mod tests {
         registry
     }
 
-    /// The metrics leg's body for `parameters`, answered against `registry`.
+    /// The metrics leg's document for `parameters`, answered against `registry`.
     #[cfg(feature = "adminspace-metrics")]
     fn metrics_body(
         registry: &wz_session_core::stats_registry::StatsRegistry,
         parameters: Option<&str>,
     ) -> String {
+        metrics_reply_text(&metrics_answer(registry, parameters))
+    }
+
+    /// The metrics leg's reply and its encoding, as the wire names it.
+    #[cfg(feature = "adminspace-metrics")]
+    fn metrics_reply(out: &RecordingReply) -> (&[u8], String) {
+        let ((_, payload), encoding) = out
+            .replies
+            .iter()
+            .zip(out.encodings.iter())
+            .find(|((k, _), _)| k == "@/a1b2/peer/metrics")
+            .expect("the metrics leg replied");
+        let hint = encoding
+            .as_ref()
+            .expect("the metrics leg carries an encoding");
+        (
+            payload.as_slice(),
+            wz_session_core::encoding::encoding_to_mime(hint),
+        )
+    }
+
+    /// The document of the metrics reply `out` recorded, read back with the one codec of its
+    /// content encoding, so a test of the document reads the same text whether the build
+    /// compresses it or not.
+    #[cfg(feature = "adminspace-metrics")]
+    fn metrics_reply_text(out: &RecordingReply) -> String {
+        let (payload, encoding) = metrics_reply(out);
+        document_of(payload, &encoding)
+    }
+
+    /// The document `payload` carries under `encoding`, inflated where the encoding claims gzip.
+    #[cfg(feature = "metrics-gzip")]
+    fn document_of(payload: &[u8], encoding: &str) -> String {
+        let document = crate::content_encoding::decoded(encoding, payload)
+            .expect("a compressed metrics reply inflates");
+        String::from_utf8_lossy(&document).into_owned()
+    }
+
+    /// The document `payload` carries: a build without the compressor sends it as written.
+    #[cfg(all(feature = "adminspace-metrics", not(feature = "metrics-gzip")))]
+    fn document_of(payload: &[u8], _encoding: &str) -> String {
+        String::from_utf8_lossy(payload).into_owned()
+    }
+
+    /// The metrics leg answered for `parameters` against `registry`.
+    #[cfg(feature = "adminspace-metrics")]
+    fn metrics_answer(
+        registry: &wz_session_core::stats_registry::StatsRegistry,
+        parameters: Option<&str>,
+    ) -> RecordingReply {
         let mut out = RecordingReply::default();
         let view = match parameters {
             Some(p) => admin_view_with_params("@/a1b2/peer/metrics", p),
@@ -8424,11 +8545,7 @@ mod tests {
             &[],
             "{}",
         );
-        out.replies
-            .iter()
-            .find(|(k, _)| k == "@/a1b2/peer/metrics")
-            .map(|(_, p)| String::from_utf8_lossy(p).into_owned())
-            .expect("the metrics leg replied")
+        out
     }
 
     fn admin_view(keyexpr: &str) -> wz_session_core::query_sink::QueryRef<'_> {

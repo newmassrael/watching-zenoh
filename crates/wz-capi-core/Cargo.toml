@@ -282,6 +282,10 @@ identity-make = ["transport_tls"]
 # ABI's own (`wz-capi-c/lifecycle-doors`) over `wz_session_core::lifecycle_wire`, which every build
 # has, so this feature only carries the capability's name, as `e2e-sender`'s does.
 lifecycle-doors = []
+# This build's footprint of each zenoh-c type. The model has nothing behind it: the doors are the
+# zenoh-c ABI's own (`wz-capi-c/layout-doors`) over its own types, so this feature only carries the
+# capability's name, as `lifecycle-doors` does.
+layout-doors = []
 # The sending side of a declared segment profile. The model has nothing behind it: the doors are
 # each C ABI's own (`wz-capi-c/segment-sender`, `wz-capi-pico/segment-sender`) over the piece
 # writer of `wz-app-frame`, so this feature only carries the capability's name, as `e2e-sender`'s
@@ -508,6 +512,10 @@ link-admission = ["wz-session-core/carries-link-admission"]
 # core with its defaults, the stateless acceptor among them, so the feature only carries the
 # capability's name.
 accept-cookie = []
+# The host's interface list read without the heap (`wz-capi-pico/interface-list-no-heap`): the
+# host runtime's walk, which this engine's runtime does not link, so the feature only carries the
+# capability's name.
+interface-list-no-heap = []
 # Each face's own send place (`wz-capi-pico/face-send-places`): this engine's runtime sends on
 # each link through a writer of its own whatever is named, so the feature only carries the
 # capability's name.

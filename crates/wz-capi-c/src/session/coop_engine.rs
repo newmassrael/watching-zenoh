@@ -1787,6 +1787,63 @@ mod tests {
         }
     }
 
+    /// A session of the zenoh-c preset rejoins a link's fragmented messages in the engine's own
+    /// stage, as zenoh rejoins a transport's in one growing buffer for each reliability: a
+    /// document that states no policy opens with `reassembly-router` off, a library with the feature
+    /// of that name carries its on, which a document turns on, and a library without it refuses a
+    /// document that states it, which only its build decides there. Turned red by a library that
+    /// takes the engine's Router whatever it names, or a document's on that does not reach the
+    /// session.
+    #[test]
+    fn a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named() {
+        use wz_session_core::policy::ReassemblyRouter;
+        use wz_session_core::policy_binding::PolicyValue;
+
+        let client = vec![
+            ("mode", "\"client\"".to_owned()),
+            ("connect/endpoints", "[\"tcp/127.0.0.1:7447\"]".to_owned()),
+        ];
+        // The policies an open plans from a config the doors wrote `entries` into.
+        let planned = |entries: &[(&str, String)]| {
+            // SAFETY: the config and the session are locals of the closure's; the config is taken
+            // by `take_config`.
+            let cfg = unsafe {
+                let mut cfg = config_stating(entries);
+                let mut session: z_owned_session_t = std::mem::zeroed();
+                crate::session::take_config(
+                    &mut session,
+                    (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
+                )
+                .expect("the config is taken")
+            };
+            plan_of(&cfg)
+        };
+        let carried = cfg!(feature = "reassembly-router");
+        assert_eq!(
+            ReassemblyRouter::DOMAIN.contains(ReassemblyRouter::On),
+            carried,
+            "the library carries the Router with its feature alone"
+        );
+        if ReassemblyRouter::DEFAULT == ReassemblyRouter::Off {
+            let policy = planned(&client).expect("the document plans").session_policy;
+            assert!(!policy.reassembly_router());
+        }
+        let mut router = client.clone();
+        router.push((
+            "zext",
+            r#"{ policies: { "reassembly-router": "on" } }"#.to_owned(),
+        ));
+        if carried {
+            let policy = planned(&router).expect("the document plans").session_policy;
+            assert!(policy.reassembly_router());
+        } else {
+            assert!(
+                matches!(planned(&router), Err(OpenRefusal::Policies)),
+                "a statement of a policy only the build decides is refused"
+            );
+        }
+    }
+
     /// The session machine under this library's engine closes on a peer's expired lease with a
     /// Close exactly when the library names `lease-expiry-close`: zenoh's transport ends such a link
     /// with nothing sent, and zenoh-c's session is zenoh's. Turned red by an engine taken with

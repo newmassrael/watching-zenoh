@@ -119,6 +119,9 @@ pub struct GroupTxCounts<R: SessionRuntime> {
     announced: R::Flag,
     /// How many datagrams a send the stack failed lost.
     lost: R::Count,
+    /// How many messages the datagrams the send place gave up or the stack failed held.
+    #[cfg(feature = "link-loss-count")]
+    lost_messages: R::Count,
     /// Whether a datagram of the group left in the keep-alive tick that runs: the column a link's
     /// transmit half keeps too, marked by every datagram the socket took and by a JOIN sent by the
     /// holder's own send, and read where the tick ends ([`GroupTxCore::end_keep_alive_tick`]).
@@ -135,6 +138,8 @@ impl<R: SessionRuntime> Default for GroupTxCounts<R> {
             dropped: R::Count::new(0),
             announced: R::Flag::new(false),
             lost: R::Count::new(0),
+            #[cfg(feature = "link-loss-count")]
+            lost_messages: R::Count::new(0),
             transmitted: Transmitted::default(),
             #[cfg(feature = "multicast-send-hold")]
             held: R::Flag::new(false),
@@ -210,6 +215,16 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
     /// How many datagrams a send the stack failed lost.
     pub fn lost(&self) -> u32 {
         Self::count(&self.lost)
+    }
+
+    /// Every message the group accepted in this join and did not put on the wire, for any cause on
+    /// its own side: the ones dropped before a frame took them ([`Self::drops_total`]) and every
+    /// message of a datagram the send place gave up or the stack failed, a message sent in
+    /// fragments counted once. Saturating.
+    #[cfg(feature = "link-loss-count")]
+    pub fn messages_lost_this_life(&self) -> u32 {
+        self.drops_total()
+            .saturating_add(Self::count(&self.lost_messages))
     }
 
     /// Whether the send place kept a datagram the socket refused as the state's last send left it:
@@ -657,5 +672,10 @@ impl<R: SessionRuntime, W: PlaceWire> PlaceWire for TxWire<'_, R, W> {
             .inc_tx_drop(StatDrop::Transport, 1, bytes);
         #[cfg(not(feature = "transport-stats"))]
         let _ = bytes;
+    }
+
+    #[cfg(feature = "link-loss-count")]
+    fn lost_messages(&self, messages: u32, _priority: Priority, _reliable: bool) {
+        self.counts.lost_messages.add(messages, Ordering::Relaxed);
     }
 }

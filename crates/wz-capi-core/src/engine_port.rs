@@ -1070,6 +1070,7 @@ impl wz_capi_port::SessionApi for SharedSession {
                         actions.peer_declarations_settled(),
                     ),
                     lost_frames: actions.link_lost_frames_at(row.link),
+                    messages_lost_this_life: actions.link_messages_lost_at(row.link),
                 };
                 let (row, texts) = LinkTexts::copied(&row, &names);
                 Some((row, texts, facts))

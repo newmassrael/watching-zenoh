@@ -255,7 +255,10 @@ CARRIED_SUBJECT = 200
 # 29 -> 28: the coop client's form of `wz_fragment_tx_zenohd_interop.rs` dropped the leg
 # that had wz abandon an over-budget chain toward zenohd; the file's two probe-route legs
 # stay. A leg gone, not a leg that turned subject, so the subject budget does not move.
-PROBE_ROUTE = 28
+# 28 -> 30: the batch axis of `wz_negotiated_axes_zenohd_interop.rs` added two legs that reach
+# `wz-ap-demo` only through `spawn_zenohd*`, as the file's seven older legs do: the subject is
+# what wz adopts from the zenohd it dialled, and the demo is that zenohd's readiness probe.
+PROBE_ROUTE = 30
 # 8 -> 9: `wz_reconnect_with_listen_is_rejected` runs to its exit on either engine,
 # so its coop twin is a refusal too; the pair reaches the demo through its run.
 REFUSAL_ONLY = 9
@@ -278,7 +281,12 @@ REFUSAL_ONLY = 9
 # item 9 asked for the triage that makes the disagreement legible. What the budget
 # buys is that the next round to touch a probe-route fixture has to move a number
 # and say which side it took.
-EXEMPT_ROUTE_CHECKED = 16
+#
+# 16 -> 18: the two batch legs of `wz_negotiated_axes_zenohd_interop.rs` take R2200's side, as
+# the file's seven older legs do, through the file's one dial helper (`dial_zenohd`), which
+# checks the demo before every arm: a stale demo there fails to reach Established and points the
+# investigation at the session layer, which is R2200's reason.
+EXEMPT_ROUTE_CHECKED = 18
 
 
 # The check's own argument is not a use of the demo. `assert_demo_binary_newer_

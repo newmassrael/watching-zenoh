@@ -270,6 +270,10 @@
 "axis_reachable wz-session-mcu lifecycle-reset" = ""
 "axis_reachable wz-session-mcu lifecycle-status" = ""
 "axis_reachable wz-session-mcu lifecycle-verbs" = ""
+
+# `link-loss-count` joins with its OFF_AXIS row: its sites are a field and methods of the group
+# drive's transmit state, which the second clause reads off the sites.
+"axis_reachable wz-session-mcu link-loss-count" = ""
 "axis_reachable wz-session-mcu liveliness-token" = ""
 "axis_reachable wz-session-mcu query-get" = ""
 
@@ -390,6 +394,7 @@
 # `wz_capi_c_identity_make` and the struct it fills, declared in `wz_capi_c.h`; off by
 # default for the size of the certificate writer it links.
 "off_axis wz-capi-c identity-make" = ""
+"off_axis wz-capi-c layout-doors" = ""
 "off_axis wz-capi-c lifecycle-doors" = ""
 "off_axis wz-capi-c resource-snapshot" = ""
 
@@ -1298,6 +1303,10 @@
 # by an image or a host node that binds the verbs (`host-slot-node
 # --features control`), never added to by a library caller.
 "off_axis wz-session-mcu lifecycle-verbs" = ""
+
+# The messages a group's link lost in the join's life (`GroupTxCounts::messages_lost_this_life`),
+# selected by `wz-capi-coop`'s `link-facts`, which is where a consumer reaches it.
+"off_axis wz-session-mcu link-loss-count" = ""
 "off_axis wz-session-mcu liveliness-token" = ""
 
 # A node that ASKS: `SlotDispatch::get`, its request and its error, in
@@ -1351,9 +1360,10 @@
 # R3688 -- `plugins` joins with the config module: it gates the subscription of the
 # configuration's notifier, and is enabled on the crate by `conformance/differential`, which
 # exercises what a subscriber receives.
-"off_axis zenoh" = "the top crate of the zenoh compatibility family: `shared-memory` and `unstable` are arms of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to (`shared-memory` adds the buffer of a payload in shared memory and the `shm` module, `unstable` the cancellation token), `internal` is enabled on the crate by `conformance/differential`, which exercises the group under the token with it, and `plugins` is enabled there too, which exercises the subscription of the configuration's notifier; `plugins` also gates the plugins an application starts on a node (`Session::start_plugin`, `internal::plugins`), each checking a change of its configuration before it lands, which a leg of the non-default tests gate runs on each engine. Held to `FAMILY_GRADED` below rather than to this sentence. `admission-retry`, `atomic-publish`, `link-restriction` and `targeted-query` are wz's own additions beyond upstream's surface, each the Rust door of a default-off policy switch, and `open-policies` is the Rust door of the open's own layer of policies and of the snapshot an open resolved; `advanced-host` is the door the ecosystem crate `zenoh-ext` hosts its advanced entities through (`internal::advanced_host`: the engine a session runs on and its node clock), which upstream's crate reaches by paths of its own; `program-driver` is the Rust door of the open that hands its session to a driver of the program's; `declaration-watch` is the Rust door of the engine's watch of what the peers of a session's links declare and retract; `engine-coop` runs the crate's sessions on wz's cooperative engine where nothing else claims them, and names that engine's holder as the one an advanced entity keeps (`internal::advanced_host::EngineHold`); and `storage-placement` is the Rust door of where a node places a storage its admin space adds without a volume (`Session::place_unnamed_storages`); all ten are held to `WZ_EXTENSION` below: no upstream arm, and a leg of the non-default tests gate runs the crate with each on"
+"off_axis zenoh" = "the top crate of the zenoh compatibility family: `shared-memory` and `unstable` are arms of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to (`shared-memory` adds the buffer of a payload in shared memory and the `shm` module, `unstable` the cancellation token), `internal` is enabled on the crate by `conformance/differential`, which exercises the group under the token with it, and `plugins` is enabled there too, which exercises the subscription of the configuration's notifier; `plugins` also gates the plugins an application starts on a node (`Session::start_plugin`, `internal::plugins`), each checking a change of its configuration before it lands, which a leg of the non-default tests gate runs on each engine. Held to `FAMILY_GRADED` below rather than to this sentence. `admission-retry`, `atomic-publish`, `link-restriction` and `targeted-query` are wz's own additions beyond upstream's surface, each the Rust door of a default-off policy switch, and `open-policies` is the Rust door of the open's own layer of policies and of the snapshot an open resolved; `advanced-host` is the door the ecosystem crate `zenoh-ext` hosts its advanced entities through (`internal::advanced_host`: the engine a session runs on and its node clock), which upstream's crate reaches by paths of its own; `program-driver` is the Rust door of the open that hands its session to a driver of the program's; `app-transport` is the Rust door of the transport a program supplies in place of the system's sockets (`Config::set_transport`, `config::ProgramTransport`); `time-base` is the Rust door of the time a program supplies in place of the system's clock (`Config::set_time_base`, `config::TimeBase`); `declaration-watch` is the Rust door of the engine's watch of what the peers of a session's links declare and retract; `engine-coop` runs the crate's sessions on wz's cooperative engine where nothing else claims them, and names that engine's holder as the one an advanced entity keeps (`internal::advanced_host::EngineHold`); and `storage-placement` is the Rust door of where a node places a storage its admin space adds without a volume (`Session::place_unnamed_storages`); all twelve are held to `WZ_EXTENSION` below: no upstream arm, and a leg of the non-default tests gate runs the crate with each on"
 "off_axis zenoh admission-retry" = ""
 "off_axis zenoh advanced-host" = ""
+"off_axis zenoh app-transport" = ""
 "off_axis zenoh atomic-publish" = ""
 "off_axis zenoh declaration-watch" = ""
 "off_axis zenoh engine-coop" = ""
@@ -1365,6 +1375,7 @@
 "off_axis zenoh shared-memory" = ""
 "off_axis zenoh storage-placement" = ""
 "off_axis zenoh targeted-query" = ""
+"off_axis zenoh time-base" = ""
 "off_axis zenoh unstable" = ""
 
 # R3525 -- the second family member with features of its own.
