@@ -24880,13 +24880,18 @@ layer_e6i_storage_host_adminspace_read_deny() {
 # No foreign binary, so no `_pico_cli_unavailable` guard: both ends are wz, which
 # is what makes this witness reachable at all on a machine with no pico CLI.
 layer_e6j_admin_permit_per_get_one_session() {
-    (cd crates && cargo build -p wz-ap-demo \
-        --features adminspace-config-hotreload,adminspace-read,adminspace-write --quiet) || return 1
-    (cd crates && cargo build -p wz-e2e-admin-probe --quiet) || return 1
+    _e6j_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E6j || return 1
+    _runci_leg demo -- _e6j_cargo build -p wz-ap-demo \
+        --features adminspace-config-hotreload,adminspace-read,adminspace-write --quiet
+    _runci_leg admin-probe -- _e6j_cargo build -p wz-e2e-admin-probe --quiet
     wz_test_args wz-integration-tests wz_storage_host_admin_permit_is_read_per_get_on_one_session
-    (cd crates && cargo test -p wz-integration-tests \
+    _runci_leg permit-read-per-get-on-one-session --after demo,admin-probe -- _e6j_cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" \
-        -- --ignored --quiet) || return 1
+        -- --ignored --quiet
+    _runci_legs_close
 }
 
 # ─── Layer E7 — router-hat: RouterForwarder driven E2E (P4 §5.21 ACTIVATION) ───
