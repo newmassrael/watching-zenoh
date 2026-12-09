@@ -663,6 +663,87 @@ fn the_puts_of_a_publisher_are_written_from_its_plan_while_it_stands() {
     });
 }
 
+/// How many puts were sent as their plan prepared them, with nothing of the session taken.
+#[cfg(wz_face_places)]
+fn prepared(engine: &Engine) -> usize {
+    engine.takes.prepared.load(Ordering::SeqCst)
+}
+
+/// Where each face's leg is sent apart, the bare puts of a publisher after the first two are sent
+/// as the take of the second prepared them, with nothing of the session taken: the first plans
+/// its way under a take, the second is written from the plan under a take and prepares it, and
+/// each after it takes nothing and still reaches the router. A way stated again forgets what was
+/// prepared as its hold lets go, so the next two bare puts take the session again. CONTROL: a put
+/// that brings its own facts takes the session at each put and is never sent as prepared. Turned
+/// red by a prepared put sent under a take (`Session::put_prepared`), by one kept past a hold that
+/// moved its way (`PreparedPuts::forget_all`), or by one never kept (`Session::put_on_faces`).
+#[cfg(wz_face_places)]
+#[test]
+fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let (hold, filter) = way_on(&engine, &router, "demo/x");
+    let bare_puts = |count: usize| {
+        for _ in 0..count {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
+    };
+
+    let (taken, ready) = (takes(&engine), prepared(&engine));
+    bare_puts(5);
+    assert_eq!(
+        takes(&engine) - taken,
+        2,
+        "the put that plans and the one that prepares take the session"
+    );
+    assert_eq!(
+        prepared(&engine) - ready,
+        3,
+        "each put after them is sent as prepared"
+    );
+    until(&engine, "the router to receive the puts", || {
+        router.seen(|s| s.pushes) == 5
+    });
+
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+    engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
+    let (taken, ready) = (takes(&engine), prepared(&engine));
+    bare_puts(3);
+    assert_eq!(
+        takes(&engine) - taken,
+        2,
+        "a way stated again is planned and prepared again under takes"
+    );
+    assert_eq!(
+        prepared(&engine) - ready,
+        1,
+        "and the put after them is sent as prepared"
+    );
+
+    let (taken, ready) = (takes(&engine), prepared(&engine));
+    for _ in 0..2 {
+        assert_eq!(
+            engine.put_plain_filtered(filter, b"v", &params),
+            FilteredPut::Sent(Ok(0))
+        );
+    }
+    assert_eq!(
+        takes(&engine) - taken,
+        2,
+        "CONTROL: a put that brings its facts takes the session at each put"
+    );
+    assert_eq!(prepared(&engine), ready, "and is never sent as prepared");
+    until(&engine, "the router to receive every put", || {
+        router.seen(|s| s.pushes) == 10
+    });
+}
+
 /// How often a put looked its write filter's row up since the open.
 fn filter_rows(engine: &Engine) -> usize {
     engine.filter_rows()

@@ -148,6 +148,29 @@ impl<const WORDS: usize> FaceSlots<WORDS> {
     pub const fn as_of(&self) -> u64 {
         self.as_of
     }
+
+    /// The set's words, a word it never wrote as no place: what a holder that keeps a set as
+    /// words where no lock orders its reads writes (`crate::filter_verdicts::PreparedPuts`), and
+    /// [`Self::of_words`] reads back.
+    pub fn to_words(&self) -> [u64; WORDS] {
+        let mut words = [0; WORDS];
+        for (at, held) in words.iter_mut().zip(self.held()) {
+            *at = *held;
+        }
+        words
+    }
+
+    /// The set [`Self::to_words`] wrote of a set read at the mark `as_of`, every face's when
+    /// `every` ([`Self::is_every`]).
+    pub fn of_words(as_of: u64, every: bool, words: [u64; WORDS]) -> Self {
+        let mut set = Self::none(as_of);
+        set.every = every;
+        for (at, word) in set.words.iter_mut().zip(words) {
+            at.write(word);
+        }
+        set.used = WORDS;
+        set
+    }
 }
 
 impl<const WORDS: usize> PartialEq for FaceSlots<WORDS> {
@@ -643,6 +666,36 @@ mod tests {
         assert_eq!(second.filter(), None);
         assert_eq!(second.keyexpr(), "demo/b");
         handed.give_back(second);
+    }
+
+    /// A set written as words and read back is the set it was: its mark, its places, and whether it
+    /// stands for every face; a set that never wrote its second word reads it back as no place.
+    /// Turned red by a word of the set left out of `FaceSlots::to_words`, or a mark or an
+    /// `every` that `FaceSlots::of_words` does not carry.
+    #[test]
+    fn a_set_read_back_from_its_words_is_the_set() {
+        let mut set = FaceSlots::<WORDS>::none(9);
+        set.insert(3);
+        set.insert(64 + 5);
+        let back = FaceSlots::of_words(set.as_of(), set.is_every(), set.to_words());
+        assert!(back == set, "the places and the mark");
+        assert!(back.names(3, 9) && back.names(69, 1) && !back.names(4, 1));
+        assert!(
+            !back.names(3, 10),
+            "a face placed after the mark is no place of it"
+        );
+
+        let mut short = FaceSlots::<WORDS>::none(2);
+        short.insert(1);
+        assert_eq!(short.to_words(), [0b10, 0], "an unwritten word is no place");
+        let back = FaceSlots::of_words(short.as_of(), short.is_every(), short.to_words());
+        assert!(back == short && back.len() == 1);
+
+        let mut every = FaceSlots::<WORDS>::none(4);
+        every.insert(WORDS * 64);
+        assert!(every.is_every(), "CONTROL: a place past the words");
+        let back = FaceSlots::of_words(every.as_of(), every.is_every(), every.to_words());
+        assert!(back.is_every() && back.contains(1000));
     }
 
     /// The same where the table takes its memory on use: its rows and its places its own, two of
