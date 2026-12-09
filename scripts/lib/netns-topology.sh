@@ -229,11 +229,17 @@ netns_topology_reattach() {
 # the sandbox's first act is to give itself the host's shape: one multicast
 # capable interface with an address and a default route (`--sandbox-init`).
 netns_sandbox_exec() {
+    _netns_bwrap --sandbox-init "$@"
+}
+
+# The one bwrap a sandbox is made with: its own user and network namespace, the capabilities a
+# topology needs held inside it, and this script's `--sandbox-init` as its first command.
+_netns_bwrap() {
     exec bwrap --bind / / --dev-bind /dev /dev --proc /proc \
         --tmpfs /run --bind-try /run/user /run/user \
         --unshare-user --unshare-net \
         --cap-add CAP_NET_ADMIN --cap-add CAP_SYS_ADMIN --cap-add CAP_NET_RAW \
-        --setenv WZ_NETNS_SANDBOX 1 -- bash "${BASH_SOURCE[0]}" --sandbox-init "$@"
+        --setenv WZ_NETNS_SANDBOX 1 -- bash "${BASH_SOURCE[0]}" "$@"
 }
 
 # Inside the sandbox: an interface the default route leaves by, standing for the
@@ -310,12 +316,129 @@ netns_topology_probe() {
     return $rc
 }
 
-# The first command inside the sandbox: give it a host's default route, then run
-# what was asked.
+# ## Networks a test runs in (docs/design/test-fixtures.md, "Network fixtures")
+#
+# A test whose verdict depends on the network states the network it needs, and runs in a fresh
+# stack built for that run, so its verdict is about wz and not about the host's routing or
+# filtering. Each network is declared by name in scripts/lib/fixtures.toml and built by the
+# function `netns_net_<name>` here, run with the namespace's privilege inside the new stack.
+# Its failure is a DEFECT (4): the namespace was made and the profile would not build in it.
+
+# multicast-loopback: every group on one device. `lo` is up with multicast on, and the IPv4 and
+# IPv6 multicast ranges are routed to it ahead of any other device, so a datagram sent to a
+# group loops back to every member in this stack and to nothing outside it, and
+# `IP_MULTICAST_ALL` sees every group on the one device. The default-route device of the
+# sandbox (`wzhost0`) is there too, for a program that needs a default route to start.
+netns_net_multicast_loopback() {
+    if ! ip link set lo up 2>/dev/null || ! ip link set lo multicast on 2>/dev/null; then
+        NETNS_TOPOLOGY_WHY="\`lo\` would not come up with multicast on"
+        return 4
+    fi
+    if ! ip link show wzhost0 >/dev/null 2>&1; then
+        _netns_sandbox_host_side || true
+    fi
+    if ! ip route replace 224.0.0.0/4 dev lo metric 1 2>/dev/null; then
+        NETNS_TOPOLOGY_WHY="\`ip route replace 224.0.0.0/4 dev lo\` failed"
+        return 4
+    fi
+    if [[ -d /proc/sys/net/ipv6 ]] \
+        && ! ip -6 route replace multicast ff00::/8 dev lo table local metric 1 2>/dev/null; then
+        NETNS_TOPOLOGY_WHY="\`ip -6 route replace multicast ff00::/8 dev lo table local\` failed"
+        return 4
+    fi
+    return 0
+}
+
+# _netns_build_network <network>: run its function here; 4 with the reason on stderr when it
+# fails or no function builds it.
+_netns_build_network() {
+    local net="$1" setup
+    setup="netns_net_${net//-/_}"
+    if ! declare -F "$setup" >/dev/null; then
+        echo "netns-topology: no network '$net': this script defines no $setup" >&2
+        return 4
+    fi
+    if ! "$setup"; then
+        echo "netns-topology: the $net network did not build: $NETNS_TOPOLOGY_WHY" >&2
+        return 4
+    fi
+}
+
+# netns_fixture_exec <network> [--] <command>...: run <command> in a fresh network stack built as
+# <network>, with `WZ_NET_FIXTURE=<network>` saying so. The stack is a bwrap sandbox when this
+# host lets one be made (no sudo, and torn down with the command), else a named namespace made
+# with `sudo -n`, entered as the tree's owner with this environment and deleted after. A process
+# already in that network runs <command> as it is; one already in a sandbox builds the network in
+# the sandbox's own stack. Before <command> runs the codes are this file's: 2, no way to make a
+# stack here; 4, one was made and the network would not build. Then they are <command>'s.
+netns_fixture_exec() {
+    local net="$1"
+    shift
+    [[ "${1:-}" == -- ]] && shift
+    if [[ "${WZ_NET_FIXTURE:-}" == "$net" ]]; then
+        exec "$@"
+    fi
+    if [[ -n "${WZ_NET_FIXTURE:-}" ]]; then
+        echo "netns-topology: this process runs in the ${WZ_NET_FIXTURE} network and asks for $net" >&2
+        return 4
+    fi
+    if [[ "${WZ_NETNS_SANDBOX:-}" == 1 ]]; then
+        _netns_build_network "$net" || return 4
+        export WZ_NET_FIXTURE="$net"
+        exec "$@"
+    fi
+    if command -v bwrap >/dev/null 2>&1 \
+        && bwrap --bind / / --unshare-user --unshare-net -- true 2>/dev/null; then
+        _netns_bwrap --sandbox-init --net "$net" "$@"
+    fi
+    if ! _netns_tools_present; then
+        echo "netns-topology: no network stack for the $net network here: no bwrap sandbox" \
+             "(no bwrap, or a policy that refuses its namespaces) and $NETNS_TOPOLOGY_WHY" >&2
+        return 2
+    fi
+    local ns="wzfx$$" owner rc
+    owner="${USER:-$(id -un)}"
+    if ! netns_priv ip netns add "$ns" 2>/dev/null; then
+        echo "netns-topology: \`ip netns add $ns\` failed with the privilege available" >&2
+        return 4
+    fi
+    if ! netns_priv ip netns exec "$ns" bash "${BASH_SOURCE[0]}" --build-network "$net"; then
+        netns_priv ip netns del "$ns" 2>/dev/null
+        return 4
+    fi
+    local -a vars
+    mapfile -d '' vars < <(env -0)
+    netns_priv ip netns exec "$ns" runuser -u "$owner" -- \
+        env -i "${vars[@]}" WZ_NET_FIXTURE="$net" "$@"
+    rc=$?
+    netns_priv ip netns del "$ns" 2>/dev/null
+    return $rc
+}
+
+# The first command inside the sandbox: give it a host's default route, build the network a
+# caller asked for (`--net <network>`), then run what was asked.
 if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--sandbox-init" ]]; then
     shift
     _netns_sandbox_host_side || true
+    if [[ "${1:-}" == --net ]]; then
+        _netns_build_network "$2" || exit 4
+        export WZ_NET_FIXTURE="$2"
+        shift 2
+    fi
     exec "$@"
+fi
+
+# Inside a named namespace, with its privilege: build a network there.
+if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--build-network" ]]; then
+    _netns_build_network "$2"
+    exit $?
+fi
+
+# `bash netns-topology.sh --fixture-exec <network> -- <command>...`: the entry a test's door uses.
+if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--fixture-exec" ]]; then
+    shift
+    netns_fixture_exec "$@"
+    exit $?
 fi
 
 # The inner half of the sandbox probe: it runs INSIDE the sandbox, where the

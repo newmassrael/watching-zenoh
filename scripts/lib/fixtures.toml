@@ -323,3 +323,11 @@ store = "oracle"
 recipe = ["bash", "scripts/build-sce.sh"]
 inputs = ["scripts/build-sce.sh", "scripts/lib/sce-codegen-oracle.sh", "scripts/lib/artifact-root.sh"]
 locate = ["bash", "-c", "source scripts/lib/sce-codegen-oracle.sh && sce_codegen_binary"]
+
+# The networks a test runs in (docs/design/test-fixtures.md, "Network fixtures"): each a fresh
+# network stack built for the run by `netns_net_<name>` of scripts/lib/netns-topology.sh, which a
+# test enters with `wz_codegen_build::enter_network`.
+
+# Every multicast group on one device, `lo`, and nothing outside the stack.
+[[network]]
+name = "multicast-loopback"

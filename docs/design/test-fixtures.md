@@ -107,6 +107,10 @@ consequences:
    and a provenance the test cannot read fails it. The two pico library forms of `pico_additional_split_wire.rs` are
    the `pico-forms` fixture, so `WZ_PICO_FORMS_REQUIRE` is gone. An in-tree recipe (oracle,
    cargo) runs under a lock of its name in the tree, since it replaces its products in place.
+4. **The zenoh-c ABI's library.** Done for the oracle form (the oracle's arm and the named
+   engine), the default form and the lifecycle form, each in a target directory of its own, so
+   the lanes no longer restore a shared path after them. Left: the release form the throughput
+   differential reads (lane P, `wz_capi_c_release_cdylib`), after the network steps below.
 
 ## Network fixtures: a test that needs a network states it and runs in its own
 
@@ -201,11 +205,11 @@ not kept by hand.
 
 ### Steps
 
-1. **N1.** The `multicast-loopback` profile and `netns_fixture_exec` in `netns-topology.sh`.
+1. **N1** (done). The `multicast-loopback` profile and `netns_fixture_exec` in `netns-topology.sh`.
    The `[[network]]` declaration and its check in `fixtures.py`, with selftest. The Rust door
    `wz_codegen_build::network`, with unit tests: the inside/outside decision, the refusal of an
    undeclared name, a child that skipped or ran nothing, and a host with no privilege.
-2. **N2.** The four wz-runtime-tokio scouting tests enter the profile, including the
+2. **N2** (done, to be measured by name). The four wz-runtime-tokio scouting tests enter the profile, including the
    `IP_MULTICAST_ALL` arm. Run them by name on the host where the lane failed. This step
    measures the three open points above.
 3. **N3.** The rest of the multicast-loopback rows, one crate per commit. Their Layer M legs stay

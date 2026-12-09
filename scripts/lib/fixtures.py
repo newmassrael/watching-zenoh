@@ -126,11 +126,12 @@ def parse(text: str) -> dict[str, Fixture]:
         raise FixtureError(f"the declaration does not parse: {e}") from e
     if doc.get("schema") != SCHEMA:
         raise FixtureError(f"the declaration's schema is {doc.get('schema')!r}, not {SCHEMA!r}")
-    unknown = set(doc) - {"schema", "fixture"}
+    unknown = set(doc) - {"schema", "fixture", "network"}
     if unknown:
         raise FixtureError(f"the declaration has keys it does not define: {sorted(unknown)}")
     out: dict[str, Fixture] = {}
     owner: dict[str, str] = {}
+    _networks(doc)
     for table in doc.get("fixture", []):
         name = table.get("name")
         extra = set(table) - set(FIELDS)
@@ -214,6 +215,71 @@ def _requirement_order(name: str, fixtures: dict[str, Fixture], path: tuple[str,
 
 def load(decl: Path = DECL) -> dict[str, Fixture]:
     return parse(decl.read_text(encoding="utf-8"))
+
+
+#: The program that builds a declared network, and the prefix of the function that builds each.
+NETWORK_PROGRAM = "scripts/lib/netns-topology.sh"
+NETWORK_SETUP_PREFIX = "netns_net_"
+#: How a test names the network it runs in (`wz_codegen_build::enter_network`).
+NETWORK_USE = re.compile(r'enter_network\(\s*"([^"]*)"')
+
+
+def _networks(doc: dict) -> tuple[str, ...]:
+    """The declaration's networks by name. A network is a fresh network stack a test runs in,
+    built for each run by `netns_net_<name>` of NETWORK_PROGRAM; it is not kept, so it has a name
+    and nothing else."""
+    names: list[str] = []
+    for table in doc.get("network", []):
+        extra = set(table) - {"name"}
+        if extra:
+            raise FixtureError(f"network {table.get('name')!r} has keys the declaration does not "
+                               f"define: {sorted(extra)}")
+        name = table.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9-]*", name):
+            raise FixtureError(f"a network's name must be lower-case words joined by '-', got {name!r}")
+        if name in names:
+            raise FixtureError(f"network {name!r} is declared twice")
+        names.append(name)
+    return tuple(names)
+
+
+def load_networks(decl: Path = DECL) -> tuple[str, ...]:
+    try:
+        doc = read_decl_toml(decl.read_text(encoding="utf-8"))
+    except ValueError as e:
+        raise FixtureError(f"the declaration does not parse: {e}") from e
+    return _networks(doc)
+
+
+def network_problems(networks: tuple[str, ...], program_text: str,
+                     uses: dict[str, list[str]]) -> list[str]:
+    """What is wrong between the declared networks, the functions that build them, and the
+    networks the tests enter (`uses`: a network's name to the files that enter it)."""
+    problems = []
+    for name in networks:
+        setup = NETWORK_SETUP_PREFIX + name.replace("-", "_")
+        if not re.search(rf"^{setup}\(\)", program_text, re.M):
+            problems.append(f"network {name}: {NETWORK_PROGRAM} defines no {setup}() to build it")
+    for name, files in sorted(uses.items()):
+        if name not in networks:
+            problems.append(f"{', '.join(sorted(files))}: enters network {name!r}, which "
+                            "scripts/lib/fixtures.toml does not declare")
+    return problems
+
+
+def network_uses(checkout: Path, tracked: set[str]) -> dict[str, list[str]]:
+    """The networks the tracked Rust files enter, by name."""
+    uses: dict[str, list[str]] = {}
+    for rel in sorted(tracked):
+        if not rel.endswith(".rs"):
+            continue
+        try:
+            text = (checkout / rel).read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for name in NETWORK_USE.findall(text):
+            uses.setdefault(name, []).append(rel)
+    return uses
 
 
 def store_root(environ: dict[str, str]) -> Path:
@@ -561,11 +627,16 @@ def check(decl: Path = DECL, checkout: Path = CHECKOUT) -> list[str]:
     """What is wrong with the declaration against the tree; reads no store and builds nothing."""
     try:
         fixtures = load(decl)
+        networks = load_networks(decl)
     except (OSError, FixtureError) as e:
         return [str(e)]
     problems = []
     tracked = set(subprocess.run(["git", "-C", str(checkout), "ls-files", "-z"], capture_output=True,
                                  text=True).stdout.split("\0"))
+    program = checkout / NETWORK_PROGRAM
+    problems += network_problems(networks,
+                                 program.read_text(encoding="utf-8") if program.is_file() else "",
+                                 network_uses(checkout, tracked))
     gitmodules = (checkout / ".gitmodules").read_text(encoding="utf-8") if (checkout / ".gitmodules").is_file() else ""
     for fx in fixtures.values():
         for path in fx.inputs:
@@ -850,6 +921,31 @@ def selftest() -> int:
                 expect(False, f"a declaration with {what} was accepted")
             except FixtureError:
                 expect(True, "")
+
+        # A network is declared by name alone, once; a test may enter only a declared one, and a
+        # declared one is built by its function.
+        net_decl = 'schema = "wz-fixtures/1"\n\n[[network]]\nname = "multicast-loopback"\n'
+        expect(_networks(read_decl_toml(net_decl)) == ("multicast-loopback",), "a declared network was not read")
+        for bad, what in (
+            (net_decl + '\n[[network]]\nname = "multicast-loopback"\n', "a network declared twice"),
+            (net_decl.replace('name = "multicast-loopback"', 'name = "Multicast loopback"'), "a network named with spaces"),
+            (net_decl + 'setup = "x"\n', "a network with a key the declaration does not define"),
+        ):
+            try:
+                parse(bad)
+                expect(False, f"a declaration with {what} was accepted")
+            except FixtureError:
+                expect(True, "")
+        program_text = "netns_net_multicast_loopback() {\n    :\n}\n"
+        expect(network_problems(("multicast-loopback",), program_text,
+                                {"multicast-loopback": ["a.rs"]}) == [],
+               "a declared, built and entered network was refused")
+        expect(any("defines no netns_net_raw_ethernet" in p for p in
+                   network_problems(("raw-ethernet",), program_text, {})),
+               "a network no function builds was accepted")
+        expect(any("does not declare" in p for p in
+                   network_problems(("multicast-loopback",), program_text, {"raw-ethernet": ["b.rs"]})),
+               "a test entering an undeclared network was accepted")
 
         # A fixture's requirements are made first, each once, in order; a requirement that is not
         # declared, or two fixtures that require each other, are refused by name.
