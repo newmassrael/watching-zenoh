@@ -54,12 +54,14 @@ fn subscribe(tables: &mut Tables, key: &str) -> Declared<kind::Subscriber> {
         .expect("a row")
 }
 
-/// Undeclare the subscriber `declared` and owe its retraction: what the tables answer.
-fn retract(tables: &mut Tables, declared: &Declared<kind::Subscriber>) -> Result<(), FaceBits<1>> {
+/// Undeclare the subscriber `declared` and owe its retraction: the faces the store of debts had
+/// no room for it to be owed to.
+fn retract(tables: &mut Tables, declared: &Declared<kind::Subscriber>) -> FaceBits<1> {
     let gone = tables
         .undeclare_subscriber(declared.handle)
         .expect("a declared row");
-    tables.owe_retraction(DeclaredRow::of(declared.handle), gone.id, gone.retraction)
+    tables.owe_retraction(DeclaredRow::of(declared.handle), gone.id, gone.retraction);
+    tables.take_lost()
 }
 
 /// Tell the face at `at` everything it is owed, in order: what it was told.
@@ -123,7 +125,7 @@ fn a_retraction_is_owed_only_to_the_faces_told_its_declaration() {
     let told = subscribe(&mut tables, "demo/told");
     tell_all(&mut tables, 0);
     let untold = subscribe(&mut tables, "demo/untold");
-    assert_eq!(retract(&mut tables, &told), Ok(()));
+    assert!(retract(&mut tables, &told).is_empty());
     assert_eq!(tables.next_owed(0, LINK), Some(Owed::Debt(0)), "CONTROL");
     assert_eq!(tables.owed_debt(0).map(|debt| debt.id), Some(told.id));
     assert_eq!(
@@ -134,7 +136,7 @@ fn a_retraction_is_owed_only_to_the_faces_told_its_declaration() {
         })),
         "face 1 was never told the retracted one"
     );
-    assert_eq!(retract(&mut tables, &untold), Ok(()));
+    assert!(retract(&mut tables, &untold).is_empty());
     assert_eq!(tables.next_owed(1, LINK), None, "nothing it was told went");
     tables.settle_owed(0, Owed::Debt(0));
     assert!(tables.owed_debt(0).is_none(), "paid by its last face");
@@ -152,7 +154,7 @@ fn a_declaration_again_after_its_retraction_is_owed_after_it_under_a_new_id() {
     let first = subscribe(&mut tables, "demo/again");
     tell_all(&mut tables, 0);
     assert_eq!(tables.next_owed(0, LINK), None, "CONTROL: told");
-    assert_eq!(retract(&mut tables, &first), Ok(()));
+    assert!(retract(&mut tables, &first).is_empty());
     let again = subscribe(&mut tables, "demo/again");
     assert_ne!(again.id, first.id, "a new id");
     assert_eq!(tables.next_owed(0, LINK), Some(Owed::Debt(0)));
@@ -167,43 +169,46 @@ fn a_declaration_again_after_its_retraction_is_owed_after_it_under_a_new_id() {
     );
 }
 
-/// A told key expression its last holder lets go of stays, its retraction owed to the faces told
-/// it and to no other, and goes once they took it; held again while owed, it is the peers' still,
-/// so a face that holds it is owed nothing and one that took its retraction is owed it anew. The
-/// CONTROL is the retraction owed to the told face. Turned red by a key's retraction told to a
-/// face that never held it, by a row kept after its last face took its retraction, or by a held
-/// row owed again where it was never retracted.
+/// A told key expression its last holder lets go of goes from its table at once, its retraction
+/// owed to the faces told it and to no other, and the debt goes once they took it; the key
+/// declared again meanwhile takes a new id, owed after the old one's retraction to a face that
+/// still holds the old one. The CONTROL is the retraction owed to the told face. Turned red by a
+/// key's retraction owed to a face that never held it, by a declaration again owed before the
+/// retraction, or by a debt kept after its last face took it.
 #[test]
 fn a_told_keys_retraction_is_owed_to_its_faces_and_it_goes_once_they_took_it() {
     let mut tables: Tables = of_build();
     let key = tables.declare_keyexpr("demo/key").expect("a key");
     tell_all(&mut tables, 0);
     tell_all(&mut tables, 1);
-    assert_eq!(tables.let_go_of_keyexpr(key.handle), None, "owed, not told");
+    let gone = tables.let_go_of_keyexpr(key.handle).expect("the last hold");
     assert_eq!(
-        tables.next_owed(0, LINK),
-        Some(Owed::KeyexprGone(key.handle)),
-        "CONTROL"
+        (gone.handle, gone.id, gone.told),
+        (key.handle, key.id, true)
+    );
+    tables.owe_keyexpr_retraction(&gone);
+    assert!(tables.keyexpr(key.handle).is_none(), "the row went");
+    assert_eq!(tables.next_owed(0, LINK), Some(Owed::Debt(0)), "CONTROL");
+    assert_eq!(
+        tables.owed_change(Owed::Debt(0)),
+        Some(OwedChange::KeyexprGone(key.id))
     );
     assert_eq!(tables.next_owed(2, LINK), None, "face 2 never held it");
-    tables.settle_owed(0, Owed::KeyexprGone(key.handle));
-    let again = tables.declare_keyexpr("demo/key").expect("held again");
-    assert_eq!((again.handle, again.new), (key.handle, false));
-    assert_eq!(tables.next_owed(1, LINK), None, "face 1 still holds it");
+    tables.settle_owed(0, Owed::Debt(0));
+    let again = tables.declare_keyexpr("demo/key").expect("declared again");
+    assert!(again.new);
+    assert_ne!(again.id, key.id, "a new id");
     assert_eq!(
         tables.next_owed(0, LINK),
-        Some(Owed::Declared(DeclaredRow::of(key.handle))),
-        "face 0 took its retraction"
+        Some(Owed::Declared(DeclaredRow::of(again.handle))),
+        "face 0 took the retraction"
     );
-    tell_all(&mut tables, 0);
-    assert_eq!(tables.let_go_of_keyexpr(key.handle), None);
-    tell_all(&mut tables, 0);
-    assert!(
-        tables.keyexpr(key.handle).is_some(),
-        "face 1 is owed it still"
+    assert_eq!(
+        tell_all(&mut tables, 1),
+        [Owed::Debt(0), Owed::Declared(DeclaredRow::of(again.handle))],
+        "face 1 is told the old id went before the new one"
     );
-    tell_all(&mut tables, 1);
-    assert!(tables.keyexpr(key.handle).is_none(), "every face took it");
+    assert!(tables.owed_debt(0).is_none(), "every face took it");
 }
 
 /// A face whose link came up again holds nothing: it is owed every declaration that stands and
@@ -216,7 +221,7 @@ fn a_face_that_comes_up_again_is_owed_what_stands_and_no_retraction() {
     let stays = subscribe(&mut tables, "demo/stays");
     tell_all(&mut tables, 0);
     assert_eq!(tables.next_owed(0, LINK), None, "CONTROL");
-    assert_eq!(retract(&mut tables, &gone), Ok(()));
+    assert!(retract(&mut tables, &gone).is_empty());
     tables.forget_told(0);
     assert!(tables.owes_face(0));
     assert!(tables.owed_debt(0).is_none(), "the debt was its alone");
@@ -229,9 +234,9 @@ fn a_face_that_comes_up_again_is_owed_what_stands_and_no_retraction() {
     );
 }
 
-/// A debt past the store is not held: the faces it was owed to are handed back, whose links are
-/// to end. The CONTROL is the store's last debt held. Turned red by a debt held past the store's
-/// room or answered held.
+/// A debt past the store is not held: the faces it was owed to are lost, whose links are to end.
+/// The CONTROL is the store's last debt held. Turned red by a debt held past the store's room, or
+/// by its faces not handed to the engine once.
 #[test]
 fn a_debt_past_the_store_hands_back_the_faces_it_was_owed_to() {
     let mut tables: Tables = of_build();
@@ -240,10 +245,12 @@ fn a_debt_past_the_store_hands_back_the_faces_it_was_owed_to() {
         .map(|key| subscribe(&mut tables, key))
         .collect();
     tell_all(&mut tables, 3);
-    assert_eq!(retract(&mut tables, &rows[0]), Ok(()));
-    assert_eq!(retract(&mut tables, &rows[1]), Ok(()), "CONTROL");
-    let refused = retract(&mut tables, &rows[2]).expect_err("the store is full");
-    assert_eq!(refused.places().collect::<std::vec::Vec<_>>(), [3]);
+    assert!(retract(&mut tables, &rows[0]).is_empty());
+    assert!(retract(&mut tables, &rows[1]).is_empty(), "CONTROL");
+    let lost = retract(&mut tables, &rows[2]);
+    assert_eq!(lost.places().collect::<std::vec::Vec<_>>(), [3]);
+    assert!(tables.take_lost().is_empty(), "taken once");
+    assert!(tables.owed_debt(2).is_none(), "not held");
 }
 
 /// A row that takes the slot of one that went is told to no face, whatever its slot's last row
@@ -274,11 +281,9 @@ fn tables_that_keep_nothing_owe_nothing() {
     let gone = tables
         .undeclare_subscriber(declared.handle)
         .expect("declared");
-    assert_eq!(
-        tables.owe_retraction(DeclaredRow::of(declared.handle), gone.id, gone.retraction),
-        Ok(())
-    );
+    tables.owe_retraction(DeclaredRow::of(declared.handle), gone.id, gone.retraction);
     assert!(tables.owed_debt(0).is_none());
+    assert!(tables.take_lost().is_empty());
     assert_eq!(core::mem::size_of::<Untold<()>>(), 0);
 }
 
@@ -315,7 +320,7 @@ fn what_a_face_is_told_is_read_off_the_rows() {
         Some(OwedChange::Interest(_))
     ));
     tell_all(&mut tables, 0);
-    assert_eq!(retract(&mut tables, &sub), Ok(()));
+    assert!(retract(&mut tables, &sub).is_empty());
     match tables.owed_change(Owed::Debt(0)) {
         Some(OwedChange::EntityGone { kind, id, .. }) => {
             assert_eq!((kind, id), (DeclaredKind::Subscriber, sub.id));
@@ -328,17 +333,28 @@ fn what_a_face_is_told_is_read_off_the_rows() {
         .undeclare_write_filter_quietly(filter.handle)
         .expect("a filter");
     assert_eq!(gone.interest_final, Some(interest));
-    assert_eq!(
-        tables.owe_retraction(DeclaredRow::of(filter.handle), interest, None),
-        Ok(())
-    );
+    tables.owe_retraction(DeclaredRow::of(filter.handle), interest, None);
     assert_eq!(
         tables.owed_change(Owed::Debt(0)),
         Some(OwedChange::InterestEnds(interest))
     );
-    assert_eq!(tables.let_go_of_keyexpr(key.handle), None);
-    assert_eq!(
-        tables.owed_change(Owed::KeyexprGone(key.handle)),
-        Some(OwedChange::KeyexprGone(key.id))
-    );
+}
+
+/// A declaration held as told to some faces is owed to none of them until it is told again, and
+/// then to every face: what a liveliness subscriber's Interest asked after its declaration marks.
+/// The CONTROL is the face not in the set, owed it at once. Turned red by `tell_faces` leaving a
+/// face of the set owed, or `tell_again` leaving one told.
+#[test]
+fn a_declaration_held_told_is_owed_once_it_is_told_again() {
+    let mut tables: Tables = of_build();
+    let sub = subscribe(&mut tables, "demo/later");
+    let row = DeclaredRow::of(sub.handle);
+    let mut faces = FaceBits::<1>::NONE;
+    faces.set(0);
+    tables.tell_faces(row, faces);
+    assert_eq!(tables.next_owed(0, LINK), None);
+    assert!(tables.next_owed(1, LINK).is_some(), "CONTROL");
+    tables.tell_again(row);
+    assert!(tables.owes_face(0));
+    assert!(tables.next_owed(0, LINK).is_some());
 }
