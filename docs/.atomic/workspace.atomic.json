@@ -4807,6 +4807,29 @@
         "m2b chunked cache: pay the size back by deletion before landing.",
         "SCE no-panic changes A and B: review and landing by the SCE session."
       ]
+    },
+    "Round 5010": {
+      "decision_summary": "- Land batch 29: one lanes table per commit and the plan's fail-open.\n- Count each link a session lost over its life, at session scope.",
+      "changes_bullets": [
+        "digestplan-1209 at ec7137253e.",
+        "lifedisp-1209 at a48b114252."
+      ],
+      "verification_bullets": [
+        "Each item: its lane's named tests and per-crate clippy on its tip.",
+        "Merged tree: the coordinator's pre-land static gate set, no red.",
+        "Not run locally: 32-bit layout, Windows; hosted CI.",
+        "The lanes table and the fail-open plan are judged on hosted runs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Group fallback get and link reports: rebase on main, then land.",
+        "Core receive path: a reply's encoding carries over to the next.",
+        "C1tw: hermetic measure, inline bytes to their origin, then pay.",
+        "m2b chunked cache: build rows in place, then land at or under main."
+      ]
     }
   },
   "inventory_entries": {
