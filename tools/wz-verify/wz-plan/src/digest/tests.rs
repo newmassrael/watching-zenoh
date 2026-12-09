@@ -1924,6 +1924,55 @@ fn digest_a_pattern_the_shell_matches_is_no_name_and_what_it_opens_is() {
     );
 }
 
+/// A script that finds the tree from where its file is: what a variable bound so holds is that
+/// directory, and a `..` after the variable climbs from there. Turned red by a reader that reads a
+/// word under a variable from the file's directory again (`$SCRIPT_DIR/..` is then the directory
+/// scripts, and a lane that runs the script reads every file under it), or by one that keeps a
+/// directory for a variable the text also binds another way.
+#[test]
+fn digest_a_word_under_a_variable_is_read_from_where_the_variable_points() {
+    let locate = concat!(
+        "SCRIPT_DIR=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd)\"\n",
+        "REPO_ROOT=\"$(cd \"$SCRIPT_DIR/..\" && pwd)\"\n",
+        "python3 \"$SCRIPT_DIR/lib/x.py\"\n",
+        "cat \"${REPO_ROOT}/deploy/t.json\" lib/y.txt \"$OTHER/../crates/a.rs\"\n",
+        "ls \"$REPO_ROOT/deploy\"\n",
+    );
+    let dirs = located(locate, "scripts");
+    assert_eq!(
+        dirs,
+        BTreeMap::from([
+            ("REPO_ROOT".to_string(), ".".to_string()),
+            ("SCRIPT_DIR".to_string(), "scripts".to_string()),
+        ]),
+        "a variable bound to where its file is, or climbed to from it, holds that directory"
+    );
+    let paths = shell_paths(locate, "scripts", &|_| true);
+    assert!(
+        !paths.contains("scripts")
+            && ["scripts/lib/x.py", "deploy/t.json", "crates/a.rs"]
+                .iter()
+                .all(|p| paths.contains(*p)),
+        "a word under a located variable names the path from its directory, and its `..` none: {paths:?}"
+    );
+    // CONTROL: a literal path of the script is still read from the directory of its file, and one
+    // segment after a variable names no directory, as one literal segment names none.
+    assert!(
+        paths.contains("scripts/lib/y.txt") && !paths.contains("deploy"),
+        "a literal path of a script is read from its directory, one segment after a variable none: {paths:?}"
+    );
+    let rebound = format!("{locate}SCRIPT_DIR=elsewhere\n");
+    let paths = shell_paths(&rebound, "scripts", &|_| true);
+    assert!(
+        located(&rebound, "scripts").is_empty()
+            && !paths.contains("scripts/lib/x.py")
+            && !paths.contains("scripts")
+            && paths.contains("lib/x.py")
+            && paths.contains("deploy/t.json"),
+        "a variable bound another way too, and one bound from it, hold no directory: {paths:?}"
+    );
+}
+
 #[test]
 fn digest_a_name_after_a_backslash_in_a_string_names_no_file() {
     let quoted = r"grep -aE '^\.github/workflows/' log";

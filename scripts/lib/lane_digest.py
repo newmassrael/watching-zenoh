@@ -246,6 +246,12 @@ argument (`cat`, `grep`, `bash`) still reads or runs it. Nor is a pattern the sh
 string against (`_matched`): the operand of `${entry##*/}`, the right side of a `[[ ]]`
 comparison and a `case` pattern open no file, and `*/` read as a glob would name the whole tree.
 
+A word of a shell text that starts with a variable is not read from the directory of the text's file
+(`_shell_paths`): under a variable the text binds to that directory, or to one a literal path
+climbs to from it (`SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"`, `_located`),
+it is that directory's path, so `$SCRIPT_DIR/lib/x.py` runs scripts/lib/x.py and
+`cd "$SCRIPT_DIR/.."` reads no directory; under any other variable it is one of its tails.
+
 ## Comparing two trees
 
 The declaration is metadata about the lanes, as a build file is about its targets, and a
@@ -3796,6 +3802,102 @@ def call_modes(text: str, path: str, opts: PyOptions | None, shell: str | None =
     return frozenset(runs) if runs else None
 
 
+#: A line that binds a variable to the directory of its own file, or to one a literal path climbs
+#: to from there, as a script finds the tree it is in (`X="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"`),
+#: or from a variable a line of this shape bound (`Y="$(cd "$X/.." && pwd)"`, group 2 or 3).
+_LOCATED = re.compile(
+    r'^[ \t]*(?:(?:local|readonly|export)[ \t]+)?([A-Za-z_]\w*)="?\$\(cd[ \t]+"(?:\$\(dirname[ \t]+'
+    r'"(?:\$\{BASH_SOURCE(?:\[0\])?\}|\$BASH_SOURCE|\$0)"\)|\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*))'
+    r'((?:/[A-Za-z0-9_.-]+)*)"[ \t]+&&[ \t]+pwd(?:[ \t]+-P)?\)"?[ \t]*$', re.M)
+#: The name of a variable a word expands first (`$X/...`), or a positional parameter.
+_HEAD = re.compile(r"[A-Za-z_]\w*|[0-9]")
+_IDENT = re.compile(r"[A-Za-z_]\w*")
+
+
+def _located(body: str, base: str) -> dict[str, str]:
+    """Each variable an executed shell text binds only by lines of `_LOCATED`, all to one directory
+    of the tree, with that directory ("." for the root): the `cd` from `base`, the directory of the
+    text's file, or from a variable bound so. A variable the text binds any other way, names other
+    than as `$X` or `${X}`, or binds from one that has no directory has none: what it holds is not
+    read off the text."""
+    found: dict[str, str | None] = {}
+    vias: dict[str, set[str]] = {}
+    heads: set[int] = set()
+    for m in _LOCATED.finditer(body):
+        name, via = m.group(1), m.group(2) or m.group(3)
+        heads.add(m.start(1))
+        start = base if via is None else found.get(via)
+        where = None if start is None else posixpath.normpath(posixpath.join(start, m.group(4).lstrip("/")))
+        if where is not None and (where == ".." or where.startswith("../")):
+            where = None
+        found[name] = where if found.get(name, where) == where else None
+        if via is not None:
+            vias.setdefault(name, set()).add(via)
+    out: dict[str, str] = {}
+    for name, where in found.items():
+        if where is None:
+            continue
+        for m in re.finditer(rf"(?<!\w){re.escape(name)}(?!\w)", body):
+            at = m.start()
+            if not (at in heads or body[at - 1:at] == "$"
+                    or (body[at - 2:at] == "${" and body[m.end():m.end() + 1] == "}")):
+                break
+        else:
+            out[name] = where
+    while True:
+        lost = [name for name in out if any(via not in out for via in vias.get(name, ()))]
+        if not lost:
+            return out
+        for name in lost:
+            del out[name]
+
+
+def _tails(rest: str) -> set[str]:
+    """The paths the part `rest` of a word after a variable with no known directory may be: each of
+    its tails of two or more segments, from the root."""
+    parts = rest.split("/")
+    options = {posixpath.normpath("/".join(parts[i:])) for i in range(len(parts) - 1)}
+    return {p for p in options if not (p.startswith("../") or p in (".", ".."))}
+
+
+def _shell_paths(body: str, base: str, named: Callable[[int], bool]) -> set[str]:
+    """The paths an executed shell text may mean by its words of `_PATH` that start where `named`
+    says a name may. A word that starts with a variable (`$X/...`, `${X}/...`) is not read from
+    `base`: under a variable the text binds to a directory of the tree (`_located`) it is the path
+    from that directory of what follows when that has two segments or more, under any other its
+    tails (`_tails`), so a `..` after the variable climbs from no directory of the tree."""
+    located = _located(body, base)
+    out: set[str] = set()
+    for m in _PATH.finditer(body):
+        at = m.start()
+        if not named(at):
+            continue
+        token = m.group(0)
+        name: str | None = None
+        rest: str | None = None
+        if body[at - 1:at] == "$":
+            head = _HEAD.match(token)
+            after = token[head.end():] if head else token
+            name = head.group(0) if head and after.startswith("/") else None
+            rest = after.split("/", 1)[1] if "/" in after else ""
+        elif body[at - 2:at] == "}/" and (opened := body.rfind("${", 0, at - 2)) >= 0 \
+                and not set(body[opened + 2:at - 2]) & set("{} \t\n"):
+            inner = body[opened + 2:at - 2]
+            name = inner if _IDENT.fullmatch(inner) else None
+            rest = token
+        if rest is None:
+            out |= _places(base, _ROOT_VARS.sub("", token))
+        elif name in located:
+            # Two segments or more, as a literal path is read (`_PATH`): `$ROOT/deploy` names a
+            # directory no more than `deploy` does.
+            where = posixpath.normpath(posixpath.join(located[name], rest))
+            if "/" in rest and not (where.startswith("../") or where in (".", "..")):
+                out.add(where)
+        else:
+            out |= _tails(rest)
+    return out
+
+
 #: `names_in` of a tree that is a commit, by the tree, its directory set and the arguments.
 _NAMED: dict[tuple, tuple[Named, tuple]] = {}
 #: What `_names_in` reads of a tree that is a commit, by the commit: its paths and which of them
@@ -3867,8 +3969,13 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
     imported: dict[str, frozenset[str] | None] = {}
     gitlinks = tree.gitlinks()
 
-    def places(candidate: str) -> set[str]:
-        return _places(base, candidate)
+    def put(path: str, runs: bool) -> None:
+        if path in gitlinks:
+            links.add(path)
+        elif path in tree.entries:
+            (scripts if runs and path.endswith(_SCRIPT_SUFFIX) else files).add(path)
+        elif path in dirs:
+            found_dirs.add(path)
 
     def take(candidate: str, runs: bool) -> None:
         if "*" in candidate or "?" in candidate:
@@ -3876,13 +3983,8 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
             files.update(got)
             links.update(got_links)
             return
-        for path in places(candidate):
-            if path in gitlinks:
-                links.add(path)
-            elif path in tree.entries:
-                (scripts if runs and path.endswith(_SCRIPT_SUFFIX) else files).add(path)
-            elif path in dirs:
-                found_dirs.add(path)
+        for path in _places(base, candidate):
+            put(path, runs)
 
     if kind == "shell":
         body = executed(text)
@@ -3897,9 +3999,8 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
         def moves_to(at: int) -> bool:
             return bool(_MOVES_TO.search(body[body.rfind("\n", 0, at) + 1:at]))
 
-        for m in _PATH.finditer(body):
-            if named(m.start()):
-                take(_ROOT_VARS.sub("", m.group(0)), True)
+        for path in _shell_paths(body, base, named):
+            put(path, True)
         for m in _SIBLING.finditer(body):
             if named(m.start(1)):
                 take(m.group(1), True)
@@ -3931,7 +4032,7 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
     for mod in refs.imports:
         candidate = posixpath.join(base, mod + ".py")
         names = refs.uses.get(mod)
-        for path in places(candidate):
+        for path in _places(base, candidate):
             if path in tree.entries and path not in gitlinks:
                 before = imported.get(path, frozenset())
                 imported[path] = None if names is None or before is None else before | names
@@ -9633,6 +9734,32 @@ def selftest() -> int:
     expect("a path a command opens beside a pattern is a name",
            not any(_matched(t)[t.index("scripts/")] for t in opened),
            [t for t in opened if _matched(t)[t.index("scripts/")]])
+    # A script that finds the tree from where its file is: what a variable bound so holds is that
+    # directory, and a `..` after the variable climbs from there.
+    anywhere = lambda at: True  # noqa: E731
+    locate = ('SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
+              'REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"\n'
+              'python3 "$SCRIPT_DIR/lib/x.py"\n'
+              'cat "${REPO_ROOT}/deploy/t.json" lib/y.txt "$OTHER/../crates/a.rs"\n'
+              'ls "$REPO_ROOT/deploy"\n')
+    # Red if `_LOCATED` stops reading the line that finds the file's directory, or the climb from it.
+    expect("a variable bound to where its file is, or climbed to from it, holds that directory",
+           _located(locate, "scripts") == {"SCRIPT_DIR": "scripts", "REPO_ROOT": "."}, _located(locate, "scripts"))
+    paths = _shell_paths(locate, "scripts", anywhere)
+    # Red if a word under a variable is read from the file's directory again: `$SCRIPT_DIR/..` is
+    # then the directory scripts, and a lane that runs the script reads every file under it.
+    expect("a word under a located variable names the path from its directory, and its `..` none",
+           "scripts" not in paths and {"scripts/lib/x.py", "deploy/t.json", "crates/a.rs"} <= paths, sorted(paths))
+    # CONTROL: a literal path of the script is still read from the directory of its file, and one
+    # segment after a variable names no directory, as one literal segment names none.
+    expect("a literal path of a script is read from its directory, one segment after a variable none",
+           "scripts/lib/y.txt" in paths and "deploy" not in paths, sorted(paths))
+    rebound = locate + "SCRIPT_DIR=elsewhere\n"
+    paths = _shell_paths(rebound, "scripts", anywhere)
+    # Red if a variable the text also binds another way, or one bound from it, keeps a directory.
+    expect("a variable bound another way too, and one bound from it, hold no directory",
+           _located(rebound, "scripts") == {} and "scripts/lib/x.py" not in paths and "scripts" not in paths
+           and {"lib/x.py", "deploy/t.json"} <= paths, sorted(paths))
     pattern = python_refs('import re\n\nP = re.compile(r"^\\.github/workflows/")\nQ = ".github/workflows"\n')
     expect("a python pattern names no file and a plain string does",
            pattern is not None and [f for f, _ in pattern.found if f.startswith(".github")] == [".github/workflows"],

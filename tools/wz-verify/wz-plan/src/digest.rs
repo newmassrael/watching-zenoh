@@ -1010,6 +1010,20 @@ fn expanded(body: &str, held: &IndexMap<String, Vec<String>>) -> String {
     out.join("\n")
 }
 
+fn put(b: &Base, named: &mut Named, path: String, runs: bool) {
+    if b.gitlinks.contains_key(&path) {
+        named.links.insert(path);
+    } else if b.tree.entries().contains_key(&path) {
+        if runs && SCRIPT_SUFFIX.iter().any(|s| path.ends_with(s)) {
+            named.scripts.insert(path);
+        } else {
+            named.files.insert(path);
+        }
+    } else if b.dirs.contains(&path) {
+        named.dirs.insert(path);
+    }
+}
+
 fn take(b: &Base, named: &mut Named, base: &str, candidate: &str, runs: bool) {
     if candidate.contains(['*', '?']) {
         let (files, links) = glob_paths(b, candidate, base);
@@ -1018,18 +1032,161 @@ fn take(b: &Base, named: &mut Named, base: &str, candidate: &str, runs: bool) {
         return;
     }
     for path in places(base, candidate) {
-        if b.gitlinks.contains_key(&path) {
-            named.links.insert(path);
-        } else if b.tree.entries().contains_key(&path) {
-            if runs && SCRIPT_SUFFIX.iter().any(|s| path.ends_with(s)) {
-                named.scripts.insert(path);
-            } else {
-                named.files.insert(path);
-            }
-        } else if b.dirs.contains(&path) {
-            named.dirs.insert(path);
+        put(b, named, path, runs);
+    }
+}
+
+/// `_LOCATED`: a line that binds a variable to the directory of its own file, or to one a literal
+/// path climbs to from there, or from a variable a line of this shape bound (group 2 or 3).
+fn located_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            concat!(
+                r#"^[ \t]*(?:(?:local|readonly|export)[ \t]+)?([A-Za-z_]\w*)="?\$\(cd[ \t]+"(?:\$\(dirname[ \t]+"#,
+                r#""(?:\$\{BASH_SOURCE(?:\[0\])?\}|\$BASH_SOURCE|\$0)"\)|\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*))"#,
+                r#"((?:/[A-Za-z0-9_.-]+)*)"[ \t]+&&[ \t]+pwd(?:[ \t]+-P)?\)"?[ \t]*$"#,
+            ),
+            pyre::M,
+        )
+    })
+}
+
+fn outside(path: &str) -> bool {
+    path.starts_with("../") || path == "." || path == ".."
+}
+
+/// `_located`: each variable an executed shell text binds only by lines of `located_re`, all to
+/// one directory of the tree, with that directory ("." for the root).
+fn located(body: &str, base: &str) -> BTreeMap<String, String> {
+    let mut found: IndexMap<String, Option<String>> = IndexMap::new();
+    let mut vias: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut heads: HashSet<usize> = HashSet::new();
+    for caps in located_re().finditer(body) {
+        let name = caps.g(1).to_string();
+        let via = caps.get(2).or(caps.get(3));
+        heads.insert(caps.span(1).map_or(caps.start(), |s| s.0));
+        let start = match via {
+            None => Some(base.to_string()),
+            Some(v) => found.get(v).cloned().flatten(),
+        };
+        let mut place =
+            start.map(|s| py::normpath(&py::join(&s, caps.g(4).trim_start_matches('/'))));
+        if place
+            .as_deref()
+            .is_some_and(|p| p == ".." || p.starts_with("../"))
+        {
+            place = None;
+        }
+        let kept = match found.get(&name) {
+            None => place,
+            Some(before) if *before == place => place,
+            Some(_) => None,
+        };
+        found.insert(name.clone(), kept);
+        if let Some(v) = via {
+            vias.entry(name).or_default().insert(v.to_string());
         }
     }
+    let bytes = body.as_bytes();
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    for (name, place) in &found {
+        let Some(place) = place else { continue };
+        let mention = Re::new(&format!(r"(?<!\w){}(?!\w)", pyre::escape(name)), pyre::NONE);
+        let clean = mention.finditer(body).iter().all(|m| {
+            let at = m.start();
+            heads.contains(&at)
+                || (at >= 1 && bytes[at - 1] == b'$')
+                || (at >= 2 && &bytes[at - 2..at] == b"${" && bytes.get(m.end()) == Some(&b'}'))
+        });
+        if clean {
+            out.insert(name.clone(), place.clone());
+        }
+    }
+    loop {
+        let lost: Vec<String> = out
+            .keys()
+            .filter(|n| {
+                vias.get(*n)
+                    .is_some_and(|v| v.iter().any(|v| !out.contains_key(v)))
+            })
+            .cloned()
+            .collect();
+        if lost.is_empty() {
+            return out;
+        }
+        for name in lost {
+            out.remove(&name);
+        }
+    }
+}
+
+/// `_tails`: the paths the part `rest` of a word after a variable with no known directory may
+/// be: each of its tails of two or more segments, from the root.
+fn tails(rest: &str) -> BTreeSet<String> {
+    let parts: Vec<&str> = rest.split('/').collect();
+    (0..parts.len().saturating_sub(1))
+        .map(|i| py::normpath(&parts[i..].join("/")))
+        .filter(|p| !outside(p))
+        .collect()
+}
+
+/// `_HEAD`: the name of a variable a word expands first, or a positional parameter.
+fn head_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"[A-Za-z_]\w*|[0-9]")
+}
+
+fn ident_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"[A-Za-z_]\w*")
+}
+
+/// `_shell_paths`: the paths an executed shell text may mean by its words of `path_re` that start
+/// where `is_name` says a name may. A word that starts with a variable is not read from `base`:
+/// under a variable the text binds to a directory of the tree (`located`) it is the path from
+/// that directory of what follows when that has two segments or more, under any other its
+/// `tails`.
+fn shell_paths(body: &str, base: &str, is_name: &dyn Fn(usize) -> bool) -> BTreeSet<String> {
+    let found = located(body, base);
+    let bytes = body.as_bytes();
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    for m in path_re().finditer(body) {
+        let at = m.start();
+        if !is_name(at) {
+            continue;
+        }
+        let token = m.whole();
+        let mut head: Option<(Option<&str>, &str)> = None;
+        if at >= 1 && bytes[at - 1] == b'$' {
+            let end = head_re().match_(token).map_or(0, |h| h.end());
+            let after = &token[end..];
+            let name = (end > 0 && after.starts_with('/')).then_some(&token[..end]);
+            let rest = after.split_once('/').map_or("", |(_, r)| r);
+            head = Some((name, rest));
+        } else if at >= 2 && &bytes[at - 2..at] == b"}/" {
+            if let Some(opened) = body[..at - 2].rfind("${") {
+                let inner = &body[opened + 2..at - 2];
+                if !inner.contains(['{', '}', ' ', '\t', '\n']) {
+                    let name = ident_re().fullmatch(inner).is_some().then_some(inner);
+                    head = Some((name, token));
+                }
+            }
+        }
+        match head {
+            None => out.extend(places(base, &root_vars_re().sub_str(token, ""))),
+            Some((Some(name), rest)) if found.contains_key(name) => {
+                // Two segments or more, as a literal path is read (`path_re`): `$ROOT/deploy`
+                // names a directory no more than `deploy` does.
+                let place = py::normpath(&py::join(&found[name], rest));
+                if rest.contains('/') && !outside(&place) {
+                    out.insert(place);
+                }
+            }
+            Some((_, rest)) => out.extend(tails(rest)),
+        }
+    }
+    out
 }
 
 fn workspace_of(b: &Base, directory: &str) -> Option<String> {
@@ -2030,16 +2187,8 @@ impl Digester {
             let said = said(&body);
             let matched = matched(&body);
             let is_name = |at: usize| !escaped(&body, at, true) && !said[at] && !matched[at];
-            for m in path_re().finditer(&body) {
-                if is_name(m.start()) {
-                    take(
-                        b,
-                        &mut named,
-                        base,
-                        &root_vars_re().sub_str(m.whole(), ""),
-                        true,
-                    );
-                }
+            for path in shell_paths(&body, base, &is_name) {
+                put(b, &mut named, path, true);
             }
             for m in sibling_re().finditer(&body) {
                 if is_name(m.start()) {
