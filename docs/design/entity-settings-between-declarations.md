@@ -62,10 +62,17 @@ message or a new door.
   of a change while declared; a session-local reach refused where the build delivers nothing to
   itself, never widened to the peers; the per-publisher stamping switch, applied by stamping each
   write; any rule tying congestion control to the platform's blocking wait.
-- **Measurement plan.** Messages and bytes a link carries per QoS change: the declare-again path
-  against `zext_publisher_set_settings` on a live publisher, counted on a captured link over many
-  changes, with the matching status read across the change. Expected zero for the live door; not
-  claimed until counted.
+- **Measurement.** Bytes a link carries for one change of a publisher's priority, counted outside
+  both sessions by a relay on the TCP link between a dialling session and a listening one (the
+  relay of `wz_host_test_support::stream_relay`; keep-alives left out, each batch counted with its
+  two-byte length): the live door, `zext_publisher_set_settings`, 0 bytes each way; undeclaring
+  the publisher and declaring it again, 56 bytes from the dialling session and 0 back; one put
+  after the change, the control that the relay counts, 14 bytes. The test
+  `a_live_settings_change_sends_nothing_where_declaring_again_does` (`crates/wz-capi-pico`,
+  features `publisher-settings`, `peer`, `config-limits`) holds the live change to 0 and
+  the other two to more than 0; the figures are of that build on 2026-12-09. The gain is the
+  live door's over declaring again, which the adapter's own path (section 0) does not take: a
+  change there is made while the publisher is not declared, so it costs what declaring costs.
 
 ## 2. A publisher's default write metadata: encoding, attachment, source
 

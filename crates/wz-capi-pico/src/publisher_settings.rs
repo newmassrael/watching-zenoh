@@ -827,6 +827,10 @@ mod sessions {
                 "a live change of settings is silent on the link"
             );
             assert_ne!(control.0, 0, "the relay counts what the dialler sends");
+            assert_ne!(
+                again.0, 0,
+                "declaring again tells the link the publisher's undeclaration and declaration"
+            );
             until_heard("the changed priority", &publisher, || heard_with(6));
 
             z_publisher_drop(z_publisher_move(&mut publisher));
