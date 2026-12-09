@@ -1707,6 +1707,15 @@
 "wz-capi-coop:tests::handshake_axes:::11e4169d listen" = ""
 "wz-capi-coop:tests::handshake_axes:::11e4169d negotiated-axes" = ""
 
+# A session over the program's transport that joins a group beside its links puts a buffer of
+# shared memory it gave up to a peer that reads it (`tests::host_app::beside_a_group`): the
+# group's leg, which sends the bytes, is not counted among the buffer's receivers.
+"wz-capi-coop:tests::host_app::beside_a_group:::0755ec76" = "wz-capi-coop|hook|tests::host_app::beside_a_group::|"
+"wz-capi-coop:tests::host_app::beside_a_group:::0755ec76 app-transport" = ""
+"wz-capi-coop:tests::host_app::beside_a_group:::0755ec76 group" = ""
+"wz-capi-coop:tests::host_app::beside_a_group:::0755ec76 listen" = ""
+"wz-capi-coop:tests::host_app::beside_a_group:::0755ec76 transport-shm" = ""
+
 # Two sessions over the host's QUIC connections (`tests::host_quic`): over a link of datagrams
 # alone (`quic-datagram`, `rel=0`) puts cross both ways, one in fragments, and over the
 # streamed link, the CONTROL, the same.
