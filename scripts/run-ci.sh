@@ -2817,8 +2817,8 @@ layer_b_verify_codegen() {
     # `link_emitter_b6.rs`. It drives the sce-codegen this layer just verified
     # the freshness of, and it was in NO lane: the job that runs Layer C1 builds
     # no sce-codegen, so its two tests printed a skip and passed there, and
-    # nothing else named the file. Run here, in the job that builds the binary and
-    # arms WZ_SCE_ORACLE_REQUIRE on this step, an absent or foreign oracle FAILS.
+    # nothing else named the file. Run here, in the job that builds the binary; the
+    # tests ask for the `sce-codegen` fixture, so an absent or foreign oracle FAILS.
     # The count is the two tests' own listing (`-- --list --ignored`).
     wz_test_args wz-integration-tests link_emitter_b6
     _runci_guarded_test "B link_emitter_b6" \

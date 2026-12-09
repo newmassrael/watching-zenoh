@@ -65,7 +65,7 @@ consequences:
 | `zenoh-pico` | fixture store | `build-zenoh-pico-cli.sh`, `install-mbedtls.sh`, `vendored-oracle.sh`, `artifact-root.sh`; `vendor/zenoh-pico` state; cc, cmake, tar; CC, CFLAGS, LDFLAGS | `target/zenoh-pico-cli{,-mcdecl,-reth,-nofrag}`, `target/zenoh-pico-build{,-st,-default,-local,-mcdecl,-reth,-nofrag,-integration}`, `target/mbedtls` | the pico resolvers of wz-integration-tests, `zenoh_pico_build_root` and `mbedtls_prefix` (wz-codegen-build); lanes C1bp, C1cc, C1cd, C1co, Epico, Ewire, Ero, E, E2, E5, E6*, E7*, E8*, E9 to E15, M, Z, the link-QoS lane |
 | `zenohd` | oracle store | `build-zenohd.sh` with `oracle_store.py`, `oracle_pin_gate.py`, `ensure_zenohd_at_pin.py`, `upstream_release_distance.py`, `upstream_releases.json` | `target/zenohd/zenohd`, plus the plugins and examples a source build installs beside it | `zenohd_binary`, the example and plugin resolvers, the capi-c example resolvers; lanes Ewirez, M, Z, E5z, C1cd, Qa, Qza, Qzp; `mcu-speed.sh` |
 | `zenohd-unixpipe`, `-vsock`, `-shm`, `-stats` | oracle store | the same, with `ZENOHD_<VARIANT>=1` | `target/zenohd-<variant>/zenohd` | their resolvers; Layer Z legs. vsock declines only on a host without `vsock_loopback` |
-| sce-codegen | oracle store (`sce_codegen_store_entry`) | `build-sce.sh` | the store entry | codegen build scripts; already per machine |
+| `sce-codegen` | oracle store (`sce_codegen_store_entry`) | `build-sce.sh`, `sce-codegen-oracle.sh`, `artifact-root.sh` | `vendor/sce/target/release/sce-codegen` (a submodule's `target/`) | `link_emitter_b6.rs`; codegen build scripts (`sce_codegen_ensure`) |
 | RocksDB engine | `rocksdb_engine.py` store | `build-rocksdb-engine.sh` | the store entry | the non-default test legs; already per machine |
 | `zenoh-c` | fixture store | `install-zenoh-c.sh` (the published archive, arm `unstable-shm`, and the tag's source, each held to the pin's SHA-256), `zenoh-c-oracle.pin`, `artifact-root.sh`; the version and checksum overrides keyed, a handed-in archive or source and the proxies passed unkeyed (`passes`) | `target/zenoh-c` (headers, `libzenohc.so`), `target/zenoh-c-ref` (the source tree and examples) | `zenoh_c_oracle`, `zenoh_c_prefix` and `zenoh_c_shared_library` (a named `WZ_ZENOH_C_PREFIX` with `WZ_ZENOH_C_EXAMPLES` or `WZ_ZENOH_C_REF` first); `zenoh-c-fixture.sh` for lanes M, C1cc, C1cd, C1ce, `install-zenoh-c-arm.sh`, `check-capi-c-opaque-arms.sh`, `pico-compare.sh`; the Python readers through `zenoh_c_archive_arm.oracle_prefix`/`oracle_source` |
 | `zenoh-c-unstable` | fixture store, requires `zenoh-c` | `install-zenoh-c-arm.sh unstable` (built from the `zenoh-c` fixture's source, staged in the entry), `zenoh-c-oracle-arm.sh`, `artifact-root.sh`, `upstream_release_distance.py`, `upstream_releases.json`; the `zenoh-c` key; cc, cmake, rustup; CC, CFLAGS, LDFLAGS | `target/zenoh-c-unstable` | lane C1ce (a named `WZ_ZENOH_C_UNSTABLE_PREFIX` first); a direct `install-zenoh-c-arm.sh unstable` asks the store |
@@ -100,8 +100,8 @@ consequences:
    absence afterwards is a failure. So M's absent zenohd, C1ce's absent `unstable` arm and FM's
    absent formal tools (the lane now always runs the pinned, idempotent installer) fail. Left: the
    `_*_unavailable` helpers, which decline on host tools under a `WZ_*_REQUIRE` arming, state
-   their class the same way; the SCE oracle of `link_emitter_b6.rs`, which the test still skips
-   without, becomes a fixture. The two pico library forms of `pico_additional_split_wire.rs` are
+   their class the same way. The sce-codegen of `link_emitter_b6.rs` is the `sce-codegen` fixture,
+   and a provenance the test cannot read fails it. The two pico library forms of `pico_additional_split_wire.rs` are
    the `pico-forms` fixture, so `WZ_PICO_FORMS_REQUIRE` is gone. An in-tree recipe (oracle,
    cargo) runs under a lock of its name in the tree, since it replaces its products in place.
 

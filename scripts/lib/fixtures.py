@@ -522,6 +522,16 @@ def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out,
     return entry
 
 
+def _a_product_place(product: str, gitmodules: str) -> bool:
+    """A product is under the tree's `target/`, the crates' or a vendored workspace's (a submodule
+    builds into its own `target/`, which the artifact root moves as it moves the others)."""
+    if product.startswith(("target/", "crates/target/")):
+        return True
+    parts = product.split("/")
+    return (len(parts) > 3 and parts[2] == "target"
+            and f"path = {parts[0]}/{parts[1]}\n" in gitmodules + "\n")
+
+
 def check(decl: Path = DECL, checkout: Path = CHECKOUT) -> list[str]:
     """What is wrong with the declaration against the tree; reads no store and builds nothing."""
     try:
@@ -543,9 +553,9 @@ def check(decl: Path = DECL, checkout: Path = CHECKOUT) -> list[str]:
             if f"path = {source}\n" not in gitmodules + "\n":
                 problems.append(f"{fx.name}: source {source} is not a submodule of .gitmodules")
         for product in fx.products:
-            if not product.startswith(("target/", "crates/target/")):
-                problems.append(f"{fx.name}: product {product} is not under target/ or "
-                                "crates/target/, the tree's products")
+            if not _a_product_place(product, gitmodules):
+                problems.append(f"{fx.name}: product {product} is not under target/, "
+                                "crates/target/ or a submodule's target/, the tree's products")
     return problems
 
 
@@ -778,6 +788,15 @@ def selftest() -> int:
         order = runs.read_text().splitlines()[mark:]
         expect(all(p.returncode == 0 for p in tprocs) and order == ["start", "end", "start", "end"],
                f"two in-tree recipe runs overlapped: {order}")
+
+        # A product is the tree's, the crates' or a submodule's build; anything else is not a product.
+        modules = '[submodule "vendor/sub"]\n\tpath = vendor/sub\n'
+        expect(_a_product_place("vendor/sub/target/release/x", modules)
+               and _a_product_place("crates/target/x", modules)
+               and not _a_product_place("vendor/other/target/release/x", modules)
+               and not _a_product_place("vendor/sub/build/x", modules)
+               and not _a_product_place("src/x", modules),
+               "a product place was judged against the submodules wrongly")
 
         # A fixture's requirements are made first, each once, in order; a requirement that is not
         # declared, or two fixtures that require each other, are refused by name.

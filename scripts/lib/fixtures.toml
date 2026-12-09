@@ -287,3 +287,13 @@ products = [
     "crates/target/pico-forms/split/libzext_pico.so",
     "crates/target/pico-forms/include",
 ]
+
+# The pinned sce-codegen, built from vendor/sce (scripts/build-sce.sh), whose build is kept in the
+# machine's oracle store when vendor/sce has no changes of its own and copied into the tree; the
+# link-emitter tests drive it.
+[[fixture]]
+name = "sce-codegen"
+store = "oracle"
+recipe = ["bash", "scripts/build-sce.sh"]
+inputs = ["scripts/build-sce.sh", "scripts/lib/sce-codegen-oracle.sh", "scripts/lib/artifact-root.sh"]
+products = ["vendor/sce/target/release/sce-codegen"]
