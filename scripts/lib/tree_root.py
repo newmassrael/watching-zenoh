@@ -25,7 +25,8 @@ either: they are products, or settings of one machine.
 The protocol, the same from Python (`held`) and from a shell (Layer Ero in scripts/run-ci.sh):
 
 1. claim (`claim`, `--claim`): under the lock of `BASE/.lock`, make `BASE/<identity>`, set its
-   time to now, and retire every root beyond the `keep` used last (the claimed one counts);
+   time to now, and retire every root beyond the `keep` used last (the claimed one counts); the
+   base carries bx's empty mark `.bx-keyed-by-tree`, so bx does not report its builds as one path's;
 2. take an exclusive `flock` of the root directory and hold it while the root is used;
 3. check that the locked directory is still the one at its path; when it is not, claim again.
 
@@ -67,6 +68,10 @@ ROOT_NAME = re.compile(r"[0-9a-f]{64}")
 PATH_KEYED_NAME = re.compile(r"[0-9a-f]{12}")
 GONE = ".gone-"
 LOCK = ".lock"
+#: bx's mark of a directory whose builds are named by their tree (bx-agent `holdings::KEYED_BY_TREE`):
+#: a target at or below a directory holding this empty file is not a build that many trees share
+#: at one path, which bx's disk walk otherwise reports (`DiskOnePathBuild`).
+KEYED_BY_TREE = ".bx-keyed-by-tree"
 #: Roots kept by default, the claimed one among them: the tree built now and the one before it,
 #: so a run of either again finds its build.
 DEFAULT_KEEP = 2
@@ -193,6 +198,7 @@ def claim(base: Path, name: str, keep: int = DEFAULT_KEEP) -> Path:
         raise ValueError(f"keep must be at least 1, got {keep}")
     base = Path(base)
     base.mkdir(parents=True, exist_ok=True)
+    (base / KEYED_BY_TREE).touch(exist_ok=True)
     root = base / name
     fd = os.open(base / LOCK, os.O_RDWR | os.O_CREAT, 0o644)
     try:
@@ -320,12 +326,16 @@ def selftest() -> int:
         left = base / f"{GONE}{'4' * 64}-1"
         (left / "deep").mkdir(parents=True)
         root = claim(base, names[2], keep=2)
-        present = sorted(p.name for p in base.iterdir() if p.name != LOCK)
+        present = sorted(p.name for p in base.iterdir() if p.name not in (LOCK, KEYED_BY_TREE))
         # Red if the claimed root is not kept, more than `keep` roots stay, or anything not named
         # as a root is removed.
         expect("a claim keeps the roots used last and retires the rest, a path-keyed one among them",
                root == base / names[2] and present == sorted([names[1], names[2], "not-a-root"]), present)
         expect("a claim leaves its root timed now", (base / names[2]).stat().st_mtime > 10**9)
+        mark = base / KEYED_BY_TREE
+        # Red if the base does not carry bx's mark, or carries it with content bx does not ask for.
+        expect("a claim marks its base as keyed by the tree for bx",
+               mark.is_file() and mark.stat().st_size == 0, sorted(p.name for p in base.iterdir()))
 
         busy = base / names[1]
         fd = os.open(busy, os.O_RDONLY | os.O_DIRECTORY)
