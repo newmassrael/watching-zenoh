@@ -14404,29 +14404,32 @@ layer_c1n_mcu_session_acceptor() {
 # unscoped guard would stop witnessing the moment the lib gains a test. Hence a
 # target-scoped exact guard on `--test host_multicast_e2e`.
 layer_c1r_mcu_multicast_e2e() {
+    _c1r_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1r || return 1
     # R311y414 review — TARGET-SCOPED, not a whole-crate `+`. A `+` on the
     # whole-crate run asserts only that SOME target had >=1 case, so the day the
     # (today empty) lib gains its first test the guard would stop witnessing the
     # e2e at all. Scoping to the one target that carries the scenario makes the
     # assertion structural; the whole-crate run below still executes everything.
-    _runci_guarded_test C1r cargo test -p wz-mcu-multicast-e2e --test host_multicast_e2e --quiet \
-        || return 1
+    _runci_leg tests -- _runci_guarded_test C1r cargo test -p wz-mcu-multicast-e2e --test host_multicast_e2e --quiet
     # S9c -- the same scenario on the fixed-memory profile (the pump in a cell, the group
     # socket in a static pool, the runtime in a static cell), with the heap counted by
     # the crate that asks for each allocation. Built without the `heap` default (S9e), so
     # the session tier frames and reads with no allocator and the run's count is the
     # test's to hold at zero. One test, its own file: lwIP is process-global and the
     # group membership is the process's.
-    _runci_guarded_test "C1r fixed-memory e2e" \
+    _runci_leg fixed-memory-e2e -- _runci_guarded_test "C1r fixed-memory e2e" \
         cargo test -p wz-mcu-multicast-e2e --no-default-features \
         --features fixed-memory,loopif-multicast \
-        --test host_multicast_fixed_e2e --quiet || return 1
-    (cd crates \
-        && cargo test -p wz-mcu-multicast-e2e --quiet \
-        && cargo clippy -p wz-mcu-multicast-e2e --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-mcu-multicast-e2e --no-default-features \
-            --features fixed-memory,loopif-multicast \
-            --all-targets --quiet -- -D warnings)
+        --test host_multicast_fixed_e2e --quiet
+    _runci_leg test-mcu-multicast-e2e -- _c1r_cargo test -p wz-mcu-multicast-e2e --no-fail-fast --quiet
+    _runci_leg clippy-mcu-multicast-e2e-alltargets -- \
+        _c1r_cargo clippy -p wz-mcu-multicast-e2e --all-targets --quiet -- -D warnings
+    _runci_leg clippy-mcu-multicast-e2e-nodefault-alltargets.fixed-memory.loopif-multicast -- \
+        _c1r_cargo clippy -p wz-mcu-multicast-e2e --no-default-features --features fixed-memory,loopif-multicast --all-targets --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1ns — every no_std-forcing member, tested isolated ─────
