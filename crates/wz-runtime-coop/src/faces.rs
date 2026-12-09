@@ -3338,10 +3338,11 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask, S: Stor
     /// it, which each step makes, does not count. Wraps; only its change is read.
     generation: u64,
     /// The record each face is kept as, which the session's table of its faces holds and each
-    /// method that reads a face is handed ([`FacePlaces`]), how its links' handles are counted
-    /// (`N`) and the storage of its ports' rows (`S`), which a build without `listen` names in no
-    /// field: the supervisor names all three.
-    records: core::marker::PhantomData<fn() -> (F, N, S)>,
+    /// method that reads a face is handed ([`FacePlaces`]), and how its links' handles are counted
+    /// (`N`), which a build without `listen` names in no field: the supervisor names both.
+    records: core::marker::PhantomData<fn() -> (F, N)>,
+    /// The storage of the ports' rows (`S`), which a build without `listen` names in no field.
+    storage: core::marker::PhantomData<fn() -> S>,
     /// `resource-snapshot` — what the links let go of had counted when they went, retired in the
     /// step that lets each go, so the session's reading never falls when a link does
     /// ([`Self::message_reading`]).
@@ -3407,6 +3408,7 @@ impl<
             #[cfg(all(feature = "listen", feature = "link-admission"))]
             admits_links: true,
             records: core::marker::PhantomData,
+            storage: core::marker::PhantomData,
             #[cfg(feature = "resource-snapshot")]
             receive_ledger: BuildReceiveLedger::new(),
         }
@@ -12399,7 +12401,14 @@ mod tests {
     fn a_supervisor_written_in_place_is_whole() {
         let mut place = MaybeUninit::<LinkSupervisor<Net, TestFace>>::uninit();
         // SAFETY: the place is this frame's, aligned for a supervisor and reached by nothing else.
-        unsafe { LinkSupervisor::init_at(place.as_mut_ptr(), Net) };
+        unsafe {
+            LinkSupervisor::init_at(
+                place.as_mut_ptr(),
+                Net,
+                #[cfg(feature = "listen")]
+                PortTables::counted(1),
+            )
+        };
         // SAFETY: written whole above, and read in place.
         let links = unsafe { place.assume_init_mut() };
         assert_eq!(links.next_face_id(), 1);
