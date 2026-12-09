@@ -352,8 +352,10 @@ fn measure(case: &str, subscribers: usize, n: usize) -> Option<Cycle> {
 /// A cycle and not one Put, because the first Put a destination holds in a cycle costs what the
 /// later ones do not (it asks the link to tell it of room). Measured on a build host with
 /// `routing-router-hat` alone.
-const BUDGET: [(&str, usize, usize, usize, usize, usize); 2] =
-    [("block_k1", 1, 0, 0, 0, 0), ("block_k16", 16, 0, 0, 0, 0)];
+const BUDGET: [(&str, usize, usize, usize, usize, usize); 2] = [
+    ("block_k1", 1, 703, 68_320, 64, 2_048),
+    ("block_k16", 16, 4_543, 504_448, 64, 8_192),
+];
 
 /// Puts per cycle. The figures are exact, not means.
 const PUTS: usize = 64;
