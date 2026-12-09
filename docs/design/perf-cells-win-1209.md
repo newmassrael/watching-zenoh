@@ -364,6 +364,56 @@ What it says:
 3. **The subscriber's split has no direction** across the sizes at the tick's grain (kernel 1.00 to 1.38, user
    0.72 to 1.39): W-M0 does not tell H3 from H4 for the group; W-M2 does.
 
+**The group's put, from the put to the socket (R), against zenoh-pico's.** Read at `33c7c5fa6e` for the
+zenoh-pico preset on Windows (`multi-thread`, so each face's send place is its own, `wz_face_places`; no group
+beside unicast links, so the session's transport is its one group), batching off; zenoh-pico's at the pinned
+vendor tree. "Entries" are kernel entries a message on the putting thread.
+
+| step | wz | entries | zenoh-pico | entries |
+|---|---|---:|---|---:|
+| the put | `Session::put_on_faces` (`crates/wz-capi-coop/src/engine.rs`): a session whose transport is its group has no face awake, so C1's `put_prepared` is not asked | 0 | `_z_write` (`src/net/primitives.c`) | 0 |
+| the decision | `live_to_publish` takes the session's lock (`RawLock`, `crates/wz-host-sync/src/lib.rs`); `decide_put` reads the filter's row, its way and verdict, `row_key` names the key, `groups_reached` the groups; the lock let go | 0 free; 2 held (`WaitOnAddress` here, `WakeByAddressSingle` in the holder's release, the same process) | `_z_declared_keyexpr_alias_to_wire` (`src/session/keyexpr.c`) reads the declaration with no lock | 0 |
+| the transmit lock | `put_on_group_rows` -> `group_leg` holds the group row's send place (`engine/direct.rs`) | 0 free | `_z_transport_tx_mutex_lock` (`src/transport/common/tx.c`) | 0 free |
+| the frame | `GroupTx::publish` -> `multicast_tx_publication` into the place's batch; `push_encoded` reads `lead()`, a flag once the first JOIN left (`crates/wz-session-mcu/src/group_drive/stage.rs`) | 0 | `_z_transport_tx_send_n_msg_inner` | 0 |
+| the address | `WindowsUdpSocket::send_to` (`windows/net.rs`) writes the group into a `SOCKADDR_STORAGE` on the stack (`RawAddr::of`) each send | 0 | `_z_send_udp_multicast` passes the endpoint resolved at the open (`udp_multicast_windows.c`) | 0 |
+| the send | `sendto` on the non-blocking send socket (`HostGroupTransport::try_send_to_group`, `crates/wz-runtime-posix/src/multicast.rs`) | 1 | `sendto` on the blocking send socket | 1 |
+| room | a wait on the socket (`room_wait`) only after `WSAEWOULDBLOCK` | 0 | the blocking `sendto` waits in the call | 0 |
+| the wake | `group_sent` makes the row due and wakes the seat only where the driver holds a frame its socket refused (`engine/direct.rs`) | 0 | none | 0 |
+| socket options | hop limit, interface, loopback and traffic class set once at the join (`multicast.rs` `sent_from`) | 0 | `IP_MULTICAST_IF` set once at the open | 0 |
+
+What it says:
+
+1. **The send itself costs W what it costs P:** one `sendto` a message, no option set again, no address
+   resolved in the kernel, no event registered, no wake. The send path holds no other share.
+2. **The one difference is the take of the session's lock**, which zenoh-pico's put does not make. It costs
+   nothing while the lock is free, and a sleep and a wake while the seat holds it. The ping meets it: its seat
+   hands the answer out and wakes the ping's thread, then takes the session again in the same pass (each record
+   is dispatched under the lock, and `Session::group_look`, the look after the step, takes `self.lock()`),
+   while the ping's put takes it from the program's thread. The pong answers inside its seat's callback, with
+   no other thread on the lock, which fits its kernel time at P's (0.92 to 1.08) beside the ping's (1.09 to
+   1.44). It is the share 2.1 and 3.1 name for the stream (C2 (b)), the same shape as W-M0's point 1.
+3. **C1 does not remove it here.** `put_prepared` answers `None` for a session that joins a group and is
+   asked only where a face is awake, and a group session's bare put is never planned (`decide_put`,
+   `groups_left`), so no prepared put exists. The C1 arm is expected to leave every `multicast` row where it
+   is; a row that moves under C1 alone says the share is elsewhere.
+4. **The own datagram is not the ping's loss.** Each side's group socket hands it its own datagram (the
+   loopback is on for both, or the other process on the host reads nothing). W drops it at the link by its send
+   socket's address (`HostGroupReceive::receive`); P's link compares against the wildcard address
+   `getsockname` gave its send socket, never equal, so its transport decodes and drops it in user time. Both
+   side receives it alike in W and P, and the pong, which receives one too, is not lost.
+
+**The arm, C1g** (`perf-1209-g`, `941c7b3160` on `33c7c5fa6e`): a take that sends a filter's bare put to
+every group keeps the key, the declaration the groups are told it by and the facts (`PreparedPuts::keep_group`,
+one word more a slot), and the bare puts after it go to the group rows with nothing of the session taken
+(`Session::put_prepared_group`); every hold that moves what it stands on forgets it, as C1's, and a link set
+stated on a filter now forgets both forms. It moves only a session whose puts go to its groups alone, so the
+three packages (main, C1, C1g) part the shares: C1 against main the stream's, C1g against C1 the group's.
+Expected: the ping's kernel time on `multicast/*/rtt/*` to P's (estimate); `multicast/*/thr/*`'s publisher's
+user time down by the take. W-M1 on `multicast off rtt 8` reads the ping's `NtWaitForAlertByThreadId` and
+`NtAlertThreadByThreadId` a round trip, above zero on main and C1 and zero on C1g; W-M2's ReadyThread reads a
+second readying of the ping's thread a round trip, by the seat, from `RawLock::lock_contended`. It is a
+change of the engine, not a measurement build: it lands only on that reading.
+
 **Size.** L: a mode of the same slot in `windows/posted.rs` (the event, the post with its low bit) and of
 `WindowsWaits::waited` (one socket and the wake), the wake's event in `Port::post_wake`; Windows only, no
 Linux build moves. Z: for streams, `COMPLETES_INTO_BUFFER` of `windows/stream.rs` to `false`, which routes the
