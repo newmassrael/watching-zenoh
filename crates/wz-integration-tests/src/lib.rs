@@ -4567,7 +4567,8 @@ pub mod common {
         /// Both upstreams draw that line. zenoh runs the handshake at the link's own bound
         /// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
         /// `let mtu = link.get_mtu();`) and sizes the established link to the batch only after
-        /// the Open (same file @ `mtu: state.transport.batch_size,`); zenoh-pico writes each
+        /// the Open (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+        /// `mtu: state.transport.batch_size,`); zenoh-pico writes each
         /// handshake message into a buffer of its default unicast batch
         /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
         /// `uint16_t mtu = (zl->_mtu < Z_BATCH_UNICAST_SIZE) ? zl->_mtu : Z_BATCH_UNICAST_SIZE;`)
