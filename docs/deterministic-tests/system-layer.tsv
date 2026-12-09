@@ -120,6 +120,7 @@ crates/wz-capi-c/tests/it/files/link_kinds_roundtrip.rs	pending	clock	census 202
 crates/wz-capi-c/tests/it/files/listen_set.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/listener_auth_zenohd_interop.rs	pending	clock,socket,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/liveliness_get_own_tokens.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
+crates/wz-capi-c/tests/it/files/liveliness_two_holders.rs	pending	clock	three peer sessions opened through the C doors over the host loopback, two holding a token on one key and the third hearing it; waits on or reads the wall clock
 crates/wz-capi-c/tests/it/files/local_delivery_thread.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/locality_roundtrip.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/multicast_endpoints.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
@@ -184,6 +185,7 @@ crates/wz-capi-pico/tests/it/files/listen_and_connect.rs	pending	clock	sessions 
 crates/wz-capi-pico/tests/it/files/listener_hears_its_dialler.rs	pending	clock,thread	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/listener_multipeer.rs	pending	clock,thread	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/liveliness_face_death.rs	pending	clock,socket,thread	sessions through the C doors over the host loopback, the peer dialling through the relay of host sockets it vanishes by; waits on or reads the wall clock; runs threads of its own
+crates/wz-capi-pico/tests/it/files/liveliness_two_holders.rs	pending	clock	sessions through the C doors over the host loopback, two holding a token on one key and the listener hearing it; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/local_delivery.rs	pending	clock,thread	a session's own puts and gets delivered to its own entities through the C doors, with no peer; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/matching_listener_release.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/matching_multiface.rs	pending	clock,socket,thread	sessions through the C doors over the host loopback, a peer dialling through the relay of host sockets it vanishes by; waits on or reads the wall clock; runs threads of its own
@@ -666,3 +668,5 @@ crates/wz-zenoh/src/api/session/coop_engine/tests/handshake.rs	pending	clock	the
 crates/wz-zenoh/src/api/session/coop_engine/tests/links.rs	pending	clock	a peer of the zenoh API on the cooperative engine dialling one node twice over the host loopback; waits on or reads the wall clock
 crates/wz-zenoh/src/api/session/coop_engine/tests/multilink.rs	pending	clock	more than one link to a peer of the zenoh API on the cooperative engine over the host loopback; waits on or reads the wall clock
 crates/wz-zenoh/src/api/session/tests/admin_bytes.rs	pending	clock	a router of the zenoh API answering its own admin space, its client over the host loopback; waits on or reads the wall clock
+crates/wz-zenoh/tests/liveliness_history.rs	pending	clock	a router and two clients of the zenoh API over the host loopback, a late history subscriber told a token and its retraction; waits on or reads the wall clock
+crates/wz-zenoh/tests/liveliness_two_holders.rs	pending	clock	a peer and two clients of the zenoh API over the host loopback, two holding a token on one key and the peer hearing it; waits on or reads the wall clock
