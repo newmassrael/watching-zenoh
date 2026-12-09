@@ -71,7 +71,14 @@ COMPLETE = ".fixture-complete"
 MANIFEST = "fixture.json"
 #: The variables a recipe sees besides those its fixture names.
 BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME")
-FIELDS = ("name", "recipe", "inputs", "sources", "tools", "env", "products")
+FIELDS = ("name", "store", "recipe", "inputs", "sources", "tools", "env", "products")
+#: Where a fixture's product is kept. `fixtures`: this program's store, under the key of its inputs.
+#: `oracle`: the zenohd oracle store (scripts/lib/oracle_store.py), which its recipe, build-zenohd.sh,
+#: reads and fills itself under a lock and a key of its own (the pinned version and the recipe's
+#: digest) and copies into the tree: copied and not linked, because the hosted jobs cache and archive
+#: those directories with tar. Ensuring such a fixture runs its recipe in the tree and holds the tree
+#: to its products; a second key over the same build would be a second statement of what decides it.
+STORES = ("fixtures", "oracle")
 REQUIRED = ("name", "recipe", "inputs", "products")
 
 
@@ -82,6 +89,7 @@ class FixtureError(Exception):
 @dataclass(frozen=True)
 class Fixture:
     name: str
+    store: str
     recipe: tuple[str, ...]
     inputs: tuple[str, ...]
     sources: tuple[str, ...]
@@ -122,8 +130,11 @@ def parse(text: str) -> dict[str, Fixture]:
             raise FixtureError(f"a fixture's name must be a non-empty string, got {name!r}")
         if name in out:
             raise FixtureError(f"fixture {name!r} is declared twice")
+        store = table.get("store", "fixtures")
+        if store not in STORES:
+            raise FixtureError(f"fixture {name!r}: store {store!r} is not one of {list(STORES)}")
         lists = {}
-        for field in FIELDS[1:]:
+        for field in FIELDS[2:]:
             value = table.get(field, [])
             if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
                 raise FixtureError(f"fixture {name!r}: {field} must be a list of non-empty strings")
@@ -132,6 +143,11 @@ def parse(text: str) -> dict[str, Fixture]:
             raise FixtureError(f"fixture {name!r} has an empty recipe")
         if not lists["products"]:
             raise FixtureError(f"fixture {name!r} has no product")
+        if store == "oracle" and (lists["sources"] or lists["tools"] or lists["env"]):
+            raise FixtureError(
+                f"fixture {name!r} is kept in the oracle store, whose key is its own: sources, tools "
+                "and env would key nothing"
+            )
         for field in ("inputs", "sources", "products"):
             for path in lists[field]:
                 _relative(path, f"fixture {name!r}: {field[:-1]}")
@@ -139,7 +155,7 @@ def parse(text: str) -> dict[str, Fixture]:
             if product in owner:
                 raise FixtureError(f"{product} is a product of both {owner[product]!r} and {name!r}")
             owner[product] = name
-        out[name] = Fixture(name=name, **lists)
+        out[name] = Fixture(name=name, store=store, **lists)
     return out
 
 
@@ -313,6 +329,33 @@ def _stderr_log(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
 
 
+def _present(path: Path) -> bool:
+    return path.exists() or (os.name == "nt" and path.with_name(path.name + ".exe").exists())
+
+
+def ensure_in_oracle_store(fx: Fixture, checkout: Path, environ: dict[str, str], log, out) -> Path:
+    """A fixture whose recipe keeps it in the oracle store: the recipe copies the store's product
+    into the tree, or builds it there under the store's lock first. It sees the caller's whole
+    environment, as a direct call would; the store keys what in it decides the product."""
+    env = {**environ, "WZ_FIXTURE_RECIPE": fx.name}
+    try:
+        rc = subprocess.run(list(fx.recipe), cwd=checkout, env=env, stdin=subprocess.DEVNULL,
+                            stdout=out, stderr=out).returncode
+    except OSError as e:
+        raise FixtureError(f"the recipe of {fx.name} ({' '.join(fx.recipe)}) did not start: {e}") from e
+    if rc != 0:
+        raise FixtureError(f"the recipe of {fx.name} ({' '.join(fx.recipe)}) exited {rc}; its output is above")
+    paths = [artifact_root.artifact(p, environ, checkout) for p in fx.products]
+    missing = [p for p, path in zip(fx.products, paths) if not _present(path)]
+    if missing:
+        raise FixtureError(
+            f"the recipe of {fx.name} exited 0 and the tree lacks {missing}: the declaration "
+            "(scripts/lib/fixtures.toml) and the recipe disagree"
+        )
+    log(f"fixtures: {fx.name} is in the tree, from the oracle store")
+    return paths[0]
+
+
 def ensure(name: str, checkout: Path = CHECKOUT, environ: dict[str, str] | None = None,
            decl: Path = DECL, log=_stderr_log, out=None) -> Path:
     """The store entry of fixture `name` for this tree's inputs, built if the store lacks it, with
@@ -322,6 +365,8 @@ def ensure(name: str, checkout: Path = CHECKOUT, environ: dict[str, str] | None 
     if name not in fixtures:
         raise FixtureError(f"no fixture is named {name!r}; {decl} declares {sorted(fixtures)}")
     fx = fixtures[name]
+    if fx.store == "oracle":
+        return ensure_in_oracle_store(fx, checkout, environ, log, sys.stderr if out is None else out)
     manifest = manifest_of(fx, checkout, environ)
     key = key_of(manifest)
     base = store_root(environ) / fx.name
@@ -529,6 +574,35 @@ def selftest() -> int:
         expect(n_runs() == before + 1, f"two concurrent ensures ran the recipe {n_runs() - before} times")
         expect(len(set(paths)) == 1 and paths[0], f"two concurrent ensures named different entries: {paths}")
 
+        # A fixture kept in the oracle store: its recipe runs in the tree, every time, and the tree is
+        # held to its products; a key of this store would be a second one, so none is taken.
+        (tree / "oracle.sh").write_text(
+            'echo run >>"$FX_RUNS"\n[[ -n "${FX_SKIP_PRODUCT:-}" ]] && exit 0\n'
+            'r="${WZ_ARTIFACT_ROOT:-.}"\nmkdir -p "$r/target/or"\n'
+            'echo "$WZ_FIXTURE_RECIPE" >"$r/target/or/bin"\n'
+        )
+        odecl = tree / "oracle.toml"
+        odecl.write_text('schema = "wz-fixtures/1"\n\n[[fixture]]\nname = "or"\nstore = "oracle"\n'
+                         'recipe = ["bash", "oracle.sh"]\ninputs = ["oracle.sh"]\n'
+                         'products = ["target/or/bin"]\n')
+        before = n_runs()
+        got = ensure("or", tree, env, odecl, log=messages.append, out=quiet)
+        expect(got == tree / "target" / "or" / "bin" and got.read_text() == "or\n",
+               "an oracle-store fixture's recipe did not run in the tree with its name")
+        ensure("or", tree, env, odecl, log=messages.append, out=quiet)
+        expect(n_runs() == before + 2, "an oracle-store fixture's recipe was not run on each ensure")
+        (tree / "target" / "or" / "bin").unlink()
+        try:
+            ensure("or", tree, {**env, "FX_SKIP_PRODUCT": "1"}, odecl, log=messages.append, out=quiet)
+            expect(False, "an oracle-store recipe that left no product passed")
+        except FixtureError as e:
+            expect("target/or/bin" in str(e), f"the missing product is not named: {e}")
+        try:
+            parse(odecl.read_text().replace('products', 'env = ["X"]\nproducts'))
+            expect(False, "an oracle-store fixture with a key input of this store was accepted")
+        except FixtureError:
+            expect(True, "")
+
         # An unknown fixture is refused by name.
         try:
             ensure("absent", tree, env, decl, log=messages.append, out=quiet)
@@ -575,6 +649,9 @@ def main() -> int:
             fx = load(args.decl).get(args.name)
             if fx is None:
                 raise FixtureError(f"no fixture is named {args.name!r}")
+            if fx.store == "oracle":
+                raise FixtureError(f"{fx.name} is kept in the oracle store, which keys it "
+                                   "(scripts/lib/oracle_store.py paths)")
             manifest = manifest_of(fx, args.checkout, dict(os.environ))
             print(key_of(manifest))
             print(json.dumps(manifest, indent=2, sort_keys=True))

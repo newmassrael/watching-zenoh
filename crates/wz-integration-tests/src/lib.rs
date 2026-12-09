@@ -2313,14 +2313,17 @@ pub mod common {
     pub fn zenoh_ext_example_binary(name: &str) -> PathBuf {
         let dir = match std::env::var("WZ_ZENOH_EXT_EXAMPLES_DIR") {
             Ok(d) => PathBuf::from(d),
-            Err(_) => artifact("target/zenohd"),
+            Err(_) => {
+                wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOHD_FIXTURE);
+                artifact("target/zenohd")
+            }
         };
         let path = dir.join(name);
         assert!(
             path.is_file(),
-            "{name} binary missing at {}; set WZ_ZENOH_EXT_EXAMPLES_DIR or run \
-             scripts/build-zenohd.sh first (it builds the zenoh-ext examples \
-             alongside zenohd from the same pinned checkout)",
+            "{name} binary missing at {}: WZ_ZENOH_EXT_EXAMPLES_DIR names it, or the \
+             zenohd fixture (scripts/lib/fixtures.toml) was made without it (a source \
+             build installs the zenoh-ext examples beside zenohd; a crates.io one does not)",
             path.display()
         );
         path
@@ -2355,14 +2358,17 @@ pub mod common {
     pub fn zenoh_core_example_binary(name: &str) -> PathBuf {
         let dir = match std::env::var("WZ_ZENOH_CORE_EXAMPLES_DIR") {
             Ok(d) => PathBuf::from(d),
-            Err(_) => artifact("target/zenohd"),
+            Err(_) => {
+                wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOHD_FIXTURE);
+                artifact("target/zenohd")
+            }
         };
         let path = dir.join(format!("zenoh_{name}"));
         assert!(
             path.is_file(),
-            "zenoh_{name} binary missing at {}; set WZ_ZENOH_CORE_EXAMPLES_DIR or run \
-             scripts/build-zenohd.sh first (it builds the core zenoh examples \
-             alongside zenohd from the same pinned checkout)",
+            "zenoh_{name} binary missing at {}: WZ_ZENOH_CORE_EXAMPLES_DIR names it, or \
+             the zenohd fixture (scripts/lib/fixtures.toml) was made without it (a source \
+             build installs the core zenoh examples beside zenohd; a crates.io one does not)",
             path.display()
         );
         path
@@ -2379,12 +2385,15 @@ pub mod common {
     pub fn zenohd_unixpipe_binary() -> PathBuf {
         let path = match std::env::var("WZ_ZENOHD_UNIXPIPE_BIN") {
             Ok(p) => PathBuf::from(p),
-            Err(_) => artifact("target/zenohd-unixpipe/zenohd"),
+            Err(_) => {
+                wz_codegen_build::ensure_fixture("zenohd-unixpipe");
+                artifact("target/zenohd-unixpipe/zenohd")
+            }
         };
         assert!(
             path.is_file(),
-            "unixpipe-enabled zenohd missing at {}; set WZ_ZENOHD_UNIXPIPE_BIN or run \
-             `ZENOHD_UNIXPIPE=1 scripts/build-zenohd.sh` first",
+            "unixpipe-enabled zenohd missing at {}: WZ_ZENOHD_UNIXPIPE_BIN names it, or the \
+             zenohd-unixpipe fixture (scripts/lib/fixtures.toml) was made without it",
             path.display()
         );
         // Built by the same script from the same pinned checkout as the stock
@@ -2489,12 +2498,15 @@ pub mod common {
     pub fn zenohd_vsock_binary() -> PathBuf {
         let path = match std::env::var("WZ_ZENOHD_VSOCK_BIN") {
             Ok(p) => PathBuf::from(p),
-            Err(_) => artifact("target/zenohd-vsock/zenohd"),
+            Err(_) => {
+                wz_codegen_build::ensure_fixture("zenohd-vsock");
+                artifact("target/zenohd-vsock/zenohd")
+            }
         };
         assert!(
             path.is_file(),
-            "vsock-enabled zenohd missing at {}; set WZ_ZENOHD_VSOCK_BIN or run \
-             `ZENOHD_VSOCK=1 scripts/build-zenohd.sh` first",
+            "vsock-enabled zenohd missing at {}: WZ_ZENOHD_VSOCK_BIN names it, or the \
+             zenohd-vsock fixture (scripts/lib/fixtures.toml) was made without it",
             path.display()
         );
         // Built by the same script from the same pinned checkout as the stock
@@ -2520,12 +2532,15 @@ pub mod common {
     pub fn zenohd_stats_binary() -> PathBuf {
         let path = match std::env::var("WZ_ZENOHD_STATS_BIN") {
             Ok(p) => PathBuf::from(p),
-            Err(_) => artifact("target/zenohd-stats/zenohd"),
+            Err(_) => {
+                wz_codegen_build::ensure_fixture("zenohd-stats");
+                artifact("target/zenohd-stats/zenohd")
+            }
         };
         assert!(
             path.is_file(),
-            "stats-enabled zenohd missing at {}; set WZ_ZENOHD_STATS_BIN or run \
-             `ZENOHD_STATS=1 scripts/build-zenohd.sh` first",
+            "stats-enabled zenohd missing at {}: WZ_ZENOHD_STATS_BIN names it, or the \
+             zenohd-stats fixture (scripts/lib/fixtures.toml) was made without it",
             path.display()
         );
         // Built by the same script from the same pinned checkout as the stock
@@ -2549,10 +2564,13 @@ pub mod common {
         if let Ok(p) = std::env::var("WZ_STORAGE_MANAGER_SO") {
             return PathBuf::from(p);
         }
+        wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOHD_FIXTURE);
         let path = artifact("target/zenohd/libzenoh_plugin_storage_manager.so");
         assert!(
             path.is_file(),
-            "storage-manager plugin missing at {}; set WZ_STORAGE_MANAGER_SO or run scripts/build-zenohd.sh first",
+            "storage-manager plugin missing at {}, and the zenohd fixture \
+             (scripts/lib/fixtures.toml) was made without it: a crates.io build makes no \
+             plugin (WZ_STORAGE_MANAGER_SO names another)",
             path.display()
         );
         path
@@ -2573,10 +2591,13 @@ pub mod common {
         if let Ok(p) = std::env::var("WZ_REST_PLUGIN_SO") {
             return PathBuf::from(p);
         }
+        wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOHD_FIXTURE);
         let path = artifact("target/zenohd/libzenoh_plugin_rest.so");
         assert!(
             path.is_file(),
-            "REST plugin missing at {}; set WZ_REST_PLUGIN_SO or run scripts/build-zenohd.sh first",
+            "REST plugin missing at {}, and the zenohd fixture (scripts/lib/fixtures.toml) \
+             was made without it: a crates.io build makes no plugin (WZ_REST_PLUGIN_SO \
+             names another)",
             path.display()
         );
         path
