@@ -560,3 +560,37 @@ fn a_session_over_a_storage_of_its_own_lists_the_protocols_it_maps() {
         Buffered::handed(true)
     );
 }
+
+/// What a face's tables hold of the session's shared memory, the reader of its storage and the
+/// counters its peer named, goes with the face: once both ends of a link that negotiated it are
+/// closed, nothing of either holds the storage the listener read through, as upstream's transport
+/// lets its shared-memory context go with it. The CONTROL is the storage while the two are open,
+/// which the listener's reader holds. Turned red by a face let go of where its tables lie in the
+/// arena's spans with the reader and the handoff left in them.
+#[test]
+fn closed_ends_of_a_shared_memory_link_hold_nothing_of_the_reader() {
+    use wz_shm_host::shm_reader::ShmClientStorage;
+    each_seed(|seed| {
+        let storage = Arc::new(
+            ShmClientStorage::builder()
+                .with_default_client_set()
+                .build(),
+        );
+        let at_listener = CoopConfig {
+            shared_memory: Some(
+                SessionShm::over_clients(Arc::clone(&storage))
+                    .expect("the default set fits an auth segment"),
+            ),
+            ..client_config()
+        };
+        let sim = Sim::new(seed);
+        let ends = link(&sim, at_listener, offering());
+        assert!(
+            Arc::strong_count(&storage) > 1,
+            "CONTROL: the open listener reads through the storage"
+        );
+        drop(ends);
+        drop(sim);
+        assert_eq!(Arc::strong_count(&storage), 1);
+    });
+}
