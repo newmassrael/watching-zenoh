@@ -6924,7 +6924,12 @@ and 4 bytes for each of the larger of MAX_SUBSCRIPTIONS and
 MAX_LIVELINESS_SUBSCRIPTIONS, as the cooperative engine's build asserts; a build
 that raises this raises DELIVERY_LANE_BYTES with it. A build whose engine lends
 each link's buffers from the session's memory when it opens holds a stated value
-to the build's own: a session may lower it, never raise it.
+to the build's own: a session may lower it, never raise it. Such an engine holds
+each link's receive buffer and transmit slot at the larger of this and the room
+of the widest handshake message the build sends or reads, a few hundred bytes
+that grow with HANDSHAKE_COOKIE_BYTES, as the handshake is sent before any batch
+is negotiated: a value under that room costs the room's memory and still frames
+the link's batches at this value.
 '''
 
 [limit.upstream]

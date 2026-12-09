@@ -463,6 +463,43 @@ fn the_links_batch_is_held_to_the_snapshots() {
     );
 }
 
+/// A batch under the handshake's room lays the links' buffers and slots out at the room, so the
+/// widest InitAck and its cookie are sent and read whole before any batch is negotiated; a batch
+/// past the room keeps buffers of its own length, the CONTROL. Turned red by buffers sized at the
+/// advertised batch alone (`arena::link_capacity`), or a room short of the widest handshake
+/// message with a stream's length in front of it.
+#[test]
+fn a_batch_under_the_handshakes_room_holds_its_buffers_at_the_room() {
+    use crate::arena::{link_buffers, LINK_HANDSHAKE_BYTES};
+    use wz_session_core::handshake_bound::HANDSHAKE_MESSAGE_MAX_BYTES;
+    use wz_session_core::link::STREAM_BATCH_LENGTH_BYTES;
+
+    assert!(LINK_HANDSHAKE_BYTES >= HANDSHAKE_MESSAGE_MAX_BYTES + STREAM_BATCH_LENGTH_BYTES);
+    let limits = SessionLimits::defaults();
+    let small = ArenaPlan::of(
+        &CoopConfig {
+            batch_size: 64,
+            ..client_config()
+        },
+        &limits,
+    )
+    .expect("a batch under the room lays an arena out");
+    assert_eq!(small.link_bytes(), LINK_HANDSHAKE_BYTES);
+    #[cfg(not(wz_on_use))]
+    assert!(row(&small, "link receive buffers").entry_bytes >= LINK_HANDSHAKE_BYTES);
+    assert_eq!(
+        link_buffers(1, 64, &limits).map(|buffers| buffers.bytes),
+        Ok(LINK_HANDSHAKE_BYTES),
+        "the session's memory report reads the room"
+    );
+    let wide = u16::try_from(LINK_HANDSHAKE_BYTES + 1).expect("the room is under a u16 batch");
+    assert_eq!(
+        link_buffers(1, wide, &limits).map(|buffers| buffers.bytes),
+        Ok(usize::from(wide)),
+        "CONTROL: a batch past the room keeps its own"
+    );
+}
+
 /// A batch the session's limits state over the build's refuses the plan whatever the config
 /// advertises: the build fixes the most a link's buffers take.
 #[test]
