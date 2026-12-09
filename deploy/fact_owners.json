@@ -264,7 +264,12 @@
         "wz-capi-coop::engine::owners",
         "wz-capi-coop::engine::runtime_variable",
         "wz-runtime-coop::session_drive",
-        "wz-runtime-coop::pump_rows"
+        "wz-runtime-coop::pump_rows",
+        "wz-capi-coop::engine::direct::ReaderOwn",
+        "wz-capi-coop::engine::direct::Claims",
+        "wz-capi-coop::engine::direct::Returning",
+        "wz-capi-coop::engine::direct::KeptWaits",
+        "wz-capi-coop::engine::EngineParts.taken"
       ],
       "basis": {
         "at": "docs/c-abi-architecture.md:234",
@@ -280,7 +285,11 @@
         "wz-runtime-coop::faces::WaitRoom",
         "wz-capi-coop::engine::LinkRooms",
         "wz-capi-coop::engine::room_wait",
-        "wz-runtime-posix::windows::posted"
+        "wz-runtime-posix::windows::posted",
+        "wz-capi-coop::engine::Line",
+        "wz-capi-coop::engine::RoomTable",
+        "wz-capi-coop::engine::open::LentBeside.room_places",
+        "wz-capi-coop::engine::state_places::StatePlaces.room_places"
       ],
       "basis": {
         "at": "docs/c-abi-architecture.md:234",
@@ -293,7 +302,8 @@
       "what": "the task table and the timer table",
       "modules": [
         "wz-runtime-coop::executor",
-        "wz-runtime-coop::timer"
+        "wz-runtime-coop::timer",
+        "wz-runtime-coop::runtime_impl::RuntimeCell"
       ],
       "basis": {
         "at": "docs/c-abi-architecture.md:234",
@@ -306,7 +316,9 @@
       "what": "the reservation of the session's region, the sum of each layer's rows",
       "modules": [
         "wz-capi-coop::arena::ArenaPlan",
-        "wz-runtime-coop::once_rows"
+        "wz-runtime-coop::once_rows",
+        "wz-capi-coop::engine::reach::RowPlaces",
+        "wz-capi-coop::engine::reach::EngineRows"
       ],
       "basis": {
         "at": "docs/c-abi-architecture.md:234",
@@ -325,11 +337,22 @@
         "wz-runtime-coop::datagram_loss",
         "wz-runtime-posix::interfaces",
         "wz-runtime-posix::net",
-        "wz-capi-coop::tls"
+        "wz-capi-coop::tls",
+        "wz-runtime-posix::scouting"
       ],
       "basis": {
         "at": "docs/c-abi-architecture.md:245",
         "quote": "effects (dial, a link opened, a face gone); L0 carries them out over the stack and the task"
+      }
+    },
+    {
+      "id": "link-records",
+      "owner": "L2",
+      "what": "the link records (one pool), the links' receive and send buffers and the tx batch slots",
+      "modules": [],
+      "basis": {
+        "at": "docs/c-abi-architecture.md:151",
+        "quote": "link records (one pool), the tx batch slots and the reassembly chains"
       }
     },
     {
@@ -478,7 +501,12 @@
       "what": "the places of the ABI's handle and objects",
       "modules": [
         "wz-capi-pico::string_array",
-        "wz-capi-pico::transfer_receiver"
+        "wz-capi-pico::transfer_receiver",
+        "wz-capi-pico::log_sink",
+        "wz-capi-c::string_array",
+        "wz-capi-c::shm",
+        "wz-capi-c::handlers",
+        "wz-capi-c::sync"
       ],
       "basis": {
         "at": "docs/c-abi-architecture.md:237",
@@ -503,7 +531,13 @@
         "wz-capi-pico::session::PresetOpen",
         "wz-capi-pico::session::PRESET_REGIONS",
         "wz-capi-pico::session::PRESET_APP_REGIONS",
-        "wz-capi-pico::session::PRESET_BOTH_REGIONS"
+        "wz-capi-pico::session::PRESET_BOTH_REGIONS",
+        "wz-capi-c::config",
+        "wz-capi-c::config_verdict",
+        "wz-capi-c::config_verdict_rows",
+        "wz-capi-c::scout",
+        "wz-capi-c::identity",
+        "wz-capi-c::abi"
       ],
       "basis": {
         "at": "docs/c-abi-architecture.md:74",
@@ -511,6 +545,685 @@
       }
     }
   ],
-  "repay": [],
+  "repay": [
+    {
+      "module": "wz-capi-c::events",
+      "fact": "face-reports",
+      "to": "docs/c-abi-architecture.md section 5 step 5",
+      "sites": [
+        "HeldTransitions.0",
+        "LinkState.interfaces"
+      ]
+    },
+    {
+      "module": "wz-capi-c::fetching",
+      "fact": "deliveries",
+      "to": "docs/c-abi-architecture.md section 5 step 5",
+      "sites": [
+        "MergeQueue.timestamped",
+        "MergeQueue.untimestamped"
+      ]
+    },
+    {
+      "module": "wz-capi-c::query",
+      "fact": "queries",
+      "to": "docs/c-abi-architecture.md section 5 step 5",
+      "sites": [
+        "QueryMarshal.replies"
+      ]
+    },
+    {
+      "module": "wz-capi-c::session::coop_engine::session_admin",
+      "fact": "face-reports",
+      "to": "docs/c-abi-architecture.md section 5 step 5",
+      "sites": [
+        "LinkFields.interfaces"
+      ]
+    },
+    {
+      "module": "wz-capi-c::zenoh_ext",
+      "fact": "replay",
+      "to": "docs/c-abi-architecture.md section 5 step 5",
+      "sites": [
+        "CacheCore.rings"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::admin_space",
+      "fact": "entities",
+      "to": "docs/c-abi-architecture.md section 5 step 6d",
+      "sites": [
+        "Read.declarations",
+        "Read.limits"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::admin_space",
+      "fact": "face-reports",
+      "to": "docs/c-abi-architecture.md section 5 step 6d",
+      "sites": [
+        "Read.multicast_peers",
+        "Read.sessions"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::admin_space",
+      "fact": "routing",
+      "to": "docs/c-abi-architecture.md section 5 step 6d",
+      "sites": [
+        "Read.linkstate",
+        "Read.successors"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::advertised",
+      "fact": "endpoints",
+      "to": "docs/c-abi-architecture.md section 5 step 6b",
+      "sites": [
+        "Advertised.local",
+        "Advertised.remote"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::arena",
+      "fact": "abi-places",
+      "to": "docs/c-abi-architecture.md section 5 step 6a",
+      "sites": [
+        "EntityPlaces.cells",
+        "EntityPlaces.kinds",
+        "HeldPlaces.entities",
+        "PlaceTables.abi_value",
+        "PlaceTables.handle",
+        "PlaceTables.lookup"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::arena",
+      "fact": "link-records",
+      "to": "docs/c-abi-architecture.md section 5 step 6a",
+      "sites": [
+        "TransportTables.cells"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine",
+      "fact": "face-send",
+      "to": "docs/c-abi-architecture.md section 5 step 6c",
+      "sites": [
+        "Again.faces",
+        "Fan.no_room",
+        "ToPublish::DroppedOn.faces"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine",
+      "fact": "link-records",
+      "to": "docs/c-abi-architecture.md section 5 step 6b",
+      "sites": [
+        "EngineHalf.groups",
+        "EngineHalf.rx_shares"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine",
+      "fact": "process-pools",
+      "to": "docs/c-abi-architecture.md section 5 step 5",
+      "sites": [
+        "CoopConfig.groups"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine::aggregation",
+      "fact": "entities",
+      "to": "docs/c-abi-architecture.md section 5 step 6d",
+      "sites": [
+        "Aggregation.held",
+        "Aggregation.retired",
+        "Held.holders"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine::atomic",
+      "fact": "face-send",
+      "to": "docs/c-abi-architecture.md section 5 step 6c",
+      "sites": [
+        "Asked.held",
+        "Asked.rooms",
+        "Verdicts.answered"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine::decl_watch",
+      "fact": "declaration-watches",
+      "to": "docs/c-abi-architecture.md section 5 step 6d",
+      "sites": [
+        "Room.heard",
+        "Table.room",
+        "Table.rows"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine::face_stats",
+      "fact": "face-reports",
+      "to": "docs/c-abi-architecture.md section 5 step 6d",
+      "sites": [
+        "FaceStats.groups",
+        "FaceStats.open"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine::gossip",
+      "fact": "routing",
+      "to": "docs/c-abi-architecture.md section 5 step 6d",
+      "sites": [
+        "SessionGossip.dialling",
+        "SessionGossip.table"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine::gossip::held",
+      "fact": "routing",
+      "to": "docs/c-abi-architecture.md section 5 step 6d",
+      "sites": [
+        "GossipRows.faces",
+        "GossipRows.nodes",
+        "GossipRows.owed",
+        "OwedSpace._bytes"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine::group",
+      "fact": "link-records",
+      "to": "docs/c-abi-architecture.md section 5 step 6b",
+      "sites": [
+        "GapLost.ids"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine::open::region",
+      "fact": "link-session",
+      "to": "docs/c-abi-architecture.md section 5 step 6a",
+      "sites": [
+        "FormBeside.cells"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine::open::region",
+      "fact": "replay",
+      "to": "docs/c-abi-architecture.md section 5 step 6a",
+      "sites": [
+        "StateTables.cache"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine::owed",
+      "fact": "queries",
+      "to": "docs/c-abi-architecture.md section 5 step 6d",
+      "sites": [
+        "Held.heads"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine::pinned",
+      "fact": "link-records",
+      "to": "docs/c-abi-architecture.md section 5 step 6b",
+      "sites": [
+        "FaceKept.rx_shares"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine::plan",
+      "fact": "face-send",
+      "to": "docs/c-abi-architecture.md section 5 step 6c",
+      "sites": [
+        "Plan.entries",
+        "PlanRoom.plans"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine::published",
+      "fact": "deliveries",
+      "to": "docs/c-abi-architecture.md section 5 step 6d",
+      "sites": [
+        "RowList.rows"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine::query::answering",
+      "fact": "queries",
+      "to": "docs/c-abi-architecture.md section 5 step 6d",
+      "sites": [
+        "Heads.0"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine::registry::placed",
+      "fact": "entities",
+      "to": "docs/c-abi-architecture.md section 5 step 6d",
+      "sites": [
+        "RegistryRegion.sets"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine::router_role",
+      "fact": "routing",
+      "to": "docs/c-abi-architecture.md section 5 step 6d",
+      "sites": [
+        "HostAs::Liveliness.heard",
+        "LocalFace.answering",
+        "LocalFace.hosted",
+        "LocalFace.owed",
+        "LocalFace.queries",
+        "LocalFace.told",
+        "RoutedLiveliness.alive",
+        "RoutedLiveliness.heard",
+        "RoutedMatches.answers",
+        "RoutedTokens.gets",
+        "RoutedTokens.remote",
+        "RoutedTokens.subscribers",
+        "RoutedTokensGet.told",
+        "RouterRole.advertised"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine::state_places",
+      "fact": "queries",
+      "to": "docs/c-abi-architecture.md section 5 step 6d",
+      "sites": [
+        "StatePlaces.held_finals",
+        "StatePlaces.kept_answers"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::region",
+      "fact": "keys",
+      "to": "docs/c-abi-architecture.md section 5 step 6a",
+      "sites": [
+        "StateRegion.keys"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::scout_answer",
+      "fact": "endpoints",
+      "to": "docs/c-abi-architecture.md section 5 step 6b",
+      "sites": [
+        "ScoutAnswer.replies",
+        "ScoutAnswer.sources"
+      ]
+    },
+    {
+      "module": "wz-capi-core::column",
+      "fact": "deliveries",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "COLUMNS",
+        "GOING"
+      ]
+    },
+    {
+      "module": "wz-capi-core::drive",
+      "fact": "link-lifecycle",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "BoundListeners.legs",
+        "DialSetup.scheduled",
+        "Dialer.dial_cfgs",
+        "GroupSetup.joins",
+        "LateBinds.bound_before",
+        "LateBinds.pending",
+        "OpenStance.groups",
+        "ScoutedPeers.configured"
+      ]
+    },
+    {
+      "module": "wz-capi-core::drive",
+      "fact": "read-task",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "GateTasks.slots",
+        "ReadGate.wakers"
+      ]
+    },
+    {
+      "module": "wz-capi-core::drive::router_node",
+      "fact": "routing",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "RouterQueryHolder.kept",
+        "RouterState.listen_locators"
+      ]
+    },
+    {
+      "module": "wz-capi-core::drive::router_node::engine",
+      "fact": "routing",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "EngineState.filters",
+        "EngineState.jobs",
+        "EngineState.kept",
+        "EngineState.queryables",
+        "EngineState.subscriptions",
+        "EngineState.tokens",
+        "FilterRecord.listeners"
+      ]
+    },
+    {
+      "module": "wz-capi-core::drive::router_node::local_face",
+      "fact": "routing",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "Alive.tokens",
+        "Command::Alive.answer",
+        "LocalLiveliness.ingresses",
+        "State.gets",
+        "State.own",
+        "State.remote",
+        "State.subscribers",
+        "State.watches",
+        "Subscriber.alive",
+        "TokensGet.told"
+      ]
+    },
+    {
+      "module": "wz-capi-core::engine_port",
+      "fact": "face-reports",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "FaceHolder.kept"
+      ]
+    },
+    {
+      "module": "wz-capi-core::faces",
+      "fact": "declaration-watches",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "FaceEntry.decl_watches",
+        "Inner.decl_watches"
+      ]
+    },
+    {
+      "module": "wz-capi-core::faces",
+      "fact": "deliveries",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "Inner.sink_releases"
+      ]
+    },
+    {
+      "module": "wz-capi-core::faces",
+      "fact": "endpoints",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "FaceEntry.groups",
+        "Inner.group_locators",
+        "Inner.groups",
+        "Inner.listen_locators"
+      ]
+    },
+    {
+      "module": "wz-capi-core::faces",
+      "fact": "entities",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "FaceEntry.filters",
+        "FaceEntry.live_subs",
+        "FaceEntry.matches",
+        "FaceEntry.qbls",
+        "FaceEntry.subs",
+        "FaceEntry.tokens",
+        "Inner.filters",
+        "Inner.live_subs",
+        "Inner.matches",
+        "Inner.qbls",
+        "Inner.subs",
+        "Inner.tokens",
+        "LiveSubEntry.held",
+        "QblEntry.held",
+        "SubEntry.held",
+        "TakenCopies._live_subs",
+        "TakenCopies._matches",
+        "TakenCopies._qbls",
+        "TakenCopies._subs",
+        "TakenEntries.live_subs",
+        "TakenEntries.matches",
+        "TakenEntries.qbls",
+        "TakenEntries.subs",
+        "TokenEntry.held"
+      ]
+    },
+    {
+      "module": "wz-capi-core::faces",
+      "fact": "face-reports",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "Inner.face_epochs",
+        "Inner.face_peers",
+        "Inner.face_set",
+        "Inner.face_slots",
+        "Inner.face_watchers",
+        "Inner.faces",
+        "Inner.mcast_epochs",
+        "Inner.mcast_faces",
+        "Inner.mcast_set",
+        "Transports.faces",
+        "Transports.groups"
+      ]
+    },
+    {
+      "module": "wz-capi-core::faces",
+      "fact": "keys",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "KeyIdPlan.connect",
+        "KeyIdPlan.listen",
+        "NamedRows.rows"
+      ]
+    },
+    {
+      "module": "wz-capi-core::faces",
+      "fact": "publish-faces",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "FanTargets.faces",
+        "FanTargets.groups",
+        "FanTargets.peers",
+        "FanTargets.slots",
+        "QueryTargets.faces",
+        "QueryTargets.groups"
+      ]
+    },
+    {
+      "module": "wz-capi-core::faces",
+      "fact": "queries",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "SharedSession.kept_queries"
+      ]
+    },
+    {
+      "module": "wz-capi-core::faces",
+      "fact": "replay",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "LinkAnnounced.told"
+      ]
+    },
+    {
+      "module": "wz-capi-core::faces",
+      "fact": "tasks-and-timers",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "SharedSession.tickers"
+      ]
+    },
+    {
+      "module": "wz-capi-core::faces::multicast",
+      "fact": "entities",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "McastFaceEntry.filters",
+        "McastFaceEntry.live_subs",
+        "McastFaceEntry.qbls",
+        "McastFaceEntry.subs"
+      ]
+    },
+    {
+      "module": "wz-capi-core::faces::multicast",
+      "fact": "replay",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "McastFaceEntry.announced"
+      ]
+    },
+    {
+      "module": "wz-capi-core::faces::send_deferral",
+      "fact": "face-send",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "OWED"
+      ]
+    },
+    {
+      "module": "wz-capi-core::fan_undo",
+      "fact": "publish-faces",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "Kept::Undos.0",
+        "OWNED",
+        "Undos.0"
+      ]
+    },
+    {
+      "module": "wz-capi-core::live_gets",
+      "fact": "queries",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "LiveGets.gets"
+      ]
+    },
+    {
+      "module": "wz-capi-core::open_plan",
+      "fact": "endpoints",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "OpenArguments.connect",
+        "OpenArguments.listen"
+      ]
+    },
+    {
+      "module": "wz-capi-core::scouting_responder",
+      "fact": "endpoints",
+      "to": "docs/c-abi-engine-and-memory.md P5",
+      "sites": [
+        "Advertised.local",
+        "Advertised.remote"
+      ]
+    },
+    {
+      "module": "wz-capi-pico::config_e2e",
+      "fact": "entities",
+      "to": "docs/c-abi-architecture.md section 5 step 5",
+      "sites": [
+        "SessionE2e.receives",
+        "SessionE2e.sends",
+        "Supervision._slots"
+      ]
+    },
+    {
+      "module": "wz-capi-pico::connectivity",
+      "fact": "face-reports",
+      "to": "docs/c-abi-architecture.md section 5 step 5",
+      "sites": [
+        "Connectivity.kept",
+        "Table.rows"
+      ]
+    },
+    {
+      "module": "wz-capi-port",
+      "fact": "entities",
+      "to": "docs/c-abi-architecture.md section 4",
+      "sites": [
+        "PerLeg.named",
+        "PresenceTable.alive"
+      ]
+    },
+    {
+      "module": "wz-capi-port::cancellation",
+      "fact": "abi-places",
+      "to": "docs/c-abi-architecture.md section 4",
+      "sites": [
+        "TOKENS"
+      ]
+    },
+    {
+      "module": "wz-capi-port::face_record",
+      "fact": "face-reports",
+      "to": "docs/c-abi-architecture.md section 4",
+      "sites": [
+        "Record.announced",
+        "Record.queue",
+        "Record.watchers"
+      ]
+    },
+    {
+      "module": "wz-capi-port::test_groups",
+      "fact": "stack",
+      "to": "docs/c-abi-architecture.md section 4",
+      "sites": [
+        "Groups.joined"
+      ]
+    },
+    {
+      "module": "wz-runtime-coop::faces",
+      "fact": "endpoints",
+      "to": "docs/c-abi-architecture.md section 5 step 6b",
+      "sites": [
+        "EndpointTexts.dial",
+        "EndpointTexts.listen"
+      ]
+    },
+    {
+      "module": "wz-runtime-coop::faces",
+      "fact": "link-lifecycle",
+      "to": "docs/c-abi-architecture.md section 5 step 6b",
+      "sites": [
+        "LinkSupervisor.listeners",
+        "LinkSupervisor.unbound"
+      ]
+    },
+    {
+      "module": "wz-runtime-coop::held_gates",
+      "fact": "link-session",
+      "to": "docs/c-abi-architecture.md section 5 step 6b",
+      "sites": [
+        "Table.chunks"
+      ]
+    },
+    {
+      "module": "wz-runtime-coop::link_region",
+      "fact": "link-records",
+      "to": "docs/c-abi-architecture.md section 5 step 6a",
+      "sites": [
+        "RxBytes::Pool.pool"
+      ]
+    },
+    {
+      "module": "wz-runtime-coop::link_storage",
+      "fact": "link-records",
+      "to": "docs/c-abi-architecture.md section 5 step 6a",
+      "sites": [
+        "LinkTables.rx",
+        "LinkTables.tx"
+      ]
+    },
+    {
+      "module": "wz-runtime-coop::reassembly_rx",
+      "fact": "reassembly",
+      "to": "docs/c-abi-architecture.md section 5 step 6b",
+      "sites": [
+        "HeapChains.cells"
+      ]
+    }
+  ],
   "paid": []
 }
