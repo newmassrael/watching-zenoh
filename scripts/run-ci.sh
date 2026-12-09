@@ -24594,11 +24594,16 @@ layer_e6c_peer_multilink() {
 # pico/zenohd prereq), so no SKIP guard; the `wz_peer_` prefix keeps the default Layer E
 # sweep's `--skip wz_peer` from double-running it.
 layer_e6d_peer_multilink_qos() {
-    (cd crates && cargo build -p wz-ap-demo --features transport-qos,transport-multilink --quiet) || return 1
-    (cd crates && cargo clippy -p wz-ap-demo --features transport-qos,transport-multilink --quiet -- -D warnings) || return 1
+    _e6d_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E6d || return 1
+    _runci_leg demo -- _e6d_cargo build -p wz-ap-demo --features transport-qos,transport-multilink --quiet
+    _runci_leg clippy -- _e6d_cargo clippy -p wz-ap-demo --features transport-qos,transport-multilink --quiet -- -D warnings
     wz_test_args wz-integration-tests wz_peer_multilink_qos_reach
-    _runci_guarded_test E6d cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet || return 1
+    _runci_leg multilink-qos-reach --after demo -- _runci_guarded_test E6d cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
+    _runci_legs_close
 }
 
 # ─── Layer E6e — §5.23 adminspace-plugins-handlers E2E ─────────────────────────
