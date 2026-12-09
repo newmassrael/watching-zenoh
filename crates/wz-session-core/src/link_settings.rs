@@ -543,11 +543,14 @@ mod tests {
             None
         );
     }
+    /// A statement of one member at a value.
+    type StatedAs = fn(u8) -> LinkSettings;
+
     /// Every member that names a count or a span is at least 1. Turned red by dropping a member
     /// from the zero check, or by a check of `>= 1` read as `> 1`.
     #[test]
     fn a_member_stated_as_zero_is_refused() {
-        let cases: [(LinkMember, fn(u8) -> LinkSettings); 5] = [
+        let cases: [(LinkMember, StatedAs); 5] = [
             (LinkMember::Batch, |n| LinkSettings {
                 batch_size: Some(u16::from(n)),
                 ..LinkSettings::default()
