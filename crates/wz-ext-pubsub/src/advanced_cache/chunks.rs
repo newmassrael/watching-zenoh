@@ -698,9 +698,11 @@ pub(crate) struct RecordRuns<'t> {
     /// Empty for a record that keeps no key; only a held-back one does.
     #[cfg(feature = "advanced-recovery")]
     pub(crate) keyexpr: ChainRun<'t>,
-    pub(crate) schema: Option<ChainRun<'t>>,
+    /// Of no byte where the header names no schema.
+    pub(crate) schema: ChainRun<'t>,
     pub(crate) payload: ChainRun<'t>,
-    pub(crate) attachment: Option<ChainRun<'t>>,
+    /// Of no byte where the header names no attachment.
+    pub(crate) attachment: ChainRun<'t>,
 }
 
 /// The record whose chain `id` heads in `chunks`: its header at `head_at` of its first chunk, its
@@ -727,9 +729,9 @@ pub(crate) fn read_record(
     Some(RecordRuns {
         #[cfg(feature = "advanced-recovery")]
         keyexpr: run(0, key),
-        schema: head.schema.map(|len| run(key, len)),
+        schema: run(key, head.schema.unwrap_or(0)),
         payload: run(after_schema, head.payload),
-        attachment: head.attachment.map(|len| run(after_payload, len)),
+        attachment: run(after_payload, head.attachment.unwrap_or(0)),
         head,
     })
 }

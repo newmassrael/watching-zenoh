@@ -19,7 +19,7 @@
 
 use core::ptr::NonNull;
 
-use wz_session_core::byte_run::{ChainRun, RunRef};
+use wz_session_core::byte_run::RunRef;
 use wz_session_core::chunks::{ChunkId, ChunkSpan, LINK_BYTES};
 use wz_session_core::sample::TimestampHint;
 
@@ -358,8 +358,8 @@ impl HeldRuns<'_> {
             kind: head.kind,
             encoding: head
                 .encoding
-                .map(|packed_id| (packed_id, schema.as_ref().map(ChainRun::run))),
-            attachment: attachment.as_ref().map(ChainRun::run),
+                .map(|packed_id| (packed_id, head.schema.map(|_| schema.run()))),
+            attachment: head.attachment.map(|_| attachment.run()),
             source_info: head.source_info.as_ref(),
             timestamp: head
                 .timestamp

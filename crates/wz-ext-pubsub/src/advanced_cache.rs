@@ -313,7 +313,7 @@ mod lent;
 
 use chunks::{CacheTable, ChunkQueue, Reserved};
 pub use lent::{lent_span_bytes, LentCache, Overflow};
-use wz_session_core::byte_run::{ChainRun, RunRef};
+use wz_session_core::byte_run::RunRef;
 use wz_session_core::reply_stage::ReplyEncoding;
 
 /// A sample as a put hands it to its cache, borrowed where the put holds it: a cache in chunks
@@ -454,9 +454,9 @@ impl HeldSamples for QueuedSamples<'_> {
                 kind: head.kind,
                 encoding: head.encoding.map(|packed_id| ReplyEncoding {
                     packed_id,
-                    schema: record.schema.as_ref().map(ChainRun::run),
+                    schema: head.schema.map(|_| record.schema.run()),
                 }),
-                attachment: record.attachment.as_ref().map(ChainRun::run),
+                attachment: head.attachment.map(|_| record.attachment.run()),
             });
         });
     }

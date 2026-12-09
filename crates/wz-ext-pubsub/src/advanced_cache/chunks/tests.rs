@@ -322,9 +322,9 @@ fn a_sample_across_chunks_is_read_whole_with_each_part() {
         read.push((
             head.kind,
             head.encoding,
-            schema.map(gathered),
+            head.schema.map(|_| gathered(schema)),
             gathered(payload),
-            attachment.map(gathered),
+            head.attachment.map(|_| gathered(attachment)),
             head.source_info,
             head.timestamp,
         ));
