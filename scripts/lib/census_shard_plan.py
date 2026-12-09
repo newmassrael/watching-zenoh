@@ -5,7 +5,8 @@
 # The gate is its port, run as scripts/wz-verify.sh census_shard_plan by every
 # caller of the gate. This file stays for the modules that import it until they
 # are ported: lib/capability_cost_gate.py, lib/capacity_text_gate.py,
-# lib/inline_copies_gate.py, lib/nondefault_legs.py, lib/size_ledger_gate.py.
+# lib/inline_copies_gate.py, lib/no_panic_gate.py, lib/nondefault_legs.py,
+# lib/size_ledger_gate.py.
 """R4576 (no register item) -- which census members a hosted Layer C1cn shard examines,
 which test legs a hosted Layer C1bnl shard runs, and which cases a hosted Layer C1cs shard builds.
 

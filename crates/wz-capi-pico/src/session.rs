@@ -5163,6 +5163,43 @@ mod coop_open_refusal_tests {
 /// thread. Does not free the owned struct — that is `z_session_drop`.
 #[no_mangle]
 pub unsafe extern "C" fn z_close(zs: *mut z_loaned_session_t, _options: *const c_void) -> ZResult {
+    // The engine's close lets go of every closure the session held and returns once a call of
+    // them still running on another thread finished and their drops ran (`SessionDrive::close`).
+    close_by(zs, |drive| {
+        drive.close();
+        true
+    })
+}
+
+/// [`z_close`] where the session owes its program nothing it asked for
+/// ([`wz_capi_coop::Session::close_if_settled`]): `ZEXT_ERR_CLOSE_PENDING`, the session left
+/// open, where it does.
+///
+/// # Safety
+/// As [`z_close`]'s.
+#[cfg(feature = "open-declared")]
+pub(crate) unsafe fn close_settled(zs: *mut z_loaned_session_t) -> ZResult {
+    close_by(zs, |drive| drive.close_if_settled().is_ok())
+}
+
+/// Whether the session `zs` owes its program nothing it asked for
+/// ([`wz_capi_coop::Session::is_settled`]); `true` for a null or closed one, whose close answers
+/// for it.
+///
+/// # Safety
+/// As [`session_handle`].
+#[cfg(feature = "open-declared")]
+pub(crate) unsafe fn is_settled(zs: *const z_loaned_session_t) -> bool {
+    session_handle(zs).is_none_or(|handle| handle.drive.is_settled())
+}
+
+/// The one body of the doors that close a session: `close` closes its engine and answers whether
+/// it did, `ZEXT_ERR_CLOSE_PENDING` where it did not.
+///
+/// # Safety
+/// As [`z_close`]'s.
+#[inline(always)]
+unsafe fn close_by(zs: *mut z_loaned_session_t, close: impl FnOnce(&HeldDrive) -> bool) -> ZResult {
     guarded(|| {
         if zs.is_null() || (*zs)._val.is_null() {
             return Z_ERR_NULL;
@@ -5181,10 +5218,9 @@ pub unsafe extern "C" fn z_close(zs: *mut z_loaned_session_t, _options: *const c
         {
             return code;
         }
-        // The engine's close lets go of every closure the session held and returns once a call
-        // of them still running on another thread finished and their drops ran
-        // (`SessionDrive::close`).
-        handle.drive.close();
+        if !close(&handle.drive) {
+            return crate::result::ZEXT_ERR_CLOSE_PENDING;
+        }
         handle.ext.close_listeners();
         // What the close told the library's log, the ends of the session's links among it, is
         // handed on as it returns, on the caller's thread.

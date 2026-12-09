@@ -719,6 +719,84 @@ getifaddrs' list from the C library's heap, as zenoh-pico's link does. No door a
 changes; the release profiles turn it on.
 '''
 
+[[revision]]
+revision = 43
+major = 1
+records = ["pico-tls-memory-place-and-release-pair"]
+summary = '''
+zext_tls_memory_place and zext_tls_memory_release are a pair. A place while memory is placed is
+refused with Z_EINVAL and leaves the placed memory where it was, where it used to replace it and
+hand the earlier block back unannounced; a release with no memory placed, before or after the
+start, is refused with Z_EINVAL, where it used to answer Z_OK. Memory placed before a start the
+program made itself is left unused, and one release gives it back.
+A change of meaning, approved by coordinator 2026-12-09 (owner: the TLS memory pair refuses a call its state cannot take): A place that silently replaced placed memory, and a release that answered Z_OK with nothing to
+give back, told a program its memory had moved when it had not: both are calls the state cannot
+take, which zenoh-pico answers with Z_EINVAL (_Z_ERR_INVALID), so no new code is added.
+'''
+
+[[revision]]
+revision = 44
+major = 1
+records = ["liveliness-get-on-a-link-set"]
+summary = '''
+zext_liveliness_get_options_t gains links, the set of links a liveliness get's Interest is sent
+on, as zext_get_options_t states a get's set: a set of no slot states none and the snapshot is
+asked of every link, as before. The set is read with the switch-doors capability and refused with
+ZEXT_ERR_UNSUPPORTED without it; the session's entity-link-restriction policy admits it as it
+admits a get's. The struct takes reserved_size after struct_size, since it now holds a uint64_t.
+A break, approved by watching-zenoh-dll (coordinator), 2026-12-09: On a 32-bit target reserved_size moves ended, destination, fallback and reserved by 4 bytes, so a
+program built against the earlier form sets them at other offsets; on a 64-bit target
+reserved_size holds no byte and nothing before links moves.
+'''
+
+[[revision]]
+revision = 45
+major = 1
+records = ["bzg2-1209"]
+summary = '''
+The pace of one link or group stated apart from the session's (zext_link_settings_t): its batch,
+its lease and its keep-alive, and of a group its beacon interval and member cap, appended to the
+sized struct, each 0 for the session's; z_open judges each against the layer the link or the group
+is opened in.
+'''
+
+[[revision]]
+revision = 46
+major = 1
+records = ["link-messages-lost-this-life"]
+summary = '''
+The messages a link lost in its current life (the link-facts capability): `zext_link_facts_t` and
+`zext_session_links_t` append `messages_lost_this_life`, the network messages the session accepted
+for a link and did not put on the wire since the link was placed, for any cause on its own side,
+a message sent in fragments counted once; a group's member reports its group's link, and the
+summary adds each group's link once. `ZEXT_LINK_LOST_MESSAGES_UNREAD` marks a count the session
+does not keep. A program sized before the member is written as before.
+'''
+
+[[revision]]
+revision = 47
+major = 1
+records = ["session-links-lost"]
+summary = '''
+The links a session lost (the link-facts capability): `zext_session_links_t` appends `links_lost`,
+the unicast links that came up and went since the session opened, each departure counted whether
+or not a listener of the links was declared, of the session's scope and reset by no link's life.
+`ZEXT_LINKS_LOST_UNREAD` marks a session whose engine keeps no such count. A program sized before
+the member is written as before.
+'''
+
+[[revision]]
+revision = 48
+major = 1
+records = ["close-keep-open-refuse-pending"]
+summary = '''
+A close that can be finished (the open-declared capability): `zext_close_options_t` appends
+`on_failure` (`ZEXT_CLOSE_CONTINUE`, `ZEXT_CLOSE_KEEP_OPEN`) and `pending`
+(`ZEXT_CLOSE_PENDING_END`, `ZEXT_CLOSE_PENDING_REFUSE`), and `zext.h` names
+`ZEXT_ERR_CLOSE_PENDING`, the refusal of a close while a get waits for its end or a query for
+its Final. A program sized before the members has `z_close`'s behaviour.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

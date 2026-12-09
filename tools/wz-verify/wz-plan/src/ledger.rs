@@ -8,13 +8,16 @@
 use crate::digest::{hex, sha, Digester};
 use crate::error::Error;
 use indexmap::IndexMap;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 use wz_corpus::py::{self, dumps, Dump, J};
+use wz_corpus::pyre::{self, Re};
+use wz_corpus::shell::{function_closure, parse_shell};
 
 pub const STORE_DIR: &str = "wz-receipts";
 pub const CLONE_ID: &str = "clone-id";
@@ -237,6 +240,131 @@ pub fn lane_table(
 
 pub fn split_id(lane_id: &str) -> (String, Option<String>) {
     crate::digest::split_id(lane_id)
+}
+
+/// The dispatch script, whose layers' guarded legs are read for their labels.
+pub const RUNCI: &str = "scripts/run-ci.sh";
+/// The test records (`scripts/lib/test_sets.py`): `<layer>.txt` and the pending files a run wrote.
+pub const TEST_SETS: &str = "deploy/test-sets";
+
+/// `_RECORD_PATH`: a record or a pending file, its layer in group 1 or 2.
+fn record_path_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            r"^deploy/test-sets/([A-Za-z0-9]+)\.txt$|^deploy/test-sets/pending/([A-Za-z0-9]+)\.[0-9a-f]+\.txt$",
+            pyre::NONE,
+        )
+    })
+}
+
+/// `_RECORD_ROW`: a row of a record, its label (`label_key`) in group 1.
+fn record_row_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| Re::new(r#"^"([^"]*?) :: [^"]*" = ""#, pyre::NONE))
+}
+
+/// `_LEG_LABEL`: a guarded leg where a command starts, and its label as written.
+fn leg_label_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            r#"(?:^[ \t]*|[;&|(!][ \t]*|(?:^|[ \t])(?:then|do|else|if|--)[ \t]+)_runci_guarded_test[ \t]+("[^"\n]*"|'[^'\n]*'|[^\s;&|()<>"'`]+)"#,
+            pyre::M,
+        )
+    })
+}
+
+/// A label as a record's row writes it (`test_legs.escape`).
+pub fn label_key(label: &str) -> String {
+    let mut out = String::new();
+    for ch in label.chars() {
+        if matches!(ch, '%' | '"' | '\\') || (ch as u32) < 0x20 || ch as u32 == 0x7F {
+            out.push_str(&format!("%{:02X}", ch as u32));
+        } else {
+            out.push(ch);
+        }
+    }
+    out.trim_matches(' ').to_string()
+}
+
+/// `leg_labels`: the labels of the guarded legs each layer of a dispatch script reaches through
+/// the functions its own function names, as a record writes them. A label with an expansion is
+/// left out: its name is known only when it runs, and `test_legs.py --verdict` holds it then.
+pub fn leg_labels(text: &str) -> Result<BTreeMap<String, BTreeSet<String>>, Error> {
+    let funcs = parse_shell(text)
+        .map_err(|e| ledger(format!("{RUNCI} cannot be read for its legs: {}", e.0)))?
+        .funcs;
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for m in crate::runci_plan::dispatch_re().finditer(text) {
+        let labels = out.entry(m.g(1).to_string()).or_default();
+        for name in function_closure(&funcs, [m.g(2)]) {
+            for leg in leg_label_re().finditer(&funcs[&name]) {
+                let written = leg.g(1);
+                let label = if written.starts_with(['"', '\'']) {
+                    &written[1..written.len() - 1]
+                } else {
+                    written
+                };
+                if !label.is_empty() && !label.contains(['$', '`', '\\']) {
+                    labels.insert(label_key(label));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `unrecorded_at`: the labels of each layer's guarded legs that no row of its record or of a
+/// pending file holds at `rev`, by layer; a layer that has them all is left out. A record is
+/// written only from what a verification run printed, so a leg with no row was never run there:
+/// its lane is not verified, whatever receipt its digest holds.
+pub fn unrecorded_at(root: &Path, rev: &str) -> Result<BTreeMap<String, Vec<String>>, Error> {
+    let text = git(root, &["show", &format!("{rev}:{RUNCI}")], false)?;
+    if text.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let labels = leg_labels(&text)?;
+    let pattern = format!("{TEST_SETS}/*.txt");
+    let found = git(
+        root,
+        &[
+            "grep",
+            "--full-name",
+            "-I",
+            "-e",
+            "^\"",
+            rev,
+            "--",
+            &pattern,
+        ],
+        false,
+    )?;
+    let prefix = format!("{rev}:");
+    let mut recorded: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for line in found.lines() {
+        let line = line.strip_prefix(&prefix).unwrap_or(line);
+        let Some((path, row)) = line.split_once(':') else {
+            continue;
+        };
+        if let (Some(at), Some(got)) = (record_path_re().match_(path), record_row_re().match_(row))
+        {
+            let layer = at.get(1).or_else(|| at.get(2)).unwrap_or("");
+            recorded
+                .entry(layer.to_string())
+                .or_default()
+                .insert(got.g(1).to_string());
+        }
+    }
+    let none = BTreeSet::new();
+    Ok(labels
+        .into_iter()
+        .filter_map(|(layer, want)| {
+            let have = recorded.get(&layer).unwrap_or(&none);
+            let missing: Vec<String> = want.difference(have).cloned().collect();
+            (!missing.is_empty()).then_some((layer, missing))
+        })
+        .collect())
 }
 
 pub fn store_root(root: &Path) -> Result<PathBuf, Error> {
@@ -489,6 +617,8 @@ pub struct Row {
     pub quarantine: Option<J>,
     /// what the receipts at the digest say together (`standing`)
     pub stands: Option<&'static str>,
+    /// the labels of the lane's legs its layer's test record holds no row of (`unrecorded_at`)
+    pub unrecorded: Vec<String>,
 }
 
 impl Row {
@@ -502,6 +632,7 @@ impl Row {
             last,
             quarantine: None,
             stands: None,
+            unrecorded: Vec::new(),
         }
     }
 }
@@ -765,6 +896,11 @@ pub fn make_plan_on(
         lane_table(provider, &base_sha, Some(&head_sha), false)?
     };
     let entries = quarantine_at(root, &head_sha, err)?;
+    let unrecorded = if mode == "changed" {
+        unrecorded_at(root, &head_sha)?
+    } else {
+        BTreeMap::new()
+    };
     let today = today.map_or_else(today_utc, str::to_string);
     let mut ids: Vec<&String> = lanes.keys().collect();
     ids.sort();
@@ -804,6 +940,13 @@ pub fn make_plan_on(
         } else {
             "run"
         };
+        // No verification run has printed these legs' tests, so neither the base's admission nor
+        // a pass here verified them: the lane runs, and its run writes the record.
+        let unrun = match unrecorded.get(&split_id(lane_id).0) {
+            Some(labels) if matches!(state, "unchanged" | "inherited") => labels.clone(),
+            _ => Vec::new(),
+        };
+        let state = if unrun.is_empty() { state } else { "run" };
         let state = if matches!(state, "run" | "flaky") && !held {
             "postsubmit"
         } else {
@@ -826,6 +969,9 @@ pub fn make_plan_on(
         let mut row = Row::new(lane, state, &digest, last);
         row.quarantine = entry;
         row.stands = stands;
+        if state == "run" {
+            row.unrecorded = unrun;
+        }
         rows.push(row);
     }
     let mut refused = false;
@@ -915,6 +1061,10 @@ pub fn describe(row: &Row) -> String {
         _ => {}
     }
     let why = match &row.last {
+        _ if !row.unrecorded.is_empty() => format!(
+            "no test record of its leg(s) {} ({TEST_SETS}); this run writes it",
+            row.unrecorded.join(", ")
+        ),
         None => format!("no verdict at digest {}", head_chars(&row.digest, 12)),
         Some(last) if verdict_of(last) == Some("pass") => {
             format!(

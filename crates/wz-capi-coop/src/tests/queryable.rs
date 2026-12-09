@@ -19,7 +19,7 @@ use wz_session_core::query_sink::{QueryRef, ReplyError};
 use super::entity_tables::{lowered, open_under};
 use super::sim::{each_seed, SetClock, Sim, SimEngine, STAND_IN_AT};
 use super::{config_zid, CatchAll, Command, ROUTER_ZID};
-use crate::{CoopConfig, CoopLinks, EngineHold, Session};
+use crate::{CloseUnsettled, CoopConfig, CoopLinks, EngineHold, Session};
 
 /// Declare a queryable on `keyexpr` whose callback is `answer`, handed the session, which the
 /// queryable reaches without holding it, the query and its row.
@@ -376,6 +376,43 @@ fn a_kept_query_holds_its_final_until_it_is_dropped() {
             router.seen(|s| s.answers.len()) >= 2
         });
         assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
+    });
+}
+
+/// A query the program keeps is owed its Final, so a close that waits for what the session owes
+/// closes nothing while the query is kept, and closes once the release sent the Final. The
+/// CONTROL is the session before the query came, which owes nothing. Turned red by a reading of
+/// what the session owes that passes over the queries' rows (`Session::owes_the_program`).
+#[test]
+fn a_close_that_waits_closes_nothing_while_a_query_is_kept() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/settled/**", move |engine, _query, row| {
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        assert!(
+            engine.is_settled(),
+            "CONTROL: seed {seed:#x}: nothing owed before the query"
+        );
+        router.send(Command::Query(9, "demo/settled/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        assert!(!engine.is_settled(), "the kept query is owed its Final");
+        assert_eq!(engine.close_if_settled(), Err(CloseUnsettled));
+        assert!(!SessionDrive::is_closed(&*engine), "nothing closed");
+        engine.release_query(held);
+        sim.steps_until(&engine, 0, "the final to leave", || engine.is_settled());
+        assert_eq!(engine.close_if_settled(), Ok(()));
+        assert!(SessionDrive::is_closed(&*engine), "closed once settled");
     });
 }
 

@@ -226,6 +226,7 @@
 "wz-capi-c:*:ad9df26f clock-source" = ""
 "wz-capi-c:*:ad9df26f event-ring" = ""
 "wz-capi-c:*:ad9df26f identity-make" = ""
+"wz-capi-c:*:ad9df26f layout-doors" = ""
 "wz-capi-c:*:ad9df26f lifecycle-doors" = ""
 "wz-capi-c:*:ad9df26f resource-snapshot" = ""
 "wz-capi-c:*:ad9df26f rx-callback-offload" = ""
@@ -463,6 +464,16 @@
 "wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff os-host" = ""
 "wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff router-node" = ""
 "wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff switch-doors" = ""
+
+# The zenoh-c ABI on the cooperative engine rejoins a link's fragmented messages without the
+# Router unless the library names `reassembly-router`, and refuses a document stating it then.
+"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:abcec67a" = "wz-capi-c|hook|session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named|"
+"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:abcec67a -default" = ""
+"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:abcec67a os-host" = ""
+"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076" = "wz-capi-c|hook|session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named|"
+"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076 -default" = ""
+"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076 os-host" = ""
+"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076 reassembly-router" = ""
 
 # The runtime admin space on the cooperative engine, which a build with the queryable answers:
 # a peer's root document lists the client it stands on, a space not read or not enabled answers
@@ -1534,6 +1545,15 @@
 "wz-capi-coop:tests::group:::fe4785fc app-transport" = ""
 "wz-capi-coop:tests::group:::fe4785fc group" = ""
 "wz-capi-coop:tests::group:::fe4785fc liveliness" = ""
+
+# A get addressed to a member no link reaches falls back to the group that holds it and takes
+# that member's reply and Final alone (`tests::group::asked::`, with `get-to-peer`).
+"wz-capi-coop:tests::group::asked::a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone:561a05ed" = "wz-capi-coop|hook|tests::group::asked::a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone|"
+"wz-capi-coop:tests::group::asked::a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone:561a05ed app-transport" = ""
+"wz-capi-coop:tests::group::asked::a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone:561a05ed get-to-peer" = ""
+"wz-capi-coop:tests::group::asked::a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone:561a05ed group" = ""
+"wz-capi-coop:tests::group::asked::a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone:561a05ed query" = ""
+"wz-capi-coop:tests::group::asked::a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone:561a05ed queryable" = ""
 "wz-capi-coop:tests::group::link_slots:::232a6708" = "wz-capi-coop|lane|tests::group::link_slots::|"
 "wz-capi-coop:tests::group::link_slots:::232a6708 app-transport" = ""
 "wz-capi-coop:tests::group::link_slots:::232a6708 group" = ""
@@ -1541,6 +1561,13 @@
 "wz-capi-coop:tests::group::link_slots:::232a6708 listen" = ""
 "wz-capi-coop:tests::group::link_slots:::232a6708 query" = ""
 "wz-capi-coop:tests::group::link_slots:::232a6708 queryable" = ""
+
+# A group's member reports its group's link's lost messages (`link-facts`), and the session
+# counts the group's link once.
+"wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a" = "wz-capi-coop|hook|tests::group::lost_messages_of_a_group_member_are_its_group_links|"
+"wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a app-transport" = ""
+"wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a group" = ""
+"wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a link-facts" = ""
 
 # A group of shared memory in a build that asks no query: its puts go as their descriptor, and
 # the group's send part keeps nothing only a query's send reads (`GroupPush::is_shm`).
@@ -1832,6 +1859,12 @@
 "wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb connectivity" = ""
 "wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb listen" = ""
 "wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb transport-multilink" = ""
+
+# Each link of a face that joined two counted lost once (`link-facts`, `transport-multilink`).
+"wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a" = "wz-capi-coop|hook|tests::multilink_join::links_lost_count_a_joined_faces_links_once_each|"
+"wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a link-facts" = ""
+"wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a listen" = ""
+"wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a transport-multilink" = ""
 
 # Links that run the multilink extension (`transport-multilink`) with a peer that does or not.
 "wz-capi-coop:tests::multilink_offer:::38d3bbf4" = "wz-capi-coop|hook|tests::multilink_offer::|"
@@ -3336,6 +3369,10 @@
 # three), and a config's table of sets, read back by the set doors (`link_table`). Off by
 # default, as zenoh-pico states no such set.
 "wz-capi-pico:link_sets:::e56bee03" = "wz-capi-pico|hook|link_sets::|"
+"wz-capi-pico:link_sets:::e56bee03 config-limits" = ""
+"wz-capi-pico:link_sets:::e56bee03 config-policy" = ""
+"wz-capi-pico:link_sets:::e56bee03 get-options" = ""
+"wz-capi-pico:link_sets:::e56bee03 interest-answer" = ""
 "wz-capi-pico:link_sets:::e56bee03 switch-doors" = ""
 
 # What one link is opened with apart from the session's (`link-settings`): the door's unit
@@ -5659,6 +5696,16 @@
 "wz-session-core:sealed_command:::fb23acb7 session-close-ingress" = ""
 "wz-session-core:sealed_command:::fb23acb7 session-unicast" = ""
 
+# The messages a batch its send place gave up held, and the one message a chain of fragments
+# carried, counted lost once (`link-loss-count`, `transport-fragmentation` for the chain), in the
+# build of the session's own count below.
+"wz-session-core:send_place::tests:::03ef4860" = "wz-session-core|hook|send_place::tests::|"
+"wz-session-core:send_place::tests:::03ef4860 codec-push" = ""
+"wz-session-core:send_place::tests:::03ef4860 link-loss-count" = ""
+"wz-session-core:send_place::tests:::03ef4860 link-settings" = ""
+"wz-session-core:send_place::tests:::03ef4860 session-unicast" = ""
+"wz-session-core:send_place::tests:::03ef4860 transport-fragmentation" = ""
+
 # `serialize-quota` over the codec: a value past the quota refused whole and counted. The
 # format's storage under the same build is the leg below; the two modules are the whole of it.
 "wz-session-core:serde_codec:::1940528c" = "wz-session-core|hook|serde_codec::|"
@@ -5994,6 +6041,17 @@
 "wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_to_a_link_that_writes_inline_marks_its_line:c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_to_a_link_that_writes_inline_marks_its_line:c2f259c3 tx-lend-only" = ""
 
+# The session's count of the messages its link lost in its life (`link-loss-count`): one in a
+# frame the driver dropped and one answered as sent with no room, started again where a reconnect
+# places the next link. The bundle's tests need `session-unicast` and a handshake body, which
+# `link-settings` turns on.
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860" = "wz-session-core|hook|session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life|"
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 link-loss-count" = ""
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 link-settings" = ""
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 transport-fragmentation" = ""
+
 # The window a session's own senders write (`paced-window`): past the quiet floor a sender
 # writes it for a turn of a conversation, or once the batching time limit has passed.
 "wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7" = "wz-session-core|hook|session_actions::bundle_tests::paced_window::|"
@@ -6193,6 +6251,10 @@
 "wz-session-core:session_tables::tests:::2ca7426a carries-local-queryable" = ""
 "wz-session-core:session_tables::tests:::2ca7426a carries-local-subscriber" = ""
 "wz-session-core:session_tables::tests:::2ca7426a declaration-aggregation" = ""
+
+# A get narrowed to one node takes that member's replies and Final alone (`addressed-gets`).
+"wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b" = "wz-session-core|hook|session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone|"
+"wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b addressed-gets" = ""
 
 # The row an aggregate's subscribers stand on and the filter its publishers share
 # (`declaration-aggregation`), which no default build keeps.
@@ -6701,6 +6763,14 @@
 "wz-session-mcu:group_drive:::fd0b0502 codec-push" = ""
 "wz-session-mcu:group_drive:::fd0b0502 multicast-send-hold" = ""
 "wz-session-mcu:group_drive:::fd0b0502 transport-multicast" = ""
+
+# The messages a group's link lost in the join's life (`link-loss-count`): each message of a
+# datagram the stack failed and each dropped before a frame took it, and the group's counts kept
+# at a word each with the count added.
+"wz-session-mcu:group_drive::stage::tests:::55fb922a" = "wz-session-mcu|hook|group_drive::stage::tests::|"
+"wz-session-mcu:group_drive::stage::tests:::55fb922a codec-push" = ""
+"wz-session-mcu:group_drive::stage::tests:::55fb922a link-loss-count" = ""
+"wz-session-mcu:group_drive::stage::tests:::55fb922a transport-multicast" = ""
 
 # The listener's lanes with the pool mark kept (`pool-monitor`): the most lanes that belonged to
 # a session at once is noted as each is reserved, and stays when they are let go

@@ -1,7 +1,0 @@
-summary = '''
-The pace of one link or group stated apart from the session's (zext_link_settings_t): its batch,
-its lease and its keep-alive, and of a group its beacon interval and member cap, appended to the
-sized struct, each 0 for the session's; z_open judges each against the layer the link or the group
-is opened in.
-'''
-change = "addition"

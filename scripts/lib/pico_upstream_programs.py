@@ -2271,18 +2271,19 @@ def package_library(archive: pathlib.Path, scratch: pathlib.Path) -> tuple[Libra
 def packaged_library(top: pathlib.Path, manifest: dict, name: str) -> tuple[Library, list[str], str]:
     """The release build of the library of the package `name` extracted to `top`, by the names its
     manifest states (a package built under another library's name carries that name's files): each
-    library's import library `<library>.lib` and its DLL under the ABI major (`pwp.shipped_dll`),
-    the features it was built with and its width. A file of them missing, or a manifest that lists
-    no features, is refused."""
+    library's import library `<library>.lib` and its DLL under the version it is named by
+    (`pwp.manifest_named`: the product version the manifest states, else the ABI major;
+    `pwp.shipped_dll`), the features it was built with and its width. A file of them missing, or a
+    manifest that lists no features, is refused."""
     arch = pwp.arch_of_target(manifest.get("target", ""))
     libraries = pwp.manifest_libraries(manifest)
-    major = pwp.manifest_major(manifest)
+    named = pwp.manifest_named(manifest)
     features = manifest.get("features")
     if not isinstance(features, list) or not features:
         raise Refusal(f"{name}'s manifest lists no features of the build")
     lib = Library(LIBRARY, f"{top.name} (release)", [top / "include"],
                   [str(top / "release" / "lib" / f"{library}.lib") for library in libraries],
-                  [top / pwp.shipped_dll("release", library, major) for library in libraries])
+                  [top / pwp.shipped_dll("release", library, named) for library in libraries])
     header = top / "include" / "zenoh-pico" / "config.h"
     for path in [pathlib.Path(x) for x in lib.link] + lib.runtime + [header]:
         if not path.is_file():
@@ -4378,6 +4379,13 @@ def selftest() -> int:
                        str(err) == f"pinned.zip has no {missing}")
         expect("a manifest that lists no features is refused",
                refused(lambda: packaged_library(top, {**named, "features": []}, "pinned.zip")))
+        (top / "release" / "bin" / "pinned_pico-0_1.dll").write_bytes(b"dll")
+        versioned = {**named, "product_version": "0.1.0", "version": "0.1.0"}
+        # Red if the DLL is looked for under the ABI major where the manifest names it by a product
+        # version, the name the package wrote it under.
+        expect("a package that names its DLL by a product version is read by that name",
+               packaged_library(top, versioned, "pinned.zip")[0].runtime
+               == [top / "release" / "bin" / "pinned_pico-0_1.dll"])
     expect("the reference's switches in name order",
            reference_flags({"Z_FEATURE_B": 0, "Z_FEATURE_A": 1}) == ["-DZ_FEATURE_A=1", "-DZ_FEATURE_B=0"])
     header = "#define Z_FEATURE_A 1\n#define Z_FEATURE_B 0\n"

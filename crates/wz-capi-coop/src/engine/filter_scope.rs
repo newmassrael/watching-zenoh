@@ -91,6 +91,10 @@ pub(super) struct Reach<'k> {
     /// The identity of the one node the write or the get is addressed to, `None` for every node.
     #[cfg(any(feature = "publish-target", feature = "get-to-peer"))]
     node: Option<SessionZid>,
+    /// Whether a get addressed to `node` is asked of the groups that hold it where no link reaches
+    /// it (`NodeFallback::Groups`).
+    #[cfg(feature = "get-to-peer")]
+    falls_back: bool,
 }
 
 impl<'k> Reach<'k> {
@@ -101,6 +105,8 @@ impl<'k> Reach<'k> {
             matching: None,
             #[cfg(any(feature = "publish-target", feature = "get-to-peer"))]
             node: None,
+            #[cfg(feature = "get-to-peer")]
+            falls_back: false,
         }
     }
 
@@ -111,6 +117,8 @@ impl<'k> Reach<'k> {
             matching,
             #[cfg(any(feature = "publish-target", feature = "get-to-peer"))]
             node: None,
+            #[cfg(feature = "get-to-peer")]
+            falls_back: false,
         }
     }
 
@@ -153,15 +161,18 @@ impl<'k> Reach<'k> {
     }
 
     /// This reach of a get asked with `opts`: narrowed to the face of the node they address, to
-    /// no group and to none of the session's own queryables, where they address one; as it is
-    /// otherwise, and in a build that asks no addressed get. A target is a zid by its type, so
-    /// none is read here as every node.
+    /// no group, unless they fall back to the groups that hold it ([`Self::fallback_node`]), and
+    /// to none of the session's own queryables, where they address one; as it is otherwise, and in
+    /// a build that asks no addressed get. A target is a zid by its type, so none is read here as
+    /// every node.
     #[cfg(feature = "query")]
     pub(super) fn of_query(self, opts: &QueryOptionsOf<'_>) -> Self {
         #[cfg(feature = "get-to-peer")]
         {
             Self {
                 node: opts.target_peer.or(self.node),
+                falls_back: opts.node_fallback
+                    == wz_session_core::peer_target::NodeFallback::Groups,
                 ..self
             }
         }
@@ -184,6 +195,22 @@ impl<'k> Reach<'k> {
         {
             let _ = self;
             false
+        }
+    }
+
+    /// The node a get addressed to it is asked of the groups holding it for, where no link reaches
+    /// it (`NodeFallback::Groups`); `None` for a reach that asks no group for one node, and in a
+    /// build that asks no addressed get.
+    #[cfg(any(feature = "group", feature = "query"))]
+    pub(super) fn fallback_node(self) -> Option<SessionZid> {
+        #[cfg(feature = "get-to-peer")]
+        {
+            self.node.filter(|_| self.falls_back)
+        }
+        #[cfg(not(feature = "get-to-peer"))]
+        {
+            let _ = self;
+            None
         }
     }
 
@@ -234,8 +261,9 @@ impl<'k> Reach<'k> {
         self,
         groups: impl Iterator<Item = (usize, GroupDeclarations, Option<&'r FaceRow>)>,
     ) -> Option<GroupPlaces> {
-        // A write or a get addressed to one node goes to no group.
-        if self.addresses_a_node() {
+        // A write or a get addressed to one node goes to no group, unless the get falls back to
+        // the groups that hold the node, which the walk of its legs asks alone.
+        if self.addresses_a_node() && self.fallback_node().is_none() {
             return Some(GroupPlaces::none(0));
         }
         if self.matching.is_none() && link_sets::states_no_set(self.links) {

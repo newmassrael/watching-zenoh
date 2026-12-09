@@ -2482,10 +2482,11 @@ def purity_findings(subject: str, leaked: tuple[str, ...]) -> list[str]:
 
 def build_env() -> tuple[dict[str, str], build_normalization.Prefixes]:
     """The environment every build of this gate runs in, and the prefixes it maps: the caller's
-    environment under the rule of `build_normalization.py`, dated by this tree's HEAD."""
+    environment with what reaches the code defined by the measurement (`measured_env` of
+    `build_normalization.py`), dated by this tree's HEAD."""
     prefixes = build_normalization.resolve_prefixes()
     epoch = build_normalization.source_date_epoch(prefixes.workspace)
-    return build_normalization.normalized_env(os.environ, prefixes, epoch), prefixes
+    return build_normalization.measured_env(os.environ, prefixes, epoch), prefixes
 
 
 def host_triple() -> str:

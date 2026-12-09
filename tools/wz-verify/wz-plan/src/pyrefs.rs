@@ -1082,6 +1082,16 @@ fn inert(
 /// `_lib_reached`: the nodes importing the module runs when its importers use `used`: its
 /// top-level statements but its `__main__` guard's body and the inert values no reached node
 /// names, and the definitions and values `used` or a reached node names, transitively.
+/// `_postpones_annotations`: whether the module imports `annotations` from `__future__`, so
+/// loading it evaluates no annotation.
+fn postpones_annotations(t: &Tree) -> bool {
+    t.body().iter().any(|&s| {
+        matches!(t.kind(s), K::ImportFrom { module: Some(m), names, .. }
+            if m == "__future__"
+                && names.iter().any(|&a| matches!(t.kind(a), K::Alias { name, .. } if name == "annotations")))
+    })
+}
+
 fn lib_reached(t: &Tree, used: &BTreeSet<String>, lines: &[&str]) -> Option<Vec<Id>> {
     let mut defs: IndexMap<String, Vec<Id>> = IndexMap::new();
     for &stmt in t.body() {
@@ -1095,6 +1105,7 @@ fn lib_reached(t: &Tree, used: &BTreeSet<String>, lines: &[&str]) -> Option<Vec<
     let wrapper = wrapper_test(t);
     let values = inert_bindings(t);
     let deferred: HashSet<Id> = values.values().flatten().copied().collect();
+    let postponed = postpones_annotations(t);
     let mut roots: Vec<Id> = Vec::new();
     let mut named: HashSet<String> = HashSet::new();
     let enter = |name: &str, roots: &mut Vec<Id>, named: &mut HashSet<String>| {
@@ -1140,8 +1151,16 @@ fn lib_reached(t: &Tree, used: &BTreeSet<String>, lines: &[&str]) -> Option<Vec<
             }
             // Loading the module evaluates an annotation (unless it postpones them) and the inert
             // value, which reads nothing; the value's strings wait for a reader.
-            K::AnnAssign { annotation, .. } if deferred.contains(&stmt) => roots.push(*annotation),
+            K::AnnAssign { annotation, .. } if deferred.contains(&stmt) => {
+                if !postponed {
+                    roots.push(*annotation);
+                }
+            }
             _ if deferred.contains(&stmt) => {}
+            K::AnnAssign { target, value, .. } if postponed => {
+                roots.push(*target);
+                roots.extend(value.iter().copied());
+            }
             _ => roots.push(stmt),
         }
     }
@@ -3255,6 +3274,347 @@ pub fn call_modes(text: &str, path: &str, opts: Option<&PyOptions>) -> Runs {
         }
     }
     (!runs.is_empty()).then_some(runs)
+}
+
+/// `_SAYS`: an `echo` or a `printf`, the builtins that only print their words.
+fn says_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"(?<![\w./$-])(?:echo|printf)(?![\w./-])")
+}
+
+/// `_SAYS_AT`: what a line holds before a word that starts a command.
+fn says_at_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"(?:^|[;&|{]|(?<!\$)\(|\b(?:then|do|else))\s*$")
+}
+
+fn sets_variable_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"\s+-v")
+}
+
+/// `_substituted`: one flag for each byte of a shell text, set inside a command substitution
+/// (`$(...)`, a backquoted one), whose output the text may run. Each substitution and subshell
+/// quotes anew; a parenthesis that opens neither closes nothing it did not open.
+pub fn substituted(body: &str) -> Vec<bool> {
+    let bytes = body.as_bytes();
+    let n = bytes.len();
+    let mut mask = vec![false; n];
+    // Each open level: its kind (0 the text, b'S' a substitution, b'P' a subshell or a group,
+    // b'T' a backquoted substitution) and the quote open in it.
+    let mut kinds: Vec<u8> = vec![0];
+    let mut quotes: Vec<u8> = vec![0];
+    let mut inside = 0usize;
+    let mut i = 0;
+    while i < n {
+        let c = bytes[i];
+        mask[i] = inside > 0;
+        let quote = *quotes.last().expect("the text's level");
+        if quote == b'\'' {
+            if c == b'\'' {
+                *quotes.last_mut().expect("the text's level") = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'\\' {
+            if i + 1 < n {
+                mask[i + 1] = mask[i];
+            }
+            i += 2;
+            continue;
+        }
+        if c == b'`' && kinds.last() == Some(&b'T') {
+            kinds.pop();
+            quotes.pop();
+            inside -= 1;
+        } else if c == b'$' && bytes.get(i + 1) == Some(&b'(') {
+            kinds.push(b'S');
+            quotes.push(0);
+            inside += 1;
+            mask[i] = true;
+            mask[i + 1] = true;
+            i += 2;
+            continue;
+        } else if c == b'`' {
+            kinds.push(b'T');
+            quotes.push(0);
+            inside += 1;
+            mask[i] = true;
+        } else if quote == b'"' {
+            if c == b'"' {
+                *quotes.last_mut().expect("the text's level") = 0;
+            }
+        } else if c == b'\'' || c == b'"' {
+            *quotes.last_mut().expect("the text's level") = c;
+        } else if c == b'#' && (i == 0 || b" \t\n;|&(".contains(&bytes[i - 1])) {
+            i = body[i..].find('\n').map_or(n, |nl| i + nl);
+            continue;
+        } else if c == b'(' {
+            kinds.push(b'P');
+            quotes.push(0);
+        } else if c == b')' && kinds.len() > 1 && matches!(kinds.last(), Some(b'S' | b'P')) {
+            if kinds.pop() == Some(b'S') {
+                inside -= 1;
+            }
+            quotes.pop();
+        }
+        i += 1;
+    }
+    mask
+}
+
+/// `_said`: one flag for each byte of a shell text, set on the words of an `echo` or a `printf`
+/// that only prints them. A builtin whose output a pipe takes, one inside a command substitution
+/// and `printf -v` print to something that may run what they print: their words stay names. Nor is
+/// a redirection's target, or a substitution among the words, which runs.
+pub fn said(body: &str) -> Vec<bool> {
+    let bytes = body.as_bytes();
+    let n = bytes.len();
+    let mut mask = vec![false; n];
+    let quoted = quoted(body);
+    let inside = substituted(body);
+    for m in says_re().finditer(body) {
+        let at = m.start();
+        if quoted[at] || inside[at] {
+            continue;
+        }
+        let line_start = body[..at].rfind('\n').map_or(0, |k| k + 1);
+        if says_at_re().search(&body[line_start..at]).is_none() {
+            continue;
+        }
+        if m.whole() == "printf" && sets_variable_re().match_(&body[m.end()..]).is_some() {
+            continue;
+        }
+        let mut i = m.end();
+        let mut piped = false;
+        while i < n {
+            let c = bytes[i];
+            if !quoted[i] && !inside[i] {
+                if b";&\n)<>".contains(&c) {
+                    break;
+                }
+                if c == b'|' {
+                    piped = bytes.get(i + 1) != Some(&b'|');
+                    break;
+                }
+            }
+            i += 1;
+        }
+        if piped {
+            continue;
+        }
+        for k in m.end()..i {
+            if !inside[k] {
+                mask[k] = true;
+            }
+        }
+    }
+    mask
+}
+
+/// `_lines_of`: the first and last line a node spans; a `case` of a `match` from its pattern to
+/// its body's end.
+fn lines_of(t: &Tree, n: Id) -> Option<(u32, u32)> {
+    if let K::MatchCase { pattern, body, .. } = t.kind(n) {
+        let last = *body.last()?;
+        return Some((t.line(*pattern), t.nodes[last].span.end_line));
+    }
+    t.span(n).map(|s| (s.line, s.end_line))
+}
+
+/// `_BLOCKS`: the statements (or handlers, or cases) a node holds as blocks.
+fn blocks(t: &Tree, n: Id) -> Vec<Id> {
+    match t.kind(n) {
+        K::FunctionDef { body, .. }
+        | K::ClassDef { body, .. }
+        | K::With { body, .. }
+        | K::ExceptHandler { body, .. }
+        | K::MatchCase { body, .. } => body.clone(),
+        K::For { body, orelse, .. }
+        | K::While { body, orelse, .. }
+        | K::If { body, orelse, .. } => body.iter().chain(orelse).copied().collect(),
+        K::Try {
+            body,
+            handlers,
+            orelse,
+            finalbody,
+            ..
+        } => body
+            .iter()
+            .chain(orelse)
+            .chain(finalbody)
+            .chain(handlers)
+            .copied()
+            .collect(),
+        K::Match { cases, .. } => cases.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// The reached text of `_reached_code`, before its hash: what of a python text the runs `runs`
+/// and the importers' names `names` reach, line by line in order, each import as the names a
+/// reached node reads of it. None, the whole text, as there.
+pub fn reached_lines(
+    text: &str,
+    runs: &[BTreeSet<String>],
+    names: &[BTreeSet<String>],
+) -> Option<String> {
+    if runs.is_empty() && names.is_empty() {
+        return None;
+    }
+    let t = pyparse::parse(text).ok()?;
+    let lines = py::splitlines(text);
+    let mut nodes: Vec<Id> = Vec::new();
+    if !runs.is_empty() {
+        let opts = py_options(text)?;
+        for given in runs {
+            nodes.extend(py_reached(&t, &opts, given)?);
+        }
+    }
+    for used in names {
+        nodes.extend(lib_reached(&t, used, &lines)?);
+    }
+    // Only nodes with a place, as the python reads them.
+    let seen: HashSet<Id> = nodes
+        .iter()
+        .copied()
+        .filter(|&n| t.span(n).is_some())
+        .collect();
+    let reaches = |body: &[Id]| {
+        body.iter()
+            .any(|&b| t.walk(b).iter().any(|n| seen.contains(n)))
+    };
+    let wrapper = wrapper_test(&t);
+    let mut inert: HashSet<Id> = HashSet::new();
+    for &stmt in t.body() {
+        if let K::FunctionDef {
+            body, decorators, ..
+        } = t.kind(stmt)
+        {
+            if !reaches(body) {
+                for &d in decorators {
+                    if wrapper(d) {
+                        inert.extend(t.walk(d));
+                    }
+                }
+            }
+        }
+    }
+    let read: HashSet<&str> = nodes
+        .iter()
+        .filter(|n| !inert.contains(n))
+        .filter_map(|&n| t.name_id(n))
+        .collect();
+    let mut imports: BTreeMap<u32, String> = BTreeMap::new();
+    for &stmt in t.body() {
+        let (aliases, from) = match t.kind(stmt) {
+            K::Import(aliases) => (aliases, None),
+            K::ImportFrom {
+                module,
+                names,
+                level,
+            } => {
+                if module.as_deref() == Some("__future__") {
+                    continue;
+                }
+                (names, Some((module, *level)))
+            }
+            _ => continue,
+        };
+        inert.extend(t.walk(stmt));
+        let mut kept: Vec<String> = aliases
+            .iter()
+            .filter_map(|&a| match t.kind(a) {
+                K::Alias { name, asname } => {
+                    let bound = asname
+                        .as_deref()
+                        .unwrap_or_else(|| name.split('.').next().unwrap_or(name));
+                    (name == "*" || read.contains(bound)).then(|| match asname {
+                        Some(asname) => format!("{name} as {asname}"),
+                        None => name.clone(),
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        kept.sort();
+        if !kept.is_empty() {
+            let line = match from {
+                Some((module, level)) => format!(
+                    "from {}{} import {}",
+                    ".".repeat(level as usize),
+                    module.as_deref().unwrap_or(""),
+                    kept.join(", ")
+                ),
+                None => format!("import {}", kept.join(", ")),
+            };
+            imports.insert(t.line(stmt), line);
+        }
+    }
+    if !read.contains("__doc__") {
+        for &n in &nodes {
+            if let K::Expr(value) = t.kind(n) {
+                if t.const_str(*value).is_some() {
+                    inert.extend(t.walk(n));
+                }
+            }
+        }
+    }
+    let mut held: BTreeSet<u32> = BTreeSet::new();
+    for &n in &nodes {
+        if inert.contains(&n) {
+            continue;
+        }
+        let Some((first, last)) = lines_of(&t, n) else {
+            continue;
+        };
+        let mut own: BTreeSet<u32> = (first..=last).collect();
+        for child in blocks(&t, n) {
+            if let Some((a, b)) = lines_of(&t, child) {
+                for k in a..=b {
+                    own.remove(&k);
+                }
+            }
+        }
+        held.extend(own);
+    }
+    for &stmt in t.body() {
+        let (body, decorators) = match t.kind(stmt) {
+            K::FunctionDef {
+                body, decorators, ..
+            }
+            | K::ClassDef {
+                body, decorators, ..
+            } => (body, decorators),
+            _ => continue,
+        };
+        if !body.is_empty() && reaches(body) {
+            let top = decorators
+                .iter()
+                .map(|&d| t.line(d))
+                .chain([t.line(stmt)])
+                .min()
+                .unwrap_or_else(|| t.line(stmt));
+            held.extend(top..t.line(body[0]));
+        }
+    }
+    for k in imports.keys() {
+        held.remove(k);
+    }
+    held.extend(imports.keys().copied());
+    Some(
+        held.iter()
+            .filter(|&&k| k > 0 && (k as usize) <= lines.len())
+            .map(|k| {
+                imports
+                    .get(k)
+                    .cloned()
+                    .unwrap_or_else(|| lines[*k as usize - 1].to_string())
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 #[cfg(test)]

@@ -512,6 +512,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # which imports these tables.
             "adminspace-metrics",
             "adminspace-read",
+            # `metrics-gzip` is forwarded to `wz-admin` (its metrics leg gzipped as upstream's is,
+            # 1dbec26e3a) and gates nothing in this package: the codec and the leg's encoding are
+            # `wz-admin`'s, under its feature of the same name.
+            "metrics-gzip",
             # `clock-source` is forwarded to `wz-node-time` (`time-hlc` and the clock registry)
             # and gates nothing in this package: the registry is `wz-node-time`'s, which this
             # package re-exports module by module at the paths it has always had.
@@ -1028,6 +1032,12 @@ DEFERRED: dict[str, dict[str, str]] = {
                 "adjudicates"
             )
             for f in (
+                # `addressed-gets` narrows a pending get to one node's replies and Final. What it
+                # gates in public is METHODS of `SessionTables` under a simple cfg
+                # (`admit_answers_only_of`, `answer_leg_from`) and one under an `all(..)`
+                # with `storage-profile` (`admit_reply_from`); the rest is the row's private
+                # `answerer` field.
+                "addressed-gets",
                 # `action-trace` keeps the session machine's action counters. Their type
                 # (`action_trace::ActionTrace`) is in every build; what the feature gates in
                 # public is the reader `SessionLinkActions::trace_snapshot`, a METHOD under a

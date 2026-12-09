@@ -1038,12 +1038,52 @@ pub struct WireForm<'a> {
 /// whose count is at its `MAX` takes no further holder.
 pub type KeyexprHolds = u16;
 
+/// Where a key expression declaration stands toward the peers: the one state of its life on the
+/// wire. A declaration is made `Local` or `OnWire` as the session's `declared-key-announce`
+/// says ([`SessionTables::rule_keyexprs`]); the first entity named on a `Local` one moves it
+/// `OnWire` ([`SessionTables::tell_keyexpr`]); its last holder's going removes it, or keeps an
+/// `OnWire` one `Retired` as `declared-key-retire` says, until the next declaration of its
+/// key holds it `OnWire` again. Only a declaration past `Local` names a key on the wire
+/// ([`KeyexprRow::told`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyexprStage {
+    /// Declared in the session alone: no peer was told it, so a key it begins is sent whole.
+    Local,
+    /// Told to the peers, which name a key it begins by its id.
+    OnWire,
+    /// Told to the peers and held by no one: still declared to them, its id kept from every other
+    /// key, until the session closes or the table needs its row.
+    Retired,
+}
+
+/// What the session's policies say of its declarations' life on the wire ([`KeyexprStage`]):
+/// upstream's at all zero bytes, as tables told nothing are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct KeyexprRules {
+    /// `declared-key-announce` `at-first-entity`: a new declaration is made `Local`.
+    local_until_entity: bool,
+    /// `declared-key-retire` `at-close`: a told declaration's last holder retires it.
+    retire_at_close: bool,
+}
+
+impl KeyexprRules {
+    /// The stage a new declaration is made in.
+    fn made(self) -> KeyexprStage {
+        if self.local_until_entity {
+            KeyexprStage::Local
+        } else {
+            KeyexprStage::OnWire
+        }
+    }
+}
+
 /// A key expression the session declares. `Len` is the integer its key's length is kept in
 /// ([`Storage::KeyLen`]).
 #[derive(Debug)]
 pub struct KeyexprRow<Key, Len = caps::KeyLen> {
     key: Key,
     head: KeyexprHead<Len>,
+    stage: KeyexprStage,
 }
 
 impl<Key, Len: crate::bounded::KeyLength> KeyexprRow<Key, Len> {
@@ -1065,6 +1105,16 @@ impl<Key, Len: crate::bounded::KeyLength> KeyexprRow<Key, Len> {
     /// The links the declaration is told to: every link for one declared on none.
     pub fn links(&self) -> RowLinks {
         self.head.links()
+    }
+
+    /// Where the declaration stands toward the peers.
+    pub fn stage(&self) -> KeyexprStage {
+        self.stage
+    }
+
+    /// Whether the peers were told the declaration, so its id may name a key on the wire.
+    pub fn told(&self) -> bool {
+        self.stage != KeyexprStage::Local
     }
 }
 
@@ -2248,6 +2298,10 @@ pub struct PendingGetRow<Key, Cb, L> {
     /// table, so a get let go of names the rows it hands back.
     #[cfg(feature = "storage-profile")]
     held: crate::reply_hold::HeldChain,
+    /// The one node whose replies and Final the get takes, by the member of a group each came
+    /// from; `None` for a get that takes them from every face it owes a leg.
+    #[cfg(feature = "addressed-gets")]
+    answerer: Option<SessionZid>,
     callback: Cb,
 }
 
@@ -2280,6 +2334,24 @@ impl GetEnd {
 }
 
 impl<Key: KeyBacking, Cb, L: crate::get_legs::LegColumn> PendingGetRow<Key, Cb, L> {
+    /// Whether a reply or a Final that came from `member`, the member of a group that sent it, is
+    /// one the get takes: any where the get names no node to take them of
+    /// (`SessionTables::admit_answers_only_of`), and in a build that names none; where it names
+    /// one, only that node's, and none that came from no member named.
+    fn answered_by(&self, member: Option<&[u8]>) -> bool {
+        #[cfg(feature = "addressed-gets")]
+        {
+            self.answerer.is_none_or(|node| {
+                member.is_some_and(|member| crate::peer_target::names_node(node.as_slice(), member))
+            })
+        }
+        #[cfg(not(feature = "addressed-gets"))]
+        {
+            let _ = (self, member);
+            true
+        }
+    }
+
     /// Whether it is a query's, answered by Responses; a liveliness snapshot's is answered by
     /// tokens.
     pub fn is_query(&self) -> bool {
@@ -2633,6 +2705,67 @@ pub struct HistoryQueryables {
 pub struct ShareRefused {
     /// The rows the open kept, the most a share may be.
     pub reserved: usize,
+}
+
+/// How many kinds of the session's own entities its limits count one by one ([`EntityKind`]).
+pub const ENTITY_KINDS: usize = 14;
+
+/// A kind of the session's own entities, counted by a limit of its own (named on each kind): the
+/// rows an engine keeps of the kind and the places an ABI may keep beside them. Not the kinds a
+/// key is declared for (`key_gate`'s), which are the roles a key selection is read by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntityKind {
+    /// A publisher (`MAX_PUBLISHERS`).
+    Publisher,
+    /// A subscriber (`MAX_SUBSCRIPTIONS`).
+    Subscriber,
+    /// A queryable (`MAX_QUERYABLES`).
+    Queryable,
+    /// A liveliness token (`MAX_LOCAL_TOKENS`).
+    Token,
+    /// A liveliness subscriber (`MAX_LIVELINESS_SUBSCRIPTIONS`).
+    LivelinessSubscriber,
+    /// A querier (`MAX_QUERIERS`).
+    Querier,
+    /// A get the ABI holds pending until its last leg ends (`MAX_PENDING_QUERIES`).
+    PendingGet,
+    /// A liveliness get the ABI holds pending until its last leg ends
+    /// (`MAX_PENDING_LIVELINESS_GETS`).
+    PendingLivelinessGet,
+    /// A matching listener of a publisher or a querier (`MAX_MATCHING_LISTENERS`).
+    MatchingListener,
+    /// A watch of what the peers declare and retract (`MAX_DECL_WATCHES`).
+    DeclWatch,
+    /// A listener told when a transport to a peer opens or closes
+    /// (`MAX_TRANSPORT_EVENTS_LISTENERS`).
+    TransportEventsListener,
+    /// An advanced publisher (`MAX_ADVANCED_PUBLISHERS`).
+    AdvancedPublisher,
+    /// An advanced subscriber, owned or background (`MAX_ADVANCED_SUBSCRIBERS`).
+    AdvancedSubscriber,
+    /// A listener told when a link to a peer comes up or goes
+    /// (`MAX_LINK_EVENTS_LISTENERS`).
+    LinkEventsListener,
+}
+
+impl EntityKind {
+    /// Every kind, in the order an engine lays their rows and places out.
+    pub const ALL: [Self; ENTITY_KINDS] = [
+        Self::Publisher,
+        Self::Subscriber,
+        Self::Queryable,
+        Self::Token,
+        Self::LivelinessSubscriber,
+        Self::Querier,
+        Self::PendingGet,
+        Self::PendingLivelinessGet,
+        Self::MatchingListener,
+        Self::DeclWatch,
+        Self::TransportEventsListener,
+        Self::AdvancedPublisher,
+        Self::AdvancedSubscriber,
+        Self::LinkEventsListener,
+    ];
 }
 
 /// How many rows each table holds: the values of the limits the session's open resolved, each
@@ -3579,6 +3712,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// The next key expression id to try: 0 is tried as 1, so tables of all zero bytes mint 1
     /// first.
     next_expr: ExprId,
+    /// What the session's policies say of its declarations' life on the wire
+    /// ([`Self::rule_keyexprs`]).
+    keyexpr_rules: KeyexprRules,
     /// Moves after every subscriber declared or undeclared, and when the key gate is replaced
     /// ([`crate::pubsub::LocalSubscribers::epoch`]).
     subscriber_epoch: u64,
@@ -3803,20 +3939,26 @@ pub struct KeyexprGone {
     pub links: RowLinks,
     /// Its rank in the declarations' slot order as it went.
     pub rank: ReplayRank,
+    /// Whether the peers were told it ([`KeyexprRow::told`]), so its retraction goes on the
+    /// wire; one that never left the session goes with nothing sent.
+    pub told: bool,
 }
 
 /// Take one hold of the declaration `handle` names off it: what its retraction is told by
-/// ([`KeyexprGone`]) when that was the last, and the declaration is gone.
+/// ([`KeyexprGone`]) when that was the last, and the declaration is gone. A told declaration
+/// whose last holder goes under `rules` that retire it at the close stays, `Retired`, and
+/// nothing is told.
 // Out of line: each undeclaration inlined the release of its prefix's hold.
 #[inline(never)]
 fn release_keyexpr<P: Storage>(
     keyexprs: KeyexprsMut<'_, P>,
     handle: KeyexprHandle,
+    rules: KeyexprRules,
 ) -> Option<KeyexprGone> {
     // Read while the row stands, as the rows before it stand now: a declaration that went before
     // it in the same undeclaration is out of the order already.
     let rank = ReplayRank::of(|| keyexprs.read().rank_of(handle));
-    let entry = keyexprs.into_entry(handle)?;
+    let mut entry = keyexprs.into_entry(handle)?;
     let row = entry.get()?;
     if !row.head.count().release() {
         return None;
@@ -3825,7 +3967,14 @@ fn release_keyexpr<P: Storage>(
         id: row.id(),
         links: row.links(),
         rank,
+        told: row.told(),
     };
+    if rules.retire_at_close && row.stage == KeyexprStage::OnWire {
+        if let Some(row) = entry.get_mut() {
+            row.stage = KeyexprStage::Retired;
+        }
+        return None;
+    }
     let _ = entry.discard();
     Some(gone)
 }
@@ -3908,6 +4057,7 @@ fn undeclare_slot<P: Storage>(
     handle: RawHandle,
     idle: bool,
     (prefix, named): HeldKeyexprs,
+    rules: KeyexprRules,
 ) -> Option<SlotUndeclared> {
     // A row a call of which runs is kept, retired, for the call that ends last to let go of
     // (`release_*`).
@@ -3920,8 +4070,8 @@ fn undeclare_slot<P: Storage>(
     };
     Some(SlotUndeclared {
         freed,
-        keyexpr: prefix.and_then(|prefix| release_keyexpr::<P>(keyexprs.reborrow(), prefix)),
-        named: named.and_then(|named| release_keyexpr::<P>(keyexprs.reborrow(), named)),
+        keyexpr: prefix.and_then(|prefix| release_keyexpr::<P>(keyexprs.reborrow(), prefix, rules)),
+        named: named.and_then(|named| release_keyexpr::<P>(keyexprs.reborrow(), named, rules)),
     })
 }
 
@@ -3935,6 +4085,7 @@ fn undeclare_retracted<'a, K: 'a, R, P, U>(
     mut table: SlotsMut<'a, K, R>,
     keyexprs: KeyexprsMut<'_, P>,
     handle: Handle<K>,
+    rules: KeyexprRules,
     into: impl FnOnce(R::Callback) -> Option<U>,
 ) -> Option<RetractedUndeclared<U, P::Key>>
 where
@@ -3942,7 +4093,14 @@ where
     P: Storage,
 {
     let read = read_row::<P, _>(keyexprs.read(), table.get(handle)?);
-    let gone = undeclare_slot::<P>(table.raw(), keyexprs, handle.erase(), read.idle, read.holds)?;
+    let gone = undeclare_slot::<P>(
+        table.raw(),
+        keyexprs,
+        handle.erase(),
+        read.idle,
+        read.holds,
+        rules,
+    )?;
     let row = gone.freed.and_then(|place| {
         // SAFETY: the place of the row whose slot was just freed, which no take reached since;
         // the row is taken out once, leaving the `None` a free slot's row holds.
@@ -3978,7 +4136,8 @@ fn wire_form<'k, P: Storage>(
 }
 
 /// `whole` as the wire carries it, named by the declaration `prefix` of `keyexprs`, whose key
-/// starts `whole`, while that declaration stands, and whole otherwise.
+/// starts `whole`, while that declaration stands and the peers were told it, and whole
+/// otherwise.
 fn wire_form_under<'k, P: Storage>(
     keyexprs: KeyexprsRef<'_, P>,
     whole: &'k str,
@@ -3988,7 +4147,10 @@ fn wire_form_under<'k, P: Storage>(
         mapping: 0,
         suffix: whole,
     };
-    let Some(row) = prefix.and_then(|prefix| keyexprs.get(prefix)) else {
+    let Some(row) = prefix
+        .and_then(|prefix| keyexprs.get(prefix))
+        .filter(|row| row.told())
+    else {
         return literal;
     };
     match whole.get(text(&row.key).len()..) {
@@ -4015,10 +4177,16 @@ fn retraction_names<P: Storage>(
         // retracted whatever held it.
         Retraction::Named(named) => {
             let (mapping, rest) = named.names(text(&key.key));
-            Some(match key.named.and_then(|held| keyexprs.get(held)) {
-                Some(row) if mapping == row.id() => RetractionKey::declared(row.id(), rest),
-                _ => RetractionKey::literal(),
-            })
+            Some(
+                match key
+                    .named
+                    .and_then(|held| keyexprs.get(held))
+                    .filter(|row| row.told())
+                {
+                    Some(row) if mapping == row.id() => RetractionKey::declared(row.id(), rest),
+                    _ => RetractionKey::literal(),
+                },
+            )
         }
     };
     (RetractionKey::declared(form.mapping, form.suffix), names)
@@ -4448,6 +4616,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             keys,
             next_entity: EntityIds::default(),
             next_expr: 1,
+            keyexpr_rules: KeyexprRules::default(),
             subscriber_epoch: 0,
             declared_epoch: 0,
             memo,
@@ -4711,8 +4880,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             self.published.withdrawn(handle.place());
         }
         // The answer is handed back as it was made, so it is built once, in the caller's place.
+        let rules = self.keyexpr_rules;
         let (entities, keyexprs) = self.entities_and_keyexprs();
-        let undeclared = undeclare_retracted::<_, _, P, _>(entities, keyexprs, handle, into);
+        let undeclared = undeclare_retracted::<_, _, P, _>(entities, keyexprs, handle, rules, into);
         if undeclared.is_some() {
             self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
             self.declared_epoch = self.declared_epoch.wrapping_add(1);
@@ -4807,8 +4977,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         } else {
             self.keyexpr_rows()
                 .find(|(_, row)| lookup.holds(&row.key) && row.links() == links)
-                .map(|(handle, row)| (handle, row, row.head.count().retain(handle)))
+                .map(|(handle, row)| (handle, row.stage))
         };
+        // A retired declaration of the key is the peers' still, under its id: held again, it is
+        // told nothing.
+        if let Some((handle, KeyexprStage::Retired)) = found {
+            if let Some(row) = self.keyexprs_mut().get_mut(handle) {
+                row.stage = KeyexprStage::OnWire;
+                row.head.count().first_hold(handle);
+                return Ok(KeyexprDeclared {
+                    handle,
+                    id: row.id(),
+                    new: false,
+                    count: core::ptr::from_ref(row.head.count()) as usize,
+                });
+            }
+        }
+        let found = found.and_then(|(handle, _)| {
+            let row = self.keyexpr(handle)?;
+            Some((handle, row, row.head.count().retain(handle)))
+        });
         match found {
             Some((handle, row, Ok(()))) => {
                 return Ok(KeyexprDeclared {
@@ -4839,6 +5027,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .insert(KeyexprRow {
                 key: kept,
                 head: KeyexprHead::new(id, key_len, links, table),
+                stage: self.keyexpr_rules.made(),
             });
         row.head.count().first_hold(handle);
         Ok(KeyexprDeclared {
@@ -4849,16 +5038,85 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         })
     }
 
-    /// Let go of one hold of the declaration `handle` names: its id when that was the last, for
-    /// its retraction to go on the wire.
+    /// Let go of one hold of the declaration `handle` names: its id when that was the last and
+    /// the peers were told it, for its retraction to go on the wire. The last hold's going takes
+    /// the row whatever the session's `declared-key-retire` says: what a declaration no link took,
+    /// or one the session refused, is let go of by.
     pub fn undeclare_keyexpr(&mut self, handle: KeyexprHandle) -> Option<ExprId> {
-        self.let_go_of_keyexpr(handle).map(|gone| gone.id)
+        let rules = KeyexprRules {
+            retire_at_close: false,
+            ..self.keyexpr_rules
+        };
+        release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)
+            .filter(|gone| gone.told)
+            .map(|gone| gone.id)
     }
 
-    /// Let go of one hold of the declaration `handle` names, as [`Self::undeclare_keyexpr`]
-    /// does: what its retraction is told by ([`KeyexprGone`]) when that was the last.
+    /// Let go of one hold of the declaration `handle` names, as its holder does: what its
+    /// retraction is told by ([`KeyexprGone`]) when that was the last and the row went. A told
+    /// declaration the session's `declared-key-retire` keeps to the close stays, `Retired`, and
+    /// nothing is answered.
     pub fn let_go_of_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprGone> {
-        release_keyexpr::<P>(self.keyexprs_mut(), handle)
+        let rules = self.keyexpr_rules;
+        release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)
+    }
+
+    /// State what the session's policies say of its declarations' life on the wire
+    /// ([`KeyexprStage`]): at its open, before anything is declared.
+    pub fn rule_keyexprs(
+        &mut self,
+        announce: crate::policy::DeclaredKeyAnnounce,
+        retire: crate::policy::DeclaredKeyRetire,
+    ) {
+        self.keyexpr_rules = KeyexprRules {
+            local_until_entity: announce == crate::policy::DeclaredKeyAnnounce::AtFirstEntity,
+            retire_at_close: retire == crate::policy::DeclaredKeyRetire::AtClose,
+        };
+    }
+
+    /// Move the declaration `declared` names from `Local` to `OnWire`, as the first entity named
+    /// on it does: its row, for the caller to tell the peers before the entity; `None` for one
+    /// told already, and for none.
+    pub fn tell_keyexpr(&mut self, declared: KeyexprRef) -> Option<KeyexprHandle> {
+        let (handle, stage) = self
+            .keyexpr_row_at(declared)
+            .map(|(handle, row)| (handle, row.stage))?;
+        if stage != KeyexprStage::Local {
+            return None;
+        }
+        self.keyexprs_mut().get_mut(handle)?.stage = KeyexprStage::OnWire;
+        Some(handle)
+    }
+
+    /// Hold the declaration in row `handle` `Local` again, as it was before
+    /// [`Self::tell_keyexpr`] moved it, when no peer could be told it.
+    pub fn untell_keyexpr(&mut self, handle: KeyexprHandle) {
+        if let Some(row) = self.keyexprs_mut().get_mut(handle) {
+            if row.stage == KeyexprStage::OnWire {
+                row.stage = KeyexprStage::Local;
+            }
+        }
+    }
+
+    /// Take a `Retired` declaration out of a full table, to make room for another: what its
+    /// retraction is told by, now that the peers are to forget it; `None` when none is retired.
+    pub fn evict_retired_keyexpr(&mut self) -> Option<KeyexprGone> {
+        let handle = self
+            .keyexpr_rows()
+            .find(|(_, row)| row.stage == KeyexprStage::Retired)
+            .map(|(handle, _)| handle)?;
+        let keyexprs = self.keyexprs_mut();
+        let rank = ReplayRank::of(|| keyexprs.read().rank_of(handle));
+        let entry = keyexprs.into_entry(handle)?;
+        let row = entry.get()?;
+        let gone = KeyexprGone {
+            id: row.id(),
+            links: row.links(),
+            rank,
+            told: true,
+        };
+        let _ = entry.discard();
+        Some(gone)
     }
 
     /// Take one more hold of the declaration `handle` names, for a holder of it that is copied,
@@ -4880,18 +5138,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self as *const Self as usize
     }
 
-    /// Retract the declaration `handle` names whatever holds it: its id, for its retraction to go
-    /// on the wire. An entity that named its key by it names it whole from here on
+    /// Retract the declaration `handle` names whatever holds it: its id when the peers were told
+    /// it, for its retraction to go on the wire. An entity that named its key by it names it whole from here on
     /// ([`Self::wire_of`]).
     pub fn retract_keyexpr(&mut self, handle: KeyexprHandle) -> Option<ExprId> {
         let entry = self.keyexprs_mut().into_entry(handle)?;
         let row = entry.get()?;
-        let id = row.id();
+        let id = row.told().then_some(row.id());
         // Its count goes to none first: a holder at the row's address takes no more hold of it and
         // gives its own back to the table, which finds the row gone.
         row.head.count().retract(handle);
         let _ = entry.discard();
-        Some(id)
+        id
     }
 
     /// Retract every declaration's count at the session's close, each row left where it lies: a
@@ -5032,13 +5290,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The key `key` names as the session sends it: its whole text, named on the wire by the
-    /// declaration its row holds while that declaration stands, and whole otherwise
+    /// declaration its row holds while that declaration stands and the peers were told it
+    /// ([`KeyexprRow::told`]), and whole otherwise
     /// ([`Self::wire_of`]). `None` for an empty key, which no row keeps.
     pub fn named<'k>(&self, key: &'k EntityKey<P::Key>) -> Option<NamedKey<'k>> {
         let whole = text(&key.key);
         let declared = key
             .prefix
             .and_then(|prefix| self.keyexpr(prefix))
+            .filter(|row| row.told())
             .and_then(|row| Some(Prefix::of(MappedId::new(row.id())?, text(&row.key))));
         let named = NamedKey::under_or_whole(whole, declared)?;
         #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
@@ -5049,17 +5309,29 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// `key`, which the program names by the declaration the wire calls `id` (`0` for none), as
-    /// the session sends it: named by that declaration while it stands and begins the key, and
-    /// whole otherwise. `None` for an empty key.
+    /// the session sends it: named by that declaration while it stands, begins the key and the
+    /// peers were told it ([`KeyexprRow::told`]), and whole otherwise: the one reading of a
+    /// put's, a delete's and a get's key, so a key no entity named yet goes whole. `None` for an
+    /// empty key.
     pub fn named_by<'k>(&self, key: &'k str, id: ExprId) -> Option<NamedKey<'k>> {
         self.named_at(key, KeyexprRef::by_id(id))
+    }
+
+    /// Whether the declaration `declared` names may name a key on the wire: it stands and the
+    /// peers were told it ([`KeyexprRow::told`]). What a put, a delete and a get ask of the
+    /// declaration the program named their key by, whose key goes whole where it may not.
+    pub fn names_on_wire(&self, declared: KeyexprRef) -> bool {
+        self.keyexpr_row_at(declared)
+            .is_some_and(|(_, row)| row.told())
     }
 
     /// [`Self::named_by`] for a holder that names the declaration with its row: read there while
     /// that row still holds the id ([`Self::keyexpr_at`]).
     pub fn named_at<'k>(&self, key: &'k str, declared: KeyexprRef) -> Option<NamedKey<'k>> {
         let prefix = MappedId::new(declared.id).and_then(|mapped| {
-            let (_, row) = self.keyexpr_row_at(declared)?;
+            let (_, row) = self
+                .keyexpr_row_at(declared)
+                .filter(|(_, row)| row.told())?;
             Some(Prefix::of(mapped, text(&row.key)))
         });
         NamedKey::under_or_whole(key, prefix)
@@ -6033,25 +6305,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Whether the session's own entities of `plane` that hear what the session itself sends
     /// reach `key`.
-    // Out of line: a write filter's answer and the matching listeners' walk both read it, and each
-    // would carry a copy of the walks over the subscribers and the queryables.
-    #[inline(never)]
     pub fn local_declares(&self, plane: Plane, key: &str) -> bool {
-        match plane {
-            Plane::Subscribers => self.entity_rows().any(|(_, row)| {
-                row.callback.samples().is_some()
-                    && row.origin.allows_local()
-                    && keyexpr_intersects(text(&row.key.key), key)
-            }),
-            // Tables that keep no queryable walk none.
-            Plane::Queryables { complete_required } => {
-                Self::QUERYABLE_ROWS
-                    && self.queryables().iter().any(|(_, row)| {
-                        row.origin.allows_local()
-                            && answers(text(&row.key.key), row.complete, key, complete_required)
-                    })
-            }
-        }
+        self.own_reach(plane, key, true)
     }
 
     /// Whether the session's own entities of `plane` reach `key`, whatever their origin, as
@@ -6061,18 +6316,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// session itself sends, which is what a write reads to know whether it is delivered.
     #[cfg(feature = "key-matching-listener")]
     pub fn local_matches(&self, plane: Plane, key: &str) -> bool {
-        match plane {
-            Plane::Subscribers => self.subscribers().iter().any(|(_, row)| {
-                row.callback.samples().is_some() && keyexpr_intersects(text(&row.key.key), key)
-            }),
-            // Tables that keep no queryable walk none.
-            Plane::Queryables { complete_required } => {
-                Self::QUERYABLE_ROWS
-                    && self.queryables().iter().any(|(_, row)| {
-                        answers(text(&row.key.key), row.complete, key, complete_required)
-                    })
-            }
+        self.own_reach(plane, key, false)
+    }
+
+    /// Whether an entity of the session's own of `plane`'s kind reaches `key`: of those that
+    /// hear what the session itself sends alone where `local_only`.
+    // Out of line, and one scan of the one table of entities for both planes, the plane's kind
+    // read off each row: a write filter's answer, the matching listeners' walk and the matching
+    // status each read it, and each would carry a scan of its own for each kind.
+    #[inline(never)]
+    fn own_reach(&self, plane: Plane, key: &str, local_only: bool) -> bool {
+        // Tables that keep no queryable walk none.
+        if matches!(plane, Plane::Queryables { .. }) && !Self::QUERYABLE_ROWS {
+            return false;
         }
+        self.entity_rows().any(|(_, row)| {
+            (!local_only || row.origin.allows_local())
+                && match plane {
+                    Plane::Subscribers => {
+                        row.callback.samples().is_some()
+                            && keyexpr_intersects(text(&row.key.key), key)
+                    }
+                    Plane::Queryables { complete_required } => {
+                        row.callback.queries().is_some()
+                            && answers(text(&row.key.key), row.complete, key, complete_required)
+                    }
+                }
+        })
     }
 
     /// Whether what `plane` counts on `key` is declared: by a peer, or with `count_local` by
@@ -6352,6 +6622,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             kind,
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldChain::default(),
+            #[cfg(feature = "addressed-gets")]
+            answerer: None,
             callback,
         });
         self.lower_get_due(deadline);
@@ -6425,6 +6697,34 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         at: usize,
         reply: &crate::reply_sink::ReplyRef<'_>,
     ) -> ReplyAdmitted<<F::Reply as RowCallback>::Call> {
+        self.admit_reply_of(handle, answers, at, None, reply)
+    }
+
+    /// [`Self::admit_reply`] of a reply that came from `member`, the member of the group whose
+    /// face is at place `at` that sent it, by the id its JOIN gave; `None` where the engine
+    /// names none. A get narrowed to one node ([`Self::admit_answers_only_of`]) takes only that
+    /// member's replies.
+    #[cfg(all(feature = "storage-profile", feature = "addressed-gets"))]
+    pub fn admit_reply_from(
+        &mut self,
+        handle: PendingGetHandle,
+        answers: Answering<'_>,
+        at: usize,
+        member: Option<&[u8]>,
+        reply: &crate::reply_sink::ReplyRef<'_>,
+    ) -> ReplyAdmitted<<F::Reply as RowCallback>::Call> {
+        self.admit_reply_of(handle, answers, at, member, reply)
+    }
+
+    #[cfg(feature = "storage-profile")]
+    fn admit_reply_of(
+        &mut self,
+        handle: PendingGetHandle,
+        answers: Answering<'_>,
+        at: usize,
+        member: Option<&[u8]>,
+        reply: &crate::reply_sink::ReplyRef<'_>,
+    ) -> ReplyAdmitted<<F::Reply as RowCallback>::Call> {
         use crate::get_legs::LegColumn;
         let answers = match answers {
             Answering::Reply(keys) => {
@@ -6449,6 +6749,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             || row.end != GetEnd::Standing
             || !row.owed.owes(at)
             || !row.admits(reply)
+            || !row.answered_by(member)
         {
             return ReplyAdmitted::Dropped;
         }
@@ -6661,14 +6962,52 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// Take, for the get `handle` names, only the replies and the Final of the node `node`, by
+    /// the member of a group each came from: a get addressed to one node and asked of a group that
+    /// holds that node beside others, whose other members answer it too. The member is the one the
+    /// datagram's JOIN-given id names, as a link's peer is the one its handshake named, not the
+    /// responder a Response may state. Whether the get stood to be narrowed.
+    #[cfg(feature = "addressed-gets")]
+    pub fn admit_answers_only_of(&mut self, handle: PendingGetHandle, node: SessionZid) -> bool {
+        match self.kept_pending_get_mut(handle) {
+            Some(row) if row.end == GetEnd::Standing => {
+                row.answerer = Some(node);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// A Final of the get `handle` names came from the face at place `at`: one of its legs ends
     /// when that face owes it one ([`crate::get_legs::LegColumn::answer`]), a group's member taking
     /// one from its group's count. What is left of the get, `None` for a stray Final: of a face the
     /// get was not asked of, or that owes it nothing more, or of a get no longer standing.
     pub fn answer_leg(&mut self, handle: PendingGetHandle, at: usize) -> Option<LegEnded> {
+        self.answer_leg_of(handle, at, None)
+    }
+
+    /// [`Self::answer_leg`] of a Final that came from `member`, the member of the group that sent
+    /// it, as `Self::admit_reply_from` reads a reply's: a get narrowed to one node ends its leg on that member's Final alone, and a Final
+    /// of another member is stray.
+    #[cfg(feature = "addressed-gets")]
+    pub fn answer_leg_from(
+        &mut self,
+        handle: PendingGetHandle,
+        at: usize,
+        member: Option<&[u8]>,
+    ) -> Option<LegEnded> {
+        self.answer_leg_of(handle, at, member)
+    }
+
+    fn answer_leg_of(
+        &mut self,
+        handle: PendingGetHandle,
+        at: usize,
+        member: Option<&[u8]>,
+    ) -> Option<LegEnded> {
         use crate::get_legs::LegColumn;
         let row = self.kept_pending_get_mut(handle)?;
-        if row.end != GetEnd::Standing || !row.owed.answer(at) {
+        if row.end != GetEnd::Standing || !row.answered_by(member) || !row.owed.answer(at) {
             return None;
         }
         self.end_legs(handle, 1)
@@ -7530,6 +7869,7 @@ impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
 // SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`) and whose key handle
 // is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena; the on-use `BudgetKeys`, whose
 // zero is no budget): the ids are counts of ids handed out, a zero expression id is minted as 1,
+// the declarations' rules of zero are two `false`s, upstream's (`KeyexprRules`),
 // the request id and the epoch are counts, the gets' due time of zero is none; the key gate of zero
 // is the open one; the handle the rows are published to tells no one at zero (`RowsPublished`); the match memory and the held replies are `ZeroEmpty` of such a policy; every
 // table is a `SlotMap` of it (`ZeroEmpty`) or, absent, no bytes (`Presence` is sealed to the two);

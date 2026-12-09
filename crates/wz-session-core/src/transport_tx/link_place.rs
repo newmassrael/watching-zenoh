@@ -135,6 +135,15 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
         false
     }
 
+    /// Counted on the link the conduit routes to, the one its frames were handed to.
+    #[cfg(feature = "link-loss-count")]
+    fn lost_messages(&self, messages: u32, priority: Priority, reliable: bool) {
+        self.route
+            .with_conduit_link(channel(reliable), priority, |link| {
+                link.count_lost_messages(u64::from(messages));
+            });
+    }
+
     /// The room of the queue the frame's class leaves by on the link the conduit routes to; a
     /// link that lends its slots from a pool lends the frame's with the answer, which the
     /// frame's claim takes ([`LinkLend`]). A link whose writer went closes its send gate.

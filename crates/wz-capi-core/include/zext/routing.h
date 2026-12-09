@@ -64,6 +64,13 @@ typedef uint8_t zext_get_end_t;
 #define ZEXT_GET_CLOSED ((zext_get_end_t)3)
 #define ZEXT_GET_REFUSED ((zext_get_end_t)4)
 
+/* How a get's destination no link reaches is asked (the fallback member of
+ * zext_get_options_t): by nobody (0), or of each multicast group whose
+ * members include the destination, its replies and final alone taken. Since
+ * revision 48. */
+#define ZEXT_GET_FALLBACK_NONE ((uint8_t)0)
+#define ZEXT_GET_FALLBACK_GROUP ((uint8_t)1)
+
 /* Where a liveliness token stands (zext_liveliness_token_state_t::phase). */
 typedef uint8_t zext_token_phase_t;
 #define ZEXT_TOKEN_PENDING ((zext_token_phase_t)0)
@@ -270,8 +277,16 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * Z_EINVAL for an all-zero id; ZEXT_ERR_UNSUPPORTED when the session's
  * engine cannot address a get to one node.
  *
- * fallback is reserved and only 0 is taken; reserved is zero; another value
- * of either is ZEXT_ERR_UNSUPPORTED. */
+ * fallback (get-to-peer, with a destination): ZEXT_GET_FALLBACK_GROUP asks a
+ * destination no link reaches of each joined multicast group whose members
+ * include it and that asks queries, and takes the replies and the final of
+ * that member alone: the other members' answers never reach the callback. A
+ * link that reaches the destination is asked instead, and no group. A session
+ * that joins no group answers ZEXT_ERR_UNSUPPORTED. Since revision
+ * 48. ZEXT_GET_FALLBACK_NONE (0) asks nobody.
+ *
+ * Another fallback, a fallback without a destination or a reserved byte not
+ * zero is ZEXT_ERR_UNSUPPORTED. */
 typedef struct zext_get_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -284,15 +299,27 @@ typedef struct zext_get_options_t {
   uint8_t reserved[7];
 } zext_get_options_t;
 
-/* A liveliness get's options beside upstream's: ended as a get's
- * (get-options). A snapshot is asked of every link, so a destination is
- * ZEXT_ERR_UNSUPPORTED; fallback and reserved as a get's. */
+/* A liveliness get's options beside upstream's.
+ *
+ * ended as a get's (get-options). A snapshot is asked of links, never of one
+ * node, so a destination is ZEXT_ERR_UNSUPPORTED; fallback, reserved and
+ * reserved_size as a get's.
+ *
+ * links (switch-doors): the links the snapshot's Interest is sent on, as a
+ * get's set; a set of no slot states none, and the snapshot is asked of every
+ * link, as zenoh-pico asks it. The session's entity-link-restriction policy
+ * decides whether a set is allowed, as for a get. Since revision
+ * 44. */
 typedef struct zext_liveliness_get_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   zext_get_end_fn *ended;
   const z_id_t *destination;
   uint8_t fallback;
   uint8_t reserved[7];
+  zext_link_set_t links;
 } zext_liveliness_get_options_t;
 
 /* The options of each declaring function beside upstream's: the set of links

@@ -560,6 +560,24 @@ untracked note.
   machine (the previous pin's, for one) is a different upstream: a person who
   finds it reads it coherently and cites it, and the citations are wrong at
   the pin. Never cite from it.
+- **The router pin moves in two landings: declare, then move.** The Windows
+  runs of zenoh-pico's own programs take `zenohd` at `ZENOHD_VERSION`
+  (`scripts/build-zenohd.sh`) from a cache a run of main's head saved, keyed
+  by version, channel and runner. A landing that moves the pin alone leaves
+  every run after it to build the router inside its deadline (307 s of 28
+  minutes on 2026-12-08) until one saves the new key. So:
+  1. Declare: set `NEXT` in `scripts/lib/router_pin_warm.py` to the release,
+     run `python3 scripts/lib/upstream_release_distance.py --fetch` (it records
+     the declared release's toolchain under `declared`), and land both. The
+     next run of main's head that saves (`save` of
+     `.github/actions/pico-upstream-programs`) builds the declared router once,
+     taking the time from that run's programs, and saves it.
+  2. Move: once the cache of main holds
+     `pico-upstream-zenohd-<release>-<channel>-Windows-X64`, move
+     `ZENOHD_VERSION`, clear `NEXT` and `--fetch` again, in one landing.
+     Pre-push gate 0w (`router_pin_warm.py --landing`) refuses the move before
+     that: a release main did not declare, a router main did not save, or a
+     cache list it cannot read.
 - **Zenoh STORAGE upstream -- needs a DELIBERATE checkout; no build provisions
   it.** `zenoh-plugin-storage-manager` and `zenoh-backend-traits` are nobody's
   cargo dependency, so the cargo-cache route never yields them. The

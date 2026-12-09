@@ -412,6 +412,46 @@ fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
     SessionDrive::close(&*first);
 }
 
+/// A member of a group reports the messages its group's link lost in the join's life, a count the
+/// session keeps (the test's network loses none), and no frames, which the group's link counts for
+/// no member; the session counts the group's link once beside the walk of its rows. Turned red by
+/// a member read as the port's unstated facts, or an engine that answers the port's provided
+/// counts, which keep none.
+#[cfg(feature = "link-facts")]
+#[test]
+fn lost_messages_of_a_group_member_are_its_group_links() {
+    use wz_capi_port::{LinkRole, SessionApi};
+
+    let network = Arc::new(Network::default());
+    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+    let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+    until_members_know_each_other(&first, &second);
+
+    let (row, _, facts) = SessionApi::face_link_facts_at(&*first, 0).expect("the member's row");
+    assert!(row.is_multicast, "CONTROL: the row is the member's");
+    assert_eq!(facts.role, LinkRole::Group);
+    assert_eq!(facts.lost_frames, None, "no member's frames are counted");
+    assert_eq!(
+        facts.messages_lost_this_life,
+        Some(0),
+        "the group's link's count, kept and nothing lost"
+    );
+    assert_eq!(
+        SessionApi::session_link_counts(&*first).groups_messages_lost_this_life,
+        Some(0),
+        "the group's link counted by the session"
+    );
+    SessionDrive::close(&*second);
+    SessionDrive::close(&*first);
+    assert_eq!(
+        SessionApi::session_link_counts(&*first),
+        wz_capi_port::SessionLinkCounts::default(),
+        "a closed session counts nothing"
+    );
+}
+
 /// A session told to join a group past its task cells is refused for want of a task cell, as its
 /// spawn would be, whether a face set is left for the group or not: `max_faces` of none leaves
 /// none past the groups the cells hold, one leaves a set and the spawn refuses. The CONTROL is the
@@ -1810,6 +1850,16 @@ mod asked {
         let mut opts = QueryOptions::get();
         opts.allowed_destination = destination;
         opts.timeout_ms = 3_000;
+        ask_with(engine, keyexpr, &opts, token)
+    }
+
+    /// Ask the peers of `engine` on `keyexpr` with `opts`, under `token` when there is one.
+    fn ask_with(
+        engine: &Engine,
+        keyexpr: &str,
+        opts: &QueryOptions,
+        token: Option<wz_capi_port::cancellation::TokenRef>,
+    ) -> (Result<usize, Refusal>, Arc<Mutex<Seen>>) {
         let seen = Arc::new(Mutex::new(Seen::default()));
         let into = Arc::clone(&seen);
         into.lock().unwrap().open += 1;
@@ -1825,7 +1875,7 @@ mod asked {
             wz_capi_port::GetAsk {
                 keyexpr,
                 wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&opts),
+                of: wz_capi_port::GetOf::Query(opts),
             },
             token,
             callback,
@@ -1885,6 +1935,115 @@ mod asked {
                 b"answer-over-the-group".to_vec()
             )]
         );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
+    /// A get addressed to a member of the group that no link reaches, falling back to the groups,
+    /// is asked of the group and handed that member's reply alone, ending at that member's Final;
+    /// the other member's reply and Final, sent on the same group and first (the addressed member
+    /// answers late), are dropped. The CONTROLs are the same get with no fallback, which asks
+    /// nobody, and a get addressed to no node, which both members answer. Turned red by a fallback
+    /// leg not narrowed to its node (`Session::ask_legs`, `admit_answers_only_of`), by a reply
+    /// or a Final admitted without the member it came from (`DirectSink::sender`), or by a group
+    /// asked that does not hold the node (`GroupFace::holds_member`).
+    #[cfg(feature = "get-to-peer")]
+    #[test]
+    fn a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone() {
+        use std::time::Duration;
+        use wz_capi_port::PeerLists as _;
+        use wz_session_core::peer_target::NodeFallback;
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
+        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
+        // Each member answers on a key of its own, so a get that consolidates keeps both; the
+        // addressed member answers after the other has answered and sent its Final.
+        let answers_on = |engine: &crate::EngineHold<Engine>, key: &'static str, late: bool| {
+            engine
+                .declare_entity_on_wire(
+                    "demo/group/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(engine, move |_query, out| {
+                            if late {
+                                std::thread::sleep(Duration::from_millis(200));
+                            }
+                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                key,
+                                key.as_bytes(),
+                            ))
+                            .expect("a reply on a key under the query's");
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+        };
+        answers_on(&second, "demo/group/two", true);
+        answers_on(&third, "demo/group/three", false);
+        let knows = |engine: &Engine, others: [u8; 2]| {
+            let zids = engine.group_member_zids();
+            others.iter().all(|member| zids.contains(&vec![*member; 4]))
+        };
+        eventually("every member to list the others", || {
+            knows(&first, [2, 3]) && knows(&second, [1, 3]) && knows(&third, [1, 2])
+        });
+        let addressed = |fallback| {
+            let mut opts = QueryOptions::get()
+                .with_target_peer([2u8; 4])
+                .with_node_fallback(fallback);
+            opts.allowed_destination = Locality::Remote;
+            opts.timeout_ms = 3_000;
+            opts
+        };
+
+        let (issued, seen) = ask_with(
+            &first,
+            "demo/group/*",
+            &addressed(NodeFallback::Nothing),
+            None,
+        );
+        assert_eq!(issued, Ok(0), "CONTROL: no fallback, no link: nobody asked");
+        eventually("the unasked get to end", || seen.lock().unwrap().ended);
+        assert!(seen.lock().unwrap().replies.is_empty());
+
+        let (issued, seen) = ask(&first, "demo/group/*");
+        assert_eq!(issued, Ok(1), "CONTROL: one leg, the group");
+        eventually("the get to every node to end", || {
+            seen.lock().unwrap().ended
+        });
+        assert_eq!(
+            seen.lock().unwrap().replies.len(),
+            2,
+            "CONTROL: both members answer a get to every node"
+        );
+
+        let (issued, seen) = ask_with(
+            &first,
+            "demo/group/*",
+            &addressed(NodeFallback::Groups),
+            None,
+        );
+        assert_eq!(issued, Ok(1), "one leg: the group that holds the node");
+        eventually("the fallback's leg to end", || seen.lock().unwrap().ended);
+        assert_eq!(
+            seen.lock().unwrap().replies,
+            vec![(
+                ReplyKind::Put,
+                "demo/group/two".to_owned(),
+                b"demo/group/two".to_vec()
+            )],
+            "the addressed member's reply alone"
+        );
+        SessionDrive::close(&*third);
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
     }
