@@ -95,7 +95,7 @@ const ADMIN_KEY_NEEDLE: &str = "adminspace config GET at ";
 /// The name carries no test-family token by accident: Layer C0's scanner binds a
 /// test attribute on a preceding line to the next `fn`, so helpers here are named
 /// so a red names the helper.
-fn query_wz_admin(port: u16, key: &str, zid: &str) -> String {
+pub(super) fn query_wz_admin(port: u16, key: &str, zid: &str) -> String {
     const REPLY_NEEDLE: &str = "REPLY RECEIVED";
     let demo = wz_ap_demo_binary();
     let stderr = tempfile::tempfile().expect("tempfile for wz admin querier stderr");

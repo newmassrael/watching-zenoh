@@ -699,10 +699,16 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         }
     }
     // The node's say on the link, asked while it is still being established
-    // ([`crate::link_admission::LinkAdmission`]). Upstream decides a second link to a
-    // held node here and not after the handshake: the acceptor before its OpenAck is
-    // sent, the initiator before its OpenSyn and again before it takes the OpenAck
-    // (`io/zenoh-transport/src/unicast/manager.rs` @ `init_transport_unicast`). A link
+    // ([`crate::link_admission::LinkAdmission`]). The acceptor is asked before its OpenAck
+    // is sent, as upstream asks it (`io/zenoh-transport/src/unicast/establishment/accept.rs`
+    // @ `Do not send the OpenAck right now since we might still incur in MAX_LINKS error`).
+    // The initiator is asked before its OpenSyn and again before it takes the OpenAck,
+    // which upstream does not ask: it sends the OpenSyn on every InitAck from the node it
+    // expected (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+    // `fsm.send_open_syn((&mut link_unicast, &mut state, osyn_in))`) and keeps two links
+    // that crossed in one transport. The initiator's questions are this node's extension
+    // for one face per zid: they keep a link either end admitted from being closed by the
+    // other, which the trait's documentation measures. A link
     // refused here has said nothing the application could see, whichever end
     // declared first, which is the whole of the difference from closing the
     // loser after both ends have admitted it. After the checks that name the peer,
