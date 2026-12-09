@@ -184,3 +184,58 @@ fn a_session_that_keeps_no_registry_reads_none() {
     );
     assert!(engine.stats_registry().is_none());
 }
+
+/// The open links of each protocol the document counts.
+#[cfg(all(wz_face_joins, feature = "connectivity"))]
+fn links_opened(doc: &str, protocol: &str) -> String {
+    let label = format!("protocol=\"{protocol}\"");
+    doc.lines()
+        .filter(|line| line.starts_with("zenoh_links_opened{") && line.contains(&label))
+        .find_map(|line| line.rsplit(' ').next().map(String::from))
+        .unwrap_or_else(|| panic!("no {protocol} links gauge:\n{doc}"))
+}
+
+/// A second link that joins a face, where both ends hold more than one link to a peer, is a link
+/// of the face's one transport in the registry, as upstream adds a link to the transport it joins
+/// (`io/zenoh-transport/src/unicast/manager.rs` @ `async fn init_existing_transport_unicast(`):
+/// one transport, two links. The CONTROL is the read before the second dial, one transport of one
+/// link. Turned red by a joined link that opens a transport of its own (two transports) or that the
+/// face's transport does not hold (one link).
+#[cfg(all(wz_face_joins, feature = "connectivity"))]
+#[test]
+fn a_link_that_joins_a_face_is_a_link_of_its_transport() {
+    use super::multilink_offer::holding;
+    use super::transport_mode::{dialler, listener};
+
+    let sim = Sim::new(SEED);
+    let (listener, endpoint) = listener(
+        &sim,
+        CoopConfig {
+            stats: counted(),
+            ..holding(2)
+        },
+    );
+    let client = dialler(&sim, &listener, &endpoint, holding(2));
+    sim.turns_until("the client to hold the listener's face", || {
+        client.faces_up() == 1
+    });
+    let one = document(&listener.stats_registry().expect("the registry is kept"));
+    assert_eq!(
+        (opened(&one), links_opened(&one, "tcp")),
+        (String::from("1"), String::from("1")),
+        "CONTROL: one link\n{one}"
+    );
+
+    client
+        .attach_face(&endpoint)
+        .expect("the second dial reaches the port");
+    sim.turns_until("the second link to join at both ends", || {
+        listener.joined_links() == 1 && client.joined_links() == 1
+    });
+    let two = document(&listener.stats_registry().expect("the registry is kept"));
+    assert_eq!(
+        (opened(&two), links_opened(&two, "tcp")),
+        (String::from("1"), String::from("2")),
+        "{two}"
+    );
+}

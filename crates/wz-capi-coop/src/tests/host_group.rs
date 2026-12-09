@@ -282,6 +282,79 @@ fn a_peer_lists_the_group_it_joined_by_the_port_its_socket_was_given() {
     assert!(listed.is_empty(), "a peer in no group lists {listed:?}");
 }
 
+/// A peer whose config keeps the registry its admin space reads counts the group it joined on the
+/// host's sockets as a transport of the registry, its one link labelled UDP, as upstream opens a
+/// multicast transport of one link (`io/zenoh-transport/src/multicast/transport.rs` @
+/// `.multicast_transport_stats(config.link.link.get_dst().to_string());`). The CONTROL is the
+/// same peer in no group, which counts no transport. Turned red by a join whose group the
+/// registry does not hold (`EngineState::join_group`, `Session::stats_registry`) or a group
+/// transport that tells no address its datagrams leave from (`GroupTransport::source_addr`).
+#[cfg(all(
+    target_os = "linux",
+    feature = "transport-stats",
+    feature = "admin-space"
+))]
+#[test]
+fn a_peer_counts_the_group_it_joined_in_its_registry() {
+    use wz_session_core::stats_registry::MetricsQuery;
+
+    let policy = SessionPolicy::defaults();
+    let open = |groups: Vec<GroupJoin>| {
+        let config = CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(1),
+            groups,
+            stats: Some(crate::SessionStats {
+                filters: Default::default(),
+                registry: true,
+            }),
+            ..client_config()
+        };
+        let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
+            .waited_by_owner()
+            .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
+            .closed();
+        Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
+            .expect("the peer opens")
+    };
+    // The registry's open transports, and its open links of UDP, as its document counts them.
+    let counted = |engine: &Engine| -> (String, Option<String>) {
+        let mut doc = String::new();
+        engine
+            .stats_registry()
+            .expect("the registry is kept")
+            .reported_as("a1b2", WhatAmI::Peer, "v1")
+            .encode_metrics(&mut doc, MetricsQuery::default());
+        let gauge = |name: &str, label: &str| {
+            doc.lines()
+                .filter(|line| line.starts_with(name) && line.contains(label))
+                .find_map(|line| line.rsplit(' ').next().map(String::from))
+        };
+        (
+            gauge("zenoh_transports_opened{", "")
+                .unwrap_or_else(|| panic!("no transports gauge:\n{doc}")),
+            gauge("zenoh_links_opened{", "protocol=\"udp\""),
+        )
+    };
+
+    let alone = open(Vec::new());
+    let none = counted(&alone);
+    wz_capi_port::SessionDrive::close(&*alone);
+    assert_eq!(none, (String::from("0"), None), "CONTROL: in no group");
+
+    let member = open(vec![GroupJoin {
+        endpoint: "udp/224.0.0.1:0#iface=lo".to_owned(),
+        profile: profile(),
+        is_shm: false,
+        declarations: GroupDeclarations::Entities,
+        slot: wz_session_core::link_restriction::LinkSlot::group(0),
+        loopback: None,
+    }]);
+    let joined = counted(&member);
+    wz_capi_port::SessionDrive::close(&*member);
+    assert_eq!(joined, (String::from("1"), Some(String::from("1"))));
+}
+
 /// How long a wait for an event of the host may run before the test names it stalled: a guard
 /// against a hang, never a verdict.
 const STALL: Duration = Duration::from_secs(5);
