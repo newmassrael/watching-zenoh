@@ -13258,32 +13258,28 @@ layer_c1o_keyexpr_gating_behavior() {
 # need transport-fragmentation). So the lane also runs its own subjects
 # target-scoped.
 layer_c1l_reassembly() {
-    _runci_guarded_test "C1l reassembly +reassembly" cargo test -p wz-session-core --features reassembly --lib reassembly --quiet \
-        || return 1
+    _c1l_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1l || return 1
+    _runci_leg reassembly-reassembly -- _runci_guarded_test "C1l reassembly +reassembly" cargo test -p wz-session-core --features reassembly --lib reassembly --quiet
     wz_test_args wz-runtime-tokio layer3_reassembly_rx
-    _runci_guarded_test "C1l layer3_reassembly_rx +reassembly" cargo test -p wz-runtime-tokio --features reassembly "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
-    _runci_guarded_test "C1l reassembly +transport-fragmentation" cargo test -p wz-session-core --features transport-fragmentation --lib reassembly --quiet \
-        || return 1
+    _runci_leg layer3-reassembly-rx-reassembly -- _runci_guarded_test "C1l layer3_reassembly_rx +reassembly" cargo test -p wz-runtime-tokio --features reassembly "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg reassembly-transport-fragmentation -- _runci_guarded_test "C1l reassembly +transport-fragmentation" cargo test -p wz-session-core --features transport-fragmentation --lib reassembly --quiet
     wz_test_args wz-runtime-tokio layer3_reassembly_tx
-    _runci_guarded_test "C1l layer3_reassembly_tx" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg layer3-reassembly-tx -- _runci_guarded_test "C1l layer3_reassembly_tx" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio layer3_reassembly_rx
-    _runci_guarded_test "C1l layer3_reassembly_rx +transport-fragmentation" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg layer3-reassembly-rx-transport-fragmentation -- _runci_guarded_test "C1l layer3_reassembly_rx +transport-fragmentation" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio udp_frag_e2e
-    _runci_guarded_test "C1l udp_frag_e2e" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg udp-frag-e2e -- _runci_guarded_test "C1l udp_frag_e2e" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio udp_chaos_e2e
-    _runci_guarded_test "C1l udp_chaos_e2e" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg udp-chaos-e2e -- _runci_guarded_test "C1l udp_chaos_e2e" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     # R311y474 — the udp leg of the adminspace {src,dst} pairing proof. Only ONE
     # test selects here: the file's other four legs are gated on link features this
     # set does not arm, and each is guarded in ITS OWN transport lane (C1t serial,
     # the quic-datagram lane, the unixpipe lane) rather than all in one place.
     wz_test_args wz-runtime-tokio link_endpoints_pairing
-    _runci_guarded_test "C1l link_endpoints_pairing" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg link-endpoints-pairing -- _runci_guarded_test "C1l link_endpoints_pairing" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     # R311y511 — wz-runtime-coop is the MCU sibling of the wz-runtime-tokio
     # drive above, and it was the one reassembly consumer this lane never
     # built. Its reassembly_rx tests are `#[cfg(test)]` behind
@@ -13291,13 +13287,19 @@ layer_c1l_reassembly() {
     # `cargo build` lane compiles them; the R311kp `zid` -> `peer_key` rename
     # and the R311y215 `Fragment.priority` addition both rotted the fixture
     # undetected. `test`, not `build`, is the load-bearing verb here.
-    (cd crates \
-        && cargo test -p wz-session-core --features reassembly --quiet \
-        && cargo test -p wz-runtime-tokio --features reassembly --quiet \
-        && cargo test -p wz-runtime-coop --features reassembly --quiet \
-        && cargo test -p wz-session-core --features transport-fragmentation --quiet \
-        && cargo test -p wz-runtime-tokio --features transport-fragmentation --quiet \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features transport-fragmentation --quiet -- -D warnings)
+    _runci_leg test-session-core.reassembly -- \
+        _c1l_cargo test -p wz-session-core --features reassembly --quiet
+    _runci_leg test-runtime-tokio.reassembly -- \
+        _c1l_cargo test -p wz-runtime-tokio --features reassembly --quiet
+    _runci_leg test-runtime-coop.reassembly -- \
+        _c1l_cargo test -p wz-runtime-coop --features reassembly --quiet
+    _runci_leg test-session-core.transport-fragmentation -- \
+        _c1l_cargo test -p wz-session-core --features transport-fragmentation --quiet
+    _runci_leg test-runtime-tokio.transport-fragmentation -- \
+        _c1l_cargo test -p wz-runtime-tokio --features transport-fragmentation --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.transport-fragmentation -- \
+        _c1l_cargo clippy -p wz-runtime-tokio --all-targets --features transport-fragmentation --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1p — multicast session FSM + dispatcher (Round A) ────────
