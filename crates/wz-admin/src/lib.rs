@@ -27,8 +27,9 @@
 extern crate alloc;
 
 // The tests format their payloads and collect what they read; the crate itself links no `std`,
-// as the modules did in the core, which linked `std` for its tests the same way.
-#[cfg(test)]
+// as the modules did in the core, which linked `std` for its tests the same way, except where
+// the metrics leg is compressed (`metrics-gzip`), whose codec writes through `std::io`.
+#[cfg(any(test, feature = "metrics-gzip"))]
 extern crate std;
 
 // §5.23 — admin space `local_data` view: the `@/<zid>/<whatami>/**` built-in
@@ -45,6 +46,11 @@ pub mod adminspace;
 // from ([`admin_reply::AdminReplyArena`]).
 #[cfg(feature = "adminspace-fixed")]
 pub mod admin_reply;
+
+// The content encoding of a compressed admin reply, both ways: the metrics leg compresses with it
+// and a client of a node that compressed inflates with it (`metrics-gzip`, the zenoh preset's).
+#[cfg(feature = "metrics-gzip")]
+pub mod content_encoding;
 
 // R2824 (§5.23) — which sub-key a config write names in a node's config
 // space, with no allocator: the membership gates the AP decoder

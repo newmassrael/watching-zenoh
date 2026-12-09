@@ -3598,6 +3598,7 @@ dependencies = [
 name = "wz-admin"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "heapless",
  "log",
  "wz-runtime-core",

@@ -232,6 +232,49 @@ impl Config {
     }
 }
 
+/// The door of the transport a program supplies in place of the system's sockets
+/// (`app-transport`), which no configuration key states: a transport is a value of the program's,
+/// not text.
+#[cfg(feature = "app-transport")]
+impl Config {
+    /// Have every link of the session opened with this configuration opened over `transport`,
+    /// in place of the system's sockets. A second transport replaces the first. The open refuses
+    /// what the transport cannot carry by name: a scout, whose search asks on the system's
+    /// sockets, and a locator that names no stream. A session opened for a driver
+    /// (`OpenBuilder::for_driver`, `program-driver`) over it returns
+    /// from its open once its first dial is begun, and its driver's turns complete the handshake,
+    /// as the program's stack moves only while the program runs. A build that runs the tokio
+    /// engine refuses the open by name.
+    pub fn set_transport(&mut self, transport: crate::api::program_transport::ProgramTransport) {
+        self.1.transport = Some(transport);
+    }
+
+    /// The transport [`Self::set_transport`] stated, if any.
+    pub(crate) fn transport(&self) -> Option<&crate::api::program_transport::ProgramTransport> {
+        self.1.transport.as_ref()
+    }
+}
+
+/// The door of the time a program supplies in place of the system's clock (`time-base`), which
+/// no configuration key states: a time base is a value of the program's, not text.
+#[cfg(feature = "time-base")]
+impl Config {
+    /// Have every timer of the session opened with this configuration read `time_base` in place
+    /// of the system's clock: its lease, its batching window, its router's tick and the deadlines
+    /// of its opens and its gets. A second time base replaces the first. A session opened on it
+    /// waits for the program's word that its time moved on (`TimeBase::advanced`), so a program
+    /// that never moves it holds every timer of the session still. A build that runs the tokio
+    /// engine refuses the open by name.
+    pub fn set_time_base(&mut self, time_base: crate::api::time_base::TimeBase) {
+        self.1.time_base = Some(time_base);
+    }
+
+    /// The time base [`Self::set_time_base`] stated, if any.
+    pub(crate) fn time_base(&self) -> Option<&crate::api::time_base::TimeBase> {
+        self.1.time_base.as_ref()
+    }
+}
+
 /// The upstream implementation this API stands in for: a session it opens starts from that
 /// implementation's own behaviour where the build and the configuration state nothing
 /// (`SessionPolicy::of_original`), so a plain build runs as zenoh does.
@@ -324,6 +367,12 @@ pub(crate) struct ExtStatements {
         not(feature = "engine-tokio")
     ))]
     handshake_offer: wz_session_core::handshake_axes::HandshakeOffer,
+    /// The transport the open's caller has every link of the session opened over.
+    #[cfg(feature = "app-transport")]
+    transport: Option<crate::api::program_transport::ProgramTransport>,
+    /// The time the open's caller has every timer of the session read.
+    #[cfg(feature = "time-base")]
+    time_base: Option<crate::api::time_base::TimeBase>,
 }
 
 impl ExtStatements {

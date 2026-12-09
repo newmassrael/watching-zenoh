@@ -372,6 +372,10 @@ queryable = [
     "wz-capi-core?/queryable",
     "wz-capi-coop?/queryable",
     "wz-capi-coop?/admin-space",
+    # Its metrics gzipped unless a GET states `compression=false`, as zenoh-c's are: zenoh-c links
+    # zenoh, whose `flate2` is no optional dependency and whose metrics leg compresses in every
+    # build (`zenoh/src/net/runtime/adminspace.rs` @ `encoding.push_str(";content-encoding=gzip");`).
+    "wz-capi-coop?/metrics-gzip",
     "dep:wz-ext-pubsub",
 ]
 # The liveliness token and subscriber, which both engines declare through the port, so it selects

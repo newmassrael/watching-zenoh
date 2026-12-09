@@ -22,110 +22,60 @@
 //! `self.init_existing_transport_unicast(`), and refuses a link past it with MAX_LINKS where no
 //! multilink runs (`io/zenoh-transport/src/unicast/universal/transport.rs` @
 //! `close::reason::MAX_LINKS`): a second link to a node the session holds is no transport of its own.
-
-use std::time::{Duration, Instant};
+//! The sessions meet in the simulated world (`crate::api::sim_world`); what the host's stack names
+//! a link by is the host's (`links_host`).
 
 use zenoh_core::Wait;
 
-use super::{free_port, heard, loopback_nics, put_until_heard};
-use crate::api::config::Config;
+use super::heard;
+use crate::api::sim_world::World;
 
-/// A peer that looks for nobody, listening on `listen` and dialling `connect`.
-fn peer(listen: &str, connect: &str) -> Config {
-    Config::from_json5(&format!(
+/// A peer listening on `listen` and dialling `connect`, each a list of the world's locators or
+/// empty.
+fn peer(listen: &str, connect: &str) -> String {
+    format!(
         r#"{{ mode: "peer",
               listen: {{ endpoints: [{listen}] }},
-              connect: {{ endpoints: [{connect}] }},
-              scouting: {{ multicast: {{ enabled: false }} }} }}"#
-    ))
-    .expect("a configuration zenoh reads")
+              connect: {{ endpoints: [{connect}] }} }}"#
+    )
 }
 
-/// The transports and the links `session` holds once they have stayed the same for half a second,
-/// or after five seconds: a link a node refuses is closed a little after its handshake.
-fn settled(session: &crate::Session) -> (usize, usize) {
-    let held = || {
-        (
-            session.info().transports().wait().count(),
-            session.info().links().wait().count(),
-        )
-    };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut last = held();
-    let mut since = Instant::now();
-    while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-        let now = held();
-        if now != last {
-            (last, since) = (now, Instant::now());
-        } else if since.elapsed() >= Duration::from_millis(500) {
-            break;
-        }
-    }
-    last
+/// The transports and the links `session` holds.
+fn held(session: &crate::Session) -> (usize, usize) {
+    (
+        session.info().transports().wait().count(),
+        session.info().links().wait().count(),
+    )
 }
 
-/// What `from` puts on `key` reaches `to`'s subscriber.
-fn crosses(from: &crate::Session, to: &crate::Session, key: &str) -> bool {
+/// Whether what `from` puts on `key`, once the world rests, reaches `to`'s subscriber.
+fn crosses(world: &World, from: &crate::Session, to: &crate::Session, key: &str) -> bool {
     let (callback, received) = heard();
     let _subscriber = to
         .declare_subscriber(key)
         .callback(callback)
         .wait()
         .expect("declares");
-    put_until_heard(from, key, "in", &received).is_some()
+    world.turns_to_rest();
+    from.put(key, "in").wait().expect("puts");
+    world.turns_to_rest();
+    received.try_recv().is_ok()
 }
 
-/// A peer that dials two ports of one listener, upstream's one link to a node, holds one
+/// A peer that dials two locators of one listener, upstream's one link to a node, holds one
 /// transport of one link to it: the second link is refused, the first kept, and the transport
 /// carries a put each way. Turned red by a second link brought up as a transport of its own, which
 /// the session without its link admission makes of it.
 #[test]
 fn a_peer_that_dials_two_ports_of_one_listener_holds_one_transport_to_it() {
-    let both = format!(
-        r#""tcp/127.0.0.1:{}", "tcp/127.0.0.1:{}""#,
-        free_port(),
-        free_port()
-    );
-    let listener = crate::open(peer(&both, ""))
-        .wait()
-        .expect("the listener opens");
-    let dialler = crate::open(peer("", &both))
-        .wait()
-        .expect("the dialler opens");
-    assert_eq!(settled(&dialler), (1, 1), "the dialler");
-    assert_eq!(settled(&listener), (1, 1), "the listener");
-    assert!(crosses(&dialler, &listener, "lab/coop/links/in"));
-    assert!(crosses(&listener, &dialler, "lab/coop/links/out"));
-}
-
-/// Each end of a link over loopback lists the NICs the host names for its loopback address, the
-/// names its stack gave the link's local address when the link was made. The CONTROL is the host
-/// naming a NIC for its loopback address. Turned red by a link that keeps no NIC of its making,
-/// listed as none (upstream's reading of a lookup that failed), or one that names another NIC
-/// than its stack's.
-#[test]
-fn a_link_over_loopback_lists_the_nics_its_stack_names() {
-    let loopback = loopback_nics();
-    assert!(
-        !loopback.is_empty(),
-        "CONTROL: the host names a NIC for its loopback address"
-    );
-    let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-    let listener = crate::open(peer(&endpoint, ""))
-        .wait()
-        .expect("the listener opens");
-    let dialler = crate::open(peer("", &endpoint))
-        .wait()
-        .expect("the dialler opens");
-    for (end, session) in [("the dialler", &dialler), ("the listener", &listener)] {
-        assert_eq!(settled(session), (1, 1), "{end}");
-        let listed: Vec<Vec<String>> = session
-            .info()
-            .links()
-            .wait()
-            .map(|link| link.interfaces().to_vec())
-            .collect();
-        assert_eq!(listed, std::slice::from_ref(&loopback), "{end}");
-    }
+    let world = World::new();
+    let both = format!(r#""{}", "{}""#, World::locator(0), World::locator(1));
+    let listener = world.opened(&peer(&both, ""), "the listener opens");
+    let dialler = world.opened(&peer("", &both), "the dialler opens");
+    world.turns_to_rest();
+    assert_eq!(held(&dialler), (1, 1), "the dialler");
+    assert_eq!(held(&listener), (1, 1), "the listener");
+    assert_eq!(world.streams(), (2, 1), "two streams accepted, one kept");
+    assert!(crosses(&world, &dialler, &listener, "lab/coop/links/in"));
+    assert!(crosses(&world, &listener, &dialler, "lab/coop/links/out"));
 }
