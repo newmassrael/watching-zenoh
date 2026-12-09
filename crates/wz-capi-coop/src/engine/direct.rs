@@ -12735,7 +12735,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// while it is sent. A session that closed sends nothing. The row `row` is then left due
     /// where the send left a frame held (`Self::group_sent`), so each hold of the place makes one
     /// call.
-    #[cfg(all(wz_face_places, feature = "group"))]
+    #[cfg(all(any(wz_face_places, wz_send_lock), feature = "group"))]
     fn group_leg_held(
         &self,
         row: &DirectFace<L, C, Abi>,
@@ -12753,6 +12753,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         self.group_sent(row, group);
         sent
+    }
+
+    /// `put` on each group's row `reached` names (the groups the take that decided the put read it
+    /// reaches, `None` for every group), where the faces share the session's send lock, which the
+    /// caller holds with the session's lock let go of (`Session::fan_out_after_take`): each row's
+    /// send place waited for, which no other holder has under that lock, and the put sent through
+    /// the group's send part (`Self::group_leg_held`), as zenoh-pico writes its multicast
+    /// transport under its transmit lock alone. A row whose place holds no group's send part is
+    /// passed over. What the last group that failed came to, else `Ok(0)`.
+    #[cfg(all(wz_send_lock, feature = "group"))]
+    pub(super) fn put_on_group_rows_after_take(
+        &self,
+        put: GroupPut<'_>,
+        reached: Option<super::filter_scope::GroupPlaces>,
+    ) -> Result<usize, FanoutError> {
+        let mut outcome = Ok(0);
+        #[cfg(feature = "multicast-beside-unicast")]
+        let rows = self.direct.group_rows();
+        #[cfg(not(feature = "multicast-beside-unicast"))]
+        let rows = self
+            .direct
+            .get(super::GROUP_PLACE)
+            .map(|row| (super::GROUP_PLACE, row))
+            .into_iter();
+        for (at, row) in rows {
+            if reached.is_some_and(|reached| !reached.contains(at)) {
+                continue;
+            }
+            // SAFETY: the leg reaches the send part only as a shared borrow of the hold, which ends
+            // before it, and puts nothing into the parts.
+            let Some(mut send) = (unsafe { row.site.hold_send() }) else {
+                continue;
+            };
+            let Some(group) = send.tx().and_then(|tx| tx.group()) else {
+                continue;
+            };
+            if let Err(error) = self.group_leg_held(row, group, at, put) {
+                outcome = Err(error);
+            }
+        }
+        outcome
     }
 
     /// `put` on each group's row where the faces share one send place, the session's lock,
@@ -12790,6 +12831,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What the group's send came to, else `Ok(0)`.
     #[cfg(all(
         wz_one_send_place,
+        not(wz_send_lock),
         feature = "group",
         not(feature = "multicast-beside-unicast")
     ))]
@@ -12813,7 +12855,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// group whose session ended, nor to one `reached` leaves out (`Groups::groups_reached`), nor to
     /// one a kept publish dropped on, or that joined after the drop, passes over (`skip`). What
     /// the send came to, else `Ok(0)`.
-    #[cfg(all(wz_one_send_place, feature = "group"))]
+    #[cfg(all(
+        wz_one_send_place,
+        feature = "group",
+        any(not(wz_send_lock), feature = "multicast-beside-unicast")
+    ))]
     fn group_row_held(
         &self,
         core: &EngineState<L, C, Abi>,
