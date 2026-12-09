@@ -474,6 +474,14 @@ C1h, D, L, E2, E3, E4, E6b, E6e, E6i, E6j, E7). About 250 of the rest build crat
 that touches any crate moves all of them; the next narrowing keys a Rust lane by the dependency
 closure of what it builds.
 
+**Judging the narrower keys.** Reading what a python text's runs reach costs the plan time, and a
+plan that grows by more than reuse saves gains nothing. The judgement is the first run of `main`
+after the narrowing lands, on a hosted runner (a time on a loaded workstation or build host is
+not one): its plan job's `the plan took N s` and `seconds by phase` against 75 s (ci.yml's plan at
+38ed7c45b7), and the job-minutes of the lane steps that run reused. The narrowing stays when the
+plan's increase is less than the lane time reuse saved; otherwise one commit takes back the reach
+keys (`_reached_code` and its Rust port) and keeps the tools key and the printed-path reading.
+
 **What it costs and what it bounds.** The plan job is one runner for the time `lane_digest` takes
 over the run's lanes, ahead of the run's jobs; the soft-job budget of the push chain carries it. A
 landing that moves one lane runs that lane's job, and a night after a quiet day runs only its audit.
