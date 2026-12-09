@@ -244,8 +244,9 @@ pub(super) fn refused_of_publish(
 /// What this engine refuses of a query's statements, by name, in the order
 /// [`StatementNotHonoured::of_query`] names them: a set of links where `refuses_links` says the
 /// session does not honour one (a build without `link-sets` always), asked only of a query that
-/// states a set; then a target node in a build without `get-to-peer`. A target is a zid by its
-/// type, so one that names no node's identity cannot be stated.
+/// states a set; then a target node in a build without `get-to-peer`, and a target's fallback to
+/// its groups in a build that joins none. A target is a zid by its type, so one that names no
+/// node's identity cannot be stated.
 #[cfg(feature = "query")]
 pub(super) fn refused_of_query(
     opts: &QueryOptionsOf<'_>,
@@ -262,6 +263,14 @@ pub(super) fn refused_of_query(
         return Err(StatementNotHonoured::Links);
     }
     if cfg!(not(feature = "get-to-peer")) && opts.target_peer.is_some() {
+        return Err(StatementNotHonoured::TargetPeer);
+    }
+    // A node no link reaches is asked of its groups only where the session joins groups: a build
+    // without them would ask nobody, which is not what the call stated.
+    if cfg!(not(feature = "group"))
+        && opts.target_peer.is_some()
+        && opts.node_fallback == wz_session_core::peer_target::NodeFallback::Groups
+    {
         return Err(StatementNotHonoured::TargetPeer);
     }
     Ok(())
@@ -409,6 +418,30 @@ mod query_target_refusals {
             refused_of_query(&QueryOptionsOf::default(), || true),
             Ok(()),
             "CONTROL: a query to every node"
+        );
+    }
+
+    /// A query to a node that falls back to its groups is asked where the build addresses gets
+    /// and joins groups, and refused by name otherwise; a fallback with no node named states
+    /// nothing and is asked. Turned red by a fallback let through a build that joins no group
+    /// (`refused_of_query`), or one refused where the build can ask it.
+    #[test]
+    fn a_fallback_to_the_groups_is_refused_where_the_build_joins_none() {
+        use wz_session_core::peer_target::NodeFallback;
+        let falls_back = QueryOptionsOf::default()
+            .with_target_peer([0xc3, 0x01])
+            .with_node_fallback(NodeFallback::Groups);
+        let honoured = refused_of_query(&falls_back, || false);
+        if cfg!(all(feature = "get-to-peer", feature = "group")) {
+            assert_eq!(honoured, Ok(()), "asked where the build can");
+        } else {
+            assert_eq!(honoured, Err(StatementNotHonoured::TargetPeer));
+        }
+        let unnamed = QueryOptionsOf::default().with_node_fallback(NodeFallback::Groups);
+        assert_eq!(
+            refused_of_query(&unnamed, || false),
+            Ok(()),
+            "CONTROL: no node, no fallback read"
         );
     }
 }

@@ -6,7 +6,10 @@
 //!
 //! A get addressed to a node is asked on the one link that reaches that node: not on any other
 //! link, not of the session's own queryables, not of a multicast group. A node the session has no
-//! link to is not asked and the get is not widened to the others; it completes with no reply.
+//! link to is not asked and the get is not widened to the others; it completes with no reply,
+//! unless the options name the groups' fallback (`ZEXT_GET_FALLBACK_GROUP`): then each multicast
+//! group whose members include the node is asked, and that member's replies and Final alone are
+//! taken (`wz_session_core::peer_target::NodeFallback`).
 //! The id names a node, not a link or a queryable (`wz_session_core::peer_target`).
 //!
 //! The policy is the session's, as its open resolved it, and off unless the build states it

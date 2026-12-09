@@ -74,6 +74,10 @@ typedef uint8_t zext_link_role_t;
 /* lost_frames of a link whose count the session could not read: a group's
  * member, whose frames the group's link sends. */
 #define ZEXT_LINK_LOST_FRAMES_UNREAD UINT64_MAX
+/* messages_lost_this_life of a link whose count the session could not read. */
+#define ZEXT_LINK_LOST_MESSAGES_UNREAD UINT64_MAX
+/* links_lost of a session whose count the engine does not keep. */
+#define ZEXT_LINKS_LOST_UNREAD UINT64_MAX
 
 /* ================================================ the links an entity may use
  *
@@ -281,7 +285,16 @@ zext_config_set_entity_links(z_loaned_config_t *config,
  * number: the origin its OpenSyn or OpenAck announces, projected onto the
  * negotiated ring as zenoh projects the one it derives (initial_sn & ring),
  * and where every conduit of a group starts. carrier names the stack the link
- * rides. */
+ * rides.
+ *
+ * Since revision 45, the pace of the link, each 0 for the
+ * session's: batch_size is the batch the link's InitSyn or InitAck, or the
+ * group's Join, offers, at most the session's (a group's: its own);
+ * lease_ms the lease its OpenSyn or OpenAck, or the Join, advertises;
+ * keep_alive the keepalives a link sends in one lease. join_interval_ms is
+ * how often the session beacons on a group, and max_members how many members
+ * it holds there, at most the group's own cap: a group's alone. A program
+ * built before them hands a struct that ends at initial_sn. */
 typedef struct zext_link_settings_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -292,6 +305,13 @@ typedef struct zext_link_settings_t {
   bool initial_sn_stated; /* true: initial_sn is the link's first number */
   uint8_t reserved[5];    /* zero */
   uint64_t initial_sn;
+  uint16_t batch_size;      /* 0: the session's */
+  uint8_t reserved_pace[2]; /* zero */
+  uint32_t keep_alive;      /* 0: the session's; a link's alone */
+  uint64_t lease_ms;        /* 0: the session's */
+  uint64_t join_interval_ms; /* 0: the group's; a group's alone */
+  uint32_t max_members;     /* 0: the group's; a group's alone */
+  uint32_t reserved_group;  /* zero */
 } zext_link_settings_t;
 
 /* Fill in the default statement, no further than its struct_size: the
@@ -318,11 +338,13 @@ zext_link_settings_default(zext_link_settings_t *settings);
  *
  * z_open then refuses, before anything is bound or dialled, with
  * ZEXT_ERR_CONFIG_INVALID_VALUE a statement whose endpoint the config neither
- * dials nor listens on, an origin past the ring of the session's width when
- * the statement leaves the width to the session, and the program's transport
- * stated for a link of a config handed none; a link a statement moves to the
- * system's sockets or to the program's transport is judged as the same
- * locator over that stack is. ZEXT_ERR_UNSUPPORTED from z_open on the tokio
+ * dials nor listens on, an origin past the ring of the session's width (a
+ * group's: its own) when the statement leaves the width to it, a batch past
+ * the session's (a group's: its own), a member cap past the group's, a
+ * keep_alive stated for a group or a join_interval_ms or max_members for a
+ * link, and the program's transport stated for a link of a config handed
+ * none; a link a statement moves to the system's sockets or to the program's
+ * transport is judged as the same locator over that stack is. ZEXT_ERR_UNSUPPORTED from z_open on the tokio
  * engine for any statement. The cooperative engine opens a session whose
  * links ride both stacks over both, each link on the stack it states.
  * Requires: link-settings. Experimental. */
@@ -522,7 +544,14 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * program, struct_size first. */
 
 /* Sized by the program: a program compiled before lost_frames sized it to
- * end at reserved, and the function writes no further than its struct_size. */
+ * end at reserved, one compiled before messages_lost_this_life to end at
+ * lost_frames, and the function writes no further than its struct_size.
+ * messages_lost_this_life counts the network messages the session accepted
+ * for the link and did not put on the wire in the link's current life, for
+ * any cause on its own side: every message of a frame the link did not write
+ * or of a batch given up, one dropped for want of room, one sent in fragments
+ * once. A link that comes back is a new link and starts at 0; a group's member
+ * reports its group's link. */
 typedef struct zext_link_facts_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -532,6 +561,8 @@ typedef struct zext_link_facts_t {
   bool declarations_synced; /* true once both ends told each other */
   uint8_t reserved[6];      /* zero */
   uint64_t lost_frames; /* frames handed to the link that it did not write */
+  uint64_t messages_lost_this_life; /* see above; ZEXT_LINK_LOST_MESSAGES_UNREAD
+                                       for a count the session does not keep */
 } zext_link_facts_t;
 
 /* Sized as zext_link_facts_t is: the base ends at accepted_synced. */
@@ -545,6 +576,13 @@ typedef struct zext_session_links_t {
   size_t dialled_synced;  /* of dialled, those whose declarations are synced */
   size_t accepted_synced; /* of accepted, those whose declarations are synced */
   uint64_t lost_frames;   /* summed over the counted links, saturating */
+  uint64_t messages_lost_this_life; /* summed over the counted links and the
+                                       links of the groups joined, each group
+                                       once, saturating */
+  uint64_t links_lost; /* the unicast links that came up and went since the
+                          session opened, each departure counted, listener or
+                          none; the session's scope, reset by no link's life;
+                          saturating; ZEXT_LINKS_LOST_UNREAD where not kept */
 } zext_session_links_t;
 
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \

@@ -158,8 +158,8 @@ impl ScoutingPlan {
     /// answered its Scout: the role is one `scouting/multicast/autoconnect` names and the
     /// tie-break `scouting/multicast/autoconnect_strategy` gives that role passes, as zenoh's
     /// `AutoConnect::should_autoconnect` decides it (`zenoh/src/net/common.rs` @
-    /// `pub fn should_autoconnect(&self, to: ZenohIdProto, what: WhatAmI) -> bool {`). A node never
-    /// connects to itself, as zenoh's `connect_peer` passes its own zid over
+    /// `pub(crate) fn should_autoconnect(&self, to: ZenohIdProto, what: WhatAmI) -> bool {`).
+    /// A node never connects to itself, as zenoh's `connect_peer` passes its own zid over
     /// (`zenoh/src/net/runtime/orchestrator.rs` @ `if zid != &manager.zid() {`).
     pub fn admits(&self, own: &[u8], found: &[u8], whatami: WhatAmI) -> bool {
         let own = Zid::from_slice(own);

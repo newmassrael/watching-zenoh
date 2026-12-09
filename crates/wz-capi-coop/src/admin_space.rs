@@ -5,8 +5,9 @@
 //! when its configuration enables it (`zenoh/src/net/runtime/mod.rs` @
 //! `let start_admin_space = *config.adminspace.enabled();`): one queryable on
 //! `@/<zid>/<whatami>/**`, declared incomplete (`zenoh/src/net/runtime/adminspace.rs` @
-//! `.declare_queryable(&queryable_key, QueryableInfoType::DEFAULT, Some(&info))`), whose answer is
-//! nothing but the final when the read permission is off (@ `if !query_handler.permissions.read`).
+//! `ext_info: QueryableInfoType::DEFAULT,`), whose answer is
+//! nothing but the final when the read permission is off
+//! (@ `if !conf.adminspace.permissions().read {`).
 //!
 //! The documents are `wz_admin`'s, read here off the session as it stands at each query:
 //!
@@ -57,7 +58,7 @@ pub const COMPLETE: bool = wz_admin::adminspace::ADMIN_QUERYABLE_COMPLETE;
 /// `status/plugins/`. The open states it once ([`AdminSpace::new`]); a host whose configuration
 /// the space's own `config/**` writes change states it at each query
 /// ([`AdminSpace::answer_stated`]), as upstream's runtime reads the configuration there
-/// (`zenoh/src/net/runtime/adminspace.rs` @ `if !query_handler.permissions.read`).
+/// (`zenoh/src/net/runtime/adminspace.rs` @ `if !conf.adminspace.permissions().read {`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AdminStated<'a> {
     /// `adminspace/permissions/read`: whether a query is answered with anything but the final.

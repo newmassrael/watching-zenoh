@@ -124,6 +124,11 @@
                                            config states no
                                            zext/owned-address, no listener and
                                            no zid; nothing was dialled */
+#define ZEXT_ERR_CLOSE_PENDING (-23)    /* zext_close with
+                                           ZEXT_CLOSE_PENDING_REFUSE: a get
+                                           still waits for its end or a query
+                                           for its Final; the session was not
+                                           closed */
 
 /* ---- -25 to -32: the program's transport -------------------------------- */
 

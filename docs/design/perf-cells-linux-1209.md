@@ -134,7 +134,7 @@ zenoh-pico's is a counted reference, the filter's flag, the transmit mutex and t
 
 With batching on, W's publisher spends 18 (8 B) and 63 (64 B) ns more of kernel time a put, 10 and 2.3 times P's,
 and its subscriber 18 and 29 ns more, 3.0 and 1.6 times. P's figures are those of a 2,048 byte batch sent when
-full (`vendor/zenoh-pico/src/transport/common/tx.c`, `_z_transport_tx_batch_overflow`, **R**); both arms
+full (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_batch_overflow(`, **R**); both arms
 negotiate the same batch size (`BATCH_UNICAST_SIZE`, **R**). The W publisher's process also spends more than one
 CPU's worth of time where P's spends one (user and kernel 11.0 s against 9.5 s at 8 B, **L**): a second thread
 of W's is busy beside the one that puts.
@@ -310,7 +310,7 @@ out, and every new value is a word in a row the arena already holds.
 
 1. A put appends its message to the open frame of the face's send place; a frame that has no room for it is
    closed and handed to the link (`crates/wz-session-core/src/send_place.rs` 1-35, zenoh-pico's
-   `_z_transport_tx_batch_overflow` in `vendor/zenoh-pico/src/transport/common/tx.c`).
+   `_z_transport_tx_batch_overflow` in `vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_batch_overflow(`).
 2. The stream link publishes the batch to its transmit ring and writes what the ring owes at once, on the
    putting thread (`StreamLink::hand_over`, `crates/wz-runtime-coop/src/stream_link.rs` 2737-2780, through
    `write_owed` 2488-2560 under the link's transmit hold, `TxHold` 1723). No other thread is handed the
@@ -328,7 +328,7 @@ out, and every new value is a word in a row the arena already holds.
    nothing to write.
 
 zenoh-pico's sender blocks in one `send` under its transmit mutex until the stream took the whole batch, and
-fails the transport on a short write (`vendor/zenoh-pico/src/link/link.c` 219). So where the stream is full,
+fails the transport on a short write (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`). So where the stream is full,
 P makes one call a batch on one thread; W makes a short or refused `send`, a `poll` on the sender, a `poll`
 return on the reader, and a second `send` from one of them, and wakes a second thread. That fits each figure
 of 2.2: kernel time a put 10 and 2.3 times P's, and the publisher's process above one CPU.
@@ -406,8 +406,8 @@ does:
   (multicast.rs 1550-1556).
 
 zenoh-pico's multicast read task blocks in `recvfrom` under `SO_RCVTIMEO` of 100 ms
-(`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` 174 and 334) and decodes and handles every
-datagram it reads, its own among them (`vendor/zenoh-pico/src/transport/multicast/read.c` 31-60), its task
+(`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @ `SOL_SOCKET, SO_RCVTIMEO` and its `recvfrom`) and decodes and handles every
+datagram it reads, its own among them (`vendor/zenoh-pico/src/transport/multicast/read.c` @ `static z_result_t _zp_multicast_process_messages(`), its task
 called again at once by the executor (81-100, `Z_RUNTIME_IDLE_READ_TASK_SLEEP` 0).
 
 So the form of the wait is the same, and 2.4's figures (W spends less, waits longer) point at what each thread

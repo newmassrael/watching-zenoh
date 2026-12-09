@@ -2047,6 +2047,20 @@ implies = []
 help = "A node's lifecycle verbs from a client: the key a verb is asked by and the answer read back (wz_capi_c_lifecycle_key, wz_capi_c_lifecycle_read, wz-own doors over lifecycle_wire)."
 
 [[capability]]
+id = "layout-doors"
+kconfig = "WZ_CAP_LAYOUT_DOORS"
+# Off by default: zenoh-c has no layout report, its program reads a type's size from
+# zenoh_opaque.h at compile time, and the table and its walk cost the client library about 1.5 KB
+# of code (nm, capic-client-coop). The gates that hold this library's types to upstream's read the
+# report out of a build that turns it on (Layer C1ch's and C1cc's plane, the opaque arms).
+default = "off"
+os_needs = []
+upstream_off = ["zenoh", "zenoh-c"]
+abis = ["core", "c"]
+implies = []
+help = "This build's footprint of each zenoh-c type it lays out, with the type's name, read out of the library by a tool in another language (wz_capi_c_layout, wz_capi_c_layout_name, wz-own doors)."
+
+[[capability]]
 id = "segment-sender"
 kconfig = "WZ_CAP_SEGMENT_SENDER"
 # Off by default: neither zenoh-c nor zenoh-pico has such doors, and they link the piece writer of
@@ -2295,7 +2309,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number and the stack that carries it, the program's transport or the system's sockets, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors)."
+help = "What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number, the stack that carries it (the program's transport or the system's sockets), its batch, lease and keep-alive, and of a group its beacon interval and member cap, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors)."
 
 [[capability]]
 id = "rx-callback-offload"
@@ -2949,12 +2963,18 @@ default = "off"
 # `static z_result_t _z_unicast_handle_fragment_inner(`), with no quota, no deadline and no wait
 # for a buffer, and drops the peer whose buffer it cannot allocate. The Router is a stronger
 # guarantee than that and is off in that preset, the preset's contract being zenoh-pico's
-# (docs/design/d1-10-pico-face-reassembly.md). A behaviour of the cooperative engine
-# (wz-capi-coop's feature of the same name), chosen at a session's open, which a session turns on
-# with its policy of the same name. The tokio engine's runtime keeps its Router whatever is named.
+# (docs/design/d1-10-pico-face-reassembly.md). Off as well in the zenoh-c preset: zenoh rejoins a
+# transport's fragmented messages in one buffer for each reliability, grown to the message's size
+# up to its capacity, with no quota, no deadline and no wait for a buffer
+# (`io/zenoh-transport/src/common/defragmentation.rs` @ `pub(crate) struct DefragBuffer {`), which
+# is the cooperative engine's own stage, and zenoh-c's session is zenoh's. A behaviour of the
+# cooperative engine (wz-capi-coop's feature of the same name), chosen at a session's open, which a
+# session turns on with its policy of the same name. The zenoh-c ABI carries it on that engine
+# alone: the tokio engine's runtime keeps its Router whatever is named.
 os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
+coop_only_abis = ["c"]
 implies = []
 help = "A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back, for a session whose policy of the same name is on (wz-own). Off, or with the policy off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session."
 
@@ -9124,7 +9144,7 @@ kind = "choice"
 kconfig = "WZ_POLICY_HELD_REPLIES_AT_DEADLINE"
 choices = ["deliver", "discard"]
 default = "deliver"
-upstream = "Hands a get asked for the latest reply of each key the replies it held back when its deadline passes before its last final, then the timeout reply (`zenoh/src/api/session.rs` @ `tracing::debug!(\"Timeout on query {}! Send error and close.\", qid);`)."
+upstream = "Hands a get asked for the latest reply of each key the replies it held back when its deadline passes before its last final, then the timeout reply (`zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.`)."
 scope = "runtime"
 binding = "build"
 mutability = "fixed"
@@ -9180,6 +9200,83 @@ id and one declaration in the session.
 # (`vendor/zenoh-pico/src/net/primitives.c` @
 # `_z_declaration_t declaration = _z_make_decl_keyexpr(*out_id, &expr);`).
 zenoh-pico = "again"
+
+[[policy]]
+id = "declared-key-announce"
+kind = "choice"
+kconfig = "WZ_POLICY_DECLARED_KEY_ANNOUNCE"
+choices = ["at-declare", "at-first-entity"]
+default = "at-declare"
+upstream = "Sends a key expression's declaration as the program declares it (`zenoh/src/api/session.rs` @ `body: DeclareBody::DeclareKeyExpr(DeclareKeyExpr {`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: a peer receives a key's declaration when the program declares it, or later.
+wire = "visible"
+since = 2
+help = '''
+When a key the program declares goes on the wire. `at-declare` is upstream's
+and zenoh-pico's: the declaration is sent as the program declares the key.
+`at-first-entity` keeps it in the session until a publisher, subscriber,
+queryable, querier, token or liveliness subscriber is declared on it, and sends
+it then, before that entity; a put, a delete or a get on a key no entity named
+yet sends the key whole. A key no entity ever named is never on the wire, and
+its undeclaration sends nothing. What the session receives is read the same
+under either value.
+'''
+
+[[policy]]
+id = "declared-key-retire"
+kind = "choice"
+kconfig = "WZ_POLICY_DECLARED_KEY_RETIRE"
+choices = ["at-undeclare", "at-close"]
+default = "at-undeclare"
+upstream = "Sends a key expression's undeclaration when its last holder lets go of it (`zenoh/src/api/session.rs` @ `body: DeclareBody::UndeclareKeyExpr(UndeclareKeyExpr { id: expr_id }),`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: a peer receives a key's undeclaration, or keeps the key until the close.
+wire = "visible"
+since = 2
+help = '''
+What a session sends when the last holder of a key it declared on the wire lets
+go of it. `at-undeclare` is upstream's and zenoh-pico's: the key's
+undeclaration is sent then. `at-close` sends nothing: the key stays declared to
+every peer, under its id, until the session closes, and a later declaration of
+the same key takes it back under that id with nothing sent. Such a key keeps its
+row; when the table is full, one of them is undeclared on the wire to make
+room. A key that never went on the wire sends nothing under either value.
+'''
+
+[[policy]]
+id = "link-refusal"
+kind = "choice"
+kconfig = "WZ_POLICY_LINK_REFUSAL"
+choices = ["close-with-reason", "fin"]
+default = "close-with-reason"
+upstream = "Closes a link past the count it holds with a Close that says why (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the peer reads a Close with its reason, or the stream's end alone.
+wire = "visible"
+since = 2
+help = '''
+What a listening session tells a peer whose connection it has no room for:
+it holds as many links as max_faces admits, or no place or memory for another.
+`close-with-reason` is upstream's: the session reads what the peer sent, writes
+a Close of the link with the reason MAX_LINKS, which the peer's handshake reads
+in place of its answer, and closes the connection. `fin`, as zenoh-pico's
+accept task does, closes the connection unread, and the peer reads the end of
+the stream. A connection that arrives while as many handshakes are under way as
+accept_pending admits is not refused here (accept-pending-close).
+'''
+
+[policy.original_default]
+# zenoh-pico's accept task closes a connection past its count of peers before it reads anything
+# (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+# `_Z_INFO("Refusing connection as max connections currently reached");`).
+zenoh-pico = "fin"
 
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
@@ -9274,6 +9371,9 @@ tls-material-at-link = "off"
 tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 redeclared-key-announce = "once"
+declared-key-announce = "at-declare"
+declared-key-retire = "at-undeclare"
+link-refusal = "close-with-reason"
 
 # `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
 # and send no declarations needs, each argued in docs/design/fixed-keys-profile.md.
@@ -9360,6 +9460,9 @@ tls-material-at-link = "off"
 tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 redeclared-key-announce = "once"
+declared-key-announce = "at-declare"
+declared-key-retire = "at-undeclare"
+link-refusal = "close-with-reason"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
 # on wz's own behaviours in one line. A build that leaves out one of those capabilities refuses the
@@ -9443,6 +9546,9 @@ tls-material-at-link = "off"
 tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 redeclared-key-announce = "once"
+declared-key-announce = "at-first-entity"
+declared-key-retire = "at-close"
+link-refusal = "close-with-reason"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────
 #

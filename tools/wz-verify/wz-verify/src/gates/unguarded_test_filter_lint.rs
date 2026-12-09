@@ -16,7 +16,10 @@
 //! simple commands (quotes, captures, groups, heredocs, comments and `case` patterns honoured, so a
 //! `cargo test` inside a string is text). A command runs a filtered test when it holds `cargo test`
 //! and, after it, a positional word libtest reads as a name filter, unless it only lists or only
-//! builds. It is guarded when `_runci_guarded_test` is a word of it before `cargo`: that helper
+//! builds. A function that runs `cargo` with its own arguments (`cargo "$@"`, the lanes'
+//! `_<lane>_cargo` wrappers) is read as `cargo` where it is called, and cargo's own options
+//! between `cargo` and `test` (`+stable`, `--locked`) are passed over. It is guarded when
+//! `_runci_guarded_test` is a word of it before `cargo`: that helper
 //! (`scripts/lib/guarded-test.sh`) lists what the command selects and holds the run to it, which a
 //! count read out of libtest's summary does not. Any other member is a finding: there is no exemption,
 //! so a filtered run that cannot be held to its listing does not belong in run-ci.sh. An array
@@ -28,6 +31,9 @@
 //!    ends with a `FileNotFoundError` traceback, exit 1.
 //! 2. The digits a redirection's `&N` may carry are ASCII digits; the script's `str.isdigit`
 //!    takes other scripts' digits too, which no shell reads as a descriptor.
+//! 3. A call of a cargo wrapper, and a `cargo` with options before `test`, are runs of `cargo
+//!    test`; the script read only the two words written together, so a filtered run through a
+//!    wrapper or after `--locked` stood unguarded.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -37,6 +43,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+use crate::gates::runci_leg_ledger_gate::cargo_wrappers;
 use crate::text::py_str_list;
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -445,6 +452,22 @@ fn unquote(w: &str) -> String {
     w.to_string()
 }
 
+/// Where `test` is among `ws` from `from` on, past cargo's own options before it (`+stable`,
+/// `--locked`, and `-Z`, `-C`, `--config` and `--color` with their values); none when the first
+/// word that is no option is another subcommand.
+fn test_after_options(ws: &[&str], from: usize) -> Option<usize> {
+    let mut i = from;
+    while let Some(word) = ws.get(i) {
+        match *word {
+            "test" => return Some(i),
+            "-Z" | "-C" | "--config" | "--color" => i += 2,
+            w if w.starts_with('-') || w.starts_with('+') => i += 1,
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Every `cargo test` command in `text` that names a literal filter.
 fn test_runs(text: &str) -> Vec<TestRun> {
     let mut starts = vec![0usize];
@@ -462,18 +485,23 @@ fn test_runs(text: &str) -> Vec<TestRun> {
         functions.push(current.clone());
     }
     let line_of = |offset: usize| starts.partition_point(|s| *s <= offset);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let wrappers = cargo_wrappers(&lines);
     let mut runs = Vec::new();
     for cmd in simple_commands(text) {
         let ws: Vec<&str> = cmd.words.iter().map(|(w, _)| w.as_str()).collect();
-        let Some(k) =
-            (0..ws.len().saturating_sub(1)).find(|k| ws[*k] == "cargo" && ws[k + 1] == "test")
-        else {
+        let Some((k, at)) = (0..ws.len()).find_map(|k| {
+            if ws[k] != "cargo" && !wrappers.contains(ws[k]) {
+                return None;
+            }
+            test_after_options(&ws, k + 1).map(|at| (k, at))
+        }) else {
             continue;
         };
         let guarded = ws[..k].contains(&GUARD_FN);
         let mut filters = Vec::new();
         let mut lists = false;
-        let args = &ws[k + 2..];
+        let args = &ws[at + 1..];
         let mut j = 0;
         while j < args.len() {
             let a = args[j];
@@ -640,6 +668,23 @@ layer_y() {
     r#"go test -p p --lib in_another_lane --quiet && car"#,
     r#"go test -p p --lib in_another_lane)
 }
+layer_z() {
+    _z_car"#,
+    r#"go() {
+        (cd crates && car"#,
+    r#"go "$@")
+    }
+    _z_car"#,
+    r#"go test -p p --lib through_a_wrapper --quiet || return 1
+    (cd crates && car"#,
+    r#"go +stable --locked test -p p --lib after_cargo_options) || return 1
+    _runci_guarded_test "Z guarded past an option" car"#,
+    r#"go --locked test -p p --lib guarded_past_an_option
+    _z_car"#,
+    r#"go test -p p --lib wrapped_list -- --list
+    _z_car"#,
+    r#"go build -p p --lib not_a_test
+}
 "#
 );
 
@@ -667,6 +712,10 @@ fn selftest_findings() -> Vec<String> {
         "after_a_case",
         "grepped",
         "in_another_lane",
+        "through_a_wrapper",
+        "after_cargo_options",
+        "guarded_past_an_option",
+        "wrapped_list",
     ] {
         if !runs.contains_key(name) {
             bad.push(format!("`{name}` is a filtered run and was not read"));
@@ -680,6 +729,15 @@ fn selftest_findings() -> Vec<String> {
         .is_some_and(|r| r.function != "layer_x")
     {
         bad.push("a case pattern's `)` closed the subshell it sits in".to_string());
+    }
+    if runs.contains_key("not_a_test") {
+        bad.push("a wrapper's `build` was read as a test run".to_string());
+    }
+    if runs
+        .get("guarded_past_an_option")
+        .is_some_and(|r| !r.guarded)
+    {
+        bad.push("a helper call with cargo options before `test` read as unguarded".to_string());
     }
     if runs.get("listed").is_some_and(|r| !r.lists) {
         bad.push("a `-- --list` run was read as one that runs tests".to_string());
@@ -697,11 +755,13 @@ fn selftest_findings() -> Vec<String> {
     // is every unguarded run of another lane: no table lets one stand.
     let want = [
         "after_a_case",
+        "after_cargo_options",
         "bare_filter",
         "captured_uncounted",
         "counted",
         "grepped",
         "in_another_lane",
+        "through_a_wrapper",
         "under_a_leg",
     ];
     if flagged != want {
@@ -712,9 +772,9 @@ fn selftest_findings() -> Vec<String> {
         ));
     }
     let want_tally = Tally {
-        guarded: 1,
-        listed: 1,
-        unguarded: 8,
+        guarded: 2,
+        listed: 2,
+        unguarded: 10,
     };
     if tally != want_tally {
         bad.push(format!("tally {}", tally.repr()));
@@ -776,8 +836,8 @@ impl Gate for UnguardedTestFilterLint {
             return report;
         }
         report.out(
-            "unguarded-test-filter selftest: OK (text vs command, guard, capture, list, heredoc \
-             and case)",
+            "unguarded-test-filter selftest: OK (text vs command, guard, capture, list, heredoc, \
+             case, wrapper and cargo options)",
         );
         report
     }
@@ -834,7 +894,7 @@ mod tests {
     #[test]
     fn unguarded_test_filter_lint_names_each_finding_by_line_and_lane() {
         let (failures, tally) = grade(FIXTURE);
-        assert_eq!(tally.unguarded, 8);
+        assert_eq!(tally.unguarded, 10);
         assert!(
             failures[0].starts_with(
                 "run-ci.sh:26: `cargo test` with the filter `after_a_case` in layer_x"
@@ -852,6 +912,44 @@ mod tests {
                 .any(|f| f.contains("filter `in_another_lane` in layer_y")
                     && f.contains("(2 such run(s))")),
             "{failures:?}"
+        );
+    }
+
+    #[test]
+    fn a_run_through_a_wrapper_or_past_cargo_options_is_held_like_cargo_test() {
+        let lane = |runs: &str| {
+            format!(
+                "layer_a() {{\n    _a_car{0}go() {{\n        (cd crates && car{0}go \"$@\")\n    }}\n\
+                 {runs}    _a_car{0}go test -p p --lib f -- --list\n}}\n",
+                ""
+            )
+        };
+        let bare = lane(&format!(
+            "    _a_car{0}go test -p p --lib wrapped\n    car{0}go --locked test -p p optioned\n",
+            ""
+        ));
+        let (failures, tally) = grade(&bare);
+        assert_eq!(
+            (tally.guarded, tally.listed, tally.unguarded),
+            (0, 1, 2),
+            "{failures:?}"
+        );
+        assert!(failures[0]
+            .starts_with("run-ci.sh:6: `cargo test` with the filter `optioned` in layer_a"));
+        assert!(failures[1]
+            .starts_with("run-ci.sh:5: `cargo test` with the filter `wrapped` in layer_a"));
+        // The same two runs held to their listing pass.
+        let held = lane(&format!(
+            "    _runci_guarded_test \"A w\" car{0}go test -p p --lib wrapped\n    \
+             _runci_guarded_test \"A o\" car{0}go --locked test -p p optioned\n",
+            ""
+        ));
+        let report = check_text(&held);
+        assert_eq!((report.code, report.stderr.as_str()), (0, ""));
+        assert_eq!(
+            report.stdout,
+            "unguarded-test-filter lint: 2 filtered `cargo test` run(s) in run-ci.sh: 2 via \
+             _runci_guarded_test, 0 unguarded; 1 list-only\n"
         );
     }
 

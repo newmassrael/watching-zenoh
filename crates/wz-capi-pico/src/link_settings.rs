@@ -13,7 +13,8 @@
 //! The statement is one sized struct (`crate::sized_in`), read whole and judged whole before it
 //! replaces the one stated for the same endpoint: a config never holds a width from one call and an
 //! origin from another that no single call judged. `z_open` judges the statements against the
-//! config and the session's width before anything is bound or dialled (`admit_at_open`).
+//! config before anything is bound or dialled (`admit_at_open`), and the engine each against the
+//! layer it opens the link or the group in (`LinkStatements::admit_under`).
 
 use core::ffi::{c_char, CStr};
 use core::mem::size_of;
@@ -21,7 +22,7 @@ use core::mem::size_of;
 use wz_session_core::link_settings::{
     LinkCarrier, LinkSettings, LinkSettingsRefused, LinkStatements,
 };
-use wz_session_core::policy::{SessionPolicy, SnResolution};
+use wz_session_core::policy::SnResolution;
 
 use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
@@ -77,6 +78,22 @@ pub struct zext_link_settings_t {
     pub reserved: [u8; 5],
     /// The link's first sequence number, read when `initial_sn_stated` is 1.
     pub initial_sn: u64,
+    /// The batch the link or the group offers, at most the session's or the group's; 0 for theirs.
+    pub batch_size: u16,
+    /// Zero.
+    pub reserved_pace: [u8; 2],
+    /// The keepalives a link sends in one lease; 0 for the session's. A link's alone.
+    pub keep_alive: u32,
+    /// The lease the link or the group advertises, in milliseconds; 0 for the session's.
+    pub lease_ms: u64,
+    /// How often the session beacons on a group, in milliseconds; 0 for the group's. A group's
+    /// alone.
+    pub join_interval_ms: u64,
+    /// How many members the session holds on a group, at most the group's own cap; 0 for the
+    /// group's. A group's alone.
+    pub max_members: u32,
+    /// Zero.
+    pub reserved_group: u32,
 }
 
 // The tests' statements start from it; the door writes its defaults row by row.
@@ -91,6 +108,13 @@ impl zext_link_settings_t {
         initial_sn_stated: 0,
         reserved: [0; 5],
         initial_sn: 0,
+        batch_size: 0,
+        reserved_pace: [0; 2],
+        keep_alive: 0,
+        lease_ms: 0,
+        join_interval_ms: 0,
+        max_members: 0,
+        reserved_group: 0,
     };
 }
 
@@ -101,12 +125,20 @@ const _: () = {
     assert!(core::mem::offset_of!(zext_link_settings_t, initial_sn_stated) == 10);
     assert!(core::mem::offset_of!(zext_link_settings_t, reserved) == 11);
     assert!(core::mem::offset_of!(zext_link_settings_t, initial_sn) == 16);
-    assert!(size_of::<zext_link_settings_t>() == 24);
+    assert!(core::mem::offset_of!(zext_link_settings_t, batch_size) == 24);
+    assert!(core::mem::offset_of!(zext_link_settings_t, reserved_pace) == 26);
+    assert!(core::mem::offset_of!(zext_link_settings_t, keep_alive) == 28);
+    assert!(core::mem::offset_of!(zext_link_settings_t, lease_ms) == 32);
+    assert!(core::mem::offset_of!(zext_link_settings_t, join_interval_ms) == 40);
+    assert!(core::mem::offset_of!(zext_link_settings_t, max_members) == 48);
+    assert!(core::mem::offset_of!(zext_link_settings_t, reserved_group) == 52);
+    assert!(size_of::<zext_link_settings_t>() == 56);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
 unsafe impl crate::sized_in::SizedIn for zext_link_settings_t {
-    const BASE: usize = size_of::<Self>();
+    // A program built before the batch, lease and pace hands the struct up to its origin.
+    const BASE: usize = core::mem::offset_of!(zext_link_settings_t, batch_size);
 }
 
 /// The width a code names: `None` for the session's, an `Err` for a code no constant names.
@@ -136,11 +168,16 @@ fn carrier_of(code: zext_link_carrier_t) -> Result<LinkCarrier, ZResult> {
 }
 
 /// The statement the program's struct makes, every member checked: the codes the constants name,
-/// a stated flag of 0 or 1, the reserved bytes zero. What the session core judges of it (the
-/// domain, the ring) is judged as the config keeps it ([`LinkStatements::state`]).
+/// a stated flag of 0 or 1, the reserved bytes zero, a count or a span of 0 the session's. What
+/// the session core judges of it (the domain, the ring, the layer outside it) is judged as the
+/// config keeps it ([`LinkStatements::state`]) and at the open.
 fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
     let sn_resolution = width_of(raw.sn_resolution)?;
-    if raw.reserved != [0; 5] || raw.reserved_size.iter().any(|byte| *byte != 0) {
+    if raw.reserved != [0; 5]
+        || raw.reserved_size.iter().any(|byte| *byte != 0)
+        || raw.reserved_pace != [0; 2]
+        || raw.reserved_group != 0
+    {
         return Err(Z_EINVAL);
     }
     let initial_sn = match raw.initial_sn_stated {
@@ -149,10 +186,19 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
         _ => return Err(Z_EINVAL),
     };
     let carrier = carrier_of(raw.carrier)?;
+    let max_members = match raw.max_members {
+        0 => None,
+        members => Some(usize::try_from(members).map_err(|_| Z_EINVAL)?),
+    };
     Ok(LinkSettings {
         sn_resolution,
         initial_sn,
         carrier,
+        batch_size: (raw.batch_size != 0).then_some(raw.batch_size),
+        lease_ms: (raw.lease_ms != 0).then_some(raw.lease_ms),
+        keep_alive: (raw.keep_alive != 0).then_some(raw.keep_alive),
+        join_interval_ms: (raw.join_interval_ms != 0).then_some(raw.join_interval_ms),
+        max_members,
     })
 }
 
@@ -162,6 +208,9 @@ fn refusal_code(refused: LinkSettingsRefused) -> ZResult {
         LinkSettingsRefused::WidthOutsideDomain { .. } => ZEXT_ERR_POLICY_OFF,
         LinkSettingsRefused::OriginPastRing { .. } => Z_EINVAL,
         LinkSettingsRefused::NoRoom => Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        LinkSettingsRefused::Zero(_)
+        | LinkSettingsRefused::NotOfItsKind(_)
+        | LinkSettingsRefused::PastOuter { .. } => Z_EINVAL,
     }
 }
 
@@ -193,7 +242,8 @@ pub unsafe extern "C" fn zext_link_settings_default(settings: *mut zext_link_set
 /// and for `ZEXT_LINK_CARRIER_PROGRAM` in a build without the program's transport;
 /// `Z_EINVAL` for a locator that is empty or not UTF-8, a width or carrier code no constant
 /// names, an `initial_sn_stated` other than 0 or 1, a reserved byte set, and an origin past the
-/// ring of the width the same statement states; `ZEXT_ERR_POLICY_OFF` for a width the build's
+/// ring of the width the same statement states; a batch, lease, keep-alive, beacon interval or
+/// member cap of 0 is the session's; `ZEXT_ERR_POLICY_OFF` for a width the build's
 /// `sn-resolution` domain leaves out; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room
 /// for a new endpoint. A refused call leaves the config as it was, the earlier statement included.
 ///
@@ -289,17 +339,16 @@ fn session_links<'c>(open: &OpenConfig<'c>) -> impl Iterator<Item = &'c str> + '
         .chain(open.listen.filter(|_| unicast))
 }
 
-/// The statements a session opened from `cfg` holds, or the code `z_open` answers, judged before
-/// anything is bound or dialled: `_Z_ERR_CONFIG_INVALID_VALUE` for a statement whose endpoint the
-/// config neither dials nor listens on, for an origin past the ring of the session's width
-/// (`policy`'s) when its statement leaves the width to the session, and for the program's
-/// transport stated for a link of a config handed none; `ZEXT_ERR_UNSUPPORTED` for any statement
-/// on the tokio engine; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the session's
-/// copy. A config that states nothing opens as it always has.
+/// The statements a session opened from `cfg` holds, or the code `z_open` answers, judged against
+/// the config before anything is bound or dialled: `_Z_ERR_CONFIG_INVALID_VALUE` for a statement
+/// whose endpoint the config neither dials nor listens on, and for the program's transport stated
+/// for a link of a config handed none; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for
+/// the session's copy. What a statement is judged by against the session's width, batch and a
+/// group's cap is the engine's, which knows each link's layer and refuses at its open before
+/// anything is bound or dialled. A config that states nothing opens as it always has.
 pub(crate) fn admit_at_open(
     cfg: &ConfigState,
     open: &OpenConfig<'_>,
-    policy: &SessionPolicy,
 ) -> Result<LinkStatements, ZResult> {
     let statements = &cfg.link_settings;
     if statements.is_empty() {
@@ -318,9 +367,6 @@ pub(crate) fn admit_at_open(
             || joined(locator)
     };
     if statements.first_unnamed(named).is_some() {
-        return Err(Z_ERR_CONFIG_INVALID_VALUE);
-    }
-    if statements.admit_under(policy.sn_resolution()).is_err() {
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
     #[cfg(feature = "app-transport")]
@@ -343,6 +389,7 @@ mod tests {
     use crate::config_limits::Stated;
     use crate::result::Z_EINVAL;
     use crate::session::{open_config, read_open, OpenRefused};
+    use wz_session_core::policy::SessionPolicy;
 
     /// The endpoints the tests' configs dial and listen on. Synthetic.
     const DIAL: &CStr = c"tcp/192.0.2.1:7447";
@@ -401,7 +448,7 @@ mod tests {
     /// What the open admits of `cfg`'s statements under the default policies.
     fn admitted(cfg: &ConfigState) -> Result<LinkStatements, ZResult> {
         let open = open_config(cfg).expect("a mode pico has a role for");
-        admit_at_open(cfg, &open, &SessionPolicy::defaults())
+        admit_at_open(cfg, &open)
     }
 
     /// What `z_open`'s reading of `cfg` answers.
@@ -448,11 +495,14 @@ mod tests {
     #[test]
     fn a_statement_is_kept_whole_and_replaced_whole() {
         let mut cfg = config(true);
-        let first = statement(
-            ZEXT_SN_RESOLUTION_BITS_16,
-            Some(0x1234),
-            ZEXT_LINK_CARRIER_SYSTEM,
-        );
+        let first = zext_link_settings_t {
+            lease_ms: 1_500,
+            ..statement(
+                ZEXT_SN_RESOLUTION_BITS_16,
+                Some(0x1234),
+                ZEXT_LINK_CARRIER_SYSTEM,
+            )
+        };
         assert_eq!(state(&mut cfg, DIAL, &first), Z_OK);
         assert_eq!(
             held(&cfg, DIAL),
@@ -460,6 +510,8 @@ mod tests {
                 sn_resolution: Some(SnResolution::Bits16),
                 initial_sn: Some(0x1234),
                 carrier: LinkCarrier::System,
+                lease_ms: Some(1_500),
+                ..LinkSettings::default()
             })
         );
         assert_eq!(held(&cfg, LISTEN), None, "a statement names one endpoint");
@@ -475,6 +527,7 @@ mod tests {
                 sn_resolution: None,
                 initial_sn: Some(9),
                 carrier: LinkCarrier::Config,
+                ..LinkSettings::default()
             }),
             "no member of the earlier statement survives"
         );
@@ -637,10 +690,10 @@ mod tests {
     }
 
     /// The open refuses, before anything is bound or dialled, a statement for an endpoint the
-    /// config neither dials nor listens on and an origin past the session's ring where the
-    /// statement leaves the width to the session; a config that states nothing opens as it always
-    /// has. Turned red by an open that drops a statement it cannot honour and opens the link
-    /// otherwise than stated.
+    /// config neither dials nor listens on, and hands the engine an origin it judges against the
+    /// link's own layer; a config that states nothing opens as it always has. Turned red by an
+    /// open that drops a statement it cannot honour, or judges an origin by a layer it does not
+    /// open the link in.
     #[test]
     fn the_open_refuses_a_statement_it_cannot_honour() {
         let cfg = config(false);
@@ -674,14 +727,89 @@ mod tests {
             Z_OK,
             "the session's width is the open's"
         );
-        assert_eq!(admitted(&cfg).err(), Some(Z_ERR_CONFIG_INVALID_VALUE));
+        // The engine judges it against the layer it opens the link in, before anything is dialled
+        // (`files::link_settings::cooperative::an_open_that_cannot_honour_a_statement_dials_nothing`).
         assert_eq!(
-            read(&cfg),
-            Err(OpenRefused::LinkSettings(Z_ERR_CONFIG_INVALID_VALUE))
+            admitted(&cfg).map(|held| held.of(DIAL.to_str().ok())),
+            Ok(Some(LinkSettings {
+                initial_sn: Some(past),
+                ..LinkSettings::default()
+            }))
         );
+        assert_eq!(read(&cfg), Ok(()));
         assert_eq!(
             OpenRefused::LinkSettings(Z_ERR_CONFIG_INVALID_VALUE).code(),
             Z_ERR_CONFIG_INVALID_VALUE
+        );
+    }
+
+    /// The batch, lease, keep-alive, beacon interval and member cap are read as stated, 0 as the
+    /// session's; their reserved bytes are zero; a program built before them hands a struct that
+    /// ends at the origin, which states none of them. Turned red by a member read off another's
+    /// bytes, a 0 read as a value, or a base past the origin.
+    #[test]
+    fn the_pace_members_are_read_and_zero_is_the_sessions() {
+        let mut cfg = config(false);
+        let raw = zext_link_settings_t {
+            batch_size: 512,
+            keep_alive: 3,
+            lease_ms: 1_500,
+            join_interval_ms: 250,
+            max_members: 6,
+            ..zext_link_settings_t::DEFAULT
+        };
+        assert_eq!(state(&mut cfg, DIAL, &raw), Z_OK);
+        assert_eq!(
+            held(&cfg, DIAL),
+            Some(LinkSettings {
+                batch_size: Some(512),
+                keep_alive: Some(3),
+                lease_ms: Some(1_500),
+                join_interval_ms: Some(250),
+                max_members: Some(6),
+                ..LinkSettings::default()
+            })
+        );
+        assert_eq!(state(&mut cfg, DIAL, &zext_link_settings_t::DEFAULT), Z_OK);
+        assert_eq!(held(&cfg, DIAL), Some(LinkSettings::default()));
+        for raw in [
+            zext_link_settings_t {
+                reserved_pace: [0, 1],
+                ..zext_link_settings_t::DEFAULT
+            },
+            zext_link_settings_t {
+                reserved_group: 1,
+                ..zext_link_settings_t::DEFAULT
+            },
+        ] {
+            assert_eq!(state(&mut cfg, DIAL, &raw), Z_EINVAL, "{raw:?}");
+        }
+        assert_eq!(held(&cfg, DIAL), Some(LinkSettings::default()));
+        // The struct of a program built before the pace members: it ends at the origin.
+        let earlier = zext_link_settings_t {
+            struct_size: core::mem::offset_of!(zext_link_settings_t, batch_size),
+            lease_ms: 9,
+            ..statement(
+                ZEXT_SN_RESOLUTION_BITS_16,
+                Some(3),
+                ZEXT_LINK_CARRIER_CONFIG,
+            )
+        };
+        assert_eq!(state(&mut cfg, DIAL, &earlier), Z_OK);
+        assert_eq!(
+            held(&cfg, DIAL),
+            Some(LinkSettings {
+                sn_resolution: Some(SnResolution::Bits16),
+                initial_sn: Some(3),
+                ..LinkSettings::default()
+            }),
+            "no byte past its size is read"
+        );
+        assert_eq!(
+            refusal_code(LinkSettingsRefused::Zero(
+                wz_session_core::link_settings::LinkMember::Lease
+            )),
+            Z_EINVAL
         );
     }
 
@@ -706,6 +834,7 @@ mod tests {
                     sn_resolution: Some(SnResolution::Bits16),
                     initial_sn: Some(5),
                     carrier: LinkCarrier::Config,
+                    ..LinkSettings::default()
                 })
             );
             assert_eq!(held.of(DIAL.to_str().ok()), None);

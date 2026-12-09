@@ -114,7 +114,7 @@ Out of scope:
   place now writes it as a batch of its own, which no frame wraps, nothing joins and no number
   is taken for, waits for room as a frame does and is kept where the link cannot begin it yet.
   Upstream's lean link writes each message whole and waits for the write
-  (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @ `pub(super) async fn send_with_link(`).
+  (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @ `pub(crate) async fn send_with_link(`).
 - Rows 2 and 3. A lend-only build already writes each in one lent slot, and a heap build in one
   vector, so a move gains little.
 ## 5. D4a-3 and what lies outside D4a

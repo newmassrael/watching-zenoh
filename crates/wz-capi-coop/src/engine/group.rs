@@ -639,6 +639,11 @@ pub(super) struct RowCells {
     /// Whether a member let go for a gap arrived again, which owes the group the asks a join of
     /// it makes ([`GroupFace::renew_asks`]).
     asks_again: Cell<bool>,
+    /// The member the datagram being read came from, as the read names it ahead of each datagram's
+    /// records (`IterationEvent::MulticastSource`): what a get addressed to one node, asked of the
+    /// group, takes the replies and the Final of that member alone by ([`GroupNotes::sender`]).
+    #[cfg(wz_group_senders)]
+    sender: Cell<Option<MulticastPeerId>>,
     /// A JOIN asked of the session since its last step looked ([`Self::ask_join`]): by any holder
     /// of the row's send place, so a word another thread may write while the session steps.
     join_asked: AtomicBool,
@@ -673,6 +678,8 @@ impl RowCells {
             row_due: Cell::new(None),
             gap_lost: RefCell::new(GapLost::new(room)),
             asks_again: Cell::new(false),
+            #[cfg(wz_group_senders)]
+            sender: Cell::new(None),
             join_asked: AtomicBool::new(false),
             owed: Cell::new(None),
             answer_owed: AtomicBool::new(false),
@@ -774,7 +781,8 @@ impl RowCells {
     /// makes. A member let go of for a gap held declarations this node then retracted, and
     /// zenoh-pico asks nothing of a member that arrives, so nothing else tells it what that
     /// member declared. A member that left another way is owed nothing: its arrival is a JOIN
-    /// as any first one, which the member answers by declaring as it does to every new peer.
+    /// as any first one, which the member answers by declaring as it does to every new peer. Where
+    /// a get may take one member's answers alone, the member each datagram came from is kept.
     fn note_members(&self, event: &IterationEvent<'_, '_>) {
         match event {
             IterationEvent::MulticastPeerLost(lost)
@@ -787,6 +795,8 @@ impl RowCells {
             {
                 self.asks_again.set(true);
             }
+            #[cfg(wz_group_senders)]
+            IterationEvent::MulticastSource(member) => self.sender.set(Some(*member)),
             _ => {}
         }
     }
@@ -1469,16 +1479,25 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             self.engine.policy,
             limits,
         );
-        // The width the group's Join states and the origin its conduits start at, where its
-        // endpoint states them apart from the session's (`link-settings`).
+        // The width, batch, lease and beacon interval the group's Join states, the members the
+        // session holds on it and the origin its conduits start at, where its endpoint states them
+        // apart from the group's profile (`link-settings`). The open judged the batch and the
+        // member cap at most the profile's.
         #[cfg(feature = "link-settings")]
         let stated = plan.stated();
         #[cfg(feature = "link-settings")]
-        let params = MulticastParams {
-            seq_num_res: stated
-                .and_then(|stated| stated.sn_resolution)
-                .map_or(params.seq_num_res, |width| width as u8),
-            ..params
+        let params = match stated {
+            Some(stated) => MulticastParams {
+                seq_num_res: stated
+                    .sn_resolution
+                    .map_or(params.seq_num_res, |width| width as u8),
+                batch_size: stated.batch(params.batch_size),
+                lease_ms: stated.lease(params.lease_ms),
+                join_interval_ms: stated.join_interval_ms.unwrap_or(params.join_interval_ms),
+                max_sessions: stated.max_members.or(params.max_sessions),
+                ..params
+            },
+            None => params,
         };
         #[cfg(feature = "link-settings")]
         let initial_sn = stated.and_then(|stated| stated.initial_sn);
@@ -1771,6 +1790,21 @@ impl<
         &self.counts
     }
 
+    /// The messages the group's link lost in this join's life
+    /// (`GroupTxCounts::messages_lost_this_life`), which each member of the group reports as its
+    /// link's: `None` in a build that keeps no such count (`link-facts`).
+    #[cfg(feature = "connectivity")]
+    pub(super) fn messages_lost_this_life(&self) -> Option<u64> {
+        #[cfg(feature = "link-facts")]
+        {
+            Some(u64::from(self.counts().messages_lost_this_life()))
+        }
+        #[cfg(not(feature = "link-facts"))]
+        {
+            None
+        }
+    }
+
     /// How many messages the group dropped before they reached its socket (`transport-stats`):
     /// the session's own, of every priority, that found no room within their wait, and the replies
     /// past the reply limit or the socket's room (`GroupTxCore::drops_total`), as the tokio
@@ -1892,6 +1926,21 @@ impl<
         }
         let members = self.table().map_or(0, MemberTable::active_peers);
         u32::try_from(members).unwrap_or(u32::MAX)
+    }
+
+    /// Whether a member of the group now is the node `node` names, by the id its JOIN gave: a get
+    /// addressed to that node that no link reaches is asked of such a group alone.
+    #[cfg(feature = "query")]
+    pub(super) fn holds_member(&self, node: &wz_session_core::session_zid::SessionZid) -> bool {
+        !self.has_ended()
+            && self.table().is_some_and(|table| {
+                table.members().any(|member| {
+                    wz_session_core::peer_target::names_node(
+                        node.as_slice(),
+                        member.peer.as_slice(),
+                    )
+                })
+            })
     }
 
     /// Ask the group the query `rid` on `keyexpr`, named to the peers as `wire`, asking what
@@ -3425,6 +3474,13 @@ impl<
     /// Note `event` against the group's members (`RowCells::note_members`).
     pub(super) fn note(&self, event: &IterationEvent<'_, '_>) {
         self.reads.cells().note_members(event);
+    }
+
+    /// The member the record being handed came from, by the id its JOIN gave, as the read named it
+    /// ahead of the record's datagram; `None` before the group's read named one.
+    #[cfg(wz_group_senders)]
+    pub(super) fn sender(&self) -> Option<MulticastPeerId> {
+        self.reads.cells().sender.get()
     }
 
     /// Whether the session's rules judge the group's records: where it governs its groups

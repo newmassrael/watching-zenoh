@@ -362,13 +362,29 @@ typedef struct zext_open_options_t {
   size_t count;
 } zext_open_options_t;
 
+/* What a step of zext_close that fails does (zext_close_options_t's
+ * on_failure). */
+typedef uint32_t zext_close_failure_t;
+#define ZEXT_CLOSE_CONTINUE ((zext_close_failure_t)0)  /* every step, then the close */
+#define ZEXT_CLOSE_KEEP_OPEN ((zext_close_failure_t)1) /* stop, the session open */
+
+/* What zext_close does with a get or a query the session still owes its
+ * program (zext_close_options_t's pending). */
+typedef uint32_t zext_close_pending_t;
+#define ZEXT_CLOSE_PENDING_END ((zext_close_pending_t)0)    /* ended, as z_close */
+#define ZEXT_CLOSE_PENDING_REFUSE ((zext_close_pending_t)1) /* the close refused */
+
 /* What zext_close adds to z_close, sized by the program: the entities of
  * declarations, an array of count elements, are undeclared before the
- * session is closed. */
+ * session is closed; on_failure and pending say what a failed step and what
+ * is still pending do. A program sized before on_failure states neither and
+ * has z_close's behaviour. */
 typedef struct zext_close_options_t {
   size_t struct_size;
   zext_declaration_t *declarations;
   size_t count;
+  zext_close_failure_t on_failure;
+  zext_close_pending_t pending;
 } zext_close_options_t;
 
 #if defined(ZEXT_FEATURE_OPEN_DECLARED) && ZEXT_FEATURE_OPEN_DECLARED == 1
@@ -403,11 +419,22 @@ ZEXT_API z_result_t ZEXT_CALL zext_open(z_owned_session_t *session,
                                         const zext_open_options_t *ext);
 
 /* z_close, after the entities of ext's declarations are undeclared, the last
- * first, each through its kind's undeclare function (its entity left null; a
- * null entity is passed over). Every step is made; the answer is the first
- * step's that was not Z_OK. ext NULL, or a count of 0, is z_close.
+ * first, each through its kind's undeclare function (its entity left null
+ * whatever it answers; a null entity is passed over). With
+ * ZEXT_CLOSE_CONTINUE every step is made; the answer is the first step's that
+ * was not Z_OK. With ZEXT_CLOSE_KEEP_OPEN the first such step stops the
+ * close: the elements before it stay declared, the session stays open, and
+ * the answer is that step's; a later call with the same array passes over the
+ * entities left null and goes on. With ZEXT_CLOSE_PENDING_REFUSE a session
+ * that still has a get waiting for its end, or a query waiting for its Final
+ * (held by the program or not yet sent), is not closed and the answer is
+ * ZEXT_ERR_CLOSE_PENDING: read before the first step, nothing undone; and
+ * again at the close, under the hold every get begins in, so a get begun
+ * between is never ended by the close (the steps made, the session open).
+ * ext NULL, or a count of 0 with neither member set, is z_close.
  * ZEXT_ERR_NULL for a NULL session or a NULL array of a count; Z_EINVAL for an
- * ext whose struct_size is short of the struct, or an array whose sizes
+ * ext whose struct_size is short of the struct (its base is the struct
+ * before on_failure), a member no ZEXT_CLOSE_* names, or an array whose sizes
  * zext_open refuses; ZEXT_ERR_UNSUPPORTED for an ext longer than this
  * library's with a byte set past it; nothing undeclared or closed on these.
  * Requires: open-declared. Stable. */

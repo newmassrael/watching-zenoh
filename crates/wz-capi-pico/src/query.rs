@@ -432,11 +432,11 @@ pub(crate) struct QueryMarshal {
     /// synthesised per call for the same reason every cached view here is: the
     /// accessor returns a pointer, and a stack temporary would dangle.
     source_info: Option<crate::pubsub::z_source_info_t>,
-    /// The query's ENCODING, if it carried one. Unlike the payload this stays
-    /// an `Option`, because `z_query_encoding` hands back a POINTER and pico
-    /// distinguishes "no encoding" from "the default encoding". Held in the
-    /// marshal and pointed at by `loaned_encoding` once [`Self::bind`] runs, so
-    /// it is let go of with the marshal and costs no allocation of its own.
+    /// The query's ENCODING, if it carried one. A query that carried none lends
+    /// the default encoding's constant view rather than a view of its own
+    /// (`z_query_encoding`). Held in the marshal and pointed at by
+    /// `loaned_encoding` once [`Self::bind`] runs, so it is let go of with the
+    /// marshal and costs no allocation of its own.
     encoding: Option<crate::encoding::EncodingState>,
     /// The query's value payload, EMPTY when the query carried no value ext.
     ///
@@ -2065,12 +2065,13 @@ unsafe fn send_reply(
     })
 }
 
-/// The query's ENCODING, or NULL when it carried none (pico
-/// `z_query_encoding`).
+/// The query's ENCODING (pico `z_query_encoding`): the DEFAULT encoding when the
+/// query carried none.
 ///
-/// NULL is reachable and meaningful: pico's `_z_query_t` holds the encoding of
-/// the query's VALUE, and a query with no value has none. `z_queryable_attachment.c`
-/// reads it only after checking the payload, which is the same guard.
+/// pico's `_z_query_t` holds the encoding of the query's VALUE by value, the null
+/// encoding when the query carried none, and its accessor answers that value's
+/// address, never NULL (`vendor/zenoh-pico/src/api/api.c` @
+/// `return &_Z_RC_IN_VAL(query)->_value.encoding;`).
 #[no_mangle]
 pub unsafe extern "C" fn z_query_encoding(
     query: *const z_loaned_query_t,
@@ -2080,7 +2081,7 @@ pub unsafe extern "C" fn z_query_encoding(
     }
     let marshal = &*(query as *const QueryMarshal);
     if marshal.encoding.is_none() {
-        return core::ptr::null();
+        return crate::encoding::z_encoding_loan_default();
     }
     &marshal.loaned_encoding as *const crate::encoding::z_loaned_encoding_t
 }
@@ -3448,7 +3449,8 @@ mod tests {
     /// `z_query_encoding` hands out points inside the marshal, so the query's encoding took no
     /// allocation of its own and goes with the marshal, and it reads what the view carried. A
     /// query kept past its callback holds an encoding of its own, which reads the same once the
-    /// marshal it was copied from is gone; a query that carried none hands out none.
+    /// marshal it was copied from is gone; a query that carried none hands out the default
+    /// encoding, never NULL.
     #[test]
     fn a_querys_encoding_is_held_in_its_marshal() {
         let view = EncodedQuery {
@@ -3504,7 +3506,11 @@ mod tests {
         let none_query = &none as *const QueryMarshal as *const z_loaned_query_t;
         // SAFETY: a query this crate marshalled and bound.
         let carried = unsafe { z_query_encoding(none_query) };
-        assert!(carried.is_null(), "no encoding carried, none handed out");
+        assert_eq!(
+            carried,
+            crate::encoding::z_encoding_loan_default(),
+            "no encoding carried, the default handed out"
+        );
     }
 
     /// A loaned query answered outside the callback it was handed to has no responder: the reply

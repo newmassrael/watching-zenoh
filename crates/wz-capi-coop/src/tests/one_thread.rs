@@ -269,13 +269,20 @@ mod listen {
     }
 
     /// Whether the other end has closed `stream` within `within`: a read that returns end of
-    /// stream. A stream still open is a read that times out.
+    /// stream, past what the other end wrote before it. A stream still open is a read that times
+    /// out.
     fn closed_by_peer(stream: &mut TcpStream, within: Duration) -> bool {
         stream
             .set_read_timeout(Some(within))
             .expect("a read timeout");
-        let mut byte = [0u8; 1];
-        matches!(stream.read(&mut byte), Ok(0))
+        let mut buf = [0u8; 64];
+        loop {
+            match stream.read(&mut buf) {
+                Ok(0) => return true,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
     }
 
     /// A listener of one thread takes two clients of one thread, hears what each puts, and holds
@@ -467,13 +474,14 @@ mod listen {
     }
 
     /// A connection that arrives when a listener of one thread holds as many faces as it may is
-    /// closed unread, and the face it holds stands: the face table gives the link no row. CONTROL:
-    /// with room for another face the connection is kept, its handshake under way. Twin of
+    /// closed, told why first under the session's `link-refusal` policy, and the face it holds
+    /// stands: the face table gives the link no row. CONTROL: with room for another face the
+    /// connection is kept, its handshake under way. Twin of
     /// `listen::a_connection_past_max_faces_is_closed_unread`. Turned red by a take of a face
-    /// past `max_faces` (`AddedFaces::takes_a_face`), or an accept that makes a link's session where
+    /// past `max_faces` (`AddedFaces::take_face`), or an accept that makes a link's session where
     /// the table gave no row (`Session::accept_links`).
     #[test]
-    fn a_connection_past_max_faces_is_closed_unread_by_a_listener_of_one_thread() {
+    fn a_connection_past_max_faces_is_closed_by_a_listener_of_one_thread() {
         let (full, endpoint) = listening(0xa1, |config| config.max_faces = 1);
         let held = client(&endpoint, 0xc1);
         eventually("the one face to be up", || faces_up(&full) == 1);

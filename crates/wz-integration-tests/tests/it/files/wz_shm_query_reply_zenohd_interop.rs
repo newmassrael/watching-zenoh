@@ -514,17 +514,35 @@ fn assert_value_reached_the_queryable_through_shared_memory(run: &GetterRun) {
 /// [`shm_value_extension_overruns_its_frame`].
 ///
 /// The relay runs on threads of its own: one that waits for wz to dial and then carries
-/// what the router sends, and one that carries what wz sends. A test that fails before
-/// wz dials leaves the first parked on its accept, which ends with the test process.
+/// what the router sends, and one that carries what wz sends. Its wait for wz ends at a
+/// deadline, as wz dials the moment its session opens toward the router.
 fn tap(router_port: u16) -> (u16, Arc<StdMutex<Vec<u8>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("tap bind");
     let port = listener.local_addr().expect("tap addr").port();
     let seen: Arc<StdMutex<Vec<u8>>> = Arc::default();
     let keep = seen.clone();
     std::thread::spawn(move || {
-        let Ok((mut wz, _)) = listener.accept() else {
-            return;
+        listener
+            .set_nonblocking(true)
+            .expect("tap non-blocking accept");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut wz = loop {
+            match listener.accept() {
+                Ok((wz, _)) => break wz,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "wz never dialled the tap: its session did not open toward the router \
+                         (refused, or failed before its link), and the test that made the tap \
+                         reports why"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => return,
+            }
         };
+        // An accepted stream may take the listener's non-blocking flag on some systems.
+        wz.set_nonblocking(false).expect("tap blocking stream");
         let mut router = TcpStream::connect(("127.0.0.1", router_port)).expect("tap connect");
         let (mut wz_up, mut router_up) = (
             wz.try_clone().expect("dup the wz end"),

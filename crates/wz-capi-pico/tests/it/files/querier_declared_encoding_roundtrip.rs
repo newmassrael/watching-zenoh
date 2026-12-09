@@ -50,7 +50,8 @@ use wz_capi_pico::{
 use wz_host_test_support::free_port;
 
 /// The encoding each query carried, rendered as the string a C program reads
-/// with `z_encoding_to_string`, or `None` when it carried none.
+/// with `z_encoding_to_string`, or `None` for a NULL encoding, which the accessor never
+/// answers.
 type Seen = Option<String>;
 
 struct QueryCtx {
@@ -304,9 +305,10 @@ fn a_querier_declared_with_an_encoding_sends_it_as_the_default_of_every_get() {
         get(&plain, None);
         let got = wait_for(&seen, 1);
         assert_eq!(
-            got[0], None,
-            "a querier declared with NULL options sends no encoding: ARM 1 measured the \
-             option and not something the runtime stamps on every query"
+            got[0],
+            Some(String::from("zenoh/bytes")),
+            "a querier declared with NULL options sends no encoding, read as the default: \
+             ARM 1 measured the option and not something the runtime stamps on every query"
         );
 
         z_undeclare_querier(z_querier_move(&mut plain));

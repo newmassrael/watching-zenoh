@@ -27,23 +27,20 @@
 //! spellings of one module are one gate. An empty dispatch table, or no lane on the ledger, is a
 //! failure rather than a clean pass.
 //!
-//! # The ratchet
+//! No lane off the ledger stops between two or more checks: a line ending `|| return 1` that runs
+//! a gate, a `cargo` command or a `_runci_guarded_test` is a check, a gate's spellings and modes
+//! counting as one, and a lane with two of them is a finding of its own, since the first red hides
+//! the rest.
 //!
-//! Two counts of what still hides a red, each held by `RATCHET` at exactly what the script has, so
-//! it can only fall: a rise is a finding, and a fall is a finding until `RATCHET` is lowered to it.
-//!
-//! 1. Lanes off the ledger that stop between two or more checks: lines ending `|| return 1` that
-//!    run a gate, a `cargo` command or a `_runci_guarded_test`, a gate's spellings and modes
-//!    counting as one check.
-//! 2. `cargo test` commands anywhere in the script that can run more than one test binary and
-//!    carry no `--no-fail-fast`, so the first binary that fails stops the rest unseen. One binary
-//!    is one package (at most one `-p`, no `--workspace`) and exactly one target (`--lib`,
-//!    `--doc`, or one `--test`, `--bin`, `--example` or `--bench`); `"${WZ_TEST_ARGS[@]}"`
-//!    and `"${WZ_TEST_TARGET[@]}"` are one `--test`, which is all `wz_test_args` writes there
-//!    (`scripts/lib/test_target.sh`). A target this reader cannot see, such as one a variable
-//!    holds, is not one target. A function that runs `cargo` with its own arguments (`cargo "$@"`,
-//!    the lanes' `_<lane>_cargo` wrappers) is read as `cargo` where it is called, and a leg's
-//!    command (`_runci_leg <leg> ... -- <command>`) is read as that command.
+//! No `cargo test` anywhere in the script can run more than one test binary and carry no
+//! `--no-fail-fast`, since the first binary that fails would stop the rest unseen; each such
+//! command is a finding of its own, by line. One binary is one package (at most one `-p`, no
+//! `--workspace`) and exactly one target (`--lib`, `--doc`, or one `--test`, `--bin`,
+//! `--example` or `--bench`); `"${WZ_TEST_ARGS[@]}"` and `"${WZ_TEST_TARGET[@]}"` are one
+//! `--test`, which is all `wz_test_args` writes there (`scripts/lib/test_target.sh`). A target this reader cannot see, such as one a variable holds,
+//! is not one target. A function that runs `cargo` with its own arguments (`cargo "$@"`, the
+//! lanes' `_<lane>_cargo` wrappers) is read as `cargo` where it is called, and a leg's command
+//! (`_runci_leg <leg> ... -- <command>`) is read as that command.
 //!
 //! No line of the script sets a `RETURN` trap. `run_layer` runs a lane with functrace on, so such
 //! a trap fires as every function the lane calls returns, each leg and each function inside a
@@ -51,6 +48,12 @@
 //! removes a lane's files leaves the legs after the first reading files already gone, and a leg
 //! that must refuse a missing file then passes. A lane's files go under the directory
 //! `run_layer` removes after it (`_runci_lane_mktemp`).
+//!
+//! No line prints a decline itself: an `echo` or `printf` whose words say `SKIP` is written as
+//! `_runci_skip`, which prints it and marks the leg running as one that ran nothing
+//! (`_runci_leg_declines`), so a ledger whose every leg declined closes on a decline and not on an
+//! OK line. The `_*_unavailable` helpers, whose SKIP lines the decline reading audits, print their
+//! own, and each of them calls `_runci_leg_declines`.
 //!
 //! # Differences from the script
 //!
@@ -116,23 +119,20 @@ static RETURN_TRAP: LazyLock<Re> = LazyLock::new(|| {
         pyre::NONE,
     )
 });
+/// A column-0 function definition.
+static TOP_FUNCTION: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"^([A-Za-z_][A-Za-z0-9_]*)\(\)\s*\{", pyre::NONE));
+/// A `_*_unavailable` helper's name: the family the decline reading audits.
+static DECLINE_HELPER: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"^_[a-z0-9_]+_unavailable$", pyre::NONE));
+static SKIP_WORD: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bSKIP\b", pyre::NONE));
+/// A command substitution with none inside it, read as one word of the line around it: the
+/// words of `echo "[$(date)] X SKIP"` are those of one `echo`.
+static COMMAND_SUBSTITUTION: LazyLock<Re> = LazyLock::new(|| Re::new(r"\$\([^()]*\)", pyre::NONE));
+/// What marks the leg running as one that declined.
+const DECLINES: &str = "_runci_leg_declines";
 static SETTLE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r#"_runci_legs_settle\s+"\$name""#, pyre::NONE));
-
-/// The two counts of [the ratchet](self#the-ratchet).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Ratchet {
-    /// Lanes off the ledger that stop between two or more checks.
-    pub stop_lanes: usize,
-    /// `cargo test` commands that can run more than one test binary with no `--no-fail-fast`.
-    pub fail_fast: usize,
-}
-
-/// What the script holds today. Lowered with every lane that leaves either count; never raised.
-pub const RATCHET: Ratchet = Ratchet {
-    stop_lanes: 24,
-    fail_fast: 26,
-};
 
 /// A numbered line.
 type Numbered = Vec<(usize, String)>;
@@ -476,7 +476,7 @@ static FUNCTION_OPEN: LazyLock<Re> =
 /// The functions of the script that run `cargo` with their own arguments, each named by the
 /// definition that holds its forwarding line: that line's own, or the nearest one above it opened
 /// at a smaller indent.
-fn cargo_wrappers(lines: &[&str]) -> BTreeSet<String> {
+pub(crate) fn cargo_wrappers(lines: &[&str]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for (i, line) in lines.iter().enumerate() {
         if !simple_commands(line).iter().any(|w| forwards_to_cargo(w)) {
@@ -697,8 +697,83 @@ fn check_ledger(lane: &str, code: &[(usize, String)]) -> (Vec<String>, usize) {
     (out, declared.len())
 }
 
+/// The column-0 function each line is in, `None` outside every one.
+fn owners(lines: &[&str]) -> Vec<Option<String>> {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut current: Option<String> = None;
+    for line in lines {
+        if let Some(m) = TOP_FUNCTION.match_(line) {
+            current = Some(m.g(1).to_string());
+        }
+        out.push(current.clone());
+        if CLOSING_BRACE.match_(line).is_some() {
+            current = None;
+        }
+    }
+    out
+}
+
+fn in_decline_helper(owner: &[Option<String>], n: usize) -> bool {
+    owner[n - 1]
+        .as_deref()
+        .is_some_and(|f| DECLINE_HELPER.is_match(f))
+}
+
+/// The lines that print a decline themselves, an `echo` or `printf` with `SKIP` among its words,
+/// outside a `_*_unavailable` helper: a decline no leg is told of.
+fn own_declines(lines: &[&str]) -> Numbered {
+    let owner = owners(lines);
+    let numbered: Numbered = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (i + 1, l.to_string()))
+        .collect();
+    logical(&numbered)
+        .into_iter()
+        .filter(|(n, line)| {
+            let line = COMMAND_SUBSTITUTION.sub(line, |_| "_".to_string());
+            !in_decline_helper(&owner, *n)
+                && simple_commands(&line)
+                    .iter()
+                    .any(|w| prints_skip(w.as_slice()))
+        })
+        .collect()
+}
+
+/// Whether a simple command is an `echo` or `printf` with `SKIP` among its words.
+fn prints_skip(words: &[String]) -> bool {
+    let words = command_words(words);
+    matches!(words.first().map(String::as_str), Some("echo" | "printf"))
+        && words[1..].iter().any(|w| SKIP_WORD.is_match(w))
+}
+
+/// The `_*_unavailable` helpers that never call `_runci_leg_declines`: a leg one of them declines
+/// counts as a leg that ran.
+fn unmarked_helpers(lines: &[&str]) -> Vec<String> {
+    let owner = owners(lines);
+    let mut marks: BTreeMap<String, bool> = BTreeMap::new();
+    for (i, line) in lines.iter().enumerate() {
+        let Some(helper) = owner[i].as_deref().filter(|f| DECLINE_HELPER.is_match(f)) else {
+            continue;
+        };
+        let marked = marks.entry(helper.to_string()).or_insert(false);
+        if !py::lstrip(line).starts_with('#')
+            && simple_commands(line)
+                .iter()
+                .any(|w| command_words(w).first().map(String::as_str) == Some(DECLINES))
+        {
+            *marked = true;
+        }
+    }
+    marks
+        .into_iter()
+        .filter(|(_, marked)| !marked)
+        .map(|(helper, _)| helper)
+        .collect()
+}
+
 /// The findings and the summary for one run-ci.sh text.
-pub fn grade(text: &str, ratchet: &Ratchet) -> (Vec<String>, String) {
+pub fn grade(text: &str) -> (Vec<String>, String) {
     let mut findings = Vec::new();
     let table = lanes(text);
     if table.is_empty() {
@@ -718,6 +793,8 @@ pub fn grade(text: &str, ratchet: &Ratchet) -> (Vec<String>, String) {
         "_runci_leg",
         "_runci_legs_close",
         "_runci_legs_settle",
+        "_runci_skip",
+        DECLINES,
     ] {
         let defined = Re::new(&format!(r"^{}\(\)\s*\{{", pyre::escape(func)), pyre::M);
         if !defined.is_match(text) {
@@ -749,8 +826,20 @@ pub fn grade(text: &str, ratchet: &Ratchet) -> (Vec<String>, String) {
             ));
         }
     }
+    for (n, l) in own_declines(&lines) {
+        findings.push(format!(
+            "line {n}: prints its own decline (`{}`); print it with `_runci_skip`, which marks \
+             the leg running as one that ran nothing",
+            first_chars(py::strip(&l), 60)
+        ));
+    }
+    for helper in unmarked_helpers(&lines) {
+        findings.push(format!(
+            "`{helper}` prints a decline and never calls `{DECLINES}`, so a leg it declines \
+             counts as a leg that ran"
+        ));
+    }
     let (mut ledger_lanes, mut legs) = (0, 0);
-    let mut stopping: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut by_lane: Vec<&(String, String)> = table.iter().collect();
     by_lane.sort_by(|a, b| a.1.cmp(&b.1));
     for (func, lane) in by_lane {
@@ -776,9 +865,13 @@ pub fn grade(text: &str, ratchet: &Ratchet) -> (Vec<String>, String) {
                 ));
             }
         }
-        let checks = stop_checks(&code, &wrappers);
+        let checks: Vec<String> = stop_checks(&code, &wrappers).into_iter().collect();
         if checks.len() >= 2 {
-            stopping.insert(lane.clone(), checks.into_iter().collect());
+            findings.push(format!(
+                "Layer {lane} stops between two or more checks off the leg ledger ({}); the \
+                 first red hides the rest, so put the lane on the ledger",
+                checks.join(", ")
+            ));
         }
     }
     if ledger_lanes == 0 {
@@ -788,47 +881,17 @@ pub fn grade(text: &str, ratchet: &Ratchet) -> (Vec<String>, String) {
                 .to_string(),
         );
     }
-    let held = |count: usize, held: usize, what: &str, which: String| match count.cmp(&held) {
-        std::cmp::Ordering::Greater => Some(format!(
-            "{count} {what}, where the ratchet holds {held}; the first red in each hides the rest: \
-             {which}"
-        )),
-        std::cmp::Ordering::Less => Some(format!(
-            "{count} {what}, where the ratchet holds {held}; lower it to {count} in this file so \
-             the count cannot rise back"
-        )),
-        std::cmp::Ordering::Equal => None,
-    };
-    let stop_which = stopping
-        .iter()
-        .map(|(lane, checks)| format!("{lane} ({})", checks.join(", ")))
-        .collect::<Vec<_>>()
-        .join("; ");
-    findings.extend(held(
-        stopping.len(),
-        ratchet.stop_lanes,
-        "lane(s) off the ledger stop between two or more checks",
-        stop_which,
-    ));
-    let tests = fail_fast_tests(text, &wrappers);
-    let test_which = tests
-        .iter()
-        .map(|(n, l)| format!("line {n} `{}`", first_chars(py::strip(l), 60)))
-        .collect::<Vec<_>>()
-        .join("; ");
-    findings.extend(held(
-        tests.len(),
-        ratchet.fail_fast,
-        "`cargo test` command(s) can run more than one test binary with no `--no-fail-fast`",
-        test_which,
-    ));
+    for (n, l) in fail_fast_tests(text, &wrappers) {
+        findings.push(format!(
+            "line {n}: `{}` can run more than one test binary with no `--no-fail-fast`; the \
+             first red binary hides the rest, so add `--no-fail-fast` or name one target",
+            first_chars(py::strip(&l), 60)
+        ));
+    }
     let summary = format!(
-        "{} lane(s), {ledger_lanes} on the leg ledger with {legs} leg(s); {} lane(s) stopping \
-         between checks and {} multi-binary `cargo test` without `--no-fail-fast`, as the \
-         ratchet holds",
-        table.len(),
-        stopping.len(),
-        tests.len()
+        "{} lane(s), {ledger_lanes} on the leg ledger with {legs} leg(s); every `cargo test` runs \
+         past a red binary",
+        table.len()
     );
     (findings, summary)
 }
@@ -851,7 +914,7 @@ fn check_with(corpus: &Corpus, root: &Path) -> Report {
             ))
         }
     };
-    let (findings, summary) = grade(&text, &RATCHET);
+    let (findings, summary) = grade(&text);
     let mut report = Report::default();
     for finding in &findings {
         report.err(format!("  runci-leg-ledger: FAIL -- {finding}"));
@@ -871,6 +934,8 @@ const RUNTIME: &str = concat!(
     "_runci_leg() {\n    :\n}\n",
     "_runci_legs_close() {\n    :\n}\n",
     "_runci_legs_settle() {\n    :\n}\n",
+    "_runci_skip() {\n    :\n}\n",
+    "_runci_leg_declines() {\n    :\n}\n",
     "run_layer() {\n",
     "    if \"$@\"; then\n",
     "        _runci_legs_settle \"$name\" 0 || return 1\n",
@@ -910,19 +975,12 @@ fn fixture(ledger: &str, stopper: &str, dispatch: &str) -> String {
     format!("{RUNTIME}{ledger}{stopper}{dispatch}")
 }
 
-/// One arm: its label, the text, the finding it must produce (none: no finding at all) and the
-/// ratchet it is graded with.
+/// One arm: its label, the text and the finding it must produce (none: no finding at all).
 struct Arm {
     label: &'static str,
     text: String,
     needle: Option<&'static str>,
-    ratchet: Ratchet,
 }
-
-const NOTHING_HELD: Ratchet = Ratchet {
-    stop_lanes: 0,
-    fail_fast: 0,
-};
 
 fn arms() -> Vec<Arm> {
     let clean = fixture(LEDGER, STOPPER, DISPATCH_TABLE);
@@ -930,7 +988,6 @@ fn arms() -> Vec<Arm> {
         label,
         text,
         needle,
-        ratchet: NOTHING_HELD,
     };
     let in_b = |line: &str| {
         clean.replacen(
@@ -939,10 +996,8 @@ fn arms() -> Vec<Arm> {
             1,
         )
     };
-    const STOPS: &str =
-        "lane(s) off the ledger stop between two or more checks, where the ratchet holds 0";
-    const FAST: &str =
-        "command(s) can run more than one test binary with no `--no-fail-fast`, where";
+    const STOPS: &str = "stops between two or more checks off the leg ledger";
+    const FAST: &str = "can run more than one test binary with no `--no-fail-fast`; the first";
     let wired = clean.replace(
         "python3 scripts/lib/one.py",
         "bash scripts/wz-verify.sh one",
@@ -1135,35 +1190,14 @@ fn arms() -> Vec<Arm> {
             two_gates.clone(),
             Some(STOPS),
         ),
-        Arm {
-            ratchet: Ratchet {
-                stop_lanes: 1,
-                fail_fast: 0,
-            },
-            ..arm("the same lane, held by the ratchet", two_gates, None)
-        },
-        Arm {
-            ratchet: Ratchet {
-                stop_lanes: 1,
-                fail_fast: 0,
-            },
-            ..arm(
-                "a stop ratchet above what the script has",
-                clean.clone(),
-                Some("lower it to 0"),
-            )
-        },
-        Arm {
-            ratchet: Ratchet {
-                stop_lanes: 0,
-                fail_fast: 1,
-            },
-            ..arm(
-                "a fail-fast ratchet above what the script has",
-                clean.clone(),
-                Some("lower it to 0"),
-            )
-        },
+        arm(
+            "two fail-fast tests, each its own finding",
+            two_gates.replace(
+                "    return 0\n}\n",
+                "    cargo test --workspace\n    cargo test -p x --tests\n    return 0\n}\n",
+            ),
+            Some("`cargo test -p x --tests` can run more than one test binary"),
+        ),
         arm(
             "a gate and a cargo command that stop at the first red",
             clean.replace(
@@ -1185,6 +1219,38 @@ fn arms() -> Vec<Arm> {
         arm(
             "a workspace test with --no-fail-fast",
             in_b("cargo test --workspace --no-fail-fast --quiet"),
+            None,
+        ),
+        arm(
+            "a lane that prints its own SKIP line",
+            in_b("echo \"Layer B SKIP (no tool)\""),
+            Some("prints its own decline"),
+        ),
+        arm(
+            "a SKIP line after a command substitution in the same echo",
+            in_b("echo \"[$(date)] Layer B SKIP (resume)\""),
+            Some("prints its own decline"),
+        ),
+        arm(
+            "a decline printed through _runci_skip",
+            in_b("_runci_skip \"Layer B SKIP (no tool)\""),
+            None,
+        ),
+        arm(
+            "an echo piped into a grep for SKIP prints no decline",
+            in_b("echo \"$out\" | grep -q SKIP"),
+            None,
+        ),
+        arm(
+            "a decline helper that marks no leg",
+            format!("_b_unavailable() {{\n    echo \"  B SKIP ($1)\"\n    return 0\n}}\n{clean}"),
+            Some("never calls `_runci_leg_declines`"),
+        ),
+        arm(
+            "a decline helper that marks the leg",
+            format!(
+                "_b_unavailable() {{\n    echo \"  B SKIP ($1)\"\n    _runci_leg_declines\n    return 0\n}}\n{clean}"
+            ),
             None,
         ),
         arm(
@@ -1308,7 +1374,7 @@ fn arms() -> Vec<Arm> {
 
 /// Whether an arm behaves as claimed, and what it found.
 fn behaves(arm: &Arm) -> (bool, Vec<String>) {
-    let (findings, _) = grade(&arm.text, &arm.ratchet);
+    let (findings, _) = grade(&arm.text);
     let ok = match arm.needle {
         None => findings.is_empty(),
         Some(needle) => findings.iter().any(|f| f.contains(needle)),
@@ -1400,7 +1466,7 @@ mod tests {
     #[test]
     fn every_selftest_arm_behaves_as_claimed() {
         let all = arms();
-        assert_eq!(all.len(), 53);
+        assert_eq!(all.len(), 57);
         for arm in &all {
             let (ok, findings) = behaves(arm);
             assert!(ok, "{}: {findings:?}", arm.label);
@@ -1409,7 +1475,7 @@ mod tests {
         assert_eq!(report.code, 0);
         assert!(report
             .stdout
-            .ends_with("runci-leg-ledger selftest: 53/53 arm(s) behaved as claimed\n"));
+            .ends_with("runci-leg-ledger selftest: 57/57 arm(s) behaved as claimed\n"));
         assert!(report.stdout.starts_with(
             "  ok   a clean ledger lane and a one-gate stopper pass\n  ok   the open names"
         ));
@@ -1423,12 +1489,12 @@ mod tests {
 
     #[test]
     fn the_clean_fixture_counts_its_lanes_and_legs() {
-        let (findings, summary) = grade(&fixture(LEDGER, STOPPER, DISPATCH_TABLE), &NOTHING_HELD);
+        let (findings, summary) = grade(&fixture(LEDGER, STOPPER, DISPATCH_TABLE));
         assert_eq!(findings, Vec::<String>::new());
         assert_eq!(
             summary,
-            "2 lane(s), 1 on the leg ledger with 6 leg(s); 0 lane(s) stopping between checks and 0 \
-             multi-binary `cargo test` without `--no-fail-fast`, as the ratchet holds"
+            "2 lane(s), 1 on the leg ledger with 6 leg(s); every `cargo test` runs past a red \
+             binary"
         );
     }
 
@@ -1478,43 +1544,71 @@ mod tests {
             "  runci-leg-ledger: FAIL -- cannot read /nonexistent/scripts/run-ci.sh: [Errno 2] No \
              such file or directory: '/nonexistent/scripts/run-ci.sh'\n"
         );
-        // The tree's own ratchet holds more than a fixture has, so both counts must be lowered.
         let text = fixture(LEDGER, STOPPER, DISPATCH_TABLE);
         let report = check_with(&Corpus::in_memory([(RUN_CI, text.as_str())]), root);
-        assert_eq!(report.code, 1);
-        assert_eq!(report.stdout, "");
-        assert!(report.stderr.contains(&format!(
-            "0 lane(s) off the ledger stop between two or more checks, where the ratchet holds {}",
-            RATCHET.stop_lanes
-        )));
-        assert!(report.stderr.contains(&format!(
-            "with no `--no-fail-fast`, where the ratchet holds {}",
-            RATCHET.fail_fast
-        )));
-        // A script with exactly what the ratchet holds passes.
-        let mut held = text.clone();
-        for i in 0..RATCHET.stop_lanes {
-            held.push_str(&format!(
-                "layer_s{i}() {{\n    python3 scripts/lib/p.py || return 1\n    \
-                 python3 scripts/lib/q.py || return 1\n}}\nrun_layer S{i} layer_s{i} || overall=1\n"
-            ));
-        }
-        for _ in 0..RATCHET.fail_fast {
-            held.push_str("cargo test --workspace\n");
-        }
-        let report = check_with(&Corpus::in_memory([(RUN_CI, held.as_str())]), root);
         assert_eq!((report.code, report.stderr.as_str()), (0, ""));
         assert_eq!(
             report.stdout,
+            "  runci-leg-ledger: OK (2 lane(s), 1 on the leg ledger with 6 leg(s); every `cargo \
+             test` runs past a red binary)\n"
+        );
+    }
+
+    #[test]
+    fn a_lane_that_stops_between_checks_is_refused() {
+        let root = Path::new("/nonexistent");
+        let text = fixture(LEDGER, STOPPER, DISPATCH_TABLE).replace(
+            "    python3 scripts/lib/three.py || return 1\n",
+            "    python3 scripts/lib/three.py || return 1\n    (cd crates && cargo build -p x) || return 1\n",
+        );
+        let at = 1 + text
+            .split('\n')
+            .position(|l| l.contains("cargo build -p x"))
+            .unwrap();
+        let report = check_with(&Corpus::in_memory([(RUN_CI, text.as_str())]), root);
+        assert_eq!(report.code, 1);
+        assert_eq!(report.stdout, "");
+        assert_eq!(
+            report.stderr,
             format!(
-                "  runci-leg-ledger: OK ({} lane(s), 1 on the leg ledger with 6 leg(s); {} lane(s) \
-                 stopping between checks and {} multi-binary `cargo test` without \
-                 `--no-fail-fast`, as the ratchet holds)\n",
-                2 + RATCHET.stop_lanes,
-                RATCHET.stop_lanes,
-                RATCHET.fail_fast
+                "  runci-leg-ledger: FAIL -- Layer B stops between two or more checks off the leg \
+                 ledger (line {at}, three); the first red hides the rest, so put the lane on the \
+                 ledger\n"
             )
         );
+    }
+
+    #[test]
+    fn every_fail_fast_test_is_refused_by_its_line() {
+        let root = Path::new("/nonexistent");
+        let base = fixture(LEDGER, STOPPER, DISPATCH_TABLE);
+        let text = format!("{base}cargo test --workspace\ncargo test -p x --test y --test z\n");
+        let report = check_with(&Corpus::in_memory([(RUN_CI, text.as_str())]), root);
+        assert_eq!(report.code, 1);
+        assert_eq!(report.stdout, "");
+        let lines = text.split('\n').count();
+        let finding = |n: usize, cmd: &str| {
+            format!(
+                "  runci-leg-ledger: FAIL -- line {n}: `{cmd}` can run more than one test binary \
+                 with no `--no-fail-fast`; the first red binary hides the rest, so add \
+                 `--no-fail-fast` or name one target\n"
+            )
+        };
+        assert_eq!(
+            report.stderr,
+            format!(
+                "{}{}",
+                finding(lines - 2, "cargo test --workspace"),
+                finding(lines - 1, "cargo test -p x --test y --test z")
+            )
+        );
+        // The same two commands, each running past a red binary, pass.
+        let control = format!(
+            "{base}cargo test --workspace --no-fail-fast\n\
+             cargo test -p x --test y --test z --no-fail-fast\n"
+        );
+        let report = check_with(&Corpus::in_memory([(RUN_CI, control.as_str())]), root);
+        assert_eq!((report.code, report.stderr.as_str()), (0, ""));
     }
 
     #[test]

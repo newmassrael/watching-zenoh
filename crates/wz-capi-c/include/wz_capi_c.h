@@ -117,7 +117,12 @@ int32_t wz_capi_c_abi_version(void);
  * The layout report — the drop-in's half of the ABI layout gate.
  * ------------------------------------------------------------------ */
 
-/* Write at most `cap` footprints through `out` (ignored when NULL) and
+/* In builds with the `layout-doors` feature, which is OFF by default
+ * (zenoh-c has no such functions; a program reads a type's size from its
+ * header): the tools that hold this library's types to upstream's read
+ * the report out of a build with it on.
+ *
+ * Write at most `cap` footprints through `out` (ignored when NULL) and
  * return how many this build has. A short buffer gets a truncated
  * prefix and a count saying so; it is never written past. */
 size_t wz_capi_c_layout(size_t *out, size_t cap);

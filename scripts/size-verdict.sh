@@ -5,7 +5,12 @@
 # size-verdict.sh -- the size of HEAD's three judged images against its merge base with
 # origin/main, measured once per tree.
 #
-# Usage: bash scripts/size-verdict.sh [nostd|pdef|api ...]      (all three when none is named)
+# Usage: bash scripts/size-verdict.sh [--base REV] [--head REV] [nostd|pdef|api ...]
+#        (all three images when none is named)
+#
+# --base measures against REV in place of the merge base; --head measures REV in place of HEAD,
+# built in the base worktree as a base is, so a commit already landed is read against its parent
+# without moving the caller's checkout.
 #
 # A landing is judged by three images: pico-client-coop-nostd (nostd), pico-default (pdef) and
 # pico-api-coop-nostd (api). A change lands when none of them grows against its merge base. Each
@@ -36,16 +41,26 @@ declare -A IMAGE=([nostd]=pico-client-coop-nostd [pdef]=pico-default [api]=pico-
 
 die() { echo "size-verdict: $*" >&2; exit 2; }
 
-cases=("$@")
+base_rev="" head_rev=""
+cases=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --base) [ $# -ge 2 ] || die "--base takes a revision"; base_rev="$2"; shift 2 ;;
+        --head) [ $# -ge 2 ] || die "--head takes a revision"; head_rev="$2"; shift 2 ;;
+        *) cases+=("$1"); shift ;;
+    esac
+done
 [ ${#cases[@]} -gt 0 ] || cases=(nostd pdef api)
 for c in "${cases[@]}"; do
     [ -n "${IMAGE[$c]:-}" ] || die "no image '$c': name nostd, pdef or api"
 done
 
-[ -z "$(git status --porcelain --untracked-files=no --ignore-submodules=all)" ] \
-    || die "HEAD has uncommitted changes; a receipt is keyed by a commit's tree, so commit first"
-if git submodule status | grep -q '^+'; then
-    die "a submodule is not at the commit's pointer; run 'bx-wt submodules .' first"
+if [ -z "$head_rev" ]; then
+    [ -z "$(git status --porcelain --untracked-files=no --ignore-submodules=all)" ] \
+        || die "HEAD has uncommitted changes; a receipt is keyed by a commit's tree, so commit first"
+    if git submodule status | grep -q '^+'; then
+        die "a submodule is not at the commit's pointer; run 'bx-wt submodules .' first"
+    fi
 fi
 
 # The program bx runs for one image: build it and print its defined symbols as SYM lines.
@@ -99,32 +114,47 @@ receipt() {
 }
 
 git fetch -q origin main || die "could not fetch origin main"
-base="$(git merge-base HEAD origin/main)" || die "HEAD has no merge base with origin/main"
+head="$(git rev-parse --verify "${head_rev:-HEAD}^{commit}")" || die "no commit '${head_rev:-HEAD}'"
+if [ -n "$base_rev" ]; then
+    base="$(git rev-parse --verify "$base_rev^{commit}")" || die "no commit '$base_rev'"
+else
+    base="$(git merge-base "$head" origin/main)" || die "HEAD has no merge base with origin/main"
+fi
 base_tree="$(git rev-parse "$base^{tree}")"
-head_tree="$(git rev-parse 'HEAD^{tree}')"
+head_tree="$(git rev-parse "$head^{tree}")"
 
-# The base's receipts, built in the base worktree under the machine's lock when one is missing.
-missing=0
-for c in "${cases[@]}"; do [ -s "$RECEIPTS/$base_tree/$c.sym" ] || missing=1; done
-if [ "$missing" -eq 1 ]; then
+# measured_in_base_wt <commit> <what>: its receipts, built in the base worktree under the machine's
+# lock when one is missing.
+measured_in_base_wt() {
+    local rev="$1" what="$2" tree missing=0 c
+    tree="$(git rev-parse "$rev^{tree}")"
+    for c in "${cases[@]}"; do [ -s "$RECEIPTS/$tree/$c.sym" ] || missing=1; done
+    [ "$missing" -eq 1 ] || return 0
     [ -d "$BASE_WT" ] || die "no base worktree at $BASE_WT (make it once: bx-wt new size-base)"
     mkdir -p "$RECEIPTS"
     exec 9>"$RECEIPTS/base.lock"
     flock 9
-    git -C "$BASE_WT" checkout -q --detach "$base" || die "could not move $BASE_WT to $base"
+    git -C "$BASE_WT" checkout -q --detach "$rev" || die "could not move $BASE_WT to $rev"
     (cd "$MAIN_CHECKOUT" && bx-wt submodules "$BASE_WT" >/dev/null) \
-        || die "could not put $BASE_WT's submodules at $base's pointers"
+        || die "could not put $BASE_WT's submodules at $rev's pointers"
     for c in "${cases[@]}"; do
-        receipt "$BASE_WT" "$c" >/dev/null || die "the merge base's $c image could not be measured"
+        receipt "$BASE_WT" "$c" >/dev/null || die "the $what's $c image could not be measured"
     done
     flock -u 9
-fi
+}
+
+measured_in_base_wt "$base" "base"
+[ -z "$head_rev" ] || measured_in_base_wt "$head" "head"
 
 mkdir -p "$RECEIPTS/diff"
 grew=0
-echo "size-verdict: HEAD $(git rev-parse --short=10 HEAD) against merge base $(git rev-parse --short=10 "$base")"
+echo "size-verdict: ${head_rev:-HEAD} $(git rev-parse --short=10 "$head") against ${base_rev:+base}${base_rev:-merge base} $(git rev-parse --short=10 "$base")"
 for c in "${cases[@]}"; do
-    head_sym="$(receipt "$ROOT" "$c")" || die "HEAD's $c image could not be measured"
+    if [ -n "$head_rev" ]; then
+        head_sym="$RECEIPTS/$head_tree/$c.sym"
+    else
+        head_sym="$(receipt "$ROOT" "$c")" || die "HEAD's $c image could not be measured"
+    fi
     base_sym="$RECEIPTS/$base_tree/$c.sym"
     diff_file="$RECEIPTS/diff/${base_tree:0:12}-${head_tree:0:12}-$c.txt"
     # Sum each symbol (kind and name) on each side; print the totals, then each symbol that moved.

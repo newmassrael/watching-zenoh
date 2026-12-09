@@ -6,7 +6,8 @@
 //! The first `tls/` link of the process starts Mbed TLS on an arena, by default a block of
 //! `wz_capi_coop::tls::HOST_ARENA` bytes of the heap. A program that places all of its memory
 //! hands the library its own block first (`zext_tls_memory_place`), and can take it back while
-//! the library has not started on it (`zext_tls_memory_release`). Once the library has started
+//! the library has not started on it (`zext_tls_memory_release`); a place and its release are a
+//! pair, so a place over placed memory and a release of none are refused. Once the library started
 //! on it the block is the library's for the process: its allocator is process-wide, and the
 //! identities and roots made from it are lent for the program's life.
 
@@ -19,22 +20,24 @@ use wz_capi_coop::tls::{place_arena, release_arena, ArenaRefused};
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 
+/// Every refusal of the arena is a call its state cannot take, which zenoh-pico answers with
+/// `Z_EINVAL` (`_Z_ERR_INVALID`); the variants stay apart so a new state is mapped here on
+/// purpose.
 fn code_of(refused: ArenaRefused) -> ZResult {
     match refused {
-        ArenaRefused::Started => Z_EINVAL,
+        ArenaRefused::Started | ArenaRefused::Placed | ArenaRefused::NothingPlaced => Z_EINVAL,
     }
 }
 
 /// Hand the TLS library the `len` bytes at `base` for its arena: the first `tls/` link of the
-/// process starts the library on them in place of the heap's block. A second call before then
-/// replaces the first, whose memory is the program's again. `Z_OK`; `Z_ERR_NULL` for a NULL
-/// `base`; `Z_EINVAL` for a `len` of 0, or once the library has started; nothing is taken on a
-/// refusal.
+/// process starts the library on them in place of the heap's block. `Z_OK`; `Z_ERR_NULL` for a
+/// NULL `base`; `Z_EINVAL` for a `len` of 0, while memory is placed (a release gives it back
+/// first), or once the library has started; nothing is taken on a refusal.
 ///
 /// # Safety
 /// The `len` bytes at `base` are writable, and the program neither reads, writes nor frees them
-/// until `zext_tls_memory_release` or another place gives them back; once the library has
-/// started on them, never again.
+/// until `zext_tls_memory_release` gives them back; once the library has started on them, never
+/// again.
 #[no_mangle]
 pub unsafe extern "C" fn zext_tls_memory_place(base: *mut c_void, len: usize) -> ZResult {
     guarded(|| {
@@ -50,8 +53,9 @@ pub unsafe extern "C" fn zext_tls_memory_place(base: *mut c_void, len: usize) ->
 }
 
 /// Give the memory placed for the TLS library's arena back while the library has not started on
-/// it: `Z_OK`, also with nothing placed or when the library started without it; `Z_EINVAL` once
-/// the library has started on the placed memory, which it keeps for the process.
+/// it, or after a start the program made itself, which left it unused: `Z_OK`. `Z_EINVAL` with no
+/// memory placed, and once the library has started on the placed memory, which it keeps for the
+/// process.
 #[no_mangle]
 pub extern "C" fn zext_tls_memory_release() -> ZResult {
     guarded(|| release_arena().map_or_else(code_of, |()| Z_OK))
@@ -74,6 +78,20 @@ mod tests {
                 zext_tls_memory_place(memory.as_mut_ptr().cast(), 0),
                 Z_EINVAL
             );
+        }
+    }
+
+    /// A place over placed memory, a release of none and either after the start are refused with
+    /// zenoh-pico's code for a call the state cannot take. Turned red by a refusal mapped to
+    /// `Z_OK`, which a program reads as memory taken or given back.
+    #[test]
+    fn every_refusal_of_the_arena_is_z_einval() {
+        for refused in [
+            ArenaRefused::Started,
+            ArenaRefused::Placed,
+            ArenaRefused::NothingPlaced,
+        ] {
+            assert_eq!(code_of(refused), Z_EINVAL, "{refused:?}");
         }
     }
 }
