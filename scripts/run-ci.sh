@@ -15120,119 +15120,127 @@ layer_c1br_uring_fixed_buffers() {
 # member pins those features and C1 keeps passing while the pin silently checks
 # one variant. So this lane names the features itself.
 layer_c1bw_analyze_cli() {
-    local listing missing name
-    (cd crates && cargo clippy -p wz-analyze --all-targets --quiet -- -D warnings) || return 1
-    (cd crates && cargo build -p wz-analyze --bins --quiet) || {
-        echo "  C1bw FAIL: the wz-analyze binary does not build"; return 1; }
-
-    _runci_guarded_test "C1bw wz-analyze" cargo test -p wz-analyze --quiet || return 1
-
-    listing="$(cd crates && cargo test -p wz-analyze --test binary -- --list 2>/dev/null)" \
-        || { echo "  C1bw FAIL: the binary-level tests did not list"; return 1; }
-    missing=0
-    for name in \
-        the_binary_decrypts_a_capture_given_a_key_log_on_the_command_line \
-        two_key_logs_are_both_read_and_the_earlier_one_is_not_dropped \
-        a_key_log_for_another_connection_names_what_each_side_holds \
-        a_fully_decrypted_capture_has_a_residue_and_is_still_complete \
-        the_exit_code_separates_an_incomplete_capture_from_a_failed_run \
-        an_unreadable_key_log_fails_instead_of_reporting_the_capture_as_encrypted \
-        the_flows_option_names_which_connection_the_summary_cannot \
-        the_json_rendering_is_a_single_document_even_with_flows \
-        the_messages_option_lists_what_was_read_and_not_only_how_much \
-        the_json_listing_carries_the_messages_and_stays_one_document \
-        the_quic_and_max_message_options_reach_the_analysis \
-        the_epoch_line_reaches_the_rendering \
-        a_payload_format_rule_decodes_by_keyexpr_and_reports_message_coordinates \
-        a_format_name_this_build_cannot_decode_is_refused_at_the_command_line \
-        the_payload_decoding_reaches_the_json_as_one_document \
-        a_payload_format_rule_reaches_every_row_producer \
-        a_nested_payload_is_decoded_to_its_leaves_at_the_command_line \
-        a_keyexpr_named_by_id_is_resolved_through_the_declaration_the_capture_carried
-    do
-        grep -qF "$name: test" <<<"$listing" || {
-            echo "  C1bw FAIL: $name is absent from the binary test target"
-            missing=1
-        }
-    done
-    [[ $missing -eq 0 ]] || return 1
-
+    _c1bw_cargo() {
+        (cd crates && cargo "$@")
+    }
+    # Each pinned set below lists its target and requires every name in it: the listing, not a
+    # count, is what a pin that stopped compiling cannot pass.
+    _c1bw_pinned() {
+        local listing="$1" absent="$2" name missing=0
+        shift 2
+        for name in "$@"; do
+            grep -qF "$name: test" <<<"$listing" || {
+                echo "  C1bw FAIL: $name is absent $absent"
+                missing=1
+            }
+        done
+        [[ $missing -eq 0 ]]
+    }
+    _c1bw_build_bins() {
+        _c1bw_cargo build -p wz-analyze --bins --quiet || {
+            echo "  C1bw FAIL: the wz-analyze binary does not build"; return 1; }
+    }
+    _c1bw_binary_set() {
+        local listing
+        listing="$(_c1bw_cargo test -p wz-analyze --test binary -- --list 2>/dev/null)" \
+            || { echo "  C1bw FAIL: the binary-level tests did not list"; return 1; }
+        _c1bw_pinned "$listing" "from the binary test target" \
+            the_binary_decrypts_a_capture_given_a_key_log_on_the_command_line \
+            two_key_logs_are_both_read_and_the_earlier_one_is_not_dropped \
+            a_key_log_for_another_connection_names_what_each_side_holds \
+            a_fully_decrypted_capture_has_a_residue_and_is_still_complete \
+            the_exit_code_separates_an_incomplete_capture_from_a_failed_run \
+            an_unreadable_key_log_fails_instead_of_reporting_the_capture_as_encrypted \
+            the_flows_option_names_which_connection_the_summary_cannot \
+            the_json_rendering_is_a_single_document_even_with_flows \
+            the_messages_option_lists_what_was_read_and_not_only_how_much \
+            the_json_listing_carries_the_messages_and_stays_one_document \
+            the_quic_and_max_message_options_reach_the_analysis \
+            the_epoch_line_reaches_the_rendering \
+            a_payload_format_rule_decodes_by_keyexpr_and_reports_message_coordinates \
+            a_format_name_this_build_cannot_decode_is_refused_at_the_command_line \
+            the_payload_decoding_reaches_the_json_as_one_document \
+            a_payload_format_rule_reaches_every_row_producer \
+            a_nested_payload_is_decoded_to_its_leaves_at_the_command_line \
+            a_keyexpr_named_by_id_is_resolved_through_the_declaration_the_capture_carried
+    }
     # R311y668 — the message NAMES, in the crate that owns the variants, with the
     # `codec-*` features their pins are gated on turned ON.
     local codecs
     codecs=codec-init-body,codec-open-body,codec-close,codec-keep-alive
     codecs=$codecs,codec-frame,reassembly,codec-join,codec-scout,codec-hello
-    _runci_guarded_test "C1bw kind_name" \
-        cargo test -p wz-session-core --features "$codecs" --lib kind_name --quiet || {
-        echo "  C1bw FAIL: the kind_name pins do not pass with the codecs on"
-        return 1; }
-
+    _c1bw_kind_name() {
+        _runci_guarded_test "C1bw kind_name" \
+            cargo test -p wz-session-core --features "$codecs" --lib kind_name --quiet || {
+            echo "  C1bw FAIL: the kind_name pins do not pass with the codecs on"
+            return 1; }
+    }
     # And the SET of them, never a count (R311y634). A pin that stopped being
     # compiled -- which for these means a `#[cfg]` that stopped matching -- would
     # otherwise leave the run above green with fewer variants checked, which is
     # the exact shape this addition exists to catch.
-    listing="$(cd crates && cargo test -p wz-session-core --features "$codecs" \
-        --lib kind_name -- --list 2>/dev/null)" \
-        || { echo "  C1bw FAIL: the kind_name pins did not list"; return 1; }
-    for name in \
-        inbound::kind_name_tests::the_fixture_vector_reaches_every_variant_this_build_has \
-        inbound::kind_name_tests::every_reachable_variant_is_named_by_its_own_identifier \
-        inbound::kind_name_tests::no_two_variants_answer_the_same_name \
-        scouting_message::kind_name_tests::the_fixture_vector_reaches_every_scouting_variant_this_build_has \
-        scouting_message::kind_name_tests::every_reachable_scouting_variant_is_named_by_its_own_identifier \
-        scouting_message::kind_name_tests::no_scouting_name_collides_with_a_transport_name
-    do
-        grep -qF "$name: test" <<<"$listing" || {
-            echo "  C1bw FAIL: $name is absent with the codec features on"
-            missing=1
-        }
-    done
-    [[ $missing -eq 0 ]] || return 1
-
+    _c1bw_kind_name_set() {
+        local listing
+        listing="$(_c1bw_cargo test -p wz-session-core --features "$codecs" \
+            --lib kind_name -- --list 2>/dev/null)" \
+            || { echo "  C1bw FAIL: the kind_name pins did not list"; return 1; }
+        _c1bw_pinned "$listing" "with the codec features on" \
+            inbound::kind_name_tests::the_fixture_vector_reaches_every_variant_this_build_has \
+            inbound::kind_name_tests::every_reachable_variant_is_named_by_its_own_identifier \
+            inbound::kind_name_tests::no_two_variants_answer_the_same_name \
+            scouting_message::kind_name_tests::the_fixture_vector_reaches_every_scouting_variant_this_build_has \
+            scouting_message::kind_name_tests::every_reachable_scouting_variant_is_named_by_its_own_identifier \
+            scouting_message::kind_name_tests::no_scouting_name_collides_with_a_transport_name
+    }
     # R311y669 — the LIBRARY-level witnesses too, pinned as a SET. The QUIC pair
     # is the reason: one of them proves a QUIC capture is not read as zenoh and
     # the other proves a zenoh datagram is not read as QUIC, and a round that
     # dropped either would leave the mirror-image defect ungated while the suite
     # stayed green.
-    listing="$(cd crates && cargo test -p wz-analyze --lib -- --list 2>/dev/null)" \
-        || { echo "  C1bw FAIL: the library tests did not list"; return 1; }
     # R311y857 — the five `payload_formats::tests::*` protobuf witnesses were
     # pinned here until R311y856 moved the decoder into `wz-capture`, beside the
     # map, so BOTH consumption surfaces could reach it. This lane caught that on
     # hosted CI, which is exactly its job, and the names moved to Layer C1bn WITH
     # the code rather than being deleted: a pin dropped when its subject moves is
     # a pin that stops gating. The two `--health` witnesses join in their place.
-    for name in \
-        tests::a_repeated_keylog_keeps_every_file_in_the_order_given \
-        tests::a_quic_capture_reports_quic_and_decodes_no_zenoh_from_it \
-        tests::a_zenoh_datagram_whose_first_byte_resembles_quic_is_still_read_as_zenoh \
-        tests::the_text_flow_row_has_a_pinned_shape_and_not_only_pinned_words \
-        tests::the_message_listing_is_bounded_and_says_how_many_it_left_out \
-        tests::a_datagram_flow_is_listed_and_its_scouting_messages_are_named \
-        tests::a_capture_with_both_transports_lists_them_in_one_separated_array \
-        tests::a_mid_connection_quic_capture_needs_the_caller_to_say_so \
-        tests::a_declared_flow_is_marked_as_a_premise_and_a_recognised_one_is_not \
-        tests::a_declaration_its_own_flow_contradicts_is_reported_as_probably_wrong \
-        tests::the_contradiction_signal_misses_zenoh_whose_first_byte_carries_the_fixed_bit \
-        quic_pass_tests::a_quic_capture_and_a_key_log_yield_the_session_at_the_command_line \
-        quic_pass_tests::without_keys_the_initial_space_still_opens_and_the_rest_says_why \
-        quic_pass_tests::the_json_reports_the_decryption_rather_than_a_literal_false \
-        quic_pass_tests::a_key_log_for_one_direction_opens_that_half_and_names_the_other \
-        quic_pass_tests::the_quic_listing_takes_the_bound_and_says_the_selector_did_not_reach_it \
-        quic_pass_tests::a_mid_connection_quic_capture_opens_only_once_the_length_is_declared \
-        quic_pass_tests::an_assumed_identity_is_never_reported_as_a_clienthello \
-        tests::the_two_unreachable_loss_groups_reach_the_command_line \
-        tests::the_health_flag_is_parsed_and_documented \
-        tests::the_usage_names_every_link_type_this_build_reads_and_no_other \
-        tests::the_usage_names_every_ext_body_this_build_reads_and_no_other
-    do
-        grep -qF "$name: test" <<<"$listing" || {
-            echo "  C1bw FAIL: $name is absent from the wz-analyze lib target"
-            missing=1
-        }
-    done
-    [[ $missing -eq 0 ]] || return 1
-
+    _c1bw_lib_set() {
+        local listing
+        listing="$(_c1bw_cargo test -p wz-analyze --lib -- --list 2>/dev/null)" \
+            || { echo "  C1bw FAIL: the library tests did not list"; return 1; }
+        _c1bw_pinned "$listing" "from the wz-analyze lib target" \
+            tests::a_repeated_keylog_keeps_every_file_in_the_order_given \
+            tests::a_quic_capture_reports_quic_and_decodes_no_zenoh_from_it \
+            tests::a_zenoh_datagram_whose_first_byte_resembles_quic_is_still_read_as_zenoh \
+            tests::the_text_flow_row_has_a_pinned_shape_and_not_only_pinned_words \
+            tests::the_message_listing_is_bounded_and_says_how_many_it_left_out \
+            tests::a_datagram_flow_is_listed_and_its_scouting_messages_are_named \
+            tests::a_capture_with_both_transports_lists_them_in_one_separated_array \
+            tests::a_mid_connection_quic_capture_needs_the_caller_to_say_so \
+            tests::a_declared_flow_is_marked_as_a_premise_and_a_recognised_one_is_not \
+            tests::a_declaration_its_own_flow_contradicts_is_reported_as_probably_wrong \
+            tests::the_contradiction_signal_misses_zenoh_whose_first_byte_carries_the_fixed_bit \
+            quic_pass_tests::a_quic_capture_and_a_key_log_yield_the_session_at_the_command_line \
+            quic_pass_tests::without_keys_the_initial_space_still_opens_and_the_rest_says_why \
+            quic_pass_tests::the_json_reports_the_decryption_rather_than_a_literal_false \
+            quic_pass_tests::a_key_log_for_one_direction_opens_that_half_and_names_the_other \
+            quic_pass_tests::the_quic_listing_takes_the_bound_and_says_the_selector_did_not_reach_it \
+            quic_pass_tests::a_mid_connection_quic_capture_opens_only_once_the_length_is_declared \
+            quic_pass_tests::an_assumed_identity_is_never_reported_as_a_clienthello \
+            tests::the_two_unreachable_loss_groups_reach_the_command_line \
+            tests::the_health_flag_is_parsed_and_documented \
+            tests::the_usage_names_every_link_type_this_build_reads_and_no_other \
+            tests::the_usage_names_every_ext_body_this_build_reads_and_no_other
+    }
+    _runci_legs_open C1bw || return 1
+    _runci_leg clippy-analyze-alltargets -- \
+        _c1bw_cargo clippy -p wz-analyze --all-targets --quiet -- -D warnings
+    _runci_leg build-analyze-bins -- _c1bw_build_bins
+    _runci_leg test-analyze -- _runci_guarded_test "C1bw wz-analyze" \
+        cargo test -p wz-analyze --no-fail-fast --quiet
+    _runci_leg binary-set -- _c1bw_binary_set
+    _runci_leg kind-name -- _c1bw_kind_name
+    _runci_leg kind-name-set -- _c1bw_kind_name_set
+    _runci_leg lib-set -- _c1bw_lib_set
     # R2128 (unregistered open-debt item 479) — and which of the dissection's
     # ACCESSORS no shipped surface asks. `analysis_surface_parity` one layer
     # down asks `capability x surface`; this asks it one level lower, of the
@@ -15252,10 +15260,10 @@ layer_c1bw_analyze_cli() {
     # and cargo decides freshness by CONTENT. An mtime guard would let a stale
     # binary answer, and a lane that assumed the layer above it had built the
     # right thing is how a gate ends up reading last week's artifact.
-    python3 scripts/lib/accessor_reach_census.py --selftest || return 1
-    python3 scripts/lib/accessor_reach_census.py || return 1
-
-    echo "  C1bw: the analyzer builds as a program and its command line is gated"
+    _runci_leg accessor-reach-census.selftest -- python3 scripts/lib/accessor_reach_census.py --selftest
+    _runci_leg accessor-reach-census --after accessor-reach-census.selftest -- \
+        python3 scripts/lib/accessor_reach_census.py
+    _runci_legs_close
 }
 
 # ── R311y700 ([REDACTED-REQ]) — Layer C1by: the REPLAY engine.
