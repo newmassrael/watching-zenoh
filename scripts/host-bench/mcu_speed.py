@@ -204,6 +204,8 @@ WIRE_SNAPLEN = 128
 #: whole run, and the router's start.
 SETTLE_S = 1.0
 READY_S = 60.0
+#: Seconds the run waits, once a put cell's image is done, for the probe to say the end marker came.
+MARKER_S = 10.0
 CELL_S = 300.0
 ROUTER_S = 20.0
 
@@ -287,6 +289,17 @@ def net_of(text: str) -> dict[str, int] | None:
 def failure_of(text: str) -> str | None:
     lines = tagged(text, "FAIL")
     return words(lines[-1]).get("why", "no reason given") if lines else None
+
+
+def delivered_of(text: str) -> int | None:
+    """What the probe was handed of a put loop: the count at the first end marker (perf_probe.c), which
+    follows the counted puts on their one path, so it is every put that path delivered whenever the probe
+    was stopped; None when no marker reached the probe, since a count taken at a time is no figure."""
+    for raw in text.splitlines():
+        if raw.startswith("perf_probe sub end "):
+            value = words(raw).get("received_before_end", "")
+            return int(value) if value.isdigit() else None
+    return None
 
 
 def probe_total(text: str) -> int | None:
@@ -382,7 +395,7 @@ def cell_figures(workload: str, console: str, probe: str, shift: int) -> dict[st
         raise Lost("the image gave no result line")
     memory = memory_of(console)
     if kind == "put":
-        return put_figures(result, memory, probe_total(probe), shift)
+        return put_figures(result, memory, delivered_of(probe), shift)
     if kind == "sub":
         return sub_figures(result, memory, shift)
     return rtt_figures(result, memory, shift)
@@ -468,6 +481,18 @@ class Probe:
         self.out = out
         self.fh = out.open("w", encoding="utf-8")
         self.proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=self.fh, stderr=subprocess.STDOUT)
+
+    def wait_for(self, prefix: str, seconds: float) -> bool:
+        """Whether the probe printed a line that begins with `prefix` within `seconds`."""
+        until = time.monotonic() + seconds
+        while True:
+            self.fh.flush()
+            if any(line.startswith(prefix)
+                   for line in self.out.read_text(encoding="utf-8", errors="replace").splitlines()):
+                return True
+            if self.proc.poll() is not None or time.monotonic() >= until:
+                return False
+            time.sleep(0.05)
 
     def stop(self) -> str:
         stop_process(self.proc)
@@ -628,9 +653,11 @@ def run_cell(plan: Plan, image: pathlib.Path, workload: str, size: int, stem: pa
             problem = f"the image did not finish in {CELL_S:.0f} s"
         if problem is None and not tagged(console.text(), "FAIL") and console.wait_for(("DONE",), CELL_S) is None:
             problem = "the image reported its network and did not finish"
-        if problem is None and kind == "put":
-            # The probe's subscriber is handed what the router still forwards after the loop.
-            time.sleep(0.5)
+        if problem is None and kind == "put" and probe is not None:
+            # What was delivered is read at the image's end marker, which follows its puts on their one
+            # path; a run that stopped the probe a fixed time after the loop read what a router slowed by
+            # the host had forwarded by then, a share that moved from run to run on the same code.
+            probe.wait_for("perf_probe sub end ", MARKER_S)
     finally:
         if console is not None:
             # Read before QEMU exits, while its user network's sockets are still open.
@@ -686,9 +713,10 @@ def network_note(refused: int, net: dict[str, int] | None) -> str:
 
 #: The order the layers are said in: the guest's sending path, then its receiving path.
 LAYER_ORDER = ("puts", "guest_udp_sent", "guest_ipv4_sent", "wire_out_datagrams", "router_dropped",
-               "probe_received", "pacer_sent", "router_lease_expired", "slirp_dropped", "wire_in_ipv4",
-               "wire_in_datagrams", "wire_in_split", "wire_in_frames", "wire_in_fragments",
-               "wire_in_fragments_last", "wire_in_keepalives", "wire_in_other", "card_refused",
+               "probe_received", "probe_total", "pacer_sent", "router_lease_expired", "slirp_dropped",
+               "wire_in_ipv4", "wire_in_datagrams", "wire_in_split", "wire_in_frames", "wire_in_fragments",
+               "wire_in_fragments_last", "wire_in_keepalives", "wire_in_other", "card_refused", "guest_link_lost",
+               "guest_l2_dropped",
                "guest_ipv4_recv", "guest_ipv4_drop", "guest_udp_recv", "guest_udp_drop", "samples",
                "round_trips")
 WIRE_KEYS = ("in_ipv4", "in_datagrams", "in_split", "in_frames", "in_fragments", "in_fragments_last",
@@ -813,7 +841,8 @@ def layers_of(workload: str, console: str, probe: str, wire: dict[str, int] | No
     layers: dict = {}
     if kind == "put":
         layers["puts"] = result["sent"] if result else None
-        layers["probe_received"] = probe_total(probe)
+        layers["probe_received"] = delivered_of(probe)
+        layers["probe_total"] = probe_total(probe)
     elif kind == "sub":
         layers["pacer_sent"] = pacer_sent(probe)
         layers["samples"] = samples_of(console)
@@ -825,6 +854,12 @@ def layers_of(workload: str, console: str, probe: str, wire: dict[str, int] | No
         layers[f"wire_{key}"] = wire[key] if wire else None
     layers.update(card_refused=refused, slirp_dropped=slirp_dropped, router_dropped=router_dropped,
                   router_lease_expired=lease_expired)
+    # The guest's Ethernet driver drops a frame it cannot take into a buffer and counts nothing, so its
+    # layer is the IPv4 frames the card was handed and did not refuse less what the stack's core counted:
+    # what reached IPv4 and what its Ethernet layer discarded (the stack's processing errors).
+    layers["guest_l2_dropped"] = net["processing_error"] if net else None
+    layers["guest_link_lost"] = ((wire["in_ipv4"] - refused - net["ipv4_recv"] - net["processing_error"])
+                                 if wire and net else None)
     return layers
 
 
@@ -1368,17 +1403,33 @@ def cmd_selftest() -> int:
            (layers["pacer_sent"], layers["router_dropped"], layers["router_lease_expired"], layers["slirp_dropped"],
             layers["wire_in_frames"], layers["card_refused"], layers["guest_udp_recv"], layers["samples"])
            == (2500, 5, 1, 0, 1, 3, 4, 2400))
-    layers = layers_of("put", put, "perf_probe sub total=800 last_growth_ns=1 peers=1\n", None, 0, None, None, None)
+    expect("the guest's link lost the frames the card took and its stack did not",
+           layers_of("sub", sub_layers, pacer_text, wire, 0, 0, 0, 0)["guest_link_lost"] == 6 - 5
+           and layers_of("sub", sub_layers, pacer_text, None, 0, 0, 0, 0)["guest_link_lost"] is None
+           and layers_of("sub", "", pacer_text, wire, 0, 0, 0, 0)["guest_link_lost"] is None)
+    l2_layers = layers_of("sub", sub_layers.replace("processing_error=0", "processing_error=1"), pacer_text, wire,
+                          0, 0, 0, 0)
+    expect("a frame the guest's Ethernet layer discarded is its own layer and not the driver's",
+           l2_layers["guest_l2_dropped"] == 1 and l2_layers["guest_link_lost"] == 0)
+    # The probe of a put cell: 800 samples before the end marker, five more of the next loop's after it.
+    put_probe = ("perf_probe sub end pub_sent=1000 received_before_end=800\n"
+                 "perf_probe sub total=805 last_growth_ns=1 peers=1\n")
+    expect("what a put loop delivered is the probe's count at the end marker",
+           delivered_of(put_probe) == 800
+           and delivered_of("perf_probe sub total=805 last_growth_ns=1 peers=1\n") is None
+           and delivered_of("perf_probe sub end pub_sent=1000 received_before_end=x\n") is None)
+    layers = layers_of("put", put, put_probe, None, 0, None, None, None)
     expect("a put cell's layers run from the image's puts to the probe's count, unread layers unknown",
-           layers["puts"] == 1000 and layers["probe_received"] == 800 and layers["wire_out_datagrams"] is None
-           and layers["guest_udp_sent"] is None)
+           layers["puts"] == 1000 and layers["probe_received"] == 800 and layers["probe_total"] == 805
+           and layers["wire_out_datagrams"] is None and layers["guest_udp_sent"] is None
+           and layers["guest_link_lost"] is None)
     expect("the layers are said in the order of the path, an unread one as a question mark",
            layers_line({"samples": 5, "pacer_sent": None, "puts": 2}) == "puts=2 pacer_sent=? samples=5")
     expect("a lost cell carries the layers it counted", Invalid("x", {"puts": 1}).layers == {"puts": 1}
            and Lost("x").layers is None)
 
     # The figures: 1,250,000 cycles of a 25 MHz counter are 50 ms, 50,000,000 instructions at shift 0.
-    figs = cell_figures("put", put, "perf_probe sub total=800 last_growth_ns=1 peers=1\n", 0)
+    figs = cell_figures("put", put, put_probe, 0)
     expect("instructions per put are the busy cycles at one instruction a nanosecond",
            math.isclose(figs["instr_per_put"], 50000.0))
     expect("a shift of 1 halves the instructions",
@@ -1387,6 +1438,9 @@ def cmd_selftest() -> int:
     expect("the share the probe got is read", math.isclose(figs["delivered_share"], 0.8))
     expect("a probe that printed no total leaves the share unknown",
            cell_figures("put", put, "", 0)["delivered_share"] is None)
+    expect("a probe that no end marker reached leaves the share unknown, whatever it counted when stopped",
+           cell_figures("put", put, "perf_probe sub total=1000 last_growth_ns=1 peers=1\n", 0)["delivered_share"]
+           is None)
     expect("the stack and heap are the memory line's",
            figs["stack_bytes"] == 9000 and figs["heap_peak_bytes"] == 4000)
     sub = _console("sub", "received=500 bytes=32000 window_cycles=50000000 busy_cycles=25000000 hz=25000000")
