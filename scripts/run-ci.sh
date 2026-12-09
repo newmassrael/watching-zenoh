@@ -7222,117 +7222,156 @@ layer_c0f_lane_demo_feature_restore() {
 layer_c0e_inventory_tag_reader() {
     local script="scripts/lib/apfull_membership.py"
 
-    # The held-back table's judgment and its predicate over feature tables the script writes:
-    # what a declaration is refused for, with no manifest and no inventory read.
-    python3 "$script" --selftest || return 1
+    # Whether the script reads `--classify-reason <category> <atom> <reason>` as tagged: the first
+    # argument is the answer the arm wants, yes or no. Any refusal, an error among them, is a no.
+    _c0e_reads() {
+        local want="$1" got=no
+        shift
+        python3 "$script" --classify-reason "$@" >/dev/null 2>&1 && got=yes
+        [[ "$got" == "$want" ]]
+    }
 
-    # POSITIVE — the tag as the store actually spelled it when it had live
-    # users. Read directly off the store at 5a67b235^, not recalled:
-    # runtime-tokio-uring carried "UNBUILT: F=io_uring fixed-buf adapter; ...".
-    if ! python3 "$script" --classify-reason unbuilt runtime-tokio-uring \
-        "UNBUILT: F=io_uring fixed-buf adapter; P=ARCHITECTURE 9.5 row 3" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: a reason whose HEAD TAG is UNBUILT was not read as unbuilt." \
-            "That is the tag's only real spelling, so INERT_MEMBERS can no longer expire" >&2
-        return 1
-    fi
-
-    # NEGATIVE — the shape that actually happened, verbatim from R311y799's
-    # retraction. This is the arm that fires if the substring search returns.
-    if python3 "$script" --classify-reason unbuilt session-matching \
-        "PARTIAL: F=matching status. THE NO-PER-PEER-KEYING CLAUSE IS RETRACTED, and as
+    _c0e_unbuilt() {
+        local rc=0
+        # POSITIVE — the tag as the store actually spelled it when it had live
+        # users. Read directly off the store at 5a67b235^, not recalled:
+        # runtime-tokio-uring carried "UNBUILT: F=io_uring fixed-buf adapter; ...".
+        _c0e_reads yes unbuilt runtime-tokio-uring \
+            "UNBUILT: F=io_uring fixed-buf adapter; P=ARCHITECTURE 9.5 row 3" || {
+            echo "  Layer C0e FAIL: a reason whose HEAD TAG is UNBUILT was not read as unbuilt." \
+                "That is the tag's only real spelling, so INERT_MEMBERS can no longer expire" >&2
+            rc=1
+        }
+        # NEGATIVE — the shape that actually happened, verbatim from R311y799's
+        # retraction. This is the arm that fires if the substring search returns.
+        _c0e_reads no unbuilt session-matching \
+            "PARTIAL: F=matching status. THE NO-PER-PEER-KEYING CLAUSE IS RETRACTED, and as
 mis-mechanised rather than merely unbuilt: the observer resolves every declaration
-through a SINGLE unkeyed mapping_id-to-keyexpr peer alias space." >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: a PARTIAL reason that merely DISCUSSES the word unbuilt was" \
-            "read as tagged UNBUILT. That is run 31762809988 -- a built member declared" \
-            "inert by its own retraction. The tag is the head token, not a word in the body" >&2
-        return 1
-    fi
+through a SINGLE unkeyed mapping_id-to-keyexpr peer alias space." || {
+            echo "  Layer C0e FAIL: a PARTIAL reason that merely DISCUSSES the word unbuilt was" \
+                "read as tagged UNBUILT. That is run 31762809988 -- a built member declared" \
+                "inert by its own retraction. The tag is the head token, not a word in the body" >&2
+            rc=1
+        }
+        # NEGATIVE — an EMPTY reason is not a tag. `session-matching`'s reason was
+        # JSON null for ~347 rounds (crossimpl_audit.py:567 still guards it), and a
+        # reader that answers a tag to an empty string grades an atom on nothing.
+        _c0e_reads no unbuilt some-atom "" || {
+            echo "  Layer C0e FAIL: an EMPTY reason was read as tagged UNBUILT" >&2
+            rc=1
+        }
+        return "$rc"
+    }
 
     # NEGATIVE — the same trap on the sibling predicate. `api-compat-c`'s real
     # UNBUILT-era reason went on to say "genuinely unbuilt work", so a reason
     # naming a tag it does not carry is the NORM here, not a contrived case.
-    if python3 "$script" --classify-reason out-of-scope storage-backend-rocksdb \
-        "PARTIAL: the out-of-scope label is REMOVED by user decision 2026-07-13" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: a PARTIAL reason mentioning out-of-scope was read as tagged" \
-            "OUT-OF-SCOPE -- an atom could then be excluded from preset-ap-full by prose" >&2
-        return 1
-    fi
-    if ! python3 "$script" --classify-reason out-of-scope storage-backend-rocksdb \
-        "OUT-OF-SCOPE third-party system adapter" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: a reason whose HEAD TAG is OUT-OF-SCOPE was refused, so the" \
-            "exclusion table's two ratified entries can no longer be justified" >&2
-        return 1
-    fi
-
-    # NEGATIVE — an EMPTY reason is not a tag. `session-matching`'s reason was
-    # JSON null for ~347 rounds (crossimpl_audit.py:567 still guards it), and a
-    # reader that answers a tag to an empty string grades an atom on nothing.
-    if python3 "$script" --classify-reason unbuilt some-atom "" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: an EMPTY reason was read as tagged UNBUILT" >&2
-        return 1
-    fi
+    _c0e_out_of_scope() {
+        local rc=0
+        _c0e_reads no out-of-scope storage-backend-rocksdb \
+            "PARTIAL: the out-of-scope label is REMOVED by user decision 2026-07-13" || {
+            echo "  Layer C0e FAIL: a PARTIAL reason mentioning out-of-scope was read as tagged" \
+                "OUT-OF-SCOPE -- an atom could then be excluded from preset-ap-full by prose" >&2
+            rc=1
+        }
+        _c0e_reads yes out-of-scope storage-backend-rocksdb \
+            "OUT-OF-SCOPE third-party system adapter" || {
+            echo "  Layer C0e FAIL: a reason whose HEAD TAG is OUT-OF-SCOPE was refused, so the" \
+                "exclusion table's two ratified entries can no longer be justified" >&2
+            rc=1
+        }
+        return "$rc"
+    }
 
     # POSITIVE — the ATOM-NAME predicates still discriminate. They are the other
     # three fifths of the table and nothing drove them either.
-    if ! python3 "$script" --classify-reason alt-platform platform-zephyr "" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: platform-zephyr is not read as an alt-platform" >&2
-        return 1
-    fi
-    if python3 "$script" --classify-reason alt-platform platform-linux "" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: platform-linux was read as an alt-platform -- the preset's" \
-            "OWN platform could then be excluded from it" >&2
-        return 1
-    fi
-    if python3 "$script" --classify-reason alt-runtime runtime-tokio "" >/dev/null 2>&1; then
+    _c0e_alt_platform() {
+        local rc=0
+        _c0e_reads yes alt-platform platform-zephyr "" || {
+            echo "  Layer C0e FAIL: platform-zephyr is not read as an alt-platform" >&2
+            rc=1
+        }
+        _c0e_reads no alt-platform platform-linux "" || {
+            echo "  Layer C0e FAIL: platform-linux was read as an alt-platform -- the preset's" \
+                "OWN platform could then be excluded from it" >&2
+            rc=1
+        }
+        return "$rc"
+    }
+
+    _c0e_alt_runtime() {
+        _c0e_reads no alt-runtime runtime-tokio "" && return 0
         echo "  Layer C0e FAIL: runtime-tokio was read as an alt-runtime" >&2
         return 1
-    fi
-    if python3 "$script" --classify-reason alt-abi api-compat-pico "" >/dev/null 2>&1; then
+    }
+
+    _c0e_alt_abi() {
+        _c0e_reads no alt-abi api-compat-pico "" && return 0
         echo "  Layer C0e FAIL: api-compat-pico was read as an alt-abi -- wz's own C ABI" \
             "could then be excluded as an alternative to itself" >&2
         return 1
-    fi
+    }
+
     # own-engine reads the facade's manifest: the C ABI whose feature names its library's
     # `os-host` qualifies, and the Rust family, a member that names no engine, does not.
-    if ! python3 "$script" --classify-reason own-engine api-compat-pico "" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: api-compat-pico, which builds its C library on its own" \
-            "engine, was not read as own-engine" >&2
-        return 1
-    fi
-    if python3 "$script" --classify-reason own-engine api-compat-rust "" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: api-compat-rust was read as own-engine -- a member of the" \
-            "preset could then be excluded from it" >&2
-        return 1
-    fi
+    _c0e_own_engine() {
+        local rc=0
+        _c0e_reads yes own-engine api-compat-pico "" || {
+            echo "  Layer C0e FAIL: api-compat-pico, which builds its C library on its own" \
+                "engine, was not read as own-engine" >&2
+            rc=1
+        }
+        _c0e_reads no own-engine api-compat-rust "" || {
+            echo "  Layer C0e FAIL: api-compat-rust was read as own-engine -- a member of the" \
+                "preset could then be excluded from it" >&2
+            rc=1
+        }
+        return "$rc"
+    }
 
     # alt-engine reads the demo's, the facade's and the zenoh crate's manifests: the demo key that
     # names the cooperative engine qualifies while the preset names the tokio one, and a key of
     # the demo's preset, which names no engine, does not.
-    if ! python3 "$script" --classify-reason alt-engine engine-coop "" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: the demo's engine-coop, which names the zenoh crate's cooperative" \
-            "engine beside a preset that names its tokio one, was not read as alt-engine" >&2
-        return 1
-    fi
-    if python3 "$script" --classify-reason alt-engine zenoh-config "" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: the demo's zenoh-config was read as alt-engine -- a key of the" \
-            "demo's preset could then be held back from it" >&2
-        return 1
-    fi
+    _c0e_alt_engine() {
+        local rc=0
+        _c0e_reads yes alt-engine engine-coop "" || {
+            echo "  Layer C0e FAIL: the demo's engine-coop, which names the zenoh crate's cooperative" \
+                "engine beside a preset that names its tokio one, was not read as alt-engine" >&2
+            rc=1
+        }
+        _c0e_reads no alt-engine zenoh-config "" || {
+            echo "  Layer C0e FAIL: the demo's zenoh-config was read as alt-engine -- a key of the" \
+                "demo's preset could then be held back from it" >&2
+            rc=1
+        }
+        return "$rc"
+    }
 
     # An unknown category must be a hard error, not a silent False. A typo in
     # EXCLUSIONS is caught by main()'s own check; this pins that the probe seam
     # cannot report OK for a category that does not exist.
-    python3 "$script" --classify-reason no-such-category x "" >/dev/null 2>&1
-    if [[ $? -ne 2 ]]; then
+    _c0e_unknown_category() {
+        local rc=0
+        python3 "$script" --classify-reason no-such-category x "" >/dev/null 2>&1 || rc=$?
+        (( rc == 2 )) && return 0
         echo "  Layer C0e FAIL: an unknown category did not exit 2" >&2
         return 1
-    fi
+    }
 
-    echo "  inventory tag reader: OK (UNBUILT head accepted, R311y799's retraction refused;" \
-        "OUT-OF-SCOPE head accepted, the same word in prose refused; empty refused;" \
-        "alt-platform/runtime/abi each refuse the preset's own member;" \
-        "alt-engine refuses a key of the demo's preset)"
-    return 0
+    # The held-back table's judgment and its predicate over feature tables the script writes:
+    # what a declaration is refused for, with no manifest and no inventory read. Every reading
+    # below leans on it.
+    _runci_legs_open C0e || return 1
+    _runci_leg apfull_membership.selftest -- python3 scripts/lib/apfull_membership.py --selftest
+    _runci_leg unbuilt --after apfull_membership.selftest -- _c0e_unbuilt
+    _runci_leg out-of-scope --after apfull_membership.selftest -- _c0e_out_of_scope
+    _runci_leg alt-platform --after apfull_membership.selftest -- _c0e_alt_platform
+    _runci_leg alt-runtime --after apfull_membership.selftest -- _c0e_alt_runtime
+    _runci_leg alt-abi --after apfull_membership.selftest -- _c0e_alt_abi
+    _runci_leg own-engine --after apfull_membership.selftest -- _c0e_own_engine
+    _runci_leg alt-engine --after apfull_membership.selftest -- _c0e_alt_engine
+    _runci_leg unknown-category --after apfull_membership.selftest -- _c0e_unknown_category
+    _runci_legs_close
 }
 
 # ─── Layer C1 — cargo test --workspace ──────────────────────────────
