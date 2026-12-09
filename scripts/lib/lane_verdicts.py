@@ -632,10 +632,12 @@ class Checkout(NamedTuple):
     tree: Callable[[], str]
     #: `git ls-tree -r` of the commit.
     listing: Callable[[], str]
-    #: Whether the commit is the checkout's (`HEAD`), whose files cargo reads.
-    current: Callable[[], bool]
-    #: The tracked paths a pathspec names.
-    tracked: Callable[[str], list[str]]
+    #: The paths of the commit's files (the blobs of its tree).
+    files: Callable[[], list[str]]
+    #: A directory holding the commit's files, for cargo to read: the checkout itself when it is the
+    #: commit and nothing tracked is modified, else the commit's tree unpacked
+    #: (`lane_digest._checkout`).
+    unpacked: Callable[[], contextlib.AbstractContextManager[Path]]
     #: The units of `lane_digest.lanes` at the commit, of the lanes named, or of every lane for None.
     lanes: Callable[[set[str] | None], list[dict]]
     #: `lane_digest.digest` of a unit at the commit, read with the hosted reader.
@@ -650,14 +652,18 @@ class Checkout(NamedTuple):
 
 def checkout_at(root: Path, rev: str) -> Checkout:
     """The facts of the repository at `root` at `rev`, read from it when asked."""
+    import functools
+
+    import git_tree
     import lane_digest
 
+    commit = functools.lru_cache(maxsize=1)(lambda: git_tree.GitTree(root, rev))
     return Checkout(
         root, rev,
         tree=lambda: git(root, "rev-parse", f"{rev}^{{tree}}").strip(),
         listing=lambda: git(root, "ls-tree", "-r", rev),
-        current=lambda: git(root, "rev-parse", rev).strip() == git(root, "rev-parse", "HEAD").strip(),
-        tracked=lambda spec: git(root, "ls-files", "-z", "--", spec).split("\0"),
+        files=lambda: [p for p, e in commit().entries.items() if e.kind == "blob"],
+        unpacked=lambda: lane_digest._checkout(root, commit()),
         lanes=lambda only: lane_digest.lanes(root, rev, only=only),
         digest=lambda unit_id: lane_digest.digest(root, rev, unit_id, env_reader=hosted_reader),
         reader=lane_digest._reader_version,
@@ -1808,7 +1814,7 @@ def cmd_check() -> int:
     for path in sorted((ROOT / WORKFLOW_DIR).glob("*.yml")):
         if path.name not in callers:
             callers[path.name] = yaml.safe_load(path.read_text())
-    parts = parts_reader(ROOT, "HEAD")
+    parts = parts_reader(checkout_at(ROOT, "HEAD"))
     bad += check_calls(callers, parts)
     bad += check_runs(docs, parts)
     for line in notes:
@@ -2273,21 +2279,28 @@ def selftest() -> int:
         check("no table asked is no table", table_for(checkout(), None) is None)
     asked: list[list[str]] = []
 
+    cwds: list[Path] = []
+
     def fake(code: int):
-        def run(argv, **_kw):
+        def run(argv, **kw):
             asked.append(argv)
+            cwds.append(kw.get("cwd"))
             return subprocess.CompletedProcess(argv, code, "", "error: failed to parse manifest at x\n")
         return run
-    tracked = {"*Cargo.lock": ["crates/Cargo.lock", "loose/Cargo.lock", ""],
-               "*Cargo.toml": ["crates/Cargo.toml", "crates/a/Cargo.toml", ""]}.__getitem__
-    clean = cargo_loads(checkout(current=lambda: True, tracked=tracked, cargo=fake(0)))
+
+    def files() -> list[str]:
+        return ["crates/Cargo.lock", "loose/Cargo.lock", "crates/Cargo.toml", "crates/a/Cargo.toml"]
+
+    def here() -> contextlib.AbstractContextManager[Path]:
+        return contextlib.nullcontext(Path("/checkout"))
+    clean = cargo_loads(checkout(files=files, unpacked=here, cargo=fake(0)))
     # Red if a lock with no manifest beside it is asked, or a workspace is asked with more than
     # `cargo metadata --no-deps`.
     check("cargo loads every workspace of a checkout that parses, each asked once",
           clean == "" and [a[:3] + a[-1:] for a in asked] == [["cargo", "metadata", "--no-deps",
                                                                "/checkout/crates/Cargo.toml"]], asked)
     # Red if a manifest cargo cannot load lets the plan reuse: every build of its workspace fails.
-    said = cargo_loads(checkout(current=lambda: True, tracked=tracked, cargo=fake(101)))
+    said = cargo_loads(checkout(files=files, unpacked=here, cargo=fake(101)))
     check("a workspace cargo cannot load is named, which runs every job",
           said.startswith("cargo cannot load crates/Cargo.toml") and "failed to parse manifest" in said, said)
     asked.clear()
