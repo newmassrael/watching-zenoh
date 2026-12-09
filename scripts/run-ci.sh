@@ -13394,8 +13394,9 @@ layer_c1cn_nondefault_features() {
             return 1
             ;;
     esac
+    _runci_legs_open C1cn || return 1
     if [[ $_shard0 -eq 1 ]]; then
-        bash scripts/lib/nondefault-features-gate.sh || return 1
+        _runci_leg nondefault-features-gate -- bash scripts/lib/nondefault-features-gate.sh
     fi
     # R2156 (unregistered open-debt item 543) — the CENSUS half. The gate above
     # asks whether feature-gated code COMPILES; this asks whether anything RUNS
@@ -13412,16 +13413,17 @@ layer_c1cn_nondefault_features() {
     # table does -- so this line is now the thing that keeps it closed, not a
     # report on how open it is.
     if [[ $_census -eq 1 ]]; then
-        bash scripts/lib/nondefault-tests-gate.sh --census || return 1
+        _runci_leg nondefault-tests-census -- bash scripts/lib/nondefault-tests-gate.sh --census
     fi
     # R3335 -- the BUILD half of the domain bundles: the census reads their
     # names, and nothing built one until this line.
     if [[ $_shard0 -eq 1 ]]; then
-        bash scripts/lib/domain-bundles-gate.sh || return 1
+        _runci_leg domain-bundles-gate -- bash scripts/lib/domain-bundles-gate.sh
         # Decision D2 of docs/session-lifecycle-intent.md: the builds the lifecycle
         # guard refuses, which no other lane makes.
-        bash scripts/lib/lifecycle-channel-guard-gate.sh || return 1
+        _runci_leg lifecycle-channel-guard-gate -- bash scripts/lib/lifecycle-channel-guard-gate.sh
     fi
+    _runci_legs_close
 }
 
 layer_c1i_cargo_test_scouting() {
