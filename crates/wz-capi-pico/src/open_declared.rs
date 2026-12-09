@@ -814,7 +814,9 @@ pub unsafe extern "C" fn zext_close(
             let Ok(element) = Parts::of(&*elements.at(at)) else {
                 continue;
             };
-            if element.entity.is_null() {
+            // A null pointer, or a block an earlier step left null: how a close stopped at a failed
+            // step resumes.
+            if !crate::abi::obj_check(element.entity.cast()) {
                 continue;
             }
             let code = undeclare_one(element.kind, element.entity);
