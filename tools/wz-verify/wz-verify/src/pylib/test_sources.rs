@@ -122,6 +122,18 @@ pub fn workspace_files(corpus: &Corpus) -> Vec<String> {
     found
 }
 
+/// What libtest puts before a test's own name in the file at `rel_posix`: `files::<stem>::` for a
+/// module of a merged target, nothing for a file of its own (`WZ_TEST_PREFIX` of
+/// `scripts/lib/test_target.sh`). A `--skip` or a sweep's filter is matched against the whole
+/// name, so a word of the file's name selects or skips every test in it.
+pub fn libtest_prefix(rel_posix: &str) -> String {
+    if MERGED.search(rel_posix).is_some() {
+        format!("files::{}::", stem(rel_posix))
+    } else {
+        String::new()
+    }
+}
+
 /// The path a test file had as `tests/<name>.rs`, for a path in either layout: a table that keys
 /// a file by path (a baseline, an allowlist) keeps its key when the file is merged.
 pub fn canonical(rel_posix: &str) -> String {
@@ -204,7 +216,8 @@ pub fn require(corpus: &Corpus, tests_dir: &str, what: &str) -> Result<Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::{
-        canonical, files, locate, require, resolve, stem, tracked_pathspecs, under, workspace_files,
+        canonical, files, libtest_prefix, locate, require, resolve, stem, tracked_pathspecs, under,
+        workspace_files,
     };
     use wz_corpus::Corpus;
 
@@ -297,6 +310,16 @@ mod tests {
         );
         assert_eq!(canonical("crates/c/tests/a.rs"), "crates/c/tests/a.rs");
         assert_eq!(canonical("crates/c/src/a.rs"), "crates/c/src/a.rs");
+    }
+
+    /// Red if a merged module's tests are named without the module path libtest gives them.
+    #[test]
+    fn test_sources_names_a_merged_modules_tests_as_libtest_does() {
+        assert_eq!(
+            libtest_prefix("crates/c/tests/it/files/a_b.rs"),
+            "files::a_b::"
+        );
+        assert_eq!(libtest_prefix("crates/c/tests/a_b.rs"), "");
     }
 
     #[test]

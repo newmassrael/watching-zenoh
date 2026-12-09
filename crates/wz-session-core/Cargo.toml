@@ -1644,6 +1644,25 @@ tx-lend-only = ["transport-tx-lend"]
 # decides; a statement of the count is refused by name and a build that states one does not
 # compile.
 tx-expiry-run = []
+# `serialize-quota`: a serializer held to the quota of its storage's bytes the process's runtime
+# limits state (`SERIALIZE_QUOTA_BYTES`, `serde_format::Quota`), a value past it refused whole
+# and counted. Without it a serializer keeps no quota and no count, as upstream's refuse no value:
+# its `Quota` is the storage alone, in the storage's bytes, its refusal of a value one no write
+# makes, and a statement of the quota is refused by name.
+serialize-quota = []
+# `e2e-sender-demux` and `instance-key`: the receiving judge's slots by sender and the instance
+# keyer, whose bounds (`E2E_SENDER_SLOTS`; `INSTANCE_KEY_FIELDS`, `INSTANCES_PER_MESSAGE`) the
+# process's runtime limits lend them (`process_limits::ProcessRows`). The machines are
+# `wz-app-frame`'s and the doors the pico ABI's; here each feature holds its rows in the process's
+# limits. Without it the rows are not held, a statement of them is refused by name, and the build's
+# value is what a machine made anyway is bounded by.
+e2e-sender-demux = []
+instance-key = []
+# `event-ring`: the process's event log, whose records (`EVENT_RING_SLOTS`) the process's runtime
+# limits lend it (`process_limits::ProcessRows`) when its owner opens. The ring is this crate's
+# (`event_ring`) and the log `wz-node-time`'s; without it the row is not held and a statement of
+# the limit is refused by name.
+event-ring = []
 # `tx-fragment-credit`: the session's budget of fragments (`set_fragment_tx_budget`), for a queue
 # that credits its fragments (`TxQueueConf::fragment_credit`: zenoh's always, pico's under the
 # policy of the same name, whose `on` the `carries-` feature admits), and the stop fragment that

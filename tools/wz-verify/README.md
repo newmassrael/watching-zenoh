@@ -97,7 +97,7 @@ stderr and the exit code byte for byte, prints the first differing line of each 
 with its `check_args` (the scripts run side by side, the gates over one corpus). By hand:
 
 ```
-g=prose_feature_gate
+g=zenoh_c_archive_arm
 python3 scripts/lib/$g.py --check >py.out 2>py.err; echo $? >py.rc
 tools/wz-verify/target/release/wz-verify $g --check >rs.out 2>rs.err; echo $? >rs.rc
 cmp py.out rs.out && cmp py.err rs.err && cmp py.rc rs.rc

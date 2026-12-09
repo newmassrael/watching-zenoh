@@ -191,24 +191,34 @@
     },
     "pico-release-windows-x64": {
       "target": "ratchet",
-      "ratio_at_most": 4.6157,
+      "ratio_at_most": 4.8452,
       "reading": {
         "date": "2026-12-08",
-        "wz_text": 1982861,
+        "wz_text": 2081465,
         "pico_text": 429598,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x64; cmake version 4.5.1; generator Visual Studio 18 2026 x64; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x64; cmake version 4.5.1; generator Visual Studio 18 2026 x64; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)",
+        "statement_digest": "sha256:4c8aeebd84fd6a025631874b7ac53aee74cf790f2bd608e6266df5f974c6e235"
+      },
+      "landing": {
+        "commit": "a724fba5e0",
+        "why": "the release profile turned config-e2e, log-sink and session-groups on (merge 4f1e2e40ac): the statement states 103 capabilities on where it stated 99; read by Platform run 48121151063 at 04501dcc43"
       }
     },
     "pico-release-windows-x86": {
       "target": "ratchet",
-      "ratio_at_most": 5.4714,
+      "ratio_at_most": 5.7343,
       "reading": {
         "date": "2026-12-08",
-        "wz_text": 1814056,
+        "wz_text": 1901208,
         "pico_text": 331555,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x86; cmake version 4.5.1; generator Visual Studio 18 2026 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x86; cmake version 4.5.1; generator Visual Studio 18 2026 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)",
+        "statement_digest": "sha256:4c8aeebd84fd6a025631874b7ac53aee74cf790f2bd608e6266df5f974c6e235"
+      },
+      "landing": {
+        "commit": "a724fba5e0",
+        "why": "the release profile turned config-e2e, log-sink and session-groups on (merge 4f1e2e40ac): the statement states 103 capabilities on where it stated 99; read by Platform run 48121151063 at 04501dcc43"
       }
     },
     "pico-release-st-windows-x64": {

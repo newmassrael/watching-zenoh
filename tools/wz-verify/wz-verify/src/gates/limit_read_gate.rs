@@ -66,11 +66,6 @@ pub const ALLOWED: &[Site] = &[
         "a build-time assertion on the storage the constant sizes: the plan room's slots, each one bit of the room's u64 word of free slots",
     ),
     Site::new(
-        "crates/wz-app-frame/src/message_catalog.rs",
-        "limits_with_messages",
-        "the catalog's door reads a deployment's catalog with no session in reach, so it judges a message's replay depth against the build's REPLAY_DEPTH_MAX; the replay cache made on a session judges it again against that session's",
-    ),
-    Site::new(
         "crates/wz-session-core/src/reply_stage.rs",
         "payload_most",
         "the payload a reply is admitted with on a policy that enforces its capacity: what that policy holds a reply in (a held reply's row, a batch it is encoded into) is sized for the build's MAX_REPLY_PAYLOAD_BYTES, so it keeps the build's value beside the stated one where the profile grows and a statement could raise the bound past it",
@@ -104,11 +99,6 @@ pub const ALLOWED: &[Site] = &[
         "crates/wz-capi-port/src/cancellation.rs",
         "TOKEN_PLACES",
         "a constant that sizes the process's places for cancellation tokens from the build's engine rows and the gets each session's tables hold at most; the places are reserved for the process, apart from any session's limits",
-    ),
-    Site::new(
-        "crates/wz-session-core/src/session_tables.rs",
-        "of_kind",
-        "a kind's build bound is its share of the one table's rows (SUBSCRIBER_ROWS is the sum of the four), which holds a table no open has limited yet, one of zero bytes in a region before the open's limit_to; an open's TableRows bound is under it and is the one read once given (subscriber_kind_has_room takes the smaller)",
     ),
     Site::new(
         "crates/wz-session-core/src/reply_hold.rs",

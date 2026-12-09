@@ -2,24 +2,27 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The node's event log: one [`EventRing`] that the code of the node writes events into, stamped
-//! with the node clock (the observation plane's ring of fixed-size records).
+//! with the node clock (the observation plane's ring of fixed-size records), over the slots its
+//! owner lends it. The process's log is the one [`crate::instruments`] holds, which carves its
+//! slots from the process's block when it opens.
 //!
 //! The ring is written by one producer at a time. A node has many threads that may have something
 //! to say, so the producers take a lock between them; nothing waits on a reader, and the lock is
 //! held for the few stores of one record. A reader needs no lock: it reads the ring through an
 //! [`Observer`], and several can read at once.
 //!
-//! The ring is sized by the `EVENT_RING_SLOTS` and `EVENT_RECORD_ARGS` limits, and what a full ring
-//! gives up is the `event-ring-full` policy.
+//! The ring holds as many records as the slots it is lent, which its owner sizes from the
+//! `SLOTS` limit, of `EVENT_RECORD_ARGS` integers each; what a full ring gives up is the
+//! `event-ring-full` policy.
 //!
 //! An event is a source, a level and up to `EVENT_RECORD_ARGS` integers. It carries no text: the
 //! format it is read with is a constant the reader holds, keyed by the source, so a record costs a
 //! few words and nothing is formatted on the node.
 
-use wz_host_sync::{Mutex, OnceLock};
+use wz_host_sync::Mutex;
 
-use wz_session_core::caps::{EVENT_RECORD_ARGS, EVENT_RING_SLOTS};
-use wz_session_core::event_ring::{EventRing, FullPolicy, Observer, Pushed, Read};
+use wz_session_core::caps::EVENT_RECORD_ARGS;
+use wz_session_core::event_ring::{EventRing, FullPolicy, Observer, Pushed, Read, RingRefused};
 use wz_session_core::policy::{EventRingFull, SessionPolicy};
 
 use crate::node_clock::NodeHlc;
@@ -52,8 +55,8 @@ pub mod library {
     pub const INSTANCE_KEY_DROPPED: u16 = LIBRARY_SOURCE_BASE + 2;
 }
 
-/// The ring type every event log has, sized by the build.
-pub type Ring = EventRing<EVENT_RING_SLOTS, EVENT_RECORD_ARGS>;
+/// One slot of an event log: a run of these is what its owner lends it.
+pub type Slot = wz_session_core::event_ring::Slot<EVENT_RECORD_ARGS>;
 
 /// One event as a reader gets it.
 pub type Record = wz_session_core::event_ring::Record<EVENT_RECORD_ARGS>;
@@ -69,29 +72,38 @@ pub const fn full_policy(policy: EventRingFull) -> FullPolicy {
     }
 }
 
-/// An event log.
-pub struct EventLog {
-    ring: Ring,
+/// An event log over the slots `'s` its owner lent it.
+pub struct EventLog<'s> {
+    ring: EventRing<'s, EVENT_RECORD_ARGS>,
     /// Orders the producers: at most one writes the ring at a time.
     producers: Mutex<()>,
     /// Orders the consumers, of which the ring may have one.
     consumers: Mutex<()>,
 }
 
-impl EventLog {
-    /// An empty log whose ring gives up what `policy` says when it is full.
-    pub const fn new(policy: FullPolicy) -> Self {
-        Self {
-            ring: Ring::new(policy),
-            producers: Mutex::new(()),
-            consumers: Mutex::new(()),
+impl<'s> EventLog<'s> {
+    /// An empty log over `slots`, every one of which is empty, whose ring gives up what `policy`
+    /// says when it is full. Refused as the ring refuses slots ([`EventRing::new`]).
+    pub const fn new(slots: &'s [Slot], policy: FullPolicy) -> Result<Self, RingRefused> {
+        match EventRing::new(slots, policy) {
+            Ok(ring) => Ok(Self {
+                ring,
+                producers: Mutex::new(()),
+                consumers: Mutex::new(()),
+            }),
+            Err(refused) => Err(refused),
         }
     }
 
-    /// An empty log whose ring gives up, when it is full, what the `event-ring-full` policy of
-    /// `policy` says, `policy` being the snapshot of the scope the log belongs to.
-    pub const fn of_policy(policy: &SessionPolicy) -> Self {
-        Self::new(full_policy(policy.event_ring_full()))
+    /// An empty log over `slots` whose ring gives up, when it is full, what the `event-ring-full`
+    /// policy of `policy` says, `policy` being the snapshot of the scope the log belongs to.
+    pub const fn of_policy(slots: &'s [Slot], policy: &SessionPolicy) -> Result<Self, RingRefused> {
+        Self::new(slots, full_policy(policy.event_ring_full()))
+    }
+
+    /// How many records the log holds at most: the slots it was lent.
+    pub const fn capacity(&self) -> usize {
+        self.ring.capacity()
     }
 
     /// Record an event at `timestamp` (an NTP64 word from the node clock, or `0` where the node
@@ -125,12 +137,11 @@ impl EventLog {
         source: u16,
         args: &[u64],
     ) -> Pushed {
-        let timestamp = clock.try_now_ntp64().map_or(0, |ntp| ntp.as_word());
-        self.emit_at(level, source, timestamp, args)
+        self.emit_at(level, source, stamp_from(clock), args)
     }
 
     /// A handle to read the log through and to count with.
-    pub fn observer(&self) -> Observer<'_, EVENT_RING_SLOTS, EVENT_RECORD_ARGS> {
+    pub fn observer(&self) -> Observer<'_, EVENT_RECORD_ARGS> {
         self.ring.observer()
     }
 
@@ -162,32 +173,24 @@ impl EventLog {
     }
 }
 
+/// The time `clock` reads now as an event carries it: an NTP64 word, or `0` where the clock does
+/// not know the date.
+pub fn stamp_from(clock: &impl wz_session_core::epoch::EpochSource) -> u64 {
+    clock.try_now_ntp64().map_or(0, |ntp| ntp.as_word())
+}
+
 /// The clock a process's C doors stamp their events with: the clocks the application registered
 /// when `clock-source` is on, the system clock otherwise. The one place the doors' time is chosen,
 /// so the log type needs no clock and a door and the stamp of `z_timestamp_new` read the same one.
 pub fn process_clock() -> impl wz_session_core::epoch::EpochSource + Copy {
     #[cfg(feature = "clock-source")]
     {
-        crate::clock_registry::RegisteredOrSystem(&crate::clock_registry::GLOBAL)
+        crate::clock_registry::RegisteredOrSystem(crate::instruments::clocks())
     }
     #[cfg(not(feature = "clock-source"))]
     {
         crate::timestamp_source::SystemEpoch
     }
-}
-
-/// The log of this process. Its creator is the first call that wants it: the log is built then,
-/// once, from the snapshot `resolve_policy` resolves for the process.
-pub fn global() -> &'static EventLog {
-    static GLOBAL: OnceLock<EventLog> = OnceLock::new();
-    GLOBAL.get_or_init(|| EventLog::of_policy(&resolve_policy()))
-}
-
-/// The snapshot the process's log is built from. The log belongs to the process and to no session,
-/// so no session can hand it one: this is where the process resolves it, from the build defaults
-/// until the process reads a configuration of its own.
-fn resolve_policy() -> SessionPolicy {
-    SessionPolicy::defaults()
 }
 
 #[cfg(test)]
@@ -197,11 +200,20 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use wz_session_core::WhatAmI;
 
-    fn log(policy: FullPolicy) -> EventLog {
-        EventLog::new(policy)
+    /// The slots of the tests' logs: a count of the tests' own, so what they read of a full log
+    /// does not move with the build's limit.
+    const SLOTS: usize = 16;
+
+    /// The slots of a log a test makes, leaked so the log outlives the test's threads.
+    fn slots() -> &'static [Slot] {
+        (0..SLOTS).map(|_| Slot::new()).collect::<Vec<_>>().leak()
     }
 
-    fn sequences(log: &EventLog) -> Vec<u64> {
+    fn log(policy: FullPolicy) -> EventLog<'static> {
+        EventLog::new(slots(), policy).expect("the tests lend slots")
+    }
+
+    fn sequences(log: &EventLog<'_>) -> Vec<u64> {
         let mut out = Vec::new();
         let mut reader = log.observer().reader();
         loop {
@@ -282,7 +294,7 @@ mod tests {
         first.emit_from(&At(Some(1_000)), 1, 5, &[3]);
         second.emit_from(&At(Some(2_000)), 1, 5, &[3]);
         second.emit_from(&At(None), 1, 6, &[]);
-        let stamped = |log: &EventLog, index: usize| {
+        let stamped = |log: &EventLog<'_>, index: usize| {
             let mut reader = log.observer().reader();
             let mut found = None;
             for _ in 0..=index {
@@ -321,12 +333,12 @@ mod tests {
     #[test]
     fn under_overwrite_oldest_the_log_keeps_the_latest_and_loses_nothing_it_can_count() {
         let log = log(FullPolicy::OverwriteOldest);
-        let total = EVENT_RING_SLOTS as u64 + 10;
+        let total = SLOTS as u64 + 10;
         for _ in 0..total {
             log.emit_at(0, 0, 0, &[]);
         }
         let seen = sequences(&log);
-        assert_eq!(seen.len(), EVENT_RING_SLOTS);
+        assert_eq!(seen.len(), SLOTS);
         assert_eq!(seen.last().copied(), Some(total - 1));
         assert_eq!(log.dropped(), 0, "overwriting refuses nothing");
     }
@@ -334,7 +346,7 @@ mod tests {
     #[test]
     fn under_drop_newest_the_log_keeps_the_beginning_counts_and_a_drain_makes_room() {
         let log = log(FullPolicy::DropNewest);
-        let total = EVENT_RING_SLOTS as u64 + 5;
+        let total = SLOTS as u64 + 5;
         for _ in 0..total {
             log.emit_at(0, 0, 0, &[]);
         }
@@ -350,10 +362,10 @@ mod tests {
             assert!(matches!(read, Read::Record(_)));
             drained += 1;
         });
-        assert_eq!(drained, EVENT_RING_SLOTS);
+        assert_eq!(drained, SLOTS);
         assert_eq!(
             log.emit_at(0, 0, 0, &[]),
-            Pushed::Stored(EVENT_RING_SLOTS as u64),
+            Pushed::Stored(SLOTS as u64),
             "a drained log has room"
         );
     }
@@ -409,8 +421,8 @@ mod tests {
                 // The build's domain leaves this value out: no creator can hand it.
                 continue;
             }
-            let log = EventLog::of_policy(&policy);
-            for _ in 0..=EVENT_RING_SLOTS {
+            let log = EventLog::of_policy(slots(), &policy).expect("the test lends slots");
+            for _ in 0..=SLOTS {
                 log.emit_at(0, 0, 0, &[]);
             }
             assert_eq!(
@@ -424,8 +436,14 @@ mod tests {
         assert!(built >= 1, "the build's domain holds at least its default");
     }
 
+    /// A log lent no slot is refused by the ring's name for it, and one lent slots holds as many
+    /// records as it was lent. Turned red by a log that keeps a size of its own.
     #[test]
-    fn the_process_log_is_one_log() {
-        assert!(std::ptr::eq(global(), global()));
+    fn a_log_holds_the_slots_it_is_lent_and_none_is_refused() {
+        assert!(matches!(
+            EventLog::new(&[], FullPolicy::OverwriteOldest),
+            Err(RingRefused::NoSlot)
+        ));
+        assert_eq!(log(FullPolicy::OverwriteOldest).capacity(), SLOTS);
     }
 }

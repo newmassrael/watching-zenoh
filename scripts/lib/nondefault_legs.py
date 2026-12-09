@@ -82,6 +82,14 @@ a shard whose keys reach the crate (`cargo tree -i`) links the workspace's share
 taken as it is. When the engine cannot be had, every leg of those keys FAILs with the reason: a
 leg is not run on a second engine.
 
+## What a run reached
+
+The lane that runs this table (`_runci_table_legs` in `scripts/run-ci.sh`) names a file in
+`WZ_LANE_LEG_REACH`, and `run` appends to it `planned <n>`, the legs of its keys, before its
+first build, and `ran <leg key>` once each leg has run, whatever it found (`reach`). A leg that
+never ran (its engine could not be had, the build phase stopped) writes nothing. The lane reads the
+file to tell a run that judged its legs from one that stopped before them, which exits the same.
+
 ## What `plan` refuses
 
 Its own plan, when a leg is in no key or in two, when a leg disagrees with its key on what cargo
@@ -136,6 +144,8 @@ DRIVERS = ("cargo", "exec", "both")
 DOCTESTABLE = ("lib", "rlib", "proc-macro")
 #: What `scripts/build-rocksdb-engine.sh` prints for a build to link the engine.
 ENGINE_VARS = ("ROCKSDB_LIB_DIR", "LD_LIBRARY_PATH")
+#: The file a lane names for a run to say what it reached (see "What a run reached").
+REACH_ENV = "WZ_LANE_LEG_REACH"
 
 
 @dataclass(frozen=True)
@@ -932,6 +942,7 @@ class Slot:
             status, output = self.cargo_leg(leg, built)
             x_status, x_output = self.exec_leg(leg, built, manifest)
             why = disagreement(status, output, x_status, x_output)
+        reach(f"ran {leg.key}")
         passed, out, err = judge(leg, status, output, round(time.monotonic() - started))
         if why is not None:
             passed = False
@@ -974,7 +985,17 @@ class Slot:
         return 1 if self.failed else 0
 
 
+def reach(line: str) -> None:
+    """One line of what this run reached, appended to the file the lane names; nothing when no lane
+    named one (a run of the hook, or by hand)."""
+    path = os.environ.get(REACH_ENV)
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+
+
 def run(repo: Path, target: Path, slots: Path, order: list[Key]) -> int:
+    reach(f"planned {sum(len(key.legs) for key in order)}")
     if not order:
         return 0
     driver = os.environ.get("WZ_LEGS_DRIVER", "exec")
@@ -1190,6 +1211,21 @@ def selftest() -> int:
     # The engine's variables are read from what the script prints, and nothing else.
     assert engine_env("ROCKSDB_LIB_DIR=/e/lib\nLD_LIBRARY_PATH=/e/lib:/x\nOTHER=1\nnoise\n") == {
         "ROCKSDB_LIB_DIR": "/e/lib", "LD_LIBRARY_PATH": "/e/lib:/x"}
+    # A run says what it planned before it builds, so a shard that owns no key still says 0; and
+    # a run that no lane asks writes nothing.
+    held = os.environ.pop(REACH_ENV, None)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            said = Path(tmp) / "reach"
+            assert run(Path(tmp), Path(tmp), Path(tmp), []) == 0 and not said.exists()
+            os.environ[REACH_ENV] = str(said)
+            assert run(Path(tmp), Path(tmp), Path(tmp), []) == 0
+            reach(f"ran {legs[0].key}")
+            assert said.read_text(encoding="utf-8") == f"planned 0\nran {legs[0].key}\n", said.read_text()
+    finally:
+        os.environ.pop(REACH_ENV, None)
+        if held is not None:
+            os.environ[REACH_ENV] = held
     print("nondefault-legs selftest: OK")
     return 0
 

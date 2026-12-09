@@ -3381,7 +3381,7 @@ mod tests {
         session
             .publish(
                 &adv_ke,
-                &z_serialize::<u32>(&2u32),
+                &z_serialize::<u32>(&2u32).expect("a test runs under no serialization quota"),
                 PublishOptions::put().with_locality(Locality::SessionLocal),
             )
             .expect("heartbeat beacon publish");

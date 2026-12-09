@@ -122,9 +122,15 @@ port's commit against the whole script. It follows five rules, in this order.
    gate and says the file stays only for those importers until they are ported; a function they
    need keeps its minimal closure, named in that header. A script nothing imports is deleted. A
    gate whose script borrows the wired gate's machinery is ported first, onto the port's `pub`
-   functions, so no reader of the retired machinery is left in Python. Text taken out of the
-   script can move a count of a gate that reads the whole tree (an upstream path, or a file name
-   with a line number, in a comment); its budget moves in the same commit.
+   functions, so no reader of the retired machinery is left in Python. A script that stays is a
+   row of `tools/wz-verify/retired-scripts.tsv`, held by the port `retired_script_gate`: a table
+   lanes add rows to stays in one place, either the port or a module-level assignment of the
+   script that the port reads from the script's syntax and the row names as data, and any other
+   edit of the script moves the row's digest and is refused until it is carried into the port.
+   A sweep that grades scripts (`bump_sweep.py`) runs a script of the register as its port.
+   Text taken out of the script can move a count of a gate that reads the whole tree (an
+   upstream path, or a file name with a line number, in a comment); its budget moves in the same
+   commit.
 4. Bookkeeping agrees, each in its own terms, and no exemption list grows. The hook's
    default-region table (the port `hook_default_region_gate`) names the call by
    `scripts/wz-verify.sh` and the module. A script whose selftest is gone leaves
@@ -312,7 +318,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `ensure_zenohd_at_pin` |  |  |  | JSON (via) |  | git | not |
 | `expired_blocker_lint` |  |  |  |  |  | .rs text | wired |
 | `ext_identity_gate` |  |  |  |  |  | .rs text, git | wired |
-| `facade_forward_gate` |  |  | yes | TOML, JSON |  | cargo | ported; the script stays for a caller outside the tree, the static gate list of the wz-coder agent definition |
+| `facade_forward_gate` |  |  | yes | TOML, JSON |  | cargo | wired |
 | `facility_trace` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via wz_config, upstream_switch_map, ... | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text (via), git (via), cargo (via), ELF tools (via) | not |
 | `family_notice_gate` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git, cargo (via), ELF tools (via) | not |
 | `feature_closure` |  | yes |  |  |  | cargo | not |
@@ -401,7 +407,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `policy_read_gate` | yes |  |  |  |  | .rs text | wired |
 | `prose_build_closure_gate` |  |  | yes |  | yes | .rs text, git | wired |
 | `prose_dep_graph_gate` |  |  | yes | MD | yes | .rs text, git | not |
-| `prose_feature_gate` |  | yes | yes | JSON, MD | yes | git, cargo | ported; the script stays for a caller outside the tree, the static gate list of the wz-coder agent definition |
+| `prose_feature_gate` |  | yes | yes | JSON, MD | yes | git, cargo | wired |
 | `prose_named_identifier_gate` |  |  |  | MD | yes | .rs text, git | wired |
 | `publish_selector_paths` |  |  |  |  |  | git | wired |
 | `python_floor_lint` |  |  | yes | TOML |  |  | not |

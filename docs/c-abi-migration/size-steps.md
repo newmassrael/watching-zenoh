@@ -181,7 +181,7 @@ by estimate.
 | `pico-client-coop-nostd` and its on-use twin | sessions, doors, transport, driver | sections 3 to 6 (SS-0, SS-4, SS-7, SS-10, SS-11, OU-1 to OU-3, DS-5, TS-5, DR-4, DR-5), each landing under its job bound | D12: C28 (about 4,000, the release's storage moment); C30 (owner) |
 | `pico-peer-coop` | sessions, doors, transport, driver | **PR-1 (new)**: the accepting face and the dialling face run one unicast session body, with the role a value of the face's row and not a second instance. Today the accept's handshake is a second set of step bodies (`peer-proportion.md` 6, about 10,000). **PR-2 (new)**: the face table's per-face transmit state (C27) is a row of the transport table (P1), so the peer adds rows, not a second session's code. **PR-3**: the client's steps above, shared code | C27 (each face its own sequence numbers and lease): what remains is its rows' bytes, not code. C22, C23, C25 off in the preset when ruled |
 | `pico-api-coop-nostd` | sessions, doors, transport | its features' switches, as ruled (C10 to C26, C66 to C72), and the client's steps | the switches' behaviours, off in the preset |
-| `pico-api-coop-nostd` | driver (144,627 against 26,087) | **AD-1 (new, a reading first)**: the twin's driver by body, as `base-driver.md` 1 did; **AD-2**: one socket driver table for unicast udp, the group and the scout (S6 applied to the three: one `dyn` entry set for each link kind, a scout socket the group driver's instance); **AD-3**: the listener's accept through the dial's row (6b-3); **AD-4**: under `multi-thread`, one lock a session at the façade (`c-abi-architecture.md` 4: "one session lock") in place of a lock per value, the per-value locks kept only where C26 is on | C26 (`face-send-places`) where ruled on; no estimate before AD-1 |
+| `pico-api-coop-nostd` | driver (144,627 against 26,087) | **AD-1 (new, a reading first)**: the twin's driver by body, as `base-driver.md` 1 did (read 2026-12-09: `arch-api-driver.md`, which also designs AD-5 and AD-6); **AD-2**: one socket driver table for unicast udp, the group and the scout (S6 applied to the three: one `dyn` entry set for each link kind, a scout socket the group driver's instance); **AD-3**: the listener's accept through the dial's row (6b-3); **AD-4**: under `multi-thread`, one lock a session at the façade (`c-abi-architecture.md` 4: "one session lock") in place of a lock per value, the per-value locks kept only where C26 is on | C26 (`face-send-places`) where ruled on; no estimate before AD-1 |
 
 ### 7.2 The host ceiling rows (38)
 
@@ -210,6 +210,32 @@ at all). Proposed row for `contract-switches.md` section 3:
 | id | behaviour | absent in zenoh-pico | bytes (source) | switch | default per preset | off: what changes | depends on | breaks if off | recommendation | owner ruling |
 |---|---|---|---|---|---|---|---|---|---|---|
 | C73 (proposed) | a C library built over Rust `std` (its allocator, its threads and its I/O in place of the platform layer) | zenoh-pico has no std form: its platform layer is `src/system/` alone (`vendor/zenoh-pico/src/system/unix/system.c` @ `z_result_t _z_task_init(`) | 864,298 against 505,302 (`c-abi-architecture.md` 9.1, **stale**); the excess over the nostd form is `std-heap.md` 3.1's S1 to S3 | none; proposed axis `CONFIG_WZ_LIBRARY_RUNTIME` (`nostd`, `std`) | `nostd` in the zenoh-pico preset and the release; `std` only where a program links Rust's std beside the library | the parity preset is read on the nostd form | `std-heap.md` SH1 to SH3 | none of zenoh-pico's tests: they run on the nostd library | `nostd` everywhere the pico ABI ships; the std form, if kept, is not compared with zenoh-pico | |
+
+### 7.5 The release DLL's growth under one build statement
+
+The release rows (`pico-release-windows-x64`, `-x86`) state the build statement they were read
+from and the landing whose statement they measure (`pico_host_ceiling.py`: a DLL of another
+statement is another product, and its row is locked again from it). Platform run 48121151063 at
+`04501dcc43` read x64 2,081,465 B against the row's 1,982,861 and x86 1,901,208 against 1,814,056.
+Between the green run 48069704321 (`e940ec1b2a`) and that run, the statement moved from 99
+capabilities on to 103: `a724fba5e0` (merge `4f1e2e40ac`) turned `config-e2e`, `log-sink` and
+`session-groups` on in the release profiles, as the ruling that the release carries every door asks.
+The rows are locked again at that run's reading, naming that landing. What grew in the same run
+beside the doors is growth of one product, and these steps take it back. Bytes are function code
+summed from the two runs' PDBs (`S_*PROC32` code size, names with their generic arguments and impl
+numbers removed, so a moved body nets out); the DLL text adds the read-only data and unwind entries
+beside them.
+
+| step | landing | x64 | x86 | bodies | what takes it back |
+|---|---|---:|---:|---|---|
+| (relocked) | `a724fba5e0`, the three doors | +29,110 | +23,342 | `SessionE2e::make` 7,300, the send and receive rows' sort 4,376, `session_groups` 3,971, `read_groups` 2,846, the group bodies the doors bring into the DLL | the doors' own budgets (`arch-win-ext.md` 7) |
+| WR-1 | `4280b1c118` (merge `1d5fa36a80`), interfaces | +16,656 | +14,358 | `apply_document` +3,498, `open_on_coop` +2,409, `open_request` +2,377, `DocumentRows::read` +1,818, an address's text form +1,779, `IpLinks::open_group` +1,407, two `Debug` forms 2,438 | the interface rows read by one reader in place of three, the address and the error written as numbers where only a log reads them |
+| WR-2 | `dd482188e4` (merge `0b883272ad`), refusals | +2,000 | +1,618 | `TransportRefusal`'s text form 899, `diag` 1,101 | a refusal as a cause and one text writer at the door (`arch-win-ext.md` D3) |
+| WR-3 | `ceb534f30a`, `edda12d00a`, `ddb5c7d86d`, `bc24e9935b`, the engine moved into its modules | +6,428 | +7,014 | `OpenHold::face_slots` and `group_table` 2,051, `SessionState::look` +1,060, `end_links` +33, `next_group_member` +1,059 | the open plan read in place (control-plane-one-body CP-7 holds the open; this row is held to its reading until then) |
+| WR-4 | the rest of the 43 landings | +16,098 | +9,803 | `message_catalog` moved to `wz-app-frame` (+879 net), drop glue +1,652, text forms and small bodies | read again on the next run; each body over 500 B named to its landing |
+
+Each step lands with the release row read lower by its bytes at the same statement. The x64 and x86
+figures are the same bodies compiled for each width.
 
 ## 8. Order, and what needs no other lane
 

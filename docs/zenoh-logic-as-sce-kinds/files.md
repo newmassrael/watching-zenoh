@@ -672,6 +672,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-mesh-client/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-node-time/src/clock_registry.rs` | S9 | |
 | `crates/wz-node-time/src/event_log.rs` | S9 | |
+| `crates/wz-node-time/src/instruments.rs` | S9 | |
 | `crates/wz-node-time/src/lib.rs` | S9 | |
 | `crates/wz-node-time/src/node_clock.rs` | S9 | |
 | `crates/wz-node-time/src/node_clock/tests.rs` | excluded: test | Test-only file by its name. |
@@ -888,6 +889,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-posix/src/group.rs` | S9 | |
 | `crates/wz-runtime-posix/src/host.rs` | S9 | |
 | `crates/wz-runtime-posix/src/interfaces.rs` | S9 | |
+| `crates/wz-runtime-posix/src/interfaces/netlink.rs` | S9 | |
 | `crates/wz-runtime-posix/src/lib.rs` | S9 | |
 | `crates/wz-runtime-posix/src/links.rs` | S9 | |
 | `crates/wz-runtime-posix/src/multicast.rs` | S9 | |

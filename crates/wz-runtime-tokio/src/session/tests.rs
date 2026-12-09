@@ -10408,6 +10408,58 @@ fn the_faces_over_one_half_drain_its_one_queue() {
     assert!(!first.has_pending_fires(), "the one queue was drained");
 }
 
+/// The faces of a node over one shared half open no routing spans of their own and the node opens
+/// the half's once: the half holds no more observers of what a peer declares after two faces are
+/// opened over it, and one more after `SharedHalf::open_routing_spans`, while a session over its
+/// own half opens its own. Red on a `Session::new` that opens a face's spans on the half it
+/// shares, where each face adds one, and on a half whose `open_routing_spans` installs none.
+#[cfg(all(feature = "tracing-spans", feature = "declare-subscriber"))]
+#[test]
+fn the_faces_over_one_half_open_its_routing_spans_once() {
+    let half = crate::observer::shared_half();
+    let limits = wz_session_core::limits::SessionLimits::defaults();
+    let held = |half: &crate::observer::SharedHalf| {
+        let mut observers = 0;
+        half.lock()
+            .hold(&mut |app| observers = app.remote_subscribers.on_decl_len());
+        observers
+    };
+    let face = |half: &crate::observer::SharedHalf| {
+        let (actions, driver) = recording_actions();
+        let observer = Arc::new(crate::sync::PlainMutex::new(
+            ApplicationLayerObserver::sharing(half.lock(), &limits),
+        ));
+        let session =
+            TokioSession::new(actions, observer, Arc::new(TokioTime::new())).over_shared_half(half);
+        (session, driver)
+    };
+    let before = held(&half);
+    let (_first, _first_driver) = face(&half);
+    let (_second, _second_driver) = face(&half);
+    assert_eq!(
+        held(&half),
+        before,
+        "a face over the half opens none of its own"
+    );
+    half.open_routing_spans(&[0x11, 0xaa, 0x91, 0x10]);
+    assert_eq!(held(&half), before + 1, "the node opens the half's once");
+
+    let (actions, _alone_driver) = recording_actions();
+    let observer = Arc::new(crate::sync::PlainMutex::new(
+        ApplicationLayerObserver::with_limits(&limits),
+    ));
+    let own = |observer: &crate::sync::PlainMutex<ApplicationLayerObserver>| {
+        observer.with(|observer| observer.with_app(|app| app.remote_subscribers.on_decl_len()))
+    };
+    let alone_before = own(&observer);
+    let _alone = TokioSession::new(actions, Arc::clone(&observer), Arc::new(TokioTime::new()));
+    assert_eq!(
+        own(&observer),
+        alone_before + 1,
+        "a session over its own half opens its own"
+    );
+}
+
 /// A registration through one face of a node over a shared half runs, before it returns, the fire
 /// its own registration staged and not the one another face's dispatch staged on the half's queue
 /// before it, which that face's drain runs. Red on a `stage` that keeps no job for the open

@@ -14,7 +14,7 @@ rules the host reader judges it by.
                                                write them to RS
     message_catalog.py --selftest              every rule on the shared corpus, then --check
 
-`--limit NAME=VALUE` (MESSAGE_CATALOG_ENTRIES, REPLAY_DEPTH_MAX, E2E_SENDER_SLOTS,
+`--limit NAME=VALUE` (MESSAGE_CATALOG_ENTRIES, CATALOG_REPLAY_DEPTH_MAX, E2E_SENDER_SLOTS,
 INSTANCE_KEY_FIELDS, INSTANCES_PER_MESSAGE) states an
 image's own bound in place of the declaration's default; a catalog over a bound is refused, so no
 table longer than its limit is written.
@@ -79,7 +79,7 @@ U64 = (1 << 64) - 1
 # `message_catalog_table::Limits` it is.
 LIMITS = (
     ("MESSAGE_CATALOG_ENTRIES", "messages"),
-    ("REPLAY_DEPTH_MAX", "replay_depth_max"),
+    ("CATALOG_REPLAY_DEPTH_MAX", "replay_depth_max"),
     ("E2E_SENDER_SLOTS", "sender_slots"),
     ("INSTANCE_KEY_FIELDS", "key_fields"),
     ("INSTANCES_PER_MESSAGE", "instances"),
@@ -1108,7 +1108,7 @@ def _selftest() -> int:
 
     decl = wz_config.load_decl()
     try:
-        declared_limits(decl, ["REPLAY_DEPTH_MAX=0"])
+        declared_limits(decl, ["CATALOG_REPLAY_DEPTH_MAX=0"])
         expect("a limit stated as 0 is refused", False)
     except ValueError:
         expect("a limit stated as 0 is refused", True)

@@ -125,9 +125,9 @@
           "x-zext-refusal-items": "too_many_key_fields"
         },
         "replay_depth": {
-          "description": "How many of its last frames a publisher keeps for a subscriber that arrives later, 1 to REPLAY_DEPTH_MAX.",
+          "description": "How many of its last frames a publisher keeps for a subscriber that arrives later, 1 to CATALOG_REPLAY_DEPTH_MAX.",
           "$ref": "#/$defs/uint",
-          "x-zext-range": [1, "REPLAY_DEPTH_MAX"],
+          "x-zext-range": [1, "CATALOG_REPLAY_DEPTH_MAX"],
           "x-zext-refusal-below": "replay_depth_out_of_range",
           "x-zext-refusal-above": "replay_depth_out_of_range"
         },
@@ -213,7 +213,7 @@
     "period_zero": "A period of 0.",
     "deadline_out_of_range": "A period times its supervision factor above 2147483646 ms.",
     "supervision_without_period": "A supervised message that states no period.",
-    "replay_depth_out_of_range": "A replay depth of 0 or above REPLAY_DEPTH_MAX.",
+    "replay_depth_out_of_range": "A replay depth of 0 or above CATALOG_REPLAY_DEPTH_MAX.",
     "too_many_messages": "More messages than MESSAGE_CATALOG_ENTRIES.",
     "unknown_e2e_profile": "A protection that names no e2e profile of the catalog.",
     "unknown_segment_profile": "A segment profile reference that names no segment profile of the catalog.",
