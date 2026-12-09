@@ -24838,15 +24838,20 @@ layer_e6i_storage_host_adminspace_read_deny() {
     # the refusal arm could not be taken and the test failed for the right reason
     # the first time it ran. The read-deny test above is unaffected: it writes
     # nothing.
-    (cd crates && cargo build -p wz-ap-demo \
-        --features adminspace-config-hotreload,adminspace-read,adminspace-write --quiet) || return 1
+    _e6i_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E6i || return 1
+    _runci_leg demo -- _e6i_cargo build -p wz-ap-demo \
+        --features adminspace-config-hotreload,adminspace-read,adminspace-write --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get ]]; then
-        _pico_cli_unavailable "Layer E6i (pico storage-host adminspace read-deny z_get)" || return 1
-        return 0
+        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E6i (pico storage-host adminspace read-deny z_get)"
+    else
+        wz_test_args wz-integration-tests wz_storage_host_adminspace_read_deny_to_pico_zget
+        _runci_leg read-deny-to-pico-zget --after demo -- _e6i_cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     fi
-    wz_test_args wz-integration-tests wz_storage_host_adminspace_read_deny_to_pico_zget
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+    _runci_legs_close
 }
 
 # ─── Layer E6j — the admin read permit is re-read PER GET, on ONE session ───
