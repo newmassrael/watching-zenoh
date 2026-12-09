@@ -4913,6 +4913,22 @@
         "Jobs: a workflow lint row for the WZ_JOBS first step.",
         "Core defect: an interest answer sends no current state."
       ]
+    },
+    "Round 5014": {
+      "decision_summary": "- No lane runs before land.sh; hosted CI judges lanes (owner 12-05).\n- One lane, one landing item; receipts share the cost (owner 12-10).",
+      "changes_bullets": [
+        "d82c7d96f7 docs(claude): state the landing rule as the owner set it"
+      ],
+      "verification_bullets": [
+        "CLAUDE.md only; no gate reads these sentences (git grep, 0 hits).",
+        "commit-msg hook passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Remove every pre-landing step from docs and scripts (verifyinc)."
+      ]
     }
   },
   "inventory_entries": {
