@@ -1471,14 +1471,17 @@ pub fn manifest_inputs(tree: &Corpus) -> (BTreeSet<String>, IndexMap<String, Str
     (paths, links)
 }
 
-/// What the closure of `keys` reads: (tracked paths, {gitlink: commit}, lock entries); with
+/// What a build reads: (tracked paths, {gitlink: commit}, lock entries).
+pub type Inputs = (BTreeSet<String>, IndexMap<String, String>, Vec<String>);
+
+/// What the closure of `keys` reads ([`Inputs`]); with
 /// `asks`, of the closure those features build ([`feature_closure`]).
 pub fn inputs(
     tree: &Corpus,
     ws: &Workspace,
     keys: &BTreeSet<String>,
     asks: Option<&BTreeMap<String, Ask>>,
-) -> Result<(BTreeSet<String>, IndexMap<String, String>, Vec<String>), Error> {
+) -> Result<Inputs, Error> {
     let mut paths = workspace_files(tree, ws);
     let mut links = IndexMap::new();
     let mut lock_entries = vec![];
