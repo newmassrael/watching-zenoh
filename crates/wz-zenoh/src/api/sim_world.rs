@@ -83,6 +83,8 @@ struct State {
     next_key: usize,
     /// Streams a listener accepted, which names each one's remote end.
     accepted: u8,
+    /// The locators a dial named that no session of the world listens on.
+    refused_dials: Vec<String>,
     /// Whether a turn of a session the world turns found its run over.
     stopped: bool,
 }
@@ -231,6 +233,7 @@ impl World {
                 .iter()
                 .find_map(|(at, end)| (at == locator).then_some(*end))
             else {
+                state.refused_dials.push(locator.to_owned());
                 return ProgramOpen::Refused;
             };
             state.accepted += 1;
@@ -381,10 +384,11 @@ impl World {
         let again = state.turned.iter().filter(|turned| turned.again).count();
         format!(
             "{} listeners, {} streams, {owing} of {} transports owing, {again} sessions to be \
-             turned again at once",
+             turned again at once, dials refused {:?}",
             state.listeners.len(),
             state.streams.len(),
             state.transports.len(),
+            state.refused_dials,
         )
     }
 }

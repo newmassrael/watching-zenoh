@@ -205,6 +205,31 @@ fn a_router_answers_its_admin_space_in_the_expected_bytes() {
         }
     };
     let text = named(lines, &router_at);
+    let unconsolidated = router
+        .get(space().as_str())
+        .consolidation(crate::query::ConsolidationMode::None)
+        .wait()
+        .expect("the router asks");
+    world.turns_to_rest();
+    let mut plain = 0;
+    while let Ok(Some(_)) = unconsolidated.try_recv() {
+        plain += 1;
+    }
+    let local = router
+        .get(space().as_str())
+        .allowed_destination(crate::sample::Locality::SessionLocal)
+        .wait()
+        .expect("the router asks");
+    world.turns_to_rest();
+    let mut own = 0;
+    while let Ok(Some(_)) = local.try_recv() {
+        own += 1;
+    }
+    assert!(
+        holds_the_declarations(&text),
+        "EXPERIMENT: {plain} unconsolidated, {own} local; {}",
+        world.reading()
+    );
     assert!(
         holds_the_declarations(&text),
         "the router did not hold the client's declarations once the world rested ({replies_read} \
