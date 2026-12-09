@@ -1583,6 +1583,28 @@ _runci_test_sets_end() {
     _RUNCI_TEST_LAYER=""
 }
 
+# The files a lane makes for itself live in a directory `run_layer` makes before the lane and
+# removes after it, on both of its paths. A lane does not remove them from a `trap ... RETURN`:
+# `run_layer` runs it with functrace on, so that trap fires as every function the lane calls
+# returns, each leg and each function inside a command substitution among them, and the legs
+# after the first would read files already gone. The trap also outlives the lane and fires in the
+# lanes after it.
+_RUNCI_LANE_TMP=""
+
+# `mktemp` (with `-d` a directory, with `-u` a name only) inside the running lane's directory.
+_runci_lane_mktemp() {
+    if [[ -z "$_RUNCI_LANE_TMP" ]]; then
+        echo "_runci_lane_mktemp: no lane is running, so nothing would remove the file" >&2
+        return 1
+    fi
+    mktemp "$@" "$_RUNCI_LANE_TMP/f.XXXXXX"
+}
+
+_runci_lane_tmp_end() {
+    [[ -z "$_RUNCI_LANE_TMP" ]] || rm -rf "$_RUNCI_LANE_TMP"
+    _RUNCI_LANE_TMP=""
+}
+
 run_layer() {
     local name="$1"
     shift
@@ -1612,6 +1634,13 @@ run_layer() {
         _RUNCI_TEST_SETS=""
         return 1
     fi
+    if ! _RUNCI_LANE_TMP="$(mktemp -d)"; then
+        echo "[$(_runci_ts)] ERROR Layer $name FAIL (no temporary directory for its files)" >&2
+        FAILED_LAYERS+=("$name (lane files)")
+        _RUNCI_LANE_TMP=""
+        _runci_test_sets_end
+        return 1
+    fi
     _RUNCI_LANE_LINE=0
     _runci_legs_reset
     if [[ -n "$_lane_lo" ]]; then
@@ -1623,6 +1652,7 @@ run_layer() {
     if "$@"; then
         trap - DEBUG
         set +T
+        _runci_lane_tmp_end
         if ! _runci_legs_settle "$name" 0; then
             echo "[$(_runci_ts)] ERROR Layer $name FAIL (its leg ledger refuses the" \
                  "pass, $((SECONDS - start))s)" >&2
@@ -1654,6 +1684,7 @@ run_layer() {
         local rc=$?
         trap - DEBUG
         set +T
+        _runci_lane_tmp_end
         echo "[$(_runci_ts)] ERROR Layer $name FAIL (rc=$rc, $((SECONDS - start))s)" >&2
         _runci_test_sets_end
         _runci_legs_settle "$name" "$rc" || true
@@ -6023,14 +6054,13 @@ layer_c0i_impact_ref_gate() {
 # at 30m20s. 1500s = 83% must pass; 1700s = 94% must fail.
 layer_c0b_job_budget_margin() {
     local script="scripts/lib/job-budget-margin.sh"
-    # Each call reads its start stamp from a pipe of its own. A stamp file the legs shared would
-    # need a RETURN trap to remove it, and `run_layer` runs a lane with functrace on, so that
-    # trap would fire as the first leg returned and leave the rest an unreadable stamp, which
-    # every refusing arm would read as a pass.
+    local stamp
+    stamp="$(_runci_lane_mktemp)" || return 1
+    echo 1000000 >"$stamp"
 
     # POSITIVE — inside the margin, the gate gets out of the way.
     _c0b_inside_the_margin() {
-        WZ_JOB_BUDGET_NOW=1001500 bash "$script" <(echo 1000000) 1800 90 >/dev/null && return 0
+        WZ_JOB_BUDGET_NOW=1001500 bash "$script" "$stamp" 1800 90 >/dev/null && return 0
         echo "  Layer C0b FAIL: 1500s of a 1800s budget (83%) was REFUSED — the gate now" \
             "reds runs that are comfortably inside their budget" >&2
         return 1
@@ -6038,7 +6068,7 @@ layer_c0b_job_budget_margin() {
 
     # NEGATIVE — the shape that actually happened must be caught.
     _c0b_near_the_ceiling() {
-        WZ_JOB_BUDGET_NOW=1001700 bash "$script" <(echo 1000000) 1800 90 >/dev/null 2>&1 || return 0
+        WZ_JOB_BUDGET_NOW=1001700 bash "$script" "$stamp" 1800 90 >/dev/null 2>&1 || return 0
         echo "  Layer C0b FAIL: 1700s of a 1800s budget (94%) was ACCEPTED — that is inside" \
             "the band that produced the run 31711867852 cancel, and a cancel grades nothing" >&2
         return 1
@@ -6048,7 +6078,7 @@ layer_c0b_job_budget_margin() {
     # input must not report green; this is the arm that fires if the stamp step
     # is ever dropped from the job.
     _c0b_missing_stamp() {
-        bash "$script" "$(mktemp -u)" 1800 90 >/dev/null 2>&1 || return 0
+        bash "$script" "$stamp.absent" 1800 90 >/dev/null 2>&1 || return 0
         echo "  Layer C0b FAIL: a MISSING start stamp was accepted — the margin was unknown" \
             "and the gate called it green" >&2
         return 1
@@ -6056,7 +6086,7 @@ layer_c0b_job_budget_margin() {
 
     # NEGATIVE — a malformed budget must refuse rather than divide by zero.
     _c0b_zero_budget() {
-        bash "$script" <(echo 1000000) 0 90 >/dev/null 2>&1 || return 0
+        bash "$script" "$stamp" 0 90 >/dev/null 2>&1 || return 0
         echo "  Layer C0b FAIL: a zero budget was accepted" >&2
         return 1
     }
@@ -6067,11 +6097,11 @@ layer_c0b_job_budget_margin() {
     # PAIR is the arm, because a floor that always fails would pass the second
     # test alone and a floor that never fires would pass the first.
     _c0b_floor() {
-        if ! WZ_JOB_BUDGET_NOW=1000900 bash "$script" <(echo 1000000) 1800 90 30 >/dev/null; then
+        if ! WZ_JOB_BUDGET_NOW=1000900 bash "$script" "$stamp" 1800 90 30 >/dev/null; then
             echo "  Layer C0b FAIL: 50% of budget was refused by a floor of 30%" >&2
             return 1
         fi
-        if WZ_JOB_BUDGET_NOW=1000900 bash "$script" <(echo 1000000) 1800 90 60 >/dev/null 2>&1; then
+        if WZ_JOB_BUDGET_NOW=1000900 bash "$script" "$stamp" 1800 90 60 >/dev/null 2>&1; then
             echo "  Layer C0b FAIL: 50% of budget was ACCEPTED by a floor of 60% -- an" \
                 "oversized budget is a ceiling that cannot fire, and the floor is what" \
                 "says so" >&2
@@ -6092,12 +6122,12 @@ layer_c0b_job_budget_margin() {
     # that stopped firing nor a status check that ignores its argument can
     # satisfy both.
     _c0b_floor_by_status() {
-        if WZ_JOB_BUDGET_NOW=1000900 bash "$script" <(echo 1000000) 1800 90 60 success >/dev/null 2>&1; then
+        if WZ_JOB_BUDGET_NOW=1000900 bash "$script" "$stamp" 1800 90 60 success >/dev/null 2>&1; then
             echo "  Layer C0b FAIL: floor 60 ACCEPTED 50% on a SUCCESSFUL job -- the" \
                 "status argument has disarmed the floor outright" >&2
             return 1
         fi
-        if ! WZ_JOB_BUDGET_NOW=1000900 bash "$script" <(echo 1000000) 1800 90 60 failure >/dev/null 2>&1; then
+        if ! WZ_JOB_BUDGET_NOW=1000900 bash "$script" "$stamp" 1800 90 60 failure >/dev/null 2>&1; then
             echo "  Layer C0b FAIL: floor 60 refused 50% on a FAILED job -- the short" \
                 "elapsed time belongs to the failure, and reporting it as an oversized" \
                 "budget puts a second red under one cause" >&2
@@ -6208,9 +6238,7 @@ layer_c0g_apt_ceiling() {
     # because a stand-in that argv can break is a stand-in that can pass for the
     # wrong reason again.
     local hang
-    hang="$(mktemp)"
-    # shellcheck disable=SC2064
-    trap "rm -f '$hang'" RETURN
+    hang="$(_runci_lane_mktemp)"
     printf '#!/usr/bin/env bash\nsleep 30\n' >"$hang"
     chmod +x "$hang"
 
@@ -6252,9 +6280,7 @@ layer_c0g_apt_ceiling() {
     # its own, which is the R311y872 defect reproduced without needing root: the
     # ceiling reports a kill it did not perform.
     local stubborn
-    stubborn="$(mktemp)"
-    # shellcheck disable=SC2064
-    trap "rm -f '$stubborn' '$hang'" RETURN
+    stubborn="$(_runci_lane_mktemp)"
     printf '#!/usr/bin/env bash\ntrap "" TERM\nsleep 60\n' >"$stubborn"
     chmod +x "$stubborn"
 
@@ -6330,12 +6356,8 @@ layer_c0g_apt_ceiling() {
     # the exit status alone, from one that ran the install. The marker is what
     # says the install was ATTEMPTED.
     local stub marker
-    stub="$(mktemp)"
-    marker="$(mktemp -u)"
-    # All three, because a second RETURN trap REPLACES the first rather than
-    # adding to it -- naming only the new files here would leak `$hang`.
-    # shellcheck disable=SC2064
-    trap "rm -f '$hang' '$stub' '$marker'" RETURN
+    stub="$(_runci_lane_mktemp)"
+    marker="$(_runci_lane_mktemp -u)"
     # An UNQUOTED here-doc, so `$marker` expands into the stand-in while the
     # stand-in's own `$@` and `$a` are escaped through to it. A quoted delimiter
     # would take the marker path with it; building this with `printf` and single
@@ -6396,9 +6418,7 @@ EOF
     #   hung    -- the install never returns: the step fails after ONE install. A
     #              retry of a silence would double it, which is what the ceiling is for.
     local calls
-    calls="$(mktemp)"
-    # shellcheck disable=SC2064
-    trap "rm -f '$hang' '$stub' '$marker' '$calls' '$stubborn'" RETURN
+    calls="$(_runci_lane_mktemp)"
     cat >"$stub" <<'EOF'
 #!/usr/bin/env bash
 for a in "$@"; do
@@ -6488,10 +6508,8 @@ EOF
     # can. The two arms are the two ways that can be wrong — the option never
     # reaching apt, and the option reaching apt when nobody asked for it.
     local archives argv_log
-    archives="$(mktemp -d)"
-    argv_log="$(mktemp)"
-    # shellcheck disable=SC2064
-    trap "rm -rf '$archives'; rm -f '$argv_log' '$stub' '$marker'" RETURN
+    archives="$(_runci_lane_mktemp -d)"
+    argv_log="$(_runci_lane_mktemp)"
     cat >"$stub" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >>"$WZ_ARGV_LOG"
@@ -6544,7 +6562,7 @@ EOF
     # saves an empty directory every run and nothing ever says so.
     : >"$argv_log"
     local fake_home
-    fake_home="$(mktemp -d)"
+    fake_home="$(_runci_lane_mktemp -d)"
     if ! GITHUB_ACTIONS=true HOME="$fake_home" WZ_ARGV_LOG="$argv_log" \
         WZ_APT_CMD="$stub" WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
         rm -rf "$fake_home"
@@ -6582,9 +6600,9 @@ EOF
     # on its own and the second assertion would pass with or without the repair:
     # the half-fetched .deb must be the ONLY difference.
     local handback_dir handback_env handback_stub
-    handback_dir="$(mktemp -d)"
-    handback_env="$(mktemp)"
-    handback_stub="$(mktemp)"
+    handback_dir="$(_runci_lane_mktemp -d)"
+    handback_env="$(_runci_lane_mktemp)"
+    handback_stub="$(_runci_lane_mktemp)"
     : >"${handback_dir}/lock"
     cat >"$handback_stub" <<'EOF'
 #!/usr/bin/env bash
@@ -6634,7 +6652,7 @@ EOF
     # aborts, inside the branch whose whole job is not to.
     : >"$argv_log"
     local blocker
-    blocker="$(mktemp)"
+    blocker="$(_runci_lane_mktemp)"
     if ! WZ_ARGV_LOG="$argv_log" WZ_APT_ARCHIVES="${blocker}/nope" \
         WZ_APT_CMD="$stub" WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
         rm -f "$blocker"
@@ -6665,10 +6683,8 @@ EOF
     #   not set when the install FAILED -> the same as the first, on exactly the
     #                                      path a slow mirror takes.
     local ghenv dirty_dir
-    ghenv="$(mktemp)"
-    dirty_dir="$(mktemp -d)"
-    # shellcheck disable=SC2064
-    trap "rm -rf '$archives' '$dirty_dir'; rm -f '$argv_log' '$stub' '$marker' '$ghenv'" RETURN
+    ghenv="$(_runci_lane_mktemp)"
+    dirty_dir="$(_runci_lane_mktemp -d)"
 
     # A stand-in that DOWNLOADS: it reads its own argv for the archive directory
     # and drops a file there, which is what apt does and what the fingerprint is
@@ -6759,10 +6775,8 @@ EOF
     #               call. It fetched nothing, so a retry would only double dpkg's
     #               silence.
     local warm_dir warm_calls
-    warm_dir="$(mktemp -d)"
-    warm_calls="$(mktemp)"
-    # shellcheck disable=SC2064
-    trap "rm -rf '$archives' '$dirty_dir' '$warm_dir'; rm -f '$argv_log' '$stub' '$marker' '$ghenv' '$warm_calls'" RETURN
+    warm_dir="$(_runci_lane_mktemp -d)"
+    warm_calls="$(_runci_lane_mktemp)"
     cat >"$stub" <<'EOF'
 #!/usr/bin/env bash
 cached=0
@@ -6845,12 +6859,10 @@ EOF
     # having written nothing (one that sends nothing). Each kill must name its
     # own case, and the step's last line must give the archive's byte total.
     local slow_dir slow_env slow_err slow_stub
-    slow_dir="$(mktemp -d)"
-    slow_env="$(mktemp)"
-    slow_err="$(mktemp)"
-    slow_stub="$(mktemp)"
-    # shellcheck disable=SC2064
-    trap "rm -rf '$archives' '$dirty_dir' '$warm_dir' '$slow_dir'; rm -f '$argv_log' '$stub' '$marker' '$ghenv' '$warm_calls' '$slow_env' '$slow_err' '$slow_stub'" RETURN
+    slow_dir="$(_runci_lane_mktemp -d)"
+    slow_env="$(_runci_lane_mktemp)"
+    slow_err="$(_runci_lane_mktemp)"
+    slow_stub="$(_runci_lane_mktemp)"
     cat >"$slow_stub" <<'EOF'
 #!/usr/bin/env bash
 for a in "$@"; do
@@ -6965,9 +6977,9 @@ EOF
     # (they would hash apart and stop sharing an entry) or one written for
     # another runner image.
     local list_dir list_log list_stub
-    list_dir="$(mktemp -d)"
-    list_log="$(mktemp)"
-    list_stub="$(mktemp)"
+    list_dir="$(_runci_lane_mktemp -d)"
+    list_log="$(_runci_lane_mktemp)"
+    list_stub="$(_runci_lane_mktemp)"
     # The stub's own `$*` and `$WZ_LIST_LOG` are expanded when the STUB runs, so they are
     # written out literally here.
     # shellcheck disable=SC2016
