@@ -143,3 +143,66 @@ causes, each a rule for the next attempt:
 3. **An adapter's own glue is not free.** `LookupSockets::drain` says nothing of whether it read,
    so the adapter wrapped the callback to count: one more closure and its shim. The ports' calls
    should answer what the window reads (`ScoutIo`'s shape) rather than be adapted to it.
+
+## 8. B1b again: one stepped scout, every host's
+
+**What the image holds twice.** Every pico image that scouts also looks its node up (`scout`
+turns on `lookup-walk`, `crates/wz-capi-pico/Cargo.toml`), and each drives a window of its own.
+In the peer base (b8e1c846, `--lines`), `z_scout` (2,999 B) carries the blocking loop
+`ScoutWindow::run` (208), the window's `datagram` (86), `open` (45) and `not_taken` (45), the
+send-failure count (128) and the host's socket and clock calls (`HostIo`: drain 127, send 57,
+`is_empty` 61, wait 52); the look carries the stepped loop (`Lookup::step` 353 in the look,
+`window_of` 283, the step's closure 28 + 28) over its port's forwards (open 347, send 206,
+drain 198, close 74, gone 48). Two drivers of one window, over two shapes of the same sockets
+(`ScoutMembers` through `HostIo`, and through `LookupPort`). zenoh-pico has one: its open's
+lookup calls the scout's own `_z_scout_inner` (`vendor/zenoh-pico/src/net/session.c` @
+`_z_hello_slist_t *hellos = _z_scout_inner(what, *zid, &mcast_locator, timeout, true);`).
+
+**Why not zenoh-pico's shape.** zenoh-pico's lookup blocks its open and its reopen task for the
+scouting budget (`vendor/zenoh-pico/src/net/session.c` @
+`z_result_t ret = _z_open(&zs, &s->_config, &s->_local_zid);`, under the transport's mutex).
+wz moved its lookup off that shape on purpose (the dial walk's first dial, stepped by the read,
+with no thread and no task of its own: `crates/wz-capi-coop/src/look_up.rs` @
+`and the session's read steps it as a dial under way, so it runs on no thread and no task of its`).
+Blocking the read for a budget would stall every other face's turn and every caller waiting on
+the session. So the one driver is the stepped one, and a blocking host is a loop over it, not the
+reverse.
+
+**Target.** One stepped scout in `wz-capi-coop` (the `Lookup` of today, generalised), which
+every host of a window drives:
+
+| host | record | windows | how it waits |
+|---|---|---|---|
+| the dial walk's lookup | its first Hello (`FirstHello`) | one, or again within the budget (`asks_again`) | the session's read waits; the look is stepped at each turn |
+| `z_scout`, over a socket for each interface or, where the platform walks none, one datagram socket (`scout_datagram`) | every Hello (`HelloTable`) | one of the whole budget | a loop: step, wait on the sockets, until it ends |
+| the survey (`scout-survey`, the C ABI and autoconnect) | each Hello handed on (`Handing`) | again within the budget, stopped when asked | a loop: step, rest until the next window |
+
+- The driver is non-generic: the sockets through the port's table of calls (`LookupPort`, one
+  body for every platform's sockets), the record through `&mut dyn HelloRecord`. It is then one
+  body the image holds once, which section 7's first rule asks for: no helper the inliner copies
+  into each host.
+- The port answers what the window reads, so no host adapts it (section 7's third rule): its
+  drain says whether it read, and it gains the wait a blocking host needs (`ReadableAmong`),
+  which the session's read never calls.
+- The record stays behind `dyn`, as `z_scout`'s table already is. Section 7's second rule prices
+  it: the look's first-Hello record leaves the look's inlined calls (measured +192 B in the first
+  attempt) where `z_scout`'s loop and the host's calls (about 800 B in the base) leave the image.
+- The window's clock is read after its Scout went out, rounded up (`ScoutWindow::run`'s rule,
+  the stricter one): the look's start moves later by the send, never earlier, so its budget stays
+  the least time it runs.
+- `ScoutWindow::run` and `HostIo` leave; `ScoutWindow` keeps the machine's events (`open`,
+  `sent`, `datagram`, `tick`), which the one driver calls.
+
+**Steps**, each one commit measured against the one before it on pc5:
+
+| step | change | estimate (peer, before measuring) |
+|---|---|---:|
+| B1b2-1 | the port's drain says whether it read; a `wait` in the port; the driver takes its record by `dyn` and its windows by the ask (one, or again; exit on first or not) | +100 to +250 (the record's calls out of line, the wait forward) |
+| B1b2-2 | `z_scout` over the driver: its sockets in a place on its own frame, a loop of step and wait | -500 to -800 |
+| B1b2-3 | the survey over the driver; `ScoutWindow::run` and `HostIo` removed | read in the C ABI's images |
+
+B1b2-1 alone grows the image; it is measured with B1b2-2 as one pair (base before -1, head after
+-2) and reverted with it if the pair does not fall. Each host's tests stay as they are (the
+lookup's `look_up::`, `z_scout`'s in `wz-capi-pico`, the survey's and the window's), with one
+added per new branch: the port's drain reporting none read, the wait returning at a datagram, and
+`z_scout` over a port with no socket (a window nobody answers, as `run` returns today).
