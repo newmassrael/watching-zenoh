@@ -10834,6 +10834,10 @@ layer_c1y_cargo_test_routing_peer() {
 # are Locality::Remote, so no single-session loopback can drive them). `--lib`
 # excludes integration tests, so the e2e needs its own `--test` invocation.
 layer_c1z_cargo_test_storage_driver() {
+    _c1z_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1z || return 1
     # R2801 (paying R2800, hosted run 35713710851) — +6 / +7 / +9 on the `-p
     # wz-session-core --lib storage` subsets, and the three deltas ARE the cfg
     # check: R2800 added one ungated `storage_backend` case and the eight
@@ -10845,37 +10849,37 @@ layer_c1z_cargo_test_storage_driver() {
     # Server-layer split: the storage plane and `storage_config` are the wz-storage crate's,
     # so every subset below runs `-p wz-storage --lib storage` with the features the core's
     # subsets had (less `storage-backend`, which that crate always has).
-    _runci_guarded_test "C1z storage_config" \
-        cargo test -p wz-storage --lib storage_config --quiet || return 1
-    _runci_guarded_test "C1z storage wz-storage" \
-        cargo test -p wz-storage --lib storage --quiet || return 1
+    _runci_leg storage-config -- _runci_guarded_test "C1z storage_config" \
+        cargo test -p wz-storage --lib storage_config --quiet
+    _runci_leg storage-wz-storage -- _runci_guarded_test "C1z storage wz-storage" \
+        cargo test -p wz-storage --lib storage --quiet
     # The reader of the manager's `plugins` document and its diff followed it (step 3), with
     # its fifteen, which only `adminspace-config-hotreload` builds.
-    _runci_guarded_test "C1z storage plugin config" \
-        cargo test -p wz-storage --features adminspace-config-hotreload --lib storage_plugin_config --quiet || return 1
-    _runci_guarded_test "C1z storage_manager_service" \
-        cargo test -p wz-runtime-tokio --features storage-mgr-multi-storage-host,declare-subscriber,pubsub-allow-loop,storage-mgr-strip-prefix --lib storage_manager_service --quiet || return 1
+    _runci_leg storage-plugin-config -- _runci_guarded_test "C1z storage plugin config" \
+        cargo test -p wz-storage --features adminspace-config-hotreload --lib storage_plugin_config --quiet
+    _runci_leg storage-manager-service -- _runci_guarded_test "C1z storage_manager_service" \
+        cargo test -p wz-runtime-tokio --features storage-mgr-multi-storage-host,declare-subscriber,pubsub-allow-loop,storage-mgr-strip-prefix --lib storage_manager_service --quiet
     # The manager through its public path, a peer's put captured over a loopback TCP
     # link and the storage ended by name: the witness outside the module.
     wz_test_args wz-runtime-tokio storage_manager_hosts_a_storage_e2e
-    _runci_guarded_test "C1z storage_manager_hosts_a_storage_e2e" \
-        cargo test -p wz-runtime-tokio --features storage-mgr-multi-storage-host "${WZ_TEST_ARGS[@]}" --quiet || return 1
-    _runci_guarded_test "C1z storage_strip_prefix" \
-        cargo test -p wz-storage --features storage-mgr-strip-prefix --lib storage_strip_prefix --quiet || return 1
-    _runci_guarded_test "C1z storage wz-storage +storage-mgr-strip-prefix" \
-        cargo test -p wz-storage --features storage-mgr-strip-prefix --lib storage --quiet || return 1
+    _runci_leg storage-manager-hosts-a-storage-e2e -- _runci_guarded_test "C1z storage_manager_hosts_a_storage_e2e" \
+        cargo test -p wz-runtime-tokio --features storage-mgr-multi-storage-host "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg storage-strip-prefix -- _runci_guarded_test "C1z storage_strip_prefix" \
+        cargo test -p wz-storage --features storage-mgr-strip-prefix --lib storage_strip_prefix --quiet
+    _runci_leg storage-wz-storage-storage-mgr-strip-prefix -- _runci_guarded_test "C1z storage wz-storage +storage-mgr-strip-prefix" \
+        cargo test -p wz-storage --features storage-mgr-strip-prefix --lib storage --quiet
     # "The ONLY `-p wz-session-core --lib storage` subset that moved" is DERIVED,
     # not asserted: `storage-history` is defined at wz-session-core/Cargo.toml:882
     # and no other feature in that manifest lists it, so no other subset here can
     # unify it in. The lane then re-measured the other seven at their old counts
     # (16 of 16 legs reached, all green) rather than assume them unaffected.
     # CONTROL: put 56 back and this leg alone reds — measured, not claimed.
-    _runci_guarded_test "C1z storage wz-storage +storage-history+storage-mgr-strip-prefix" \
-        cargo test -p wz-storage --features storage-history,storage-mgr-strip-prefix --lib storage --quiet || return 1
-    _runci_guarded_test "C1z storage wz-storage +storage-mgr-wildcard-updates" \
-        cargo test -p wz-storage --features storage-mgr-wildcard-updates --lib storage --quiet || return 1
-    _runci_guarded_test "C1z storage wz-storage +storage-mgr-wildcard-updates+storage-mgr-strip-prefix" \
-        cargo test -p wz-storage --features storage-mgr-wildcard-updates,storage-mgr-strip-prefix --lib storage --quiet || return 1
+    _runci_leg storage-wz-storage-storage-history-storage-mgr-strip-prefix -- _runci_guarded_test "C1z storage wz-storage +storage-history+storage-mgr-strip-prefix" \
+        cargo test -p wz-storage --features storage-history,storage-mgr-strip-prefix --lib storage --quiet
+    _runci_leg storage-wz-storage-storage-mgr-wildcard-updates -- _runci_guarded_test "C1z storage wz-storage +storage-mgr-wildcard-updates" \
+        cargo test -p wz-storage --features storage-mgr-wildcard-updates --lib storage --quiet
+    _runci_leg storage-wz-storage-storage-mgr-wildcard-updates-storage-mgr-strip-prefix -- _runci_guarded_test "C1z storage wz-storage +storage-mgr-wildcard-updates+storage-mgr-strip-prefix" \
+        cargo test -p wz-storage --features storage-mgr-wildcard-updates,storage-mgr-strip-prefix --lib storage --quiet
     # WHICH GUARD MOVES IS DERIVED from the manifest: the new cases are all
     # `cfg(storage-replication)`, `wz-session-core/Cargo.toml:895` defines it
     # and the ONLY feature there that lists it is `storage-aligner`
@@ -10887,47 +10891,68 @@ layer_c1z_cargo_test_storage_driver() {
     # `storage-aligner,storage-mgr-garbage-collection`, which is not a guard
     # here. The two `-p wz-runtime-tokio` aligner guards do NOT move (40 and 1,
     # re-measured, not assumed): every new case lives in wz-session-core.
-    _runci_guarded_test "C1z storage wz-storage +storage-aligner+storage-mgr-wildcard-updates" \
-        cargo test -p wz-storage --features storage-aligner,storage-mgr-wildcard-updates --lib storage --quiet || return 1
-    _runci_guarded_test "C1z storage_service +storage-mgr-complete-flag" \
-        cargo test -p wz-runtime-tokio --features storage-mgr-complete-flag --lib storage_service --quiet || return 1
-    _runci_guarded_test "C1z storage_service +storage-backend+storage-mgr-strip-prefix+declare-subscriber+pubsub-allow-loop" \
-        cargo test -p wz-runtime-tokio --features storage-backend,storage-mgr-strip-prefix,declare-subscriber,pubsub-allow-loop --lib storage_service --quiet || return 1
-    _runci_guarded_test "C1z storage wz-storage +storage-mgr-garbage-collection" \
-        cargo test -p wz-storage --features storage-mgr-garbage-collection --lib storage --quiet || return 1
-    _runci_guarded_test "C1z storage_gc_service" \
-        cargo test -p wz-runtime-tokio --features storage-mgr-garbage-collection --lib storage_gc_service --quiet || return 1
-    _runci_guarded_test "C1z storage wz-runtime-tokio +storage-aligner" \
-        cargo test -p wz-runtime-tokio --features storage-aligner --lib storage --quiet || return 1
+    _runci_leg storage-wz-storage-storage-aligner-storage-mgr-wildcard-updates -- _runci_guarded_test "C1z storage wz-storage +storage-aligner+storage-mgr-wildcard-updates" \
+        cargo test -p wz-storage --features storage-aligner,storage-mgr-wildcard-updates --lib storage --quiet
+    _runci_leg storage-service-storage-mgr-complete-flag -- _runci_guarded_test "C1z storage_service +storage-mgr-complete-flag" \
+        cargo test -p wz-runtime-tokio --features storage-mgr-complete-flag --lib storage_service --quiet
+    _runci_leg storage-service-storage-backend-storage-mgr-strip-prefix-declare-subscriber-pubsub-allow-loop -- _runci_guarded_test "C1z storage_service +storage-backend+storage-mgr-strip-prefix+declare-subscriber+pubsub-allow-loop" \
+        cargo test -p wz-runtime-tokio --features storage-backend,storage-mgr-strip-prefix,declare-subscriber,pubsub-allow-loop --lib storage_service --quiet
+    _runci_leg storage-wz-storage-storage-mgr-garbage-collection -- _runci_guarded_test "C1z storage wz-storage +storage-mgr-garbage-collection" \
+        cargo test -p wz-storage --features storage-mgr-garbage-collection --lib storage --quiet
+    _runci_leg storage-gc-service -- _runci_guarded_test "C1z storage_gc_service" \
+        cargo test -p wz-runtime-tokio --features storage-mgr-garbage-collection --lib storage_gc_service --quiet
+    _runci_leg storage-wz-runtime-tokio-storage-aligner -- _runci_guarded_test "C1z storage wz-runtime-tokio +storage-aligner" \
+        cargo test -p wz-runtime-tokio --features storage-aligner --lib storage --quiet
     wz_test_args wz-runtime-tokio storage_aligner_convergence_e2e
-    _runci_guarded_test "C1z storage_aligner_convergence_e2e" \
-        cargo test -p wz-runtime-tokio --features storage-aligner "${WZ_TEST_ARGS[@]}" --quiet || return 1
-    _runci_guarded_test "C1z storage wz-runtime-tokio +storage-history" \
-        cargo test -p wz-runtime-tokio --features storage-history --lib storage --quiet || return 1
-    (cd crates \
-        && cargo clippy -p wz-storage --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-storage --features adminspace-config-hotreload --all-targets --quiet -- -D warnings \
-        && cargo build -p wz --features storage-mgr-multi-storage-host --quiet \
-        && cargo clippy -p wz-runtime-tokio --features storage-mgr-multi-storage-host,declare-subscriber,pubsub-allow-loop,storage-mgr-strip-prefix --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --features storage-mgr-multi-storage-host --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-storage --features storage-mgr-strip-prefix --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-storage --features storage-history,storage-mgr-strip-prefix --all-targets --quiet -- -D warnings \
-        && cargo build -p wz --features storage-mgr-strip-prefix --quiet \
-        && cargo clippy -p wz-storage --features storage-mgr-wildcard-updates --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-storage --features storage-mgr-wildcard-updates,storage-mgr-strip-prefix --all-targets --quiet -- -D warnings \
-        && cargo build -p wz --features storage-mgr-wildcard-updates --quiet \
-        && cargo clippy -p wz-storage --features storage-aligner,storage-mgr-wildcard-updates --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --features storage-mgr-complete-flag --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --features storage-backend,storage-mgr-strip-prefix,declare-subscriber,pubsub-allow-loop --all-targets --quiet -- -D warnings \
-        && cargo build -p wz --features storage-mgr-complete-flag --quiet \
-        && cargo clippy -p wz-storage --features storage-mgr-garbage-collection --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --features storage-mgr-garbage-collection --all-targets --quiet -- -D warnings \
-        && cargo build -p wz --features storage-mgr-garbage-collection --quiet \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features storage-aligner --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features storage-history --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features storage-aligner --quiet -- -D warnings \
-        && cargo build -p wz --features storage-aligner --quiet \
-        && cargo build -p wz --features storage-history --quiet)
+    _runci_leg storage-aligner-convergence-e2e -- _runci_guarded_test "C1z storage_aligner_convergence_e2e" \
+        cargo test -p wz-runtime-tokio --features storage-aligner "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg storage-wz-runtime-tokio-storage-history -- _runci_guarded_test "C1z storage wz-runtime-tokio +storage-history" \
+        cargo test -p wz-runtime-tokio --features storage-history --lib storage --quiet
+    _runci_leg clippy-storage-alltargets -- \
+        _c1z_cargo clippy -p wz-storage --all-targets --quiet -- -D warnings
+    _runci_leg clippy-storage-alltargets.adminspace-config-hotreload -- \
+        _c1z_cargo clippy -p wz-storage --features adminspace-config-hotreload --all-targets --quiet -- -D warnings
+    _runci_leg build-wz.storage-mgr-multi-storage-host -- \
+        _c1z_cargo build -p wz --features storage-mgr-multi-storage-host --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.storage-mgr-multi-storage-host.declare-subscriber.pubsub-allow-loop.storage-mgr-strip-prefix -- \
+        _c1z_cargo clippy -p wz-runtime-tokio --features storage-mgr-multi-storage-host,declare-subscriber,pubsub-allow-loop,storage-mgr-strip-prefix --all-targets --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.storage-mgr-multi-storage-host -- \
+        _c1z_cargo clippy -p wz-runtime-tokio --features storage-mgr-multi-storage-host --all-targets --quiet -- -D warnings
+    _runci_leg clippy-storage-alltargets.storage-mgr-strip-prefix -- \
+        _c1z_cargo clippy -p wz-storage --features storage-mgr-strip-prefix --all-targets --quiet -- -D warnings
+    _runci_leg clippy-storage-alltargets.storage-history.storage-mgr-strip-prefix -- \
+        _c1z_cargo clippy -p wz-storage --features storage-history,storage-mgr-strip-prefix --all-targets --quiet -- -D warnings
+    _runci_leg build-wz.storage-mgr-strip-prefix -- \
+        _c1z_cargo build -p wz --features storage-mgr-strip-prefix --quiet
+    _runci_leg clippy-storage-alltargets.storage-mgr-wildcard-updates -- \
+        _c1z_cargo clippy -p wz-storage --features storage-mgr-wildcard-updates --all-targets --quiet -- -D warnings
+    _runci_leg clippy-storage-alltargets.storage-mgr-wildcard-updates.storage-mgr-strip-prefix -- \
+        _c1z_cargo clippy -p wz-storage --features storage-mgr-wildcard-updates,storage-mgr-strip-prefix --all-targets --quiet -- -D warnings
+    _runci_leg build-wz.storage-mgr-wildcard-updates -- \
+        _c1z_cargo build -p wz --features storage-mgr-wildcard-updates --quiet
+    _runci_leg clippy-storage-alltargets.storage-aligner.storage-mgr-wildcard-updates -- \
+        _c1z_cargo clippy -p wz-storage --features storage-aligner,storage-mgr-wildcard-updates --all-targets --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.storage-mgr-complete-flag -- \
+        _c1z_cargo clippy -p wz-runtime-tokio --features storage-mgr-complete-flag --all-targets --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.storage-backend.storage-mgr-strip-prefix.declare-subscriber.pubsub-allow-loop -- \
+        _c1z_cargo clippy -p wz-runtime-tokio --features storage-backend,storage-mgr-strip-prefix,declare-subscriber,pubsub-allow-loop --all-targets --quiet -- -D warnings
+    _runci_leg build-wz.storage-mgr-complete-flag -- \
+        _c1z_cargo build -p wz --features storage-mgr-complete-flag --quiet
+    _runci_leg clippy-storage-alltargets.storage-mgr-garbage-collection -- \
+        _c1z_cargo clippy -p wz-storage --features storage-mgr-garbage-collection --all-targets --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.storage-mgr-garbage-collection -- \
+        _c1z_cargo clippy -p wz-runtime-tokio --features storage-mgr-garbage-collection --all-targets --quiet -- -D warnings
+    _runci_leg build-wz.storage-mgr-garbage-collection -- \
+        _c1z_cargo build -p wz --features storage-mgr-garbage-collection --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.storage-aligner -- \
+        _c1z_cargo clippy -p wz-runtime-tokio --all-targets --features storage-aligner --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.storage-history -- \
+        _c1z_cargo clippy -p wz-runtime-tokio --all-targets --features storage-history --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault.storage-aligner -- \
+        _c1z_cargo clippy -p wz-runtime-tokio --no-default-features --features storage-aligner --quiet -- -D warnings
+    _runci_leg build-wz.storage-aligner -- _c1z_cargo build -p wz --features storage-aligner --quiet
+    _runci_leg build-wz.storage-history -- _c1z_cargo build -p wz --features storage-history --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1d — cargo test -p wz-session-core (pub/sub data plane) ──
