@@ -25988,19 +25988,24 @@ layer_e7u_router_hat_unixpipe_forward() {
     # R2074 — was a bare `| tee | grep -q` over an UNCONSTRAINED `cargo test -p
     # wz-ap-demo`; see the note on Layer C1bl for why that form dies with an
     # unattributable rc=101 once the package has a second test target.
-    _runci_guarded_test "E7U router_hat_no_zid" \
-        cargo test -p wz-ap-demo \
+    _e7u_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E7u || return 1
+    _runci_leg router-hat-no-zid -- _runci_guarded_test "E7U router_hat_no_zid" \
+        cargo test -p wz-ap-demo --no-fail-fast \
         --features router-hat-router,transport-link-unixpipe \
         run_router_hat_without_zid_on_a_unixpipe_listen_serves \
-        -- --test-threads=1 --quiet || return 1
+        -- --test-threads=1 --quiet
     # (2) the e2e: build the router-hat+unixpipe binary, then route a Put between two
     #     distinct-zid --connect unixpipe clients through the true-Router.
-    (cd crates && cargo build -p wz-ap-demo \
-        --features router-hat-router,transport-link-unixpipe --quiet) || return 1
+    _runci_leg demo -- _e7u_cargo build -p wz-ap-demo \
+        --features router-hat-router,transport-link-unixpipe --quiet
     wz_test_args wz-integration-tests wz_router_hat_unixpipe_forward
-    _runci_guarded_test "E7u router hat unixpipe forward" \
+    _runci_leg router-hat-unixpipe-forward --after demo -- _runci_guarded_test "E7u router hat unixpipe forward" \
         cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 --quiet
+    _runci_legs_close
 }
 
 # ─── Layer E6u — peer (WhatAmI::Peer) forwarding OVER UNIXPIPE (R311y397) ──
