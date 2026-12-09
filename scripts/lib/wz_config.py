@@ -392,9 +392,10 @@ def read_decl_toml(text: str) -> dict:
     escape in it (`[target.'cfg(unix)']`), the quotes not part of it; `key = value` on ONE
     line, the value a string, an integer, a boolean, an array of strings or a non-empty array of
     integers (a limit's `range`), or an inline table of bare keys to integers (a policy's `wire_codes`); an
-    array of strings whose `[` ends its line, one string a line after it, each but the last followed by a
-    comma and the last by one or none, closed by a `]` on a line of its own (a Cargo.lock's
-    `dependencies`, which `derived_merge.py` reads with this, or a list too long for a line); a `'''`
+    array of strings that runs over lines, its strings parted by commas, as many to a line as the lines
+    hold, the last comma there or not, whether its first string is on the line of its `[` or after it
+    (a Cargo.lock's `dependencies`, which `derived_merge.py` reads with this, or bx.toml's
+    `[land.merge.<name>] paths`, which `merge_keeps_parents_gate.py` reads); a `'''`
     literal string whose lines run to the closing `'''` (the newline right after the opening
     delimiter is not part of it, as TOML says), or one closed on the line it opens (`'''text'''`,
     with no `'''` inside); a one-line literal string `'...'` with no `'` in it (a regular
@@ -464,9 +465,6 @@ def read_decl_toml(text: str) -> dict:
                 raise ValueError(f"line {start}: a ''' string is never closed")
             number += 1
             value: object = "\n".join(body) + "\n"
-        elif rest == "[":
-            value = _string_array_lines(lines, number)
-            number += len(value) + 1
         elif re.fullmatch(r"'''(?:(?!''').)*'''", rest):
             value = rest[3:-3]
         elif rest.startswith("'''"):
@@ -492,9 +490,11 @@ def read_decl_toml(text: str) -> dict:
             try:
                 value = json.loads(rest)
             except ValueError:
-                raise ValueError(
-                    f"line {number}: value is not a one-line string, integer, boolean or string array"
-                ) from None
+                if not rest.startswith("["):
+                    raise ValueError(
+                        f"line {number}: value is not a one-line string, integer, boolean or array"
+                    ) from None
+                value, number = _string_array_lines(lines, number, rest[1:])
             # `true` and `false` are spelled alike in TOML and JSON; a bool is an int to Python, so it
             # is named first and on purpose.
             if not (
@@ -511,26 +511,39 @@ def read_decl_toml(text: str) -> dict:
     return root
 
 
-def _string_array_lines(lines: list[str], opened: int) -> list[str]:
-    """The strings of the array whose `[` ends line `opened` (1-based), one a line up to the `]`."""
+_ARRAY_STRING = re.compile(r'\s*("(?:[^"\\\n]|\\.)*")\s*(,?)')
+
+
+def _string_array_lines(lines: list[str], opened: int, first: str) -> tuple[list[str], int]:
+    """The strings of the array whose `[` opens on line `opened` (1-based), `first` being what
+    follows the `[` there, and the line of the `]` that closes it: strings parted by commas, as
+    many to a line as the lines hold, the last comma there or not."""
     items: list[str] = []
     parted = True
-    for number in range(opened + 1, len(lines) + 1):
-        element = lines[number - 1].strip()
-        if element == "]":
-            return items
-        m = re.fullmatch(r'("(?:[^"\\]|\\.)*")\s*(,?)', element)
-        if m is None:
-            raise ValueError(f"line {number}: an element of a multi-line array is one string on a line "
-                             f"of its own: {element!r}")
-        if not parted:
-            raise ValueError(f"line {number}: no comma parts this element from the one before it")
-        item = json.loads(m.group(1))
-        if not isinstance(item, str):
-            raise ValueError(f"line {number}: an element of a multi-line array is a string")
-        items.append(item)
-        parted = m.group(2) == ","
-    raise ValueError(f"line {opened}: a multi-line array is never closed")
+    for number in range(opened, len(lines) + 1):
+        text = (first if number == opened else lines[number - 1]).strip()
+        at = 0
+        while at < len(text):
+            if text[at] == "]":
+                if text[at + 1:].strip():
+                    raise ValueError(f"line {number}: something follows the `]` that closes an array: "
+                                     f"{text[at + 1:].strip()!r}")
+                return items, number
+            m = _ARRAY_STRING.match(text, at)
+            if m is None:
+                raise ValueError(f"line {number}: an element of an array that runs over lines is a "
+                                 f"string: {text[at:]!r}")
+            if not parted:
+                raise ValueError(f"line {number}: no comma parts this element from the one before it")
+            item = json.loads(m.group(1))
+            if not isinstance(item, str):
+                raise ValueError(f"line {number}: an element of an array that runs over lines is a string")
+            items.append(item)
+            parted = m.group(2) == ","
+            at = m.end()
+            while at < len(text) and text[at].isspace():
+                at += 1
+    raise ValueError(f"line {opened}: an array that runs over lines is never closed")
 
 
 def load_decl(path: pathlib.Path = DECL) -> dict:
@@ -12033,12 +12046,19 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
            read_decl_toml(multi) == {"a": ["x", 'y " z'], "b": ["w"], "c": [], "d": 1})
     expect("a multi-line array never closed is refused", not refuses('a = [\n  "x",\n'))
     expect("multi-line elements no comma parts are refused", not refuses('a = [\n "x"\n "y"\n]\n'))
-    expect("two elements on one line of a multi-line array are refused",
-           not refuses('a = [\n "x", "y",\n]\n'))
+    split = 'a = [\n "x", "y",\n "z"]\nb = ["v",\n     "w",\n]\nc = ["u",]\n'
+    expect("an array that runs over lines is read wherever its strings and its `]` fall",
+           read_decl_toml(split) == {"a": ["x", "y", "z"], "b": ["v", "w"], "c": ["u"]})
     expect("an integer in a multi-line array is refused", not refuses('a = [\n 1,\n]\n'))
     expect("a comment in a multi-line array is refused", not refuses('a = [\n # c\n "x",\n]\n'))
-    expect("a multi-line array opened after its first element is refused",
-           not refuses('a = ["x",\n "y",\n]\n'))
+    expect("what follows the `]` of an array that runs over lines is refused",
+           not refuses('a = ["x",\n "y"] "z"\n'))
+    expect("a string of an array left open at the end of its line is refused",
+           not refuses('a = ["x\n", "y"]\n'))
+    bx_text = BX_TOML.read_text(encoding="utf-8") if BX_TOML.is_file() else None
+    if bx_text is not None:
+        expect("bx.toml is read whole, so every table a script reads of it is read",
+               refuses(bx_text))
     expect("an inline table is refused", not refuses('a = { b = "c" }\n'))
     expect("a float is refused", not refuses("a = 1.5\n"))
     expect("an integer array is read (a limit's range)",
@@ -12105,6 +12125,11 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                read_decl_toml(one_line) == stdlib_toml.loads(one_line))
         expect("a multi-line string array reads the same as tomllib reads it",
                read_decl_toml(multi) == stdlib_toml.loads(multi))
+        expect("an array that runs over lines reads the same as tomllib reads it",
+               read_decl_toml(split) == stdlib_toml.loads(split))
+        if bx_text is not None:
+            expect("bx.toml reads the same as tomllib reads it",
+                   read_decl_toml(bx_text) == stdlib_toml.loads(bx_text))
         expect("a one-line literal string reads the same as tomllib reads it",
                read_decl_toml(literal) == stdlib_toml.loads(literal))
         expect("bx.toml's kconfiglib table reads the same as tomllib reads it",

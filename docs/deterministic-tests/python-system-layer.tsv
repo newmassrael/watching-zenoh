@@ -33,7 +33,6 @@ scripts/lib/feature_public_surface_census.py	pending	process	census 2026-11-28: 
 scripts/lib/gate_ledger.py	pending	clock,random,process	census 2026-11-28: reached before the gate
 scripts/lib/gate_reason_claims.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/git_tree.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/guarded_count_gate.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/lib/kit_compare.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/kit_size_delta.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/lane_decline_read.py	pending	clock,process	census 2026-11-28: reached before the gate

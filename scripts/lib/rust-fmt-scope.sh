@@ -20,9 +20,8 @@
 #
 # A tree is named by a spec: `:` reads the index (what a commit carries), the
 # empty spec reads the checkout, and `<commit>:` reads that commit's tree (what
-# a push lands, pre-push gate 1c). Sourced, not run. The hooks run under stock
-# macOS bash 3.2 (see pre-push on `mapfile`), so the sets are newline-separated
-# lists rather than associative arrays.
+# a push lands, pre-push gate 1c). Sourced, not run. The sets are newline-separated
+# lists.
 
 # wz_fmt_read <spec> <path>: the bytes of <path> in the tree <spec> names.
 wz_fmt_read() {

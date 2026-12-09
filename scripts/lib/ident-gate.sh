@@ -57,7 +57,8 @@
 # machine whose hooks are not installed is caught only at the push, which is
 # the shape this incident actually had.
 #
-# bash 3.2-clean: no `${var,,}`, no negative array subscripts, no `mapfile`.
+# Its readers name their bash floor (scripts/lib/bash-floor.sh): the hooks
+# 4.0, run-ci.sh 4.4.
 
 # The identities this repository accepts. Add a new one DELIBERATELY, in its
 # own commit -- an edit here is a statement about who may write history that

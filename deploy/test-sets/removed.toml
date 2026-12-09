@@ -1,0 +1,4 @@
+# A test a layer's record names and its legs no longer list: a row
+# "<layer> :: <package>|<target>|<test path>" = "<why it went>"
+# (scripts/lib/test_sets.py, close).
+

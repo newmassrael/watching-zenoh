@@ -16,7 +16,9 @@
 //! legs it leans on, and ends on `_runci_legs_close`; `run_layer` settles the ledger on both of
 //! its paths. A leg that runs a gate leans, directly or through other legs, on that gate's
 //! `.selftest` leg when one is declared above it, since a gate that fails its own fixtures grades
-//! nothing. A ledger lane holds no stop-at-first gate (`... || return 1`), which would hide the
+//! nothing. A leg a loop declares is named by the loop's variable, and its name is the ledger's to
+//! judge when the leg runs (`_runci_leg` refuses a malformed or a repeated name), so a name with a
+//! `$` in it is not held to the alphabet or to being declared once here. A ledger lane holds no stop-at-first gate (`... || return 1`), which would hide the
 //! legs after it. A lane off the ledger whose stop-at-first lines run two or more independent gates
 //! is a finding unless `BASELINE` carries it with what it takes to move, and a `BASELINE` lane that
 //! no longer matches leaves the list. A gate is run either as `python3 scripts/lib/<module>.py` or
@@ -318,11 +320,13 @@ fn check_ledger(lane: &str, code: &[(usize, String)]) -> (Vec<String>, usize) {
             declared.push(leg.name.clone());
             continue;
         }
-        if LEG_NAME.match_(name).is_none() {
-            out.push(format!("{at}: the name is not [a-z0-9][a-z0-9._-]*"));
-        }
-        if declared.iter().any(|d| d == name) {
-            out.push(format!("{at}: the name is declared twice"));
+        if !name.contains('$') {
+            if LEG_NAME.match_(name).is_none() {
+                out.push(format!("{at}: the name is not [a-z0-9][a-z0-9._-]*"));
+            }
+            if declared.iter().any(|d| d == name) {
+                out.push(format!("{at}: the name is declared twice"));
+            }
         }
         for dep in &leg.deps {
             if !declared.contains(dep) {
@@ -631,6 +635,23 @@ fn arms() -> Vec<Arm> {
             Some("the name is not"),
         ),
         arm(
+            "a leg a loop names by its variable",
+            clean.replacen(
+                "    _runci_legs_close\n",
+                "    for p in x y; do\n        _runci_leg \"$p\" -- _a_build \"$p\"\n    done\n    _runci_legs_close\n",
+                1,
+            ),
+            None,
+        ),
+        arm(
+            "a leg a loop names by its variable, before the open",
+            clean.replace(
+                "    _runci_legs_open A || return 1\n",
+                "    for p in x; do\n        _runci_leg \"$p\" -- true\n    done\n    _runci_legs_open A || return 1\n",
+            ),
+            Some("runs before the ledger is open"),
+        ),
+        arm(
             "a leg name declared twice",
             clean.replace("_runci_leg two --", "_runci_leg build --"),
             Some("declared twice"),
@@ -883,7 +904,7 @@ mod tests {
     #[test]
     fn every_selftest_arm_behaves_as_claimed() {
         let all = arms();
-        assert_eq!(all.len(), 30);
+        assert_eq!(all.len(), 32);
         for arm in &all {
             let (ok, findings) = behaves(arm);
             assert!(ok, "{}: {findings:?}", arm.label);
@@ -892,7 +913,7 @@ mod tests {
         assert_eq!(report.code, 0);
         assert!(report
             .stdout
-            .ends_with("runci-leg-ledger selftest: 30/30 arm(s) behaved as claimed\n"));
+            .ends_with("runci-leg-ledger selftest: 32/32 arm(s) behaved as claimed\n"));
         assert!(report.stdout.starts_with(
             "  ok   a clean ledger lane and a one-gate stopper pass\n  ok   the open names"
         ));

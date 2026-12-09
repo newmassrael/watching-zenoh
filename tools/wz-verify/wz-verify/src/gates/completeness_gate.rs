@@ -106,7 +106,7 @@ static SWITCH: LazyLock<Re> = LazyLock::new(|| {
     )
 });
 static FN_WORD: LazyLock<Re> = LazyLock::new(|| Re::new(r"[A-Za-z_][A-Za-z0-9_]*", pyre::NONE));
-/// `guarded_count_shell.FN_OPEN_RE`.
+/// `runci_sandbox.FN_OPEN_RE`.
 static FN_OPEN: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^([A-Za-z_][A-Za-z0-9_]*)\(\) \{", pyre::NONE));
 /// `runci_plan.DISPATCH`.
@@ -202,11 +202,11 @@ pub fn declared(source: &str) -> Declared {
     out
 }
 
-/// `(count, line)` of the count guard of the lane invocation that runs every test of `stem`.
-pub fn whole_file_guard(runci: &str, stem: &str) -> Result<(i64, usize), Fatal> {
+/// The line of the guarded run of the lane invocation that runs every test of `stem`.
+pub fn whole_file_guard(runci: &str, stem: &str) -> Result<usize, Fatal> {
     let lines: Vec<&str> = runci.split('\n').collect();
     let want = ["wz_test_args", "wz-integration-tests", stem];
-    let mut found: Vec<(i64, usize)> = Vec::new();
+    let mut found: Vec<usize> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         if py::split_ws(line) != want {
             continue;
@@ -216,26 +216,16 @@ pub fn whole_file_guard(runci: &str, stem: &str) -> Result<(i64, usize), Fatal> 
             if !words.starts_with("_runci_guarded_test") {
                 continue;
             }
-            let tokens = shlex_split(words).map_err(|e| {
+            shlex_split(words).map_err(|e| {
                 format!("{RUNCI}:{}: the guard of {stem} does not read ({e})", j + 1)
             })?;
-            let count = tokens
-                .get(2)
-                .filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()))
-                .and_then(|t| t.parse::<i64>().ok());
-            let Some(count) = count else {
-                return Err(format!(
-                    "{RUNCI}:{}: the guard of {stem} states no exact count",
-                    j + 1
-                ));
-            };
-            found.push((count, j + 1));
+            found.push(j + 1);
             break;
         }
     }
     if found.len() != 1 {
         return Err(format!(
-            "{RUNCI}: {} whole-file count guard(s) of {stem}; one is read",
+            "{RUNCI}: {} whole-file guarded run(s) of {stem}; one is read",
             found.len()
         ));
     }
@@ -259,8 +249,67 @@ impl SuiteReading {
     }
 }
 
+/// The directory of the test records (`scripts/lib/test_sets.py`).
+pub const TEST_SETS: &str = "deploy/test-sets";
+const TEST_SETS_SEP: &str = " :: ";
+
+/// The keys of a row table's rows (`scripts/lib/row_table.py`): a row is `"<key>" = "<value>"`
+/// on one line, and a key holds no quote (the record's writer escapes one).
+fn row_keys(text: &str) -> impl Iterator<Item = &str> {
+    text.split('\n')
+        .filter_map(|line| line.strip_prefix('"'))
+        .filter_map(|rest| rest.split_once("\" = \"").map(|(key, _)| key))
+}
+
+/// The names a layer's record and its pending files hold, less the names `removed.toml` lets go
+/// (`test_sets.recorded`).
+pub fn recorded(corpus: &Corpus, layer: &str) -> Result<BTreeSet<String>, Fatal> {
+    let mut paths = vec![format!("{TEST_SETS}/{layer}.txt")];
+    paths.extend(corpus.glob(&format!("{TEST_SETS}/pending/{layer}.*.txt"))?);
+    let mut names = BTreeSet::new();
+    for path in &paths {
+        if let Some(text) = corpus.text(path).map_err(|e| e.to_string())? {
+            names.extend(
+                row_keys(text)
+                    .filter_map(|k| k.split_once(TEST_SETS_SEP).map(|(_, n)| n.to_string())),
+            );
+        }
+    }
+    if let Some(text) = corpus
+        .text(&format!("{TEST_SETS}/removed.toml"))
+        .map_err(|e| e.to_string())?
+    {
+        for key in row_keys(text) {
+            if let Some((l, name)) = key.split_once(TEST_SETS_SEP) {
+                if l == layer {
+                    names.remove(name);
+                }
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// The names the test records of some layers hold (`recorded`, over each layer).
+pub type RecordedNames<'a> = dyn Fn(&[String]) -> Result<BTreeSet<String>, Fatal> + 'a;
+
+/// How many of a record's names are tests of the integration test file `stem`.
+pub fn file_tests(stem: &str, names: &BTreeSet<String>) -> usize {
+    let prefix = format!("files::{stem}::");
+    names
+        .iter()
+        .filter(|n| {
+            n.strip_prefix("wz-integration-tests|")
+                .and_then(|rest| rest.split_once('|'))
+                .is_some_and(|(_, test)| test.starts_with(&prefix))
+        })
+        .count()
+}
+
 /// The figures of one suite: `sources` maps a file stem to its text, `upstream` lists the
-/// upstream program names when the tree holds them, `private` the programs neither count holds.
+/// upstream program names when the tree holds them, `private` the programs neither count holds,
+/// and `recorded(layers)` the names the test records of those layers hold, of which the file's
+/// must be as many as it declares.
 pub fn read_suite(
     suite: &Suite,
     runci: &str,
@@ -268,6 +317,7 @@ pub fn read_suite(
     lanes: &Lanes,
     upstream: Option<&[String]>,
     private: &BTreeSet<String>,
+    recorded: &RecordedNames<'_>,
 ) -> Result<SuiteReading, Fatal> {
     let mut runs: BTreeSet<String> = BTreeSet::new();
     let mut control: BTreeSet<String> = BTreeSet::new();
@@ -285,14 +335,32 @@ pub fn read_suite(
                 "{stem}.rs declares no upstream program: the reader lost its subject"
             ));
         }
-        let (guard, line) = whole_file_guard(runci, stem)?;
-        if guard != decl.tests() as i64 {
+        let line = whole_file_guard(runci, stem)?;
+        let layers: Vec<String> = lanes
+            .of_line(line)
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let tests = file_tests(stem, &recorded(&layers)?);
+        if tests == 0 {
+            let named = if layers.is_empty() {
+                "no layer".to_string()
+            } else {
+                layers.join(", ")
+            };
             return Err(format!(
-                "{RUNCI}:{line} guards {guard} test(s) of {stem} and the file declares {}; `count_guard_lint.py` names which side moved",
+                "the test record of {named} holds no test of {stem} ({TEST_SETS}): `test_sets.py --bootstrap <layer>` lists them"
+            ));
+        }
+        if tests != decl.tests() {
+            return Err(format!(
+                "the test record of {} holds {tests} test(s) of {stem} and the file declares {}",
+                layers.join(", "),
                 decl.tests()
             ));
         }
-        lane_set.extend(lanes.of_line(line));
+        lane_set.extend(layers);
         let stray: BTreeSet<&String> = decl.runs.iter().filter(|r| private.contains(*r)).collect();
         if !stray.is_empty() {
             let stray: Vec<&str> = stray.into_iter().map(String::as_str).collect();
@@ -638,7 +706,7 @@ pub const CONTRACTS: [Contract; 4] = [
     },
 ];
 
-/// `guarded_count_shell.functions`: `(name, first, last)`, 1-based and inclusive, of every
+/// `runci_sandbox.functions`: `(name, first, last)`, 1-based and inclusive, of every
 /// column-0 `name() {` ... column-0 `}` block.
 pub fn functions(text: &str) -> Vec<(String, usize, usize)> {
     let lines: Vec<&str> = text.split('\n').collect();
@@ -1086,6 +1154,13 @@ pub fn read_board(corpus: &Corpus) -> Result<Board, Fatal> {
             name.rsplit_once('.').map_or(name, |(s, _)| s).to_string()
         })
         .collect();
+    let recorded_of = |layers: &[String]| -> Result<BTreeSet<String>, Fatal> {
+        let mut out = BTreeSet::new();
+        for layer in layers {
+            out.extend(recorded(corpus, layer)?);
+        }
+        Ok(out)
+    };
     let mut suites = Vec::new();
     for suite in &SUITES {
         let mut sources = BTreeMap::new();
@@ -1108,6 +1183,7 @@ pub fn read_board(corpus: &Corpus) -> Result<Board, Fatal> {
             &lanes,
             upstream.as_deref(),
             &private,
+            &recorded_of,
         )?);
     }
     let partial =
@@ -1322,16 +1398,14 @@ layer_x_lane() {
     # python3 scripts/lib/gamma_gate.py --check
     helper_runs || return 1
     wz_test_args wz-integration-tests one_file
-    _runci_guarded_test "X one file" 3 \
+    _runci_guarded_test "X one file" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
     wz_test_args wz-integration-tests two_guards
-    _runci_guarded_test X 1 cargo test || return 1
+    _runci_guarded_test X cargo test || return 1
     wz_test_args wz-integration-tests two_guards
-    _runci_guarded_test X 1 cargo test || return 1
-    wz_test_args wz-integration-tests at_least
-    _runci_guarded_test X + cargo test || return 1
+    _runci_guarded_test X cargo test || return 1
     wz_test_args wz-integration-tests one_file one_test
-    _runci_guarded_test X 1 cargo test || return 1
+    _runci_guarded_test X cargo test || return 1
 }
 python3 scripts/lib/delta_gate.py --check
 run_layer X layer_x_lane || overall=1
@@ -1471,21 +1545,12 @@ pub fn selftest() -> Report {
     );
     c.expect("a file's tests count every declaration", decl.tests(), 5);
     let guard = whole_file_guard(RUNCI_SAMPLE, "one_file")
-        .map(|(n, l)| (n, l as i64))
-        .unwrap_or((-1, -1));
-    c.expect(
-        "a whole-file guard is read with a quoted label",
-        guard,
-        (3, 11),
-    );
+        .map(|l| l as i64)
+        .unwrap_or(-1);
+    c.expect("a whole-file guard is read with a quoted label", guard, 11);
     c.expect(
         "two whole-file guards are refused",
         raises(whole_file_guard(RUNCI_SAMPLE, "two_guards")).contains("2 whole-file"),
-        true,
-    );
-    c.expect(
-        "a guard of no exact count is refused",
-        raises(whole_file_guard(RUNCI_SAMPLE, "at_least")).contains("no exact count"),
         true,
     );
     c.expect(
@@ -1511,10 +1576,29 @@ pub fn selftest() -> Report {
     let one = |text: &str| -> BTreeMap<String, String> {
         [("one_file".to_string(), text.to_string())].into()
     };
+    let rec3 = |layers: &[String]| -> Result<BTreeSet<String>, Fatal> {
+        if layers != ["X".to_string()] {
+            return Ok(BTreeSet::new());
+        }
+        let mut out: BTreeSet<String> = (0..3)
+            .map(|i| format!("wz-integration-tests|tests/it/main.rs|files::one_file::t{i}"))
+            .collect();
+        out.insert("wz-integration-tests|tests/it/main.rs|files::other::t0".to_string());
+        out.insert("p|src/lib.rs|files::one_file::x".to_string());
+        Ok(out)
+    };
     let read = |sources: &BTreeMap<String, String>,
                 upstream: Option<&[String]>,
                 private: &BTreeSet<String>| {
-        read_suite(&suite, RUNCI_SAMPLE, sources, &lanes, upstream, private)
+        read_suite(
+            &suite,
+            RUNCI_SAMPLE,
+            sources,
+            &lanes,
+            upstream,
+            private,
+            &rec3,
+        )
     };
     let got = read(&one(&three), None, &none);
     let (wz, control, shortfall, got_lanes) = match &got {
@@ -1557,9 +1641,25 @@ pub fn selftest() -> Report {
         got_lanes,
         strings(&["X"]),
     );
+    let empty = |_: &[String]| -> Result<BTreeSet<String>, Fatal> { Ok(BTreeSet::new()) };
     c.expect(
-        "a guard that disagrees with the file is refused",
-        raises(read(&one(RUST_SAMPLE), None, &none)).contains("guards 3"),
+        "a file whose layer's test record holds none of its tests is refused",
+        raises(read_suite(
+            &suite,
+            RUNCI_SAMPLE,
+            &one(&three),
+            &lanes,
+            None,
+            &none,
+            &empty,
+        ))
+        .contains("holds no test of one_file"),
+        true,
+    );
+    c.expect(
+        "a record that holds another number of the file's tests than it declares is refused",
+        raises(read(&one(RUST_SAMPLE), None, &none))
+            .contains("holds 3 test(s) of one_file and the file declares 5"),
         true,
     );
     c.expect(
@@ -2004,7 +2104,7 @@ mod tests {
 
     #[test]
     fn completeness_gate_reads_the_guard_and_its_lane() {
-        assert_eq!(whole_file_guard(RUNCI_SAMPLE, "one_file"), Ok((3, 11)));
+        assert_eq!(whole_file_guard(RUNCI_SAMPLE, "one_file"), Ok(11));
         let lanes = Lanes::new(RUNCI_SAMPLE);
         assert_eq!(lanes.of_line(11), ["X"]);
         assert_eq!(lanes.of_line(5), Vec::<String>::new());

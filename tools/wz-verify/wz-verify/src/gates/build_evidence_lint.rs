@@ -655,7 +655,7 @@ fn selftest_piped() -> Result<(), String> {
         "    WZ_X=\"$y\" cargo test -p x --quiet 2>&1 | tee /dev/stderr | grep -Eq 'passed'",
     ];
     let clean = [
-        "    _runci_guarded_test C1x 5 cargo test -p x --quiet \\\n        || return 1",
+        "    _runci_guarded_test C1x cargo test -p x --quiet \\\n        || return 1",
         "    out=\"$(cd crates && cargo test -p x --quiet 2>&1)\" || return 1",
         "    grep -qE '^test result: ok\\. 5 passed' <<<\"$out\" || return 1",
         "    # cargo test -p x 2>&1 | grep -qE 'passed' is the shape this forbids",
@@ -744,7 +744,7 @@ fn judge(texts: &BTreeMap<String, Vec<String>>) -> Report {
                  without a `tee` a red carries no evidence, and with one the `tee` takes the \
                  SIGPIPE on its next write, which `set -o pipefail` turns into a red for a run \
                  whose tests all passed (item 858). Run it through `_runci_guarded_test <label> \
-                 <N> cargo test ...`, which streams the output and asserts the captured \
+                 cargo test ...`, which streams the output and judges the captured \
                  copy.\n      {}",
                 at + 1,
                 head(&segment)
