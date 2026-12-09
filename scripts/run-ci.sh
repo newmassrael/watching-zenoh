@@ -14034,6 +14034,10 @@ layer_c1m_session_lwip() {
 # Established) + a post-handshake Frame dispatch over a live lwIP loopback
 # — the same scenario Layer Q.4 boots on QEMU.
 layer_c1n_mcu_session_acceptor() {
+    _c1n_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1n || return 1
     # Default (no reassembly) — the minimal MCU session build: the
     # WholeFrame data-plane proof (host_acceptor_e2e), reassembly slot pool
     # compiled out. Then `--features reassembly` — the Tier B build: two
@@ -14054,59 +14058,59 @@ layer_c1n_mcu_session_acceptor() {
     # R311y419 — the three whole-crate runs stay BARE, and the six
     # TARGET-SCOPED runs below are what makes this lane able to go red, which
     # is the precondition for hosting it.
-    (cd crates \
-        && cargo test -p wz-mcu-session-acceptor --quiet \
-        && cargo test -p wz-mcu-session-acceptor --features reassembly --quiet \
-        && cargo test -p wz-mcu-session-acceptor --features buffer-pool-session-rx-slim --quiet) \
-        || return 1
+    _runci_leg test-mcu-session-acceptor -- _c1n_cargo test -p wz-mcu-session-acceptor --quiet
+    _runci_leg test-mcu-session-acceptor.reassembly -- \
+        _c1n_cargo test -p wz-mcu-session-acceptor --features reassembly --quiet
+    _runci_leg test-mcu-session-acceptor.buffer-pool-session-rx-slim -- \
+        _c1n_cargo test -p wz-mcu-session-acceptor --features buffer-pool-session-rx-slim --quiet
     wz_test_args wz-mcu-session-acceptor host_acceptor_e2e
-    _runci_guarded_test "C1n default e2e" \
-        cargo test -p wz-mcu-session-acceptor "${WZ_TEST_ARGS[@]}" --quiet || return 1
+    _runci_leg default-e2e -- _runci_guarded_test "C1n default e2e" \
+        cargo test -p wz-mcu-session-acceptor "${WZ_TEST_ARGS[@]}" --quiet
     # The same scenario on a clock every read moves a millisecond on: what the frozen
     # clock above cannot see, a deadline the scenario sets too short, which the QEMU
     # images meet on their boards' clocks.
     wz_test_args wz-mcu-session-acceptor host_acceptor_moving_clock_e2e
-    _runci_guarded_test "C1n moving-clock e2e" \
-        cargo test -p wz-mcu-session-acceptor "${WZ_TEST_ARGS[@]}" --quiet || return 1
+    _runci_leg moving-clock-e2e -- _runci_guarded_test "C1n moving-clock e2e" \
+        cargo test -p wz-mcu-session-acceptor "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-mcu-session-acceptor host_acceptor_e2e
-    _runci_guarded_test "C1n slim e2e" \
+    _runci_leg slim-e2e -- _runci_guarded_test "C1n slim e2e" \
         cargo test -p wz-mcu-session-acceptor --features buffer-pool-session-rx-slim \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # The link tier's own lib suite on the slim profile. Clippy below compiled it
     # and Layer C1 runs it at the default profile, so nothing RAN it here, and a
     # test that assumed the default queue depth (16 against the slim 4) was red
     # for a while with nothing saying so. `+` = at least one passed; the whole
     # suite is the pin, and what it prints is the number of tests of the lib.
-    _runci_guarded_test "C1n link lib slim" \
+    _runci_leg link-lib-slim -- _runci_guarded_test "C1n link lib slim" \
         cargo test -p wz-link-lwip --features buffer-pool-session-rx-slim \
-        --lib --quiet || return 1
+        --lib --quiet
     wz_test_args wz-mcu-session-acceptor host_acceptor_reassembly_e2e
-    _runci_guarded_test "C1n reassembly completion" \
+    _runci_leg reassembly-completion -- _runci_guarded_test "C1n reassembly completion" \
         cargo test -p wz-mcu-session-acceptor --features reassembly \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-mcu-session-acceptor host_acceptor_reassembly_timeout_e2e
-    _runci_guarded_test "C1n reassembly timeout" \
+    _runci_leg reassembly-timeout -- _runci_guarded_test "C1n reassembly timeout" \
         cargo test -p wz-mcu-session-acceptor --features reassembly \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-mcu-session-acceptor host_acceptor_reassembly_ooo_e2e
-    _runci_guarded_test "C1n reassembly out-of-order" \
+    _runci_leg reassembly-out-of-order -- _runci_guarded_test "C1n reassembly out-of-order" \
         cargo test -p wz-mcu-session-acceptor --features reassembly \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-mcu-session-acceptor host_acceptor_e2e
-    _runci_guarded_test "C1n reassembly whole-frame" \
+    _runci_leg reassembly-whole-frame -- _runci_guarded_test "C1n reassembly whole-frame" \
         cargo test -p wz-mcu-session-acceptor --features reassembly \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # S9c -- the acceptor e2e on the fixed-memory profile: the heap counted over the
     # WHOLE run (zero), and the refusal of a second run on statics that already ran.
     # One test, one file: lwIP is process-global and the listener's socket stays bound.
     wz_test_args wz-mcu-session-acceptor host_acceptor_fixed_e2e
-    _runci_guarded_test "C1n fixed-memory e2e" \
+    _runci_leg fixed-memory-e2e -- _runci_guarded_test "C1n fixed-memory e2e" \
         cargo test -p wz-mcu-session-acceptor --features fixed-memory \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # The fixtures' `fixed` forms, which the fixed-memory e2e writes its frames with, are
     # the `Vec` forms byte for byte; the crate's lib suite is the one test of that.
-    _runci_guarded_test "C1n wire fixtures fixed forms" \
-        cargo test -p wz-session-wire-fixtures --lib the_fixed_forms --quiet || return 1
+    _runci_leg wire-fixtures-fixed-forms -- _runci_guarded_test "C1n wire fixtures fixed forms" \
+        cargo test -p wz-session-wire-fixtures --lib the_fixed_forms --quiet
     # R311y819 — the LIBRARY under the e2e above: the MCU session-bundle
     # construction seam that draws the anti-amplification cookie nonce, and the
     # §2.5 entropy port it draws through. Both legs live HERE because this is
@@ -14118,41 +14122,42 @@ layer_c1n_mcu_session_acceptor() {
     # tests out), and every one of the 50 guarded `wz-session-core` lanes
     # carries a module filter that excludes `entropy::`.
     #
-    _runci_guarded_test "C1n coop cookie-nonce draw" \
+    _runci_leg coop-cookie-nonce-draw -- _runci_guarded_test "C1n coop cookie-nonce draw" \
         cargo test -p wz-runtime-coop --features alloc,wz-session-core/alloc,session-unicast,held-sessions \
-        --lib cookie_nonce_draw_tests:: --quiet || return 1
+        --lib cookie_nonce_draw_tests:: --quiet
     # The faces of a session that listens: the ports its supervisor holds, the waits a read makes
     # on them, a face taken beside the dial role's and the node it holds. Those tests are
     # `cfg(feature = "listen")` in `faces`, and no other leg names the runtime's `listen`, so
     # without this they ran nowhere. Counted from the source, not printed: 35 in `faces::` (28
     # without `listen`).
-    _runci_guarded_test "C1n coop listening faces" \
+    _runci_leg coop-listening-faces -- _runci_guarded_test "C1n coop listening faces" \
         cargo test -p wz-runtime-coop --features alloc,wz-session-core/alloc,session-unicast,listen \
-        --lib faces:: --quiet || return 1
-    _runci_guarded_test "C1n entropy port" \
-        cargo test -p wz-session-core --lib entropy:: --quiet || return 1
+        --lib faces:: --quiet
+    _runci_leg entropy-port -- _runci_guarded_test "C1n entropy port" \
+        cargo test -p wz-session-core --lib entropy:: --quiet
     # R311y820 — the port's SECOND secret. Beside the leg above because it is
     # the same seam reaching the cookie SIGNING key, and because the sweep found
     # the same hole: of the 50 guarded `wz-session-core --lib` lanes, exactly one
     # runs the module unfiltered and it is a `+` guard, so nothing pinned these.
-    _runci_guarded_test "C1n signing key draw" \
-        cargo test -p wz-session-core --lib signing_key::tests::key_draw_ --quiet || return 1
-    (cd crates \
-        && cargo clippy -p wz-mcu-session-acceptor --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-coop \
-            --features alloc,wz-session-core/alloc,session-unicast \
-            --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-mcu-session-acceptor --features reassembly \
-            --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-mcu-session-acceptor --features buffer-pool-session-rx-slim \
-            --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-mcu-session-acceptor --features fixed-memory \
-            --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-session-wire-fixtures --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-session-wire-fixtures --no-default-features \
-            --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-link-lwip --features buffer-pool-session-rx-slim \
-            --all-targets --quiet -- -D warnings)
+    _runci_leg signing-key-draw -- _runci_guarded_test "C1n signing key draw" \
+        cargo test -p wz-session-core --lib signing_key::tests::key_draw_ --quiet
+    _runci_leg clippy-mcu-session-acceptor-alltargets -- \
+        _c1n_cargo clippy -p wz-mcu-session-acceptor --all-targets --quiet -- -D warnings
+    _runci_leg clippy-runtime-coop-alltargets.alloc.wz-session-core-alloc.session-unicast -- \
+        _c1n_cargo clippy -p wz-runtime-coop --features alloc,wz-session-core/alloc,session-unicast --all-targets --quiet -- -D warnings
+    _runci_leg clippy-mcu-session-acceptor-alltargets.reassembly -- \
+        _c1n_cargo clippy -p wz-mcu-session-acceptor --features reassembly --all-targets --quiet -- -D warnings
+    _runci_leg clippy-mcu-session-acceptor-alltargets.buffer-pool-session-rx-slim -- \
+        _c1n_cargo clippy -p wz-mcu-session-acceptor --features buffer-pool-session-rx-slim --all-targets --quiet -- -D warnings
+    _runci_leg clippy-mcu-session-acceptor-alltargets.fixed-memory -- \
+        _c1n_cargo clippy -p wz-mcu-session-acceptor --features fixed-memory --all-targets --quiet -- -D warnings
+    _runci_leg clippy-session-wire-fixtures-alltargets -- \
+        _c1n_cargo clippy -p wz-session-wire-fixtures --all-targets --quiet -- -D warnings
+    _runci_leg clippy-session-wire-fixtures-nodefault-alltargets -- \
+        _c1n_cargo clippy -p wz-session-wire-fixtures --no-default-features --all-targets --quiet -- -D warnings
+    _runci_leg clippy-link-lwip-alltargets.buffer-pool-session-rx-slim -- \
+        _c1n_cargo clippy -p wz-link-lwip --features buffer-pool-session-rx-slim --all-targets --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1r — wz-mcu-multicast-e2e isolated host e2e + clippy ─────
