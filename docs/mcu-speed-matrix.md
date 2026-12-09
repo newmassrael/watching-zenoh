@@ -371,8 +371,9 @@ the pin with the queue of three patches:
 | mt frag-rel | 3 of 3 | 3 of 3 | about 42 | 1.19 |
 | mt frag-be | 3 of 3 | 3 of 3 | about 42 | 1.14 |
 
-Every split datagram the pacer sent reached the subscriber (`guest_udp_recv` = `wire_in_datagrams`,
-`guest_link_lost` 0). The one repetition not measured is the emulator's: its network could not hand the
+Every datagram on the wire reached the guest's UDP layer (`guest_udp_recv` = `wire_in_datagrams`,
+`guest_link_lost` 0), and each measured repetition counted all but 0 to 4 of the samples the pacer sent
+over the cell. The one repetition not measured is the emulator's: its network could not hand the
 guest's card two frames (`card_refused` 2), and the guest dropped nothing; it is no repetition of either
 arm, and its rows are not judged on two. On the pin without the queue the same cells lose every sample,
 every run.
