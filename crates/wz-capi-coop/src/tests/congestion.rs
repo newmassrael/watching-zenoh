@@ -1808,6 +1808,111 @@ mod stalled_link {
         }
     }
 
+    /// A blocking get whose link has no room for its request waits for that room with nothing of
+    /// the session held, as a blocking publish does (`Session::until_room`): inside the wait
+    /// another thread takes the session's lock and lets it go at once, and the room given there
+    /// for one write takes the waiting request, so the get is issued and its peer reads it once the
+    /// link has room again. CONTROL: blocking publishes filled the link's queue first. Turned red by
+    /// a get whose request waits for its link's room under the session's lock, in its own send:
+    /// the wait is spent there, the get refused with its link's expiry, and any other thread's
+    /// take of the session waits it out.
+    #[cfg(feature = "query")]
+    #[test]
+    fn a_get_waits_for_its_links_room_with_the_session_free() {
+        use std::time::{Duration, Instant};
+
+        use super::super::get::{ask, remote_get};
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let asker = sim.open_ip(CoopConfig {
+                zid: config_zid(0xbd),
+                tx_queue: keeping(zenohs()),
+                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                ..sim.config()
+            });
+            sim.rest(&asker);
+            sim.withhold_room(STAND_IN_AT);
+            // Blocking publishes fill the link's queue until one waits for room, which the link
+            // gives it for that one write: the get's request then finds none.
+            let filled = Rc::new(std::cell::Cell::new(false));
+            {
+                let filled = Rc::clone(&filled);
+                sim.beside_withheld_room(move || {
+                    filled.set(true);
+                    super::super::sim::room_for_one_write(STAND_IN_AT);
+                });
+            }
+            for _ in 0..FILL_AT_MOST {
+                let _ = asker.publish_on_wire_all(
+                    "demo/stall",
+                    &WireKey::literal(),
+                    b"blocking",
+                    &publish(CongestionControl::Block),
+                );
+                if filled.get() {
+                    break;
+                }
+            }
+            assert!(
+                filled.get(),
+                "CONTROL: a blocking publish waited for room within {FILL_AT_MOST} (seed {seed:#x})"
+            );
+            // Whether the other thread's hold of the session ended within its bound, once the
+            // wait ran it, and the thread, joined once the get returned.
+            let free = Rc::new(std::cell::Cell::new(None));
+            let taking = Rc::new(RefCell::new(None));
+            {
+                let free = Rc::clone(&free);
+                let taking = Rc::clone(&taking);
+                let asker = EngineHold::clone(&asker);
+                sim.beside_withheld_room(move || {
+                    let other = EngineHold::clone(&asker);
+                    let take = std::thread::spawn(move || {
+                        let _ = other.services();
+                    });
+                    let bound = Instant::now() + Duration::from_secs(5);
+                    while !take.is_finished() && Instant::now() < bound {
+                        std::thread::yield_now();
+                    }
+                    free.set(Some(take.is_finished()));
+                    *taking.borrow_mut() = Some(take);
+                    super::super::sim::room_for_one_write(STAND_IN_AT);
+                });
+            }
+            let queries = peer.seen(|seen| seen.queries);
+            // A get that may not be dropped, as zenoh-pico's default get options make it.
+            let blocking = remote_get().with_congestion_control(CongestionControl::Block);
+            let asked = ask(&asker, "demo/stall/q", &blocking, None).0;
+            if let Some(take) = taking.borrow_mut().take() {
+                take.join().expect("the other thread's hold ends");
+            }
+            assert_eq!(
+                asked,
+                Ok(1),
+                "the get's request waits for its link's room and takes the room given in that \
+                 wait: the get is issued (seed {seed:#x})"
+            );
+            assert_eq!(
+                free.get(),
+                Some(true),
+                "the session's lock is free while the get waits for room (seed {seed:#x})"
+            );
+            let open = !SessionDrive::is_closed(&*asker);
+            sim.give_room(STAND_IN_AT);
+            if open {
+                sim.rest(&asker);
+            }
+            let reached = peer.seen(|seen| seen.queries) - queries;
+            assert_eq!(
+                reached, 1,
+                "the issued get's request reaches the peer (seed {seed:#x})"
+            );
+            assert!(open, "the session is kept (seed {seed:#x})");
+        });
+    }
+
     /// A blocking publish waiting for room on a full link is not overtaken by a blocking publish
     /// made later on another thread: the room for one write that comes during the wait is the
     /// waiting publish's, and the peer hears every publish made before the later one. Both leave
