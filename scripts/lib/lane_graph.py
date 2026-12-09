@@ -94,7 +94,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import plan_store  # noqa: E402
-from git_tree import Fixture, GitTree, glob_regex  # noqa: E402
+from git_tree import GitTree, MemoryTree, glob_regex  # noqa: E402
 
 
 class GraphError(ValueError):
@@ -1758,117 +1758,113 @@ def selftest() -> int:
            [graph_file(p) for p in held] == [True, True, True, True, False, False, False],
            [graph_file(p) for p in held])
 
-    with Fixture() as fx:
-        rev = fx.commit(FIXTURE, FIXTURE_LINKS)
-        tree = GitTree(fx.root, rev)
-        spaces = workspaces(tree)
-        expect("every lock beside a manifest is a workspace", sorted(spaces) == ["crates", "tool"], sorted(spaces))
-        with tempfile.TemporaryDirectory(prefix="wz-lane-graph-spaces-") as kept:
-            SPACES_STORE = Path(kept)
-            _SPACES.clear()
-            _SPACES_BY_CONTENT.clear()
-            made = _read(tree)
-            _SPACES.clear()
-            _SPACES_BY_CONTENT.clear()
-            back = _read(tree)
-            # Red if the store loses a field of a workspace, or a reading is not read back from it.
-            expect("a reading of the graph is stored and read back as made",
-                   back == made and back is not made and back[0] == spaces, (back, made))
-            SPACES_STORE = None
-        ws = spaces["crates"]
-        names = lambda keys: sorted(ws.packages[k].name for k in keys)  # noqa: E731
-        app = ws.find("app")
-        # Red if the root's dev edge is dropped (`closure` stops adding the roots' edges whole).
-        expect("a root's dev dependency is in its closure", "support" in names(closure(ws, app)), names(closure(ws, app)))
-        # Red if `closure` follows a reached package's dev-only edges (`- ws.dev_only[k]`).
-        expect("a dependency's dev dependency is not", "leaf" not in names(closure(ws, app)) and "other" not in names(closure(ws, app)), names(closure(ws, app)))
-        expect("normal edges are transitive into the registry and a submodule",
-               {"core", "regdep", "subcrate"} <= set(names(closure(ws, app))), names(closure(ws, app)))
-        # Red if a target-specific dev table is read as normal (`_dep_kind`'s target prefix).
-        expect("a target's dev table is dev", ws.dev_only[ws.find("core")[0]] == frozenset(ws.find("leaf")), ws.dev_only)
-        expect("a registry package is no member", not ws.packages[ws.find("regdep")[0]].member)
-        sub = ws.packages[ws.find("subcrate")[0]]
-        expect("a package in a submodule is its gitlink", sub.gitlinks == ("vendor/sub",) and sub.dirs == (), sub)
-        rev_core = names(reverse_closure(ws, ws.find("core")))
-        expect("a change to core reaches app", rev_core == ["app", "core"], rev_core)
-        # Red if dev dependents are followed transitively in `reverse_closure`.
-        rev_support = names(reverse_closure(ws, ws.find("support")))
-        expect("a dev dependent is reached one step", rev_support == ["app", "support"], rev_support)
-        rev_leaf = names(reverse_closure(ws, ws.find("leaf")))
-        expect("a dev edge does not carry a change past its dependent", rev_leaf == ["core", "leaf"], rev_leaf)
-        expect("a leaf no one depends on stays alone", names(reverse_closure(ws, app)) == ["app"])
-        paths, links, lock = inputs(tree, ws, app)
-        expect("the closure's files are inputs", "crates/core/src/lib.rs" in paths and "crates/support/src/lib.rs" in paths, sorted(paths))
-        expect("a file outside the closure is not", "crates/leaf/src/lib.rs" not in paths and "README.md" not in paths)
-        expect("the workspace's own files are inputs", {"crates/Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml"} <= paths)
-        # Red if a member's manifest outside the closure is read again (`workspace_files` holding
-        # every member's): its edit would move every lane of the workspace.
-        expect("a member's manifest outside the closure is not", "crates/leaf/Cargo.toml" not in paths, sorted(paths))
-        expect("the submodule pin is an input", links == {"vendor/sub": "1" * 40}, links)
-        # Red if the lock is hashed whole instead of projected onto the closure.
-        expect("the lock is projected onto the closure", any(e.startswith("regdep 1.0.0") for e in lock) and not any(e.startswith("other ") for e in lock), lock)
-        expect("a path belongs to its package in each workspace", owners(spaces, "crates/core/src/lib.rs") == [("crates", ws.find("core")[0]), ("tool", spaces["tool"].find("core")[0])], owners(spaces, "crates/core/src/lib.rs"))
-        expect("a package spec resolves where it is a member", resolve(spaces, "core") == [("crates", ws.find("core")[0])], resolve(spaces, "core"))
-        expect("<ws>:* is every member", sorted(ws.packages[k].name for _, k in resolve(spaces, "crates:*")) == ["app", "core", "leaf", "support"])
-        expect("no fixture workspace is broken", broken(tree) == {}, broken(tree))
-        graph_paths, graph_links = manifest_inputs(tree)
-        # Red if `manifest_inputs` drops a workspace's manifest or lock, the pins, or the files
-        # that decide a target.
-        expect("a graph read reads every manifest, lock, pin and config, and what decides a target",
-               {"crates/Cargo.toml", "crates/Cargo.lock", "crates/core/Cargo.toml", "tool/Cargo.toml",
-                "tool/Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml", "crates/app/src/main.rs",
-                "crates/core/src/lib.rs", "tool/src/main.rs"} <= graph_paths
-               and graph_links == {"vendor/sub": "1" * 40}, sorted(graph_paths))
-        expect("and no other file", "README.md" not in graph_paths, sorted(graph_paths))
-        bad_rev = fx.commit({"tool/Cargo.lock": FIXTURE["tool/Cargo.lock"] + '\n[[package]]\nname = "ghost"\nversion = "0.1.0"\ndependencies = [\n "nowhere",\n]\n'})
-        bad_tree = GitTree(fx.root, bad_rev)
-        # Red if a workspace that does not read is dropped silently or fails the others.
-        expect("a lock whose dependency names no package of it breaks its own workspace only",
-               sorted(workspaces(bad_tree)) == ["crates"] and "tool" in broken(bad_tree), broken(bad_tree))
-        expect("an unknown package resolves to nothing", resolve(spaces, "nope") == [] and resolve(spaces, "nows:app") == [])
+    tree = MemoryTree(FIXTURE, FIXTURE_LINKS)
+    spaces = workspaces(tree)
+    expect("every lock beside a manifest is a workspace", sorted(spaces) == ["crates", "tool"], sorted(spaces))
+    with tempfile.TemporaryDirectory(prefix="wz-lane-graph-spaces-") as kept:
+        SPACES_STORE = Path(kept)
+        _SPACES.clear()
+        _SPACES_BY_CONTENT.clear()
+        made = _read(tree)
+        _SPACES.clear()
+        _SPACES_BY_CONTENT.clear()
+        back = _read(tree)
+        # Red if the store loses a field of a workspace, or a reading is not read back from it.
+        expect("a reading of the graph is stored and read back as made",
+               back == made and back is not made and back[0] == spaces, (back, made))
+        SPACES_STORE = None
+    ws = spaces["crates"]
+    names = lambda keys: sorted(ws.packages[k].name for k in keys)  # noqa: E731
+    app = ws.find("app")
+    # Red if the root's dev edge is dropped (`closure` stops adding the roots' edges whole).
+    expect("a root's dev dependency is in its closure", "support" in names(closure(ws, app)), names(closure(ws, app)))
+    # Red if `closure` follows a reached package's dev-only edges (`- ws.dev_only[k]`).
+    expect("a dependency's dev dependency is not", "leaf" not in names(closure(ws, app)) and "other" not in names(closure(ws, app)), names(closure(ws, app)))
+    expect("normal edges are transitive into the registry and a submodule",
+           {"core", "regdep", "subcrate"} <= set(names(closure(ws, app))), names(closure(ws, app)))
+    # Red if a target-specific dev table is read as normal (`_dep_kind`'s target prefix).
+    expect("a target's dev table is dev", ws.dev_only[ws.find("core")[0]] == frozenset(ws.find("leaf")), ws.dev_only)
+    expect("a registry package is no member", not ws.packages[ws.find("regdep")[0]].member)
+    sub = ws.packages[ws.find("subcrate")[0]]
+    expect("a package in a submodule is its gitlink", sub.gitlinks == ("vendor/sub",) and sub.dirs == (), sub)
+    rev_core = names(reverse_closure(ws, ws.find("core")))
+    expect("a change to core reaches app", rev_core == ["app", "core"], rev_core)
+    # Red if dev dependents are followed transitively in `reverse_closure`.
+    rev_support = names(reverse_closure(ws, ws.find("support")))
+    expect("a dev dependent is reached one step", rev_support == ["app", "support"], rev_support)
+    rev_leaf = names(reverse_closure(ws, ws.find("leaf")))
+    expect("a dev edge does not carry a change past its dependent", rev_leaf == ["core", "leaf"], rev_leaf)
+    expect("a leaf no one depends on stays alone", names(reverse_closure(ws, app)) == ["app"])
+    paths, links, lock = inputs(tree, ws, app)
+    expect("the closure's files are inputs", "crates/core/src/lib.rs" in paths and "crates/support/src/lib.rs" in paths, sorted(paths))
+    expect("a file outside the closure is not", "crates/leaf/src/lib.rs" not in paths and "README.md" not in paths)
+    expect("the workspace's own files are inputs", {"crates/Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml"} <= paths)
+    # Red if a member's manifest outside the closure is read again (`workspace_files` holding
+    # every member's): its edit would move every lane of the workspace.
+    expect("a member's manifest outside the closure is not", "crates/leaf/Cargo.toml" not in paths, sorted(paths))
+    expect("the submodule pin is an input", links == {"vendor/sub": "1" * 40}, links)
+    # Red if the lock is hashed whole instead of projected onto the closure.
+    expect("the lock is projected onto the closure", any(e.startswith("regdep 1.0.0") for e in lock) and not any(e.startswith("other ") for e in lock), lock)
+    expect("a path belongs to its package in each workspace", owners(spaces, "crates/core/src/lib.rs") == [("crates", ws.find("core")[0]), ("tool", spaces["tool"].find("core")[0])], owners(spaces, "crates/core/src/lib.rs"))
+    expect("a package spec resolves where it is a member", resolve(spaces, "core") == [("crates", ws.find("core")[0])], resolve(spaces, "core"))
+    expect("<ws>:* is every member", sorted(ws.packages[k].name for _, k in resolve(spaces, "crates:*")) == ["app", "core", "leaf", "support"])
+    expect("no fixture workspace is broken", broken(tree) == {}, broken(tree))
+    graph_paths, graph_links = manifest_inputs(tree)
+    # Red if `manifest_inputs` drops a workspace's manifest or lock, the pins, or the files
+    # that decide a target.
+    expect("a graph read reads every manifest, lock, pin and config, and what decides a target",
+           {"crates/Cargo.toml", "crates/Cargo.lock", "crates/core/Cargo.toml", "tool/Cargo.toml",
+            "tool/Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml", "crates/app/src/main.rs",
+            "crates/core/src/lib.rs", "tool/src/main.rs"} <= graph_paths
+           and graph_links == {"vendor/sub": "1" * 40}, sorted(graph_paths))
+    expect("and no other file", "README.md" not in graph_paths, sorted(graph_paths))
+    bad_tree = MemoryTree({**FIXTURE, "tool/Cargo.lock": FIXTURE["tool/Cargo.lock"] + '\n[[package]]\nname = "ghost"\nversion = "0.1.0"\ndependencies = [\n "nowhere",\n]\n'}, FIXTURE_LINKS)
+    # Red if a workspace that does not read is dropped silently or fails the others.
+    expect("a lock whose dependency names no package of it breaks its own workspace only",
+           sorted(workspaces(bad_tree)) == ["crates"] and "tool" in broken(bad_tree), broken(bad_tree))
+    expect("an unknown package resolves to nothing", resolve(spaces, "nope") == [] and resolve(spaces, "nows:app") == [])
 
-    with Fixture() as fx:
-        ftree = GitTree(fx.root, fx.commit(FEATURE_FIXTURE))
-        fws = workspaces(ftree)["feat"]
-        top = fws.find("top")[0]
+    ftree = MemoryTree(FEATURE_FIXTURE)
+    fws = workspaces(ftree)["feat"]
+    top = fws.find("top")[0]
 
-        def built(features, default=True) -> list[str]:
-            return sorted(fws.packages[k].name for k in feature_closure(ftree, fws, {top: Ask(features, default)}))
-        # Red if an optional dependency no feature turns on is built (the lock's closure), or one a
-        # dependency's own features turn on is not.
-        expect("the default set builds what a dependency's features turn on and no other optional one",
-               built(frozenset()) == ["deep", "mid", "top"], built(frozenset()))
-        expect("a feature that turns on a renamed optional dependency builds it",
-               built(frozenset({"extra"})) == ["deep", "mid", "never", "top"], built(frozenset({"extra"})))
-        expect("every feature builds every optional dependency of the package asked",
-               built(None) == ["deep", "mid", "never", "top"], built(None))
-        # Red if `x?/f` turns on x.
-        expect("a weak feature of a dependency no one turns on builds nothing",
-               built(frozenset({"mid/v"})) == ["deep", "mid", "top"], built(frozenset({"mid/v"})))
-        expect("an optional dependency's implicit feature builds it",
-               built(frozenset({"mid/imp"})) == ["deep", "imp", "mid", "top"], built(frozenset({"mid/imp"})))
-        # Red if a feature this reader does not find narrows anything: `w` names a dependency
-        # mid does not have, so mid is built whole.
-        expect("a feature that names no dependency builds the package with everything but its dev edges",
-               built(frozenset({"mid/w"})) == ["deep", "imp", "mid", "top", "weak"], built(frozenset({"mid/w"})))
-        expect("a feature the package does not have builds it with everything",
-               "never" in built(frozenset({"nope"})), built(frozenset({"nope"})))
-        model = feature_model(FEATURE_FIXTURE["feat/mid/Cargo.toml"], FEATURE_FIXTURE["feat/Cargo.toml"])
-        deep_dep = next(d for d in model.deps if d.name == "deep")
-        expect("a dependency the workspace declares takes its default-features from there",
-               deep_dep.optional and not deep_dep.default, deep_dep)
-        expect("a dependency table of its own is read", any(d.name == "never" and d.kind == "dev" for d in model.deps),
-               model.deps)
-        paths, _, lock = inputs(ftree, fws, [top], {top: Ask(frozenset(), True)})
-        expect("a build's inputs leave out the optional dependency it does not turn on",
-               "feat/never/Cargo.toml" not in paths and "feat/deep/Cargo.toml" in paths
-               and not any(e.startswith("never ") for e in lock), (sorted(paths), lock))
-        broken_top = FEATURE_FIXTURE["feat/top/Cargo.toml"] + "bad = { path = \n"
-        btree = GitTree(fx.root, fx.commit({"feat/top/Cargo.toml": broken_top}))
-        bws = workspaces(btree)["feat"]
-        got = sorted(bws.packages[k].name for k in feature_closure(btree, bws, {top: Ask(frozenset(), True)}))
-        expect("a manifest this reader cannot read builds its package with everything",
-               got == sorted(bws.packages[k].name for k in closure(bws, [top])), got)
+    def built(features, default=True) -> list[str]:
+        return sorted(fws.packages[k].name for k in feature_closure(ftree, fws, {top: Ask(features, default)}))
+    # Red if an optional dependency no feature turns on is built (the lock's closure), or one a
+    # dependency's own features turn on is not.
+    expect("the default set builds what a dependency's features turn on and no other optional one",
+           built(frozenset()) == ["deep", "mid", "top"], built(frozenset()))
+    expect("a feature that turns on a renamed optional dependency builds it",
+           built(frozenset({"extra"})) == ["deep", "mid", "never", "top"], built(frozenset({"extra"})))
+    expect("every feature builds every optional dependency of the package asked",
+           built(None) == ["deep", "mid", "never", "top"], built(None))
+    # Red if `x?/f` turns on x.
+    expect("a weak feature of a dependency no one turns on builds nothing",
+           built(frozenset({"mid/v"})) == ["deep", "mid", "top"], built(frozenset({"mid/v"})))
+    expect("an optional dependency's implicit feature builds it",
+           built(frozenset({"mid/imp"})) == ["deep", "imp", "mid", "top"], built(frozenset({"mid/imp"})))
+    # Red if a feature this reader does not find narrows anything: `w` names a dependency
+    # mid does not have, so mid is built whole.
+    expect("a feature that names no dependency builds the package with everything but its dev edges",
+           built(frozenset({"mid/w"})) == ["deep", "imp", "mid", "top", "weak"], built(frozenset({"mid/w"})))
+    expect("a feature the package does not have builds it with everything",
+           "never" in built(frozenset({"nope"})), built(frozenset({"nope"})))
+    model = feature_model(FEATURE_FIXTURE["feat/mid/Cargo.toml"], FEATURE_FIXTURE["feat/Cargo.toml"])
+    deep_dep = next(d for d in model.deps if d.name == "deep")
+    expect("a dependency the workspace declares takes its default-features from there",
+           deep_dep.optional and not deep_dep.default, deep_dep)
+    expect("a dependency table of its own is read", any(d.name == "never" and d.kind == "dev" for d in model.deps),
+           model.deps)
+    paths, _, lock = inputs(ftree, fws, [top], {top: Ask(frozenset(), True)})
+    expect("a build's inputs leave out the optional dependency it does not turn on",
+           "feat/never/Cargo.toml" not in paths and "feat/deep/Cargo.toml" in paths
+           and not any(e.startswith("never ") for e in lock), (sorted(paths), lock))
+    broken_top = FEATURE_FIXTURE["feat/top/Cargo.toml"] + "bad = { path = \n"
+    btree = MemoryTree({**FEATURE_FIXTURE, "feat/top/Cargo.toml": broken_top})
+    bws = workspaces(btree)["feat"]
+    got = sorted(bws.packages[k].name for k in feature_closure(btree, bws, {top: Ask(frozenset(), True)}))
+    expect("a manifest this reader cannot read builds its package with everything",
+           got == sorted(bws.packages[k].name for k in closure(bws, [top])), got)
     for text, want in (('a = "x"\nb.c = [\n  "1", # c\n  "2",\n]\n[t]\nd = { e = true, f = [\'g\'] }\n',
                         {"a": "x", "b": {"c": ["1", "2"]}, "t": {"d": {"e": True, "f": ["g"]}}}),
                        ("[[bin]]\nname = 'a'\n[[bin]]\nname = 'b'\n", {"bin": [{"name": "a"}, {"name": "b"}]}),
@@ -1961,10 +1957,11 @@ def selftest() -> int:
                          "const D: char = '\\u{1F600}';\nfn e<'a>() -> &'a str { \"q\\\"r\" }\n")
     # Red if a character literal, a byte literal or a raw string's quote is read as a string's.
     expect("literals are read as rustc reads them", literals.strings == ("x\"#y", "q\\\"r"), literals.strings)
-    with tempfile.TemporaryDirectory(prefix="wz-lane-graph-scans-") as store, Fixture() as fx:
+    with tempfile.TemporaryDirectory(prefix="wz-lane-graph-scans-") as store:
         SCAN_STORE = Path(store)
         source = "#[cfg(test)]\nmod unit;\nmod kept;\nconst P: &str = \"data/x.bin\";\n"
-        tree = GitTree(fx.root, fx.commit({"src/lib.rs": source}))
+        files = {"src/lib.rs": source}
+        tree = MemoryTree(files)
         made = _scan_of(tree, "src/lib.rs")
         _SCANS.clear()
         # Red if the store writes no scan of the blob, or reads one back without a field of it.
@@ -1975,15 +1972,19 @@ def selftest() -> int:
         expect("a scan in the store is known; one nowhere is not",
                scan_known(tree, "src/lib.rs") and not scan_known(tree, "src/none.rs"))
         body = "mod kept;\n#[cfg(test)]\nmod t {\n    fn t() {}\n}\n"
-        alike = fx.commit({"src/a.rs": body, "src/b.rs": "fn f() {}\n"})
-        commits = {name: GitTree(fx.root, fx.commit(change, None)) for name, change in (
+        files = {**files, "src/a.rs": body, "src/b.rs": "fn f() {}\n"}
+        first = MemoryTree(files)
+        commits: dict[str, MemoryTree] = {}
+        # Each change is the next commit of the one before, as a repository's would be.
+        for name, change in (
             ("body", {"src/a.rs": body.replace("fn t() {}", "fn t() { f(); }")}),
             ("kept line", {"src/a.rs": "fn g() {}\n" + body}),
             ("mod", {"src/a.rs": "mod other;\n" + body}),
             ("string", {"src/b.rs": 'fn f() { g("x"); }\n'}),
             ("plain", {"src/b.rs": "fn f() { g(); }\n"}),
-            ("test item", {"src/b.rs": "fn f() {}\n#[cfg(test)]\nmod t {}\n"}))}
-        first = GitTree(fx.root, alike)
+            ("test item", {"src/b.rs": "fn f() {}\n#[cfg(test)]\nmod t {}\n"})):
+            files = {**files, **change}
+            commits[name] = MemoryTree(files)
         # Red if a test body or a kept line reads apart where no view lists the source, a kept line
         # reads alike where a view does, or a new module, string or test item reads alike.
         alikes = [reads_alike(first, commits[name], path, viewed) for name, path, viewed in (

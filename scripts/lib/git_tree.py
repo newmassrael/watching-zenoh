@@ -23,6 +23,9 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
       .paths()                 every path, sorted
     WorkTree(root)             the same reading surface over the checkout: the index's paths, the
                                files' bytes on disk; a gate run in a checkout judges what is there
+    MemoryTree(files, gitlinks)
+                               the same reading surface over files held in memory, every id the one
+                               git gives that content; a selftest's tree with no repository behind it
     glob_regex(pattern)        `**/` any number of whole segments, `**` anything, `*` and `?`
                                inside one segment, every other character itself
     git(root, *args, env=)     git run with the caller's repository-locating variables removed,
@@ -45,6 +48,7 @@ from __future__ import annotations
 
 import bisect
 import contextlib
+import hashlib
 import os
 import re
 import subprocess
@@ -345,6 +349,47 @@ class WorkTree(_Tree):
             return None
 
 
+def _object_id(kind: bytes, data: bytes) -> str:
+    """The id git gives an object of `kind` holding `data`."""
+    return hashlib.sha1(kind + b" " + str(len(data)).encode() + b"\0" + data).hexdigest()
+
+
+def _tree_id(entries: dict[str, Entry]) -> str:
+    """The id git gives the tree of `entries`: one tree object per directory, its entries sorted
+    by name, a directory's as its name and a slash."""
+    below: dict[str, dict[str, Entry]] = {}
+    items: list[tuple[str, str, str, str]] = []
+    for path, entry in entries.items():
+        head, sep, rest = path.partition("/")
+        if sep:
+            below.setdefault(head, {})[rest] = entry
+        else:
+            items.append((path, entry.mode, path, entry.oid))
+    items += [(name + "/", "40000", name, _tree_id(inner)) for name, inner in below.items()]
+    body = b"".join(f"{mode} {name}".encode("utf-8", "surrogateescape") + b"\0" + bytes.fromhex(oid)
+                    for _, mode, name, oid in sorted(items))
+    return _object_id(b"tree", body)
+
+
+class MemoryTree(_Tree):
+    """A commit's tree held in memory: the reading surface of a GitTree over the files and gitlinks
+    a caller names, each blob and the tree named by the id git gives that content, so a reader
+    keys it as it keys a commit of those files. There is no repository behind it and no commit:
+    `commit` is its tree id, which two trees of the same content share. A selftest hands it to a
+    reader in place of a Fixture it would commit into."""
+
+    def __init__(self, files: dict[str, str], gitlinks: dict[str, str] | None = None) -> None:
+        self._blobs = {path: text.encode("utf-8") for path, text in files.items()}
+        self.entries = {path: Entry("100644", "blob", _object_id(b"blob", data)) for path, data in self._blobs.items()}
+        self.entries.update((path, Entry("160000", "commit", oid)) for path, oid in (gitlinks or {}).items())
+        self.tree = _tree_id(self.entries)
+        self.commit = self.tree
+
+    def read(self, path: str) -> bytes | None:
+        entry = self.entries.get(path)
+        return self._blobs[path] if entry is not None and entry.kind == "blob" else None
+
+
 class Fixture:
     """A repository in a temporary directory. `commit(files, gitlinks)` makes the next commit: a
     file or gitlink given None is removed, any other is written; the commit id is returned."""
@@ -434,6 +479,12 @@ def selftest() -> int:
             expect("a gitlink is an entry of kind commit", t1.entries["vendor/sub"] == Entry("160000", "commit", "1" * 40), t1.entries.get("vendor/sub"))
             expect("a gitlink has no blob to read", t1.read("vendor/sub") is None)
             expect("glob reads the table", t1.glob("a/**") == ["a/one.txt"], t1.glob("a/**"))
+            held = MemoryTree({"a/one.txt": "1\n", "b.txt": "b\n"}, {"vendor/sub": "1" * 40})
+            # Red if a tree held in memory names a blob, a gitlink or the tree otherwise than git:
+            # a reader keying it would key another tree than the commit of the same files.
+            expect("a tree held in memory has the entries and the tree id git gives the same files",
+                   held.entries == t1.entries and held.tree == t1.tree and held.text("a/one.txt") == "1\n"
+                   and held.read("vendor/sub") is None, (held.entries, held.tree, t1.tree))
             (fx.root / "a" / "one.txt").write_text("dirty\n", encoding="utf-8")
             wt = WorkTree(fx.root)
             # Red if WorkTree reads the index's blob instead of the file on disk.
