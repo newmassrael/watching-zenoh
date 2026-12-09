@@ -25317,12 +25317,19 @@ layer_e8t_router_hat_hlc_stamp_pico() {
         _pico_cli_unavailable "Layer E8t" || return 1
         return 0
     fi
-    (cd crates && cargo build -p wz-ap-demo --features router-hat-router,time-hlc --quiet) || return 1
+    _e8t_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _e8t_oracle_build() {
+        (cd oracles && cargo build -p wz-oracle-future-stamp --release --quiet)
+    }
+    _runci_legs_open E8t || return 1
+    _runci_leg demo -- _e8t_cargo build -p wz-ap-demo --features router-hat-router,time-hlc --quiet
     wz_test_args wz-integration-tests wz_router_hlc_stamp_to_pico_zsub
-    _runci_guarded_test "E8t stamps a bare put" \
+    _runci_leg stamps-a-bare-put --after demo -- _runci_guarded_test "E8t stamps a bare put" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}wz_router_hat_hlc_stamps_a_bare_put_for_pico_zsub_attachment" || return 1
+        --exact "${WZ_TEST_PREFIX}wz_router_hat_hlc_stamps_a_bare_put_for_pico_zsub_attachment"
     # R2623 — the FULLY FOREIGN leg, on the SAME build as leg 1: a real pico
     # `z_put` publishes the bare Put instead of wz-ap-demo, so the only non-pico
     # hop in the path is the router doing the stamping. Legs 1-3 all put wz on
@@ -25331,10 +25338,10 @@ layer_e8t_router_hat_hlc_stamp_pico() {
     # decoded by zenoh-pico. The attribution twins below cover it too, because
     # they vary the ROUTER and the router is shared.
     wz_test_args wz-integration-tests wz_router_hlc_stamp_to_pico_zsub
-    _runci_guarded_test "E8t stamps a bare pico put" \
+    _runci_leg stamps-a-bare-pico-put --after demo -- _runci_guarded_test "E8t stamps a bare pico put" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}wz_router_hat_hlc_stamps_a_bare_pico_put_for_pico_zsub_attachment" || return 1
+        --exact "${WZ_TEST_PREFIX}wz_router_hat_hlc_stamps_a_bare_pico_put_for_pico_zsub_attachment"
     # R2624 — the two INBOUND-timestamp arms, on leg 1's build. These need a
     # publisher that chooses its timestamp, which no upstream example is, so they
     # run against `oracles/future-stamp` — a wz-AUTHORED oracle linked to the
@@ -25344,7 +25351,7 @@ layer_e8t_router_hat_hlc_stamp_pico() {
     # The two are each other's control BY CONSTRUCTION: same binary, same
     # topology, ONE NUMBER changed, opposite assertions. Measured — swapping the
     # offsets reds both and leaves the other three legs green.
-    (cd oracles && cargo build -p wz-oracle-future-stamp --release --quiet) || return 1
+    _runci_leg future-stamp-oracle -- _e8t_oracle_build
     # R2626 — the DROP arm joins them, on the same build and the same oracle.
     # It varies ONE argv word against the replace arm above, which is what makes
     # its ABSENCE attributable: measured, removing `--drop-future-timestamp true`
@@ -25354,10 +25361,10 @@ layer_e8t_router_hat_hlc_stamp_pico() {
         wz_router_hat_replaces_an_upstream_timestamp_beyond_the_drift_bound \
         wz_router_hat_told_to_drop_future_timestamps_delivers_nothing; do
         wz_test_args wz-integration-tests wz_router_hlc_stamp_to_pico_zsub
-        _runci_guarded_test "E8t arm $_e8t_arm" \
+        _runci_leg "arm-$_e8t_arm" --after demo,future-stamp-oracle -- _runci_guarded_test "E8t arm $_e8t_arm" \
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$_e8t_arm" || return 1
+            --exact "${WZ_TEST_PREFIX}$_e8t_arm"
     done
     # R2112 (open-debt items 102 + 210) — the CONFIG twin, on the SAME build as
     # leg 1 and deliberately so: it varies an ARGV WORD, not a cargo feature, so
@@ -25366,27 +25373,28 @@ layer_e8t_router_hat_hlc_stamp_pico() {
     # the forwarder's map; the library unit tests construct the forwarder
     # directly and stay green if the runner drops the value in between.
     wz_test_args wz-integration-tests wz_router_hlc_stamp_to_pico_zsub
-    _runci_guarded_test "E8t told not to timestamp" \
+    _runci_leg told-not-to-timestamp --after demo -- _runci_guarded_test "E8t told not to timestamp" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}wz_router_hat_told_not_to_timestamp_relays_a_bare_put_unstamped" || return 1
+        --exact "${WZ_TEST_PREFIX}wz_router_hat_told_not_to_timestamp_relays_a_bare_put_unstamped"
     # R3362 — `timestamping/drop_future_timestamp` from a CONFIG FILE, on a build that
     # adds `zenoh-config` to leg 1's: the document is the only difference between the
     # drop arm and its two controls (key absent, key `false`), and the drop arm above
     # is typed as an argv word. Three tests, so the guard reddens on a dropped
     # `#[ignore]` (0 selected).
-    (cd crates && cargo build -p wz-ap-demo --features router-hat-router,time-hlc,zenoh-config --quiet) || return 1
+    _runci_leg demo-zenoh-config -- _e8t_cargo build -p wz-ap-demo --features router-hat-router,time-hlc,zenoh-config --quiet
     wz_test_args wz-integration-tests wz_router_hlc_stamp_to_pico_zsub_from_a_config_file
-    _runci_guarded_test "E8t drop-future-timestamp from a config file" \
+    _runci_leg drop-future-timestamp-from-a-config-file --after demo-zenoh-config,future-stamp-oracle -- _runci_guarded_test "E8t drop-future-timestamp from a config file" \
         cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     # The negative twin, on its OWN build (no time-hlc).
-    (cd crates && cargo build -p wz-ap-demo --features router-hat-router --quiet) || return 1
+    _runci_leg demo-without-time-hlc -- _e8t_cargo build -p wz-ap-demo --features router-hat-router --quiet
     wz_test_args wz-integration-tests wz_router_hlc_stamp_to_pico_zsub
-    _runci_guarded_test "E8t without time-hlc" \
+    _runci_leg without-time-hlc --after demo-without-time-hlc -- _runci_guarded_test "E8t without time-hlc" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}wz_router_hat_without_time_hlc_relays_a_bare_put_unstamped" || return 1
+        --exact "${WZ_TEST_PREFIX}wz_router_hat_without_time_hlc_relays_a_bare_put_unstamped"
+    _runci_legs_close
 }
 
 # ─── Layer E9 — the preset-ap-full COMPOSITION, driven against pico ──
