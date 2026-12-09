@@ -1,11 +1,20 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! A C liveliness subscriber of a listener two sessions dial, each holding a token on the same key:
-//! the key is alive while either holds its token, so the retraction of the first tells the
-//! subscriber nothing and the retraction of the second tells it the key's `Delete`. Two sessions
-//! opened alike number their first token alike, so the two tokens reach the listener under one id,
-//! each over its own face; the control gives the second session's token another id.
+//! A C liveliness subscriber of a listener two sessions dial, each holding a token on the same key,
+//! is told of each token: a `Put` when it arrives and its `Delete` when its holder retracts it,
+//! the pico preset's contract of a token at a time. Two sessions opened alike number their first
+//! token alike, so the two tokens reach the listener under one id, each over its own face; the
+//! control gives the second session's token another id.
+//!
+//! Upstream's own pico keeps a session's remote tokens by their id alone
+//! (`vendor/zenoh-pico/src/session/liveliness.c` @ `Duplicate token id`): the second token
+//! under the same id is dropped as one already held, so the subscriber hears one `Put`, the
+//! first retraction tells it the key went while the second session still holds its token, and
+//! the second retraction finds no token
+//! (`vendor/zenoh-pico/src/session/liveliness.c` @ `_z_liveliness_process_remote_token_undeclare(`).
+//! A token id is numbered by the session that declares it, so ids that came over two faces are
+//! two namespaces; wz keeps a remote token by its face and its id, and tells each token whole.
 
 #![cfg(all(feature = "peer", feature = "liveliness", feature = "multi-thread"))]
 
@@ -173,12 +182,16 @@ fn two_holders(two_ids: bool) -> (Vec<i32>, Vec<i32>) {
         let mut second = open(Z_CONFIG_CONNECT_KEY, &connect);
         let mut elsewhere = two_ids.then(|| token(&second, ELSEWHERE));
         let mut second_token = token(&second, KEY);
-        std::thread::sleep(Duration::from_secs(1));
+        assert!(
+            heard_reaches(&heard, Z_SAMPLE_KIND_PUT, 2),
+            "the second token never reached the subscriber: {:?}",
+            heard.lock().unwrap()
+        );
 
         let _ = z_liveliness_undeclare_token(z_liveliness_token_move(&mut first_token));
         let after_first = settled(&heard);
         let _ = z_liveliness_undeclare_token(z_liveliness_token_move(&mut second_token));
-        let _ = heard_reaches(&heard, Z_SAMPLE_KIND_DELETE, 1);
+        let _ = heard_reaches(&heard, Z_SAMPLE_KIND_DELETE, 2);
         let after_second = settled(&heard);
 
         if let Some(elsewhere) = elsewhere.as_mut() {
@@ -194,44 +207,34 @@ fn two_holders(two_ids: bool) -> (Vec<i32>, Vec<i32>) {
     }
 }
 
-/// The first holder's retraction leaves the key alive through the second's token, and the
-/// second's tells its `Delete`, once. Turned red by a listener that pairs a retraction with
-/// the token it was told by the token's id alone, which tells `Delete` at the first retraction.
+const PUT: i32 = Z_SAMPLE_KIND_PUT;
+const DELETE: i32 = Z_SAMPLE_KIND_DELETE;
+
+/// Each token is told whole and once: the first retraction tells the first token's `Delete` and
+/// leaves the second's `Put` standing, the second tells the second's. Turned red by a listener
+/// that keeps a remote token by its id alone, which drops the second `Put` as the first's.
 #[test]
-fn a_key_two_sessions_hold_goes_with_the_last_of_them() {
+fn each_of_two_tokens_one_id_names_is_told_whole() {
     let _program = crate::programs::admit();
     let (after_first, after_second) = two_holders(false);
-    assert!(
-        !after_first.contains(&Z_SAMPLE_KIND_DELETE),
-        "the key is still held by the second session: {after_first:?}"
-    );
     assert_eq!(
-        after_second
-            .iter()
-            .filter(|kind| **kind == Z_SAMPLE_KIND_DELETE)
-            .count(),
-        1,
-        "the key went once: {after_second:?}"
+        after_first,
+        [PUT, PUT, DELETE],
+        "after the first retraction"
     );
+    assert_eq!(after_second, [PUT, PUT, DELETE, DELETE], "after the second");
 }
 
-/// The control of [`a_key_two_sessions_hold_goes_with_the_last_of_them`]: the second session's
-/// token on the key takes another id. Green where the scenario above is red names the shared id
-/// as what turns it red, and not the two holders.
+/// The control of [`each_of_two_tokens_one_id_names_is_told_whole`]: the second session's token on
+/// the key takes another id, and is told as the scenario above tells it.
 #[test]
-fn a_key_two_sessions_hold_under_two_ids_goes_with_the_last_of_them() {
+fn each_of_two_tokens_two_ids_name_is_told_whole() {
     let _program = crate::programs::admit();
     let (after_first, after_second) = two_holders(true);
-    assert!(
-        !after_first.contains(&Z_SAMPLE_KIND_DELETE),
-        "the key is still held by the second session: {after_first:?}"
-    );
     assert_eq!(
-        after_second
-            .iter()
-            .filter(|kind| **kind == Z_SAMPLE_KIND_DELETE)
-            .count(),
-        1,
-        "the key went once: {after_second:?}"
+        after_first,
+        [PUT, PUT, DELETE],
+        "after the first retraction"
     );
+    assert_eq!(after_second, [PUT, PUT, DELETE, DELETE], "after the second");
 }
