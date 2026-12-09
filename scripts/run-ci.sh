@@ -13303,23 +13303,28 @@ layer_c1k_cargo_test_scouting_static() {
 # that inits an `alloc`-gated field without the matching cfg) would slip
 # past every other lane until the pre-push full run-ci.
 layer_c1o_keyexpr_gating_behavior() {
-    _runci_guarded_test "C1o keyexpr alloc" \
+    _c1o_session_core_tests_compile() {
+        (cd crates && cargo test -p wz-session-core --no-default-features \
+            --features keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-dollar-star,keyexpr-includes \
+            --lib --no-run --quiet) || {
+            echo "  C1o FAIL: wz-session-core's tests do not compile without its default features"
+            return 1
+        }
+    }
+    _runci_legs_open C1o || return 1
+    _runci_leg keyexpr-alloc -- _runci_guarded_test "C1o keyexpr alloc" \
         cargo test -p wz-keyexpr-match --no-default-features --features alloc \
-        --lib --quiet || return 1
-    _runci_guarded_test "C1o keyexpr alloc+wildcards" \
+        --lib --quiet
+    _runci_leg keyexpr-alloc-wildcards -- _runci_guarded_test "C1o keyexpr alloc+wildcards" \
         cargo test -p wz-keyexpr-match --no-default-features \
         --features alloc,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-dollar-star,keyexpr-includes \
-        --lib --quiet || return 1
-    _runci_guarded_test "C1o keyexpr wildcards-no-alloc" \
+        --lib --quiet
+    _runci_leg keyexpr-wildcards-no-alloc -- _runci_guarded_test "C1o keyexpr wildcards-no-alloc" \
         cargo test -p wz-keyexpr-match --no-default-features \
         --features keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-dollar-star,keyexpr-includes \
-        --lib --quiet || return 1
-    (cd crates && cargo test -p wz-session-core --no-default-features \
-        --features keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-dollar-star,keyexpr-includes \
-        --lib --no-run --quiet) || {
-        echo "  C1o FAIL: wz-session-core's tests do not compile without its default features"
-        return 1
-    }
+        --lib --quiet
+    _runci_leg session-core-nodefault-tests-compile -- _c1o_session_core_tests_compile
+    _runci_legs_close
 }
 
 # ─── Layer C1l — reassembly subsystem (Tier B) build + AP unification ─
