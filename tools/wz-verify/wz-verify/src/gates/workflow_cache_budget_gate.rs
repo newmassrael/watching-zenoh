@@ -615,18 +615,28 @@ fn is_false(value: &Y) -> bool {
     py::strip(&s(value)).to_lowercase() == "false"
 }
 
-/// Job name -> its steps, with local composite actions expanded in place.
-fn job_steps<'d>(doc: &'d Y, docs: &'d Docs) -> Vec<(String, Vec<&'d Y>)> {
-    fn expand<'d>(steps: Vec<&'d Y>, docs: &'d Docs, out: &mut Vec<&'d Y>) {
+/// Job name -> its steps, with local composite actions expanded in place, each step with the
+/// scope its `steps.<id>` names: the job's own (0), or one per expansion of an action, since an
+/// action's steps see only their siblings' ids and two actions of one job may use the same id.
+fn job_steps<'d>(doc: &'d Y, docs: &'d Docs) -> Vec<(String, Vec<(usize, &'d Y)>)> {
+    fn expand<'d>(
+        steps: Vec<&'d Y>,
+        scope: usize,
+        docs: &'d Docs,
+        scopes: &mut usize,
+        out: &mut Vec<(usize, &'d Y)>,
+    ) {
         for step in steps {
             let uses = s_or_empty(get(step, "uses"));
             if uses.starts_with("./.github/actions/") {
                 let path = format!("{}/action.yml", uses[2..].trim_end_matches('/'));
                 let comp = docs.get(&path).unwrap_or(&NULL);
                 let runs = get(comp, "runs");
-                expand(items(get(runs, "steps")), docs, out);
+                *scopes += 1;
+                let own = *scopes;
+                expand(items(get(runs, "steps")), own, docs, scopes, out);
             } else {
-                out.push(step);
+                out.push((scope, step));
             }
         }
     }
@@ -639,7 +649,7 @@ fn job_steps<'d>(doc: &'d Y, docs: &'d Docs) -> Vec<(String, Vec<&'d Y>)> {
         .filter(|(_, job)| matches!(job, Y::Map(_)))
         .map(|(name, job)| {
             let mut out = Vec::new();
-            expand(items(get(job, "steps")), docs, &mut out);
+            expand(items(get(job, "steps")), 0, docs, &mut 0, &mut out);
             (s(name), out)
         })
         .collect()
@@ -690,29 +700,32 @@ pub fn derive_uses(docs: &Docs) -> Vec<Row> {
         }
         let base = path.rsplit('/').next().unwrap_or(path);
         for (job, steps) in job_steps(doc, docs) {
-            let mut keys_by_id: Vec<(&Y, String)> = Vec::new();
-            for step in &steps {
+            let mut keys_by_id: Vec<(usize, &Y, String)> = Vec::new();
+            for &(scope, step) in &steps {
                 let uses = s_or_empty(get(step, "uses"));
                 let w = get(step, "with");
                 if uses.starts_with("actions/cache/restore@") && get(step, "id").truthy() {
                     let key = s_or_empty(get(w, "key"));
                     let id = get(step, "id");
-                    match keys_by_id.iter_mut().find(|(k, _)| py_eq(k, id)) {
-                        Some(slot) => slot.1 = key,
-                        None => keys_by_id.push((id, key)),
+                    match keys_by_id
+                        .iter_mut()
+                        .find(|(at, k, _)| *at == scope && py_eq(k, id))
+                    {
+                        Some(slot) => slot.2 = key,
+                        None => keys_by_id.push((scope, id, key)),
                     }
                 }
             }
-            let resolve = |template: &str| -> String {
+            let resolve = |scope: usize, template: &str| -> String {
                 EXPR.sub(template, |m| match PRIMARY_KEY.fullmatch(m.g(1)) {
                     Some(mm) => keys_by_id
                         .iter()
-                        .find(|(k, _)| py_eq(k, &ys(mm.g(1))))
-                        .map_or_else(|| m.whole().to_string(), |(_, v)| v.clone()),
+                        .find(|(at, k, _)| *at == scope && py_eq(k, &ys(mm.g(1))))
+                        .map_or_else(|| m.whole().to_string(), |(_, _, v)| v.clone()),
                     None => m.whole().to_string(),
                 })
             };
-            for step in &steps {
+            for &(scope, step) in &steps {
                 let uses = s_or_empty(get(step, "uses"));
                 let w = get(step, "with");
                 let name = [get(step, "name"), get(step, "id")]
@@ -752,7 +765,7 @@ pub fn derive_uses(docs: &Docs) -> Vec<Row> {
                     row.paths = rust_cache_paths(w);
                 } else if uses.starts_with("actions/cache/save@") {
                     row.kind = "actions-cache";
-                    row.template = resolve(&s_or_empty(get(w, "key")));
+                    row.template = resolve(scope, &s_or_empty(get(w, "key")));
                     row.cond = s_or_empty(get(step, "if"));
                     row.role = "save";
                 } else if uses.starts_with("actions/cache/restore@") {
@@ -1555,7 +1568,7 @@ fn wf(d: &mut Docs) -> &mut Y {
 /// The selftest's cases over the fixture: a label, its mutation (none for the prune workflow's
 /// absence) and the phrase a failure must carry (none for clean).
 fn cases() -> Vec<(&'static str, Option<Mutation>, Option<&'static str>)> {
-    let cases: [(&'static str, Option<Mutation>, Option<&'static str>); 26] = [
+    let cases: [(&'static str, Option<Mutation>, Option<&'static str>); 27] = [
         ("a coherent fixture is clean", Some(|_, _, _| {}), None),
         (
             "a cache key in no declared class",
@@ -1750,6 +1763,34 @@ fn cases() -> Vec<(&'static str, Option<Mutation>, Option<&'static str>)> {
                 );
             }),
             Some("matches no declared class"),
+        ),
+        (
+            "a save reads the key of its own action's restore, not another's of the same id",
+            Some(|d, _, _| {
+                for name in ["own", "other"] {
+                    push(
+                        at(wf(d), &["jobs", "j", "steps"]),
+                        load(&format!("{{uses: ./.github/actions/{name}}}")),
+                    );
+                }
+                d.insert(
+                    ".github/actions/own/action.yml".to_string(),
+                    load(
+                        "runs: {steps: [{id: x, uses: actions/cache/restore@v4, name: ro, \
+                         with: {key: 'apt-${{ runner.os }}'}}, {uses: actions/cache/save@v4, \
+                         name: so, if: \"always() && github.ref == 'refs/heads/main'\", with: \
+                         {key: '${{ steps.x.outputs.cache-primary-key }}-${{ github.run_id }}'}}]}",
+                    ),
+                );
+                d.insert(
+                    ".github/actions/other/action.yml".to_string(),
+                    load(
+                        "runs: {steps: [{id: x, uses: actions/cache/restore@v4, name: rt, \
+                         with: {key: 'eng-${{ y }}'}}]}",
+                    ),
+                );
+            }),
+            None,
         ),
     ];
     cases.to_vec()

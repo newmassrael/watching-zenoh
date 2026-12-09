@@ -3626,7 +3626,7 @@ pub fn answer_router_admin_query(
 }
 
 /// The region a peer's hat holds its graph for, as upstream's `Region` displays it
-/// (`commons/zenoh-protocol/src/core/region.rs` @ `Region::North => write!(f, "north"),`).
+/// (`commons/zenoh-protocol/src/core/region.rs` @ `Region::North => f.write_str("north"),`).
 #[cfg(feature = "alloc")]
 const NORTH_REGION: &str = "north";
 

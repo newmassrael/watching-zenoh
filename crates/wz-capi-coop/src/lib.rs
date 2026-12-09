@@ -381,8 +381,8 @@ pub mod tls;
 /// `app_link::AppLinks`).
 #[cfg(feature = "app-transport")]
 pub use wz_runtime_coop::app_link;
-/// The calls a C program supplies as its transport, as every C ABI over this engine makes the
-/// transport of them, so the ABIs hold one behaviour for what the program answers.
+// The calls a C program supplies as its transport, as every C ABI over this engine makes the
+// transport of them, so the ABIs hold one behaviour for what the program answers.
 #[cfg(feature = "app-transport")]
 pub mod program_port;
 /// The host's links and the program's transport as one stack, which an ABI that opens over either

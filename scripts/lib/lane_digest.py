@@ -90,16 +90,22 @@ to HEAD and are anything `git rev-parse` reads.
   `scripts/run-ci.sh` (`runci`, see "The dispatch script"); and the blob of every script those
   name, transitively (`scripts/...` paths, a sibling a script names, a python module it imports).
 * **env** -- what the verdict depends on outside the tree: the toolchain pin's blob, the
-  `[tools.*]` tables of `bx.toml`, the oracle pins (`scripts/zenoh-c-oracle.pin`, the
-  `UPSTREAM_VERSION` line of `scripts/lib/upstream_feature_census.py`), and what `env_reader`
-  reads from the machine: `rustc -vV` and `cargo -V` of the pinned channel, `cc --version`,
-  `python3 --version`, and for an E lane alone the machine's identity (a hash of
-  `/etc/machine-id`, never the value).
+  `[tools.*]` tables of `bx.toml` the lane asks (its unit's `tools` and each table whose
+  `needed_by` names the lane or a script it runs), each as read and with the version its
+  `version_file` holds, so a tool no lane asks moves no lane; the oracle pins
+  (`scripts/zenoh-c-oracle.pin`, the `UPSTREAM_VERSION` line of
+  `scripts/lib/upstream_feature_census.py`); and what `env_reader` reads from the machine:
+  `rustc -vV` and `cargo -V` of the pinned channel, `cc --version`, `python3 --version`. No
+  lane's key holds the identity of the machine that reads it, which plans the lane and does not
+  run it; an E lane's machine is the one its receipt names (`host`), and the hosted key holds the
+  runner image (`lane_verdicts.py`).
 * **inputs** -- M(L, t): (path, mode, blob) of every tracked file in inputs(L, t), (path, commit)
   of every submodule gitlink in it, and the lock entries of the packages it builds.
   inputs(L, t) is the union of: the cargo closure (`lane_graph.py`) of every package the lane's
   cargo calls name (`-p`, `--manifest-path`, `--workspace` after a `cd` to a workspace, or the
-  words of a script's argv list that say what it builds, `_cargo_argv`), of every member of every
+  words of a script's argv list that say what it builds, `_cargo_argv`), narrowed to what the
+  call's features build (`--features`, `-F`, `--no-default-features`; `lane_graph.feature_closure`;
+  an argv list, `--all-features` or a computed value asks every feature), of every member of every
   workspace and every submodule for an argv list whose words leave that open (`_every_package`),
   and of its declared `packages` and `legs`; every tracked file
   and directory its executed lines name; its declared `decl` globs; what the port of each gate
@@ -117,7 +123,7 @@ to HEAD and are anything `git rev-parse` reads.
   is how `#[path]`, `include_str!` and `CARGO_MANIFEST_DIR` reach one, or a `mod`) and a file
   the lane names itself are read whole.
 
-The time, the machine (for D and S lanes), the commit id and the branch are not in the key.
+The time, the machine's identity, the commit id and the branch are not in the key.
 
 ## The dispatch script
 
@@ -175,9 +181,18 @@ modules it imports as their importers reach them, each for its code alone ("code
 an edit of a workflow that leaves a lane's hosted env as it was, or of a definition only another
 mode of the planner reaches, moves no lane. A lane that reads a workflow itself names it.
 
+A python text read in runs or for names that reach part of it, the planner and the modules it
+imports among them, is keyed by that part (`_reached_code`) in place of its blob: an edit of a
+definition none of them reaches, a docstring, or an import of a name nothing reached reads keeps
+every lane's key, while an edit of a reached line or of a reached definition's signature moves it.
+A module that postpones its annotations evaluates none, so a name only an annotation spells
+reaches nothing (`_lib_reached`).
+
 A name that follows a backslash inside a string is a pattern's and not a path (`_escaped`):
 `grep -E '^\\.github/workflows/'` reads no workflow, and every lane's code outside the functions
-holds that pattern.
+holds that pattern. Nor is a name an `echo` or a `printf` only prints (`_said`): a message that
+names a script runs it no more than it reads it, while a command that takes the name as an
+argument (`cat`, `grep`, `bash`) still reads or runs it.
 
 ## Comparing two trees
 
@@ -249,6 +264,7 @@ import lane_decl  # noqa: E402
 import lane_graph  # noqa: E402
 import runci_plan  # noqa: E402
 import plan_store  # noqa: E402
+from wz_config import read_decl_toml  # noqa: E402
 from git_tree import Fixture, GitError, GitTree, git, glob_regex, in_scratch, repo_env, scratch_objects  # noqa: E402
 
 SCHEMA = "wz-lane-digest/3"
@@ -733,6 +749,113 @@ def _quoted(body: str) -> bytes:
             i = n if nl < 0 else nl
             continue
         i += 1
+    return bytes(mask)
+
+
+#: An `echo` or a `printf`, the builtins that only print their words.
+_SAYS = re.compile(r"(?<![\w./$-])(?:echo|printf)(?![\w./-])")
+#: What a line holds before a word that starts a command.
+_SAYS_AT = re.compile(r"(?:^|[;&|{]|(?<!\$)\(|\b(?:then|do|else))\s*$")
+
+
+def _substituted(body: str) -> bytes:
+    """One byte for each character of a shell text: 1 inside a command substitution (`$(...)`,
+    a backquoted one), whose output the text may run. Each substitution and subshell quotes
+    anew, as bash reads them; a parenthesis that opens neither closes nothing it did not open."""
+    mask = bytearray(len(body))
+    # Each open level: its kind ("" the text, "S" a substitution, "P" a subshell or a group, "T"
+    # a backquoted substitution) and the quote open in it.
+    kinds = [""]
+    quotes = [""]
+    inside = 0
+    i, n = 0, len(body)
+    while i < n:
+        c = body[i]
+        mask[i] = 1 if inside else 0
+        quote = quotes[-1]
+        if quote == "'":
+            if c == "'":
+                quotes[-1] = ""
+            i += 1
+            continue
+        if c == "\\":
+            if i + 1 < n:
+                mask[i + 1] = mask[i]
+            i += 2
+            continue
+        if c == "`" and kinds[-1] == "T":
+            kinds.pop()
+            quotes.pop()
+            inside -= 1
+        elif c == "$" and body[i + 1:i + 2] == "(":
+            kinds.append("S")
+            quotes.append("")
+            inside += 1
+            mask[i] = 1
+            if i + 1 < n:
+                mask[i + 1] = 1
+            i += 2
+            continue
+        elif c == "`":
+            kinds.append("T")
+            quotes.append("")
+            inside += 1
+            mask[i] = 1
+        elif quote == '"':
+            if c == '"':
+                quotes[-1] = ""
+        elif c in "'\"":
+            quotes[-1] = c
+        elif c == "#" and (i == 0 or body[i - 1] in " \t\n;|&("):
+            nl = body.find("\n", i)
+            i = n if nl < 0 else nl
+            continue
+        elif c == "(":
+            kinds.append("P")
+            quotes.append("")
+        elif c == ")" and len(kinds) > 1 and kinds[-1] in ("S", "P"):
+            if kinds.pop() == "S":
+                inside -= 1
+            quotes.pop()
+        i += 1
+    return bytes(mask)
+
+
+def _said(body: str) -> bytes:
+    """One byte for each character of a shell text: 1 on the words of an `echo` or a `printf`
+    that only prints them. Such a word names a path to a reader and runs or reads nothing, as a
+    message does (`echo "needs scripts/lib/x.py"`). A builtin whose output a pipe takes, one
+    inside a command substitution, and `printf -v` (which sets a variable a later line may
+    run) print to something that may run what they print: their words stay names. Nor is a
+    redirection's target, or a substitution among the words, which runs."""
+    mask = bytearray(len(body))
+    quoted = _quoted(body)
+    inside = _substituted(body)
+    n = len(body)
+    for m in _SAYS.finditer(body):
+        at = m.start()
+        if quoted[at] or inside[at]:
+            continue
+        if not _SAYS_AT.search(body[body.rfind("\n", 0, at) + 1:at]):
+            continue
+        if m.group(0) == "printf" and re.match(r"\s+-v", body[m.end():]):
+            continue
+        i = m.end()
+        piped = False
+        while i < n:
+            c = body[i]
+            if not quoted[i] and not inside[i]:
+                if c in ";&\n)<>":
+                    break
+                if c == "|":
+                    piped = body[i + 1:i + 2] != "|"
+                    break
+            i += 1
+        if piped:
+            continue
+        for k in range(m.end(), i):
+            if not inside[k]:
+                mask[k] = 1
     return bytes(mask)
 
 
@@ -1396,10 +1519,18 @@ def _inert_bindings(module: ast.Module) -> dict[str, list[ast.stmt]]:
     return out
 
 
+def _postpones_annotations(module: ast.Module) -> bool:
+    """Whether the module imports `annotations` from `__future__`: its annotations stay strings,
+    so loading it evaluates none and names nothing they spell."""
+    return any(isinstance(s, ast.ImportFrom) and s.module == "__future__"
+               and any(a.name == "annotations" for a in s.names) for s in module.body)
+
+
 def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> list[ast.AST] | None:
     """The nodes importing the module runs when its importers use its top-level names `used`,
     parents before their children: its top-level statements but the body of its `__main__`
-    guard and the inert values no reached node names (`_inert_bindings`), what loading it
+    guard, the inert values no reached node names (`_inert_bindings`) and the annotations of a
+    module that postpones them (`_postpones_annotations`), what loading it
     evaluates of its definitions (decorators, defaults, base classes, a class's own statements),
     the body of every function a decorator other than a wrapper of `_WRAPPERS` decorates (the
     decorator may keep it), and the body of every top-level definition and inert value `used`
@@ -1416,6 +1547,7 @@ def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> 
     wrapper = _wrapper_test(module)
     values = _inert_bindings(module)
     deferred = {id(s) for stmts in values.values() for s in stmts}
+    postponed = _postpones_annotations(module)
     roots: list[ast.AST] = []
     named: set[str] = set()
 
@@ -1444,8 +1576,10 @@ def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> 
         elif id(stmt) in deferred:
             # Loading the module evaluates an annotation (unless it postpones them) and the
             # inert value, which reads nothing; the value's strings wait for a reader.
-            if isinstance(stmt, ast.AnnAssign):
+            if isinstance(stmt, ast.AnnAssign) and not postponed:
                 roots.append(stmt.annotation)
+        elif isinstance(stmt, ast.AnnAssign) and postponed:
+            roots.extend(x for x in (stmt.target, stmt.value) if x is not None)
         else:
             roots.append(stmt)
     for name in sorted(used):
@@ -1578,7 +1712,7 @@ def _kept_text(path: Path | None, make, dump, load):
     there, else made and kept; a file that does not read back as one is made again."""
     if path is not None:
         try:
-            got = load(json.loads(path.read_text(encoding="utf-8"))["result"])
+            got = load(json.loads(plan_store.read_text(path))["result"])
         except FileNotFoundError:
             pass
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
@@ -1590,10 +1724,7 @@ def _kept_text(path: Path | None, make, dump, load):
     COUNTS["texts made"] += 1
     if path is not None:
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps({"result": dump(value)}, sort_keys=True), encoding="utf-8")
-            os.replace(tmp, path)
+            plan_store.write_text(path, json.dumps({"result": dump(value)}, sort_keys=True))
         except OSError:
             # Kept to save work; a run that cannot keep it parses the text itself next time.
             COUNTS["unwritten"] += 1
@@ -1663,10 +1794,9 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
     module, lines, consts, bare = parsed.module, parsed.lines, parsed.consts, parsed.bare
     reached = None
     if used is not None:
-        reached = _lib_reached(module, used, lines)
+        reached = _lib_reached_of(text, used)
     elif given is not None:
-        opts = py_options(text)
-        reached = _py_reached(module, opts, given) if opts is not None else None
+        reached = _py_reached_of(text, given)
     consumed: set[int] = set()
     imports: list[str] = []
     found: list[tuple[str, bool]] = []
@@ -2644,7 +2774,8 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
     the unit and the hosted env the spec holds. `runs` narrows a "python" or "code" text to the
     code the runs its call sites make reach (`call_modes`), `used` to the code importing it
     reaches (`python_runs_refs`).
-    A name that follows a backslash in a string is no path (`_escaped`)."""
+    A name that follows a backslash in a string is no path (`_escaped`), nor one a shell `echo`
+    or `printf` only prints (`_said`)."""
     scripts: set[str] = set()
     files: set[str] = set()
     found_dirs: set[str] = set()
@@ -2671,11 +2802,12 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
 
     if kind == "shell":
         body = executed(text)
+        said = _said(body)
         for m in _PATH.finditer(body):
-            if not _escaped(body, m.start(), shell=True):
+            if not _escaped(body, m.start(), shell=True) and not said[m.start()]:
                 take(_ROOT_VARS.sub("", m.group(0)), True)
         for m in _SIBLING.finditer(body):
-            if not _escaped(body, m.start(1), shell=True):
+            if not _escaped(body, m.start(1), shell=True) and not said[m.start(1)]:
                 take(m.group(1), True)
         return Named(scripts, files, found_dirs, links, imported)
     refs = python_runs_refs(text, runs, used)
@@ -2717,6 +2849,13 @@ class Call(NamedTuple):
     whole: bool
     cwd: str | None
     unresolved: str
+    #: the features it asks (`--features`, `-F`), None for every one (`--all-features`, or a
+    #: value this reader cannot read), and whether the default set too (no `--no-default-features`)
+    features: tuple[str, ...] | None = None
+    default: bool = True
+
+    def ask(self) -> lane_graph.Ask:
+        return lane_graph.Ask(None if self.features is None else frozenset(self.features), self.default)
 
 
 _ASSIGN = re.compile(r"^\s*(?:local\s+|export\s+|readonly\s+)?([A-Za-z_]\w*)=([\"']?)([^\"'\s;()`]*)\2\s*$")
@@ -2769,6 +2908,90 @@ def _constant_words(body: str) -> dict[str, list[str]]:
         else:
             out[name] = sorted(words[name])
     return out
+
+
+def _shell_words(text: str) -> list[str] | None:
+    """The words of a shell text as the shell splits them, quotes taken off; None for a quote
+    left open (a value that runs past what the call's pattern holds)."""
+    words: list[str] = []
+    cur: list[str] = []
+    started = False
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in " \t\n":
+            if started:
+                words.append("".join(cur))
+                cur, started = [], False
+            i += 1
+            continue
+        started = True
+        if c == "'":
+            end = text.find("'", i + 1)
+            if end < 0:
+                return None
+            cur.append(text[i + 1:end])
+            i = end + 1
+        elif c == '"':
+            i += 1
+            while True:
+                if i >= n:
+                    return None
+                if text[i] == '"':
+                    i += 1
+                    break
+                if text[i] == "\\" and i + 1 < n and text[i + 1] in '"\\$`':
+                    cur.append(text[i + 1])
+                    i += 2
+                    continue
+                cur.append(text[i])
+                i += 1
+        elif c == "\\" and i + 1 < n:
+            cur.append(text[i + 1])
+            i += 2
+        else:
+            cur.append(c)
+            i += 1
+    if started:
+        words.append("".join(cur))
+    return words
+
+
+def _features_of(args: str, assigned: dict[str, str]) -> tuple[tuple[str, ...] | None, bool]:
+    """(the features a cargo call's words ask, None for every one or for a value this reader cannot
+    read; whether with the default set) (see `Call`). Words after `--` are the program's."""
+    words = _shell_words(args)
+    if words is None:
+        return None, True
+    values: list[str] = []
+    every, default = False, True
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w == "--":
+            break
+        if w == "--all-features":
+            every = True
+        elif w == "--no-default-features":
+            default = False
+        elif w in ("--features", "-F"):
+            if i + 1 >= len(words):
+                every = True
+            else:
+                values.append(words[i + 1])
+                i += 1
+        elif w.startswith("--features="):
+            values.append(w.split("=", 1)[1])
+        elif w.startswith("-F") and len(w) > 2:
+            values.append(w[2:])
+        i += 1
+    out: list[str] = []
+    for v in values:
+        v = _expand(v, assigned)
+        if "$" in v or "`" in v:
+            return None, default
+        out.extend(x for x in re.split(r"[\s,]+", v) if x)
+    return (None if every else tuple(out)), default
 
 
 def cargo_calls(text: str) -> list[Call]:
@@ -2852,7 +3075,8 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
             cwd = _expand(cds[-1], assigned) if cds else last_cd
             if quoted and not packages and manifest is None:
                 continue
-            out.append(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad))
+            features, default = _features_of(m.group(2), assigned)
+            out.append(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad, features, default))
     return tuple(out)
 
 
@@ -2937,7 +3161,7 @@ def _kept(kind: str, texts: tuple[str | None, ...]) -> object:
     if path is None:
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(plan_store.read_text(path))
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
@@ -2950,10 +3174,7 @@ def _keep(kind: str, texts: tuple[str | None, ...], doc: object) -> None:
     if path is None:
         return
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(doc), encoding="utf-8")
-        os.replace(tmp, path)
+        plan_store.write_text(path, json.dumps(doc))
     except OSError:
         # The store saves work; a run that cannot write it reads the texts itself next time.
         COUNTS["unwritten"] += 1
@@ -3255,38 +3476,32 @@ def _made(commit: str, lane: str, canon: bytes, part: str | None, a: Analysis) -
 
 #: Fewer analyses to make than this are made in this process: starting workers costs more.
 _POOL_FLOOR = 8
-#: At most this many workers: a plan shares its machine with builds and other runs, and each
-#: worker past the cores it is given only slows the others.
-_POOL_CAP = 16
+#: How many workers a plan may start (`_cpus`). Unset, one: a plan shares its machine with
+#: builds and other runs, and takes more of it only where its caller asks.
+JOBS_ENV = "WZ_PLAN_JOBS"
 
 
 def _cpus() -> int:
-    """How many workers `_make_all` starts: the cores bx granted the run (`BX_GRANT_CORES`), else
-    the CPUs this process may run on less the machine's load over the last minute, but a quarter
-    of them however loaded the machine is; at least one and at most `_POOL_CAP`."""
+    """How many workers a plan starts (`_make_all`, `_prescan`, the part listers of `_planned`):
+    what `WZ_PLAN_JOBS` asks, one when it is unset or no count, and never more than the CPUs this
+    process may run on (`os.sched_getaffinity`, the mask bx sets to the cores it grants). What a
+    plan finds does not depend on it (`_make_all`)."""
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
-    try:
-        load = os.getloadavg()[0]
-    except OSError:
-        load = 0.0
-    return _workers(os.environ.get("BX_GRANT_CORES", ""), cpus, load)
+    return _workers(os.environ.get(JOBS_ENV, ""), cpus)
 
 
-def _workers(granted: str, cpus: int, load: float) -> int:
-    """`_cpus` of what it reads: bx's grant as its env spells it, the CPUs, the load."""
-    if granted.isdigit() and int(granted) > 0:
-        cores = int(granted)
-    else:
-        cores = max(cpus - int(load), cpus // 4)
-    return max(1, min(cores, _POOL_CAP))
+def _workers(asked: str, cpus: int) -> int:
+    """`_cpus` of what it reads: the count the variable spells and the CPUs of the mask."""
+    wanted = int(asked) if asked.isdigit() and int(asked) > 0 else 1
+    return max(1, min(wanted, cpus))
 
 
 def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None = None) -> list[Analysis | None]:
     """`_analyse` of each (lane, part) of `wanted` at ctx's tree, None where it raises. From
     `_POOL_FLOOR` of them on, the Rust sources not yet scanned are scanned side by side first
-    (`_prescan`), the first analysis is made here and the rest in `jobs` forked processes (one per
-    CPU of `_cpus` unless given), each starting from this process's tree and caches and taking
-    the next one in turn. What a worker that dies held is made here."""
+    (`_prescan`), the first analysis is made here and the rest in `jobs` forked processes (`_cpus`
+    unless given), each starting from this process's tree and caches and taking the next one in
+    turn. What a worker that dies held is made here; what is made is the same for any `jobs`."""
     if jobs is None:
         jobs = _cpus() if len(wanted) >= _POOL_FLOOR else 1
     jobs = min(jobs, len(wanted) - 1)
@@ -3568,7 +3783,7 @@ def _kept_reader_version() -> str | None:
     if path is None:
         return None
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(plan_store.read_text(path))
         files, version = doc["files"], doc["version"]
         if not (isinstance(version, str) and isinstance(files, dict) and files):
             return None
@@ -3586,10 +3801,7 @@ def _keep_reader_version(files: dict[str, tuple[int, int]], version: str) -> Non
     if path is None:
         return
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"files": files, "version": version}, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, path)
+        plan_store.write_text(path, json.dumps({"files": files, "version": version}, sort_keys=True))
     except OSError:
         # Kept to save work; a run that cannot keep it hashes the files itself next time.
         COUNTS["unwritten"] += 1
@@ -3618,7 +3830,7 @@ def _stored(lane: str, canon: bytes, part: str | None) -> list[tuple[str, Analys
     if path not in _STORED:
         out: list[tuple[str, Analysis]] = []
         try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc = json.loads(plan_store.read_text(path))
             if isinstance(doc, dict) and doc.get("lane") == lane and doc.get("part") == part:
                 for e in doc["entries"]:
                     a = e["analysis"]
@@ -3648,10 +3860,7 @@ def _store(lane: str, canon: bytes, part: str | None, commit: str, a: Analysis) 
                                                   "why": e.why, "via": e.via}}
                        for c, e in kept]}
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(doc, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, path)
+        plan_store.write_text(path, json.dumps(doc, sort_keys=True))
     except OSError:
         # The store saves work; a run that cannot write it reads every lane itself next time.
         COUNTS["unwritten"] += 1
@@ -3739,12 +3948,20 @@ def gate_reads(tree, gate: str, selftest: bool = False) -> tuple[bool, list[str]
 class _Reach:
     """What a walk of texts from their seeds reached (`_walk`)."""
 
+    def build(self, root: str, key: str, ask: lane_graph.Ask) -> None:
+        """A package a cargo call builds, and what the call asks of it (merged with every other's)."""
+        self.builds.setdefault(root, set()).add(key)
+        held = self.asks.setdefault(root, {})
+        held[key] = lane_graph.merge_asks(held[key], ask) if key in held else ask
+
     def __init__(self, whole: list[str] | None = None) -> None:
         self.scripts: dict[str, str] = {}
         self.files: set[str] = set()
         self.links: dict[str, str] = {}
         self.named_dirs: set[str] = set()
         self.builds: dict[str, set[str]] = {}
+        #: what the builds ask of each package they name (`lane_graph.Ask`), by workspace
+        self.asks: dict[str, dict[str, lane_graph.Ask]] = {}
         self.unresolved: list[str] = []
         #: why the dispatch script is an input whole
         self.whole: list[str] = [] if whole is None else whole
@@ -3775,6 +3992,141 @@ class _Reach:
         # The names each module imported and not run has been read for; an importer that uses
         # another reads it again.
         self.names_read: dict[tuple[str, bool], frozenset[str]] = {}
+
+
+#: The fields of a node that hold a block of statements (or of handlers, or of cases).
+_BLOCKS = ("body", "orelse", "finalbody", "handlers", "cases")
+
+
+def _lines_of(node: ast.AST) -> tuple[int, int] | None:
+    """The first and last line a node spans; a `case` of a `match` from its pattern to its
+    body's end."""
+    if isinstance(node, ast.match_case):
+        return node.pattern.lineno, node.body[-1].end_lineno or node.body[-1].lineno
+    first, last = getattr(node, "lineno", None), getattr(node, "end_lineno", None)
+    return None if first is None or last is None else (first, last)
+
+
+@functools.lru_cache(maxsize=None)
+def _lib_reached_of(text: str, used: frozenset[str]) -> list[ast.AST] | None:
+    """`_lib_reached` of a text, once per text and names: what it says and what the key holds of
+    it (`_reached_code`) read the same nodes."""
+    parsed = _py_text(text)
+    return None if parsed is None else _lib_reached(parsed.module, used, parsed.lines)
+
+
+@functools.lru_cache(maxsize=None)
+def _py_reached_of(text: str, given: frozenset[str]) -> list[ast.AST] | None:
+    """`_py_reached` of a text, once per text and run (None where its options cannot be read)."""
+    parsed = _py_text(text)
+    opts = py_options(text)
+    return None if parsed is None or opts is None else _py_reached(parsed.module, opts, given)
+
+
+@functools.lru_cache(maxsize=None)
+def _reached_code(text: str, runs: tuple[frozenset[str], ...], names: tuple[frozenset[str], ...]) -> str | None:
+    """What of a python text the runs `runs` and the importers' names `names` reach, as the key
+    holds it: "code:" and SHA-256 over its reached lines in order, without their numbers, so an
+    edit of a definition none of them reaches, or a line added above, keeps it. A line is reached
+    when a node the reach holds spans it outside its blocks (`_py_reached`, `_lib_reached`), and a top-level
+    definition's lines from its first decorator to its body when any of its body is: what names
+    it and what it takes. None, the blob, when the text does not parse, a run's options cannot be
+    read, or any of them reaches the whole text."""
+    parsed = _py_text(text)
+    if parsed is None or not (runs or names):
+        return None
+    module, lines = parsed.module, parsed.lines
+    nodes: list[ast.AST] = []
+    for given in runs:
+        got = _py_reached_of(text, given)
+        if got is None:
+            return None
+        nodes.extend(got)
+    for used in names:
+        got = _lib_reached_of(text, used)
+        if got is None:
+            return None
+        nodes.extend(got)
+    # What runs nothing is not held: a bare string (a docstring) unless a reached node reads
+    # `__doc__`, and a top-level import none of whose names a reached node reads; a module of the
+    # tree it imports is keyed as its own text, and `__future__` changes how the text compiles.
+    # Only nodes with a place: `Load` and the operators are one object each, shared by all.
+    seen = {id(n) for n in nodes if hasattr(n, "lineno")}
+    wrapper = _wrapper_test(module)
+    inert: set[int] = set()
+    for stmt in module.body:
+        # A decorator of `_WRAPPERS` keeps a definition nowhere: loading it does nothing while
+        # nothing reached calls what it decorates.
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and not any(
+                id(n) in seen for b in stmt.body for n in ast.walk(b)):
+            for d in stmt.decorator_list:
+                if wrapper(d):
+                    inert.update(id(n) for n in ast.walk(d))
+    read = {n.id for n in nodes if isinstance(n, ast.Name) and id(n) not in inert}
+    # An import is held as the names a reached node reads of it, so an import of another name
+    # on its line keeps the key.
+    imports: dict[int, str] = {}
+    for stmt in module.body:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)) and not (
+                isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__"):
+            inert.update(id(n) for n in ast.walk(stmt))
+            kept = sorted(f"{a.name} as {a.asname}" if a.asname else a.name for a in stmt.names
+                          if a.name == "*" or (a.asname or a.name.split(".")[0]) in read)
+            if kept:
+                imports[stmt.lineno] = (f"from {'.' * stmt.level}{stmt.module or ''} import {', '.join(kept)}"
+                                        if isinstance(stmt, ast.ImportFrom) else f"import {', '.join(kept)}")
+    if "__doc__" not in read:
+        for node in nodes:
+            if isinstance(node, ast.Expr) and id(node.value) in parsed.bare:
+                inert.update(id(n) for n in ast.walk(node))
+    held: set[int] = set()
+    for node in nodes:
+        if id(node) in inert:
+            continue
+        span = _lines_of(node)
+        if span is None:
+            continue
+        own = set(range(span[0], span[1] + 1))
+        # A block's statements are held where they are reached: an `if` reached holds its test,
+        # not the branch no run takes.
+        for name in _BLOCKS:
+            block = getattr(node, name, None)
+            # A lambda's or a conditional expression's `body` is one expression, no block.
+            for child in block if isinstance(block, list) else ():
+                inner = _lines_of(child)
+                if inner is not None:
+                    own.difference_update(range(inner[0], inner[1] + 1))
+        held |= own
+    for stmt in module.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and stmt.body and any(
+                id(n) in seen for b in stmt.body for n in ast.walk(b)):
+            top = min([stmt.lineno] + [d.lineno for d in stmt.decorator_list])
+            held.update(range(top, stmt.body[0].lineno))
+    held -= set(imports)
+    body = "\n".join(imports[k] if k in imports else lines[k - 1]
+                     for k in sorted(held | set(imports)) if 0 < k <= len(lines))
+    return "code:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _narrow_scripts(tree, r: _Reach) -> None:
+    """Each python text of `r.scripts` read only in runs and for names that reach part of it,
+    keyed by that part (`_reached_code`) in place of its blob; every other text by its blob."""
+    runs: dict[str, list[frozenset[str]]] = {}
+    names: dict[str, list[frozenset[str]]] = {}
+    whole: set[str] = set()
+    for (path, _), mode in r.modes_read.items():
+        if mode is None or not mode:
+            whole.add(path)
+        else:
+            runs.setdefault(path, []).extend(sorted(mode, key=sorted))
+    for (path, _), used in r.names_read.items():
+        names.setdefault(path, []).append(used)
+    for path in sorted(r.scripts):
+        if path in whole or not (path in runs or path in names) or path not in tree.entries:
+            continue
+        view = _reached_code(tree.text(path) or "", tuple(runs.get(path, ())), tuple(names.get(path, ())))
+        if view is not None:
+            r.scripts[path] = view
 
 
 def _reach_gate(tree, gate: str, r: _Reach, reading: tuple[str, str], selftest: bool = False) -> None:
@@ -3837,7 +4189,10 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                         # in a directory this reader does not see; a call they leave open builds
                         # what any call of cargo in the tree can (`_every_package`).
                         plain = sub != "?" and words is not None and all(_PLAIN_WORD.fullmatch(w) for w in words)
-                        calls = cargo_calls("cargo " + " ".join(words or ())) if plain else []
+                        # A computed `--features` value is left out of the words (`_CARGO_HOW`), so
+                        # what they say of features is not read: every feature.
+                        calls = [c._replace(features=None, default=True)
+                                 for c in cargo_calls("cargo " + " ".join(words or ()))] if plain else []
                         resolved = [_resolve_call(ctx, call) for call in calls]
                         if calls and not any(why for _, _, why in resolved):
                             pairs = [pair for got, _, _ in resolved for pair in got]
@@ -3845,7 +4200,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                         else:
                             pairs, built_links = _every_package(ctx)
                         for root, key in pairs:
-                            r.builds.setdefault(root, set()).add(key)
+                            r.build(root, key, lane_graph.EVERY_FEATURE)
                         for link in built_links:
                             r.links[link] = gitlinks[link]
             if refs is not None and refs.runs_lane:
@@ -3864,7 +4219,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                     continue
                 got, call_links, why = _resolve_call(ctx, call)
                 for root, key in got:
-                    r.builds.setdefault(root, set()).add(key)
+                    r.build(root, key, call.ask())
                 for link in call_links:
                     r.links[link] = gitlinks[link]
                 if why:
@@ -3984,6 +4339,7 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         r.modes_read[(path, kind == "code")] = mode
         queue.append((text, posixpath.dirname(path), kind, path, mode, None, ""))
     _walk(ctx, queue, r)
+    _narrow_scripts(tree, r)
     scripts, files, links, named_dirs, builds = r.scripts, r.files, r.links, r.named_dirs, r.builds
     unresolved, reads_graph = r.unresolved, r.reads_graph
     for d in named_dirs:
@@ -4003,7 +4359,7 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         if not got:
             opaque.append(f"declared package {spec} resolves to no package")
         for root, key in got:
-            builds.setdefault(root, set()).add(key)
+            r.build(root, key, lane_graph.EVERY_FEATURE)
     if entry.legs and entry.legs in tree.entries:
         try:
             for name in lane_decl.leg_packages(tree.text(entry.legs) or ""):
@@ -4011,7 +4367,7 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
                 if not got:
                     opaque.append(f"leg package {name} of {entry.legs} resolves to no package")
                 for root, key in got:
-                    builds.setdefault(root, set()).add(key)
+                    r.build(root, key, lane_graph.EVERY_FEATURE)
         except ValueError as err:
             opaque.append(f"{entry.legs}: {err}")
     present: set[str] = set()
@@ -4028,7 +4384,7 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     lock: set[str] = set()
     built: set[str] = set()
     for root, keys in sorted(builds.items()):
-        paths, ws_links, entries = lane_graph.inputs(tree, ctx.spaces[root], keys)
+        paths, ws_links, entries = lane_graph.inputs(tree, ctx.spaces[root], keys, r.asks.get(root))
         built |= paths
         links.update(ws_links)
         lock.update(f"{root}: {e}" for e in entries)
@@ -4099,25 +4455,96 @@ def _tree_env(tree: GitTree) -> tuple[str | None, dict]:
     if tree.commit not in _TREE_ENV:
         toolchain = tree.text(TOOLCHAIN) or ""
         m = re.search(r'(?m)^\s*channel\s*=\s*"([^"]+)"', toolchain)
-        bx = tree.text(BX_TOML) or ""
-        tools = "\n".join(re.findall(r"(?ms)^\[tools\.[^\]]+\]\n.*?(?=^\[|\Z)", bx))
         upstream = re.search(r"(?m)^UPSTREAM_VERSION\s*=.*$", tree.text(UPSTREAM) or "")
         pin = tree.entries.get(ORACLE_PIN)
         _TREE_ENV[tree.commit] = (m.group(1) if m else None, {
             "toolchain": tree.entries[TOOLCHAIN].oid if TOOLCHAIN in tree.entries else None,
-            "tools": _sha(tools),
             "oracle_pin": pin.oid if pin else None,
             "upstream_version": upstream.group(0) if upstream else None,
         })
     return _TREE_ENV[tree.commit]
 
 
-def _env(ctx: Ctx, entry: lane_decl.LaneDecl, reader: EnvReader) -> dict:
+class ToolTable(NamedTuple):
+    """A `[tools.<name>]` table of bx.toml as a lane's key holds it: the table as read, so a comment
+    near it is not part of it, and the version its `version_file` holds by its `version_pattern`,
+    which a bump of moves the lanes that ask the tool and no other."""
+
+    table: dict
+    version: list[str]
+    #: the file the version is read from, which a record's env therefore reads (`told`)
+    version_file: str | None
+
+
+#: The tool tables of a tree, by its commit (`_tool_tables`): None where bx.toml does not read.
+_TOOL_TABLES: dict[str, dict[str, ToolTable] | None] = {}
+
+
+def _tool_tables(tree: GitTree) -> dict[str, ToolTable] | None:
+    """Each `[tools.<name>]` table of the tree's bx.toml, by name; None when bx.toml is a TOML the
+    floor's reader refuses, and every lane is then keyed by every table's text (`_lane_tools`)."""
+    if tree.commit not in _TOOL_TABLES:
+        try:
+            doc = read_decl_toml(tree.text(BX_TOML) or "")
+        except ValueError:
+            _TOOL_TABLES[tree.commit] = None
+            return None
+        out: dict[str, ToolTable] = {}
+        for name, table in sorted((doc.get("tools") or {}).items()):
+            if not isinstance(table, dict):
+                continue
+            path, pattern = table.get("version_file"), table.get("version_pattern")
+            version: list[str] = []
+            if isinstance(path, str) and isinstance(pattern, str):
+                found = re.compile(pattern, re.M)
+                # Its group where the pattern has one and it took part, else the whole match.
+                version = sorted({m.group(0) if not found.groups or m.group(1) is None else m.group(1)
+                                  for m in found.finditer(tree.text(path) or "")})
+            out[str(name)] = ToolTable(table, version, path if isinstance(path, str) else None)
+        _TOOL_TABLES[tree.commit] = out
+    return _TOOL_TABLES[tree.commit]
+
+
+def _asks_tool(needed_by: object, lane: str, scripts: Iterable[str]) -> bool:
+    """Whether a tool's `needed_by` names the lane: its id, `--layer <id>`, or a script the lane
+    runs, by its path or the end of it (`capability_cost_gate.py`)."""
+    if not isinstance(needed_by, list):
+        return False
+    paths = list(scripts)
+    for named in needed_by:
+        if not isinstance(named, str):
+            continue
+        if named in (lane, f"--layer {lane}"):
+            return True
+        if any(p == named or p.endswith("/" + named) for p in paths):
+            return True
+    return False
+
+
+def _lane_tools(tree: GitTree, lane: str, unit: dict, scripts: Iterable[str]) -> dict:
+    """The tool tables a lane's key holds: the tools its unit asks (`runci_plan.Asks.tools`) and
+    those whose `needed_by` names it. A tool no lane asks moves no lane's key; a bx.toml the reader
+    refuses keys every lane by the text of all its tables, as the key did before it read them."""
+    tables = _tool_tables(tree)
+    if tables is None:
+        bx = tree.text(BX_TOML) or ""
+        return {"*": _sha("\n".join(re.findall(r"(?ms)^\[tools\.[^\]]+\]\n.*?(?=^\[|\Z)", bx)))}
+    asked = set(unit.get("tools") or [])
+    paths = list(scripts)
+    return {name: {"table": t.table, "version": t.version} for name, t in tables.items()
+            if name in asked or _asks_tool(t.table.get("needed_by"), lane, paths)}
+
+
+def _env(ctx: Ctx, reader: EnvReader, tools: dict) -> dict:
+    """The record's env. The machine's identity is left out of every lane's, an E lane's too: the
+    machine that reads a record plans the lane and is not the one that runs it (a build machine of
+    the fleet, or a hosted runner whose image the hosted key holds), so it would key a verdict by
+    who asked for it. The machine a verdict was judged on is its receipt's (`host`), and an E lane
+    that passes on one and fails on another at one digest reads as flaky there."""
     channel, env = _tree_env(ctx.tree)
     machine = dict(reader(channel))
-    if entry.cls != "E":
-        machine.pop("machine", None)
-    return {**env, "machine": machine}
+    machine.pop("machine", None)
+    return {**env, "tools": tools, "machine": machine}
 
 
 # -- the public functions --------------------------------------------------------------------------
@@ -4179,7 +4606,7 @@ def _record(root: Path, rev: str, lane_id: str, env_reader: EnvReader | None, de
         "lane": lane_id,
         "opaque": a.opaque,
         "spec": spec,
-        "env": _env(ctx, entry, env_reader or machine_reader),
+        "env": _env(ctx, env_reader or machine_reader, _lane_tools(ctx.tree, lane, spec["unit"], a.scripts)),
         "inputs": inputs,
     }
 
@@ -4272,10 +4699,7 @@ def keep_stores() -> None:
             continue
         new[0] = False
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(table, sort_keys=True), encoding="utf-8")
-            os.replace(tmp, path)
+            plan_store.write_text(path, json.dumps(table, sort_keys=True))
         except OSError:
             COUNTS["unwritten"] += 1
         else:
@@ -4404,8 +4828,9 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
                     # The planner lists it again in its own order of checks and refuses the tree.
                     return None
 
-            # Each lister is a process of its own, which reads the checkout and writes nothing.
-            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(todo))) as listers:
+            # Each lister is a process of its own, which reads the checkout and writes nothing; as
+            # many at once as the plan has workers (`_cpus`).
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(len(todo), _cpus()))) as listers:
                 got = list(listers.map(lambda ask: read(*ask), todo))
             for (lane, argv), parts in zip(todo, got):
                 if parts is None:
@@ -4447,7 +4872,7 @@ def _stored_parts(tree: GitTree, argv: list[str]) -> list[str] | None:
     if path is None:
         return None
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(plan_store.read_text(path))
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
@@ -4465,10 +4890,7 @@ def _store_parts(tree: GitTree, lane: str, argv: list[str], parts: list[str]) ->
     if path is None:
         return
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"lane": lane, "argv": argv, "tree": tree.tree, "parts": parts}), encoding="utf-8")
-        os.replace(tmp, path)
+        plan_store.write_text(path, json.dumps({"lane": lane, "argv": argv, "tree": tree.tree, "parts": parts}))
     except OSError:
         # The store saves work; a run that cannot write it lists the parts itself next time.
         COUNTS["unwritten"] += 1
@@ -4535,7 +4957,7 @@ def program_digest(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
     kept: list = []
     if file is not None:
         try:
-            doc = json.loads(file.read_text(encoding="utf-8"))
+            doc = json.loads(plan_store.read_text(file))
         except FileNotFoundError:
             doc = None
         except (OSError, ValueError):
@@ -4567,10 +4989,7 @@ def program_digest(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
 def _keep_program_key(file: Path, kept: list, entry: dict) -> None:
     entries = [entry] + [e for e in kept if e["commit"] != entry["commit"]]
     try:
-        file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = file.with_name(f"{file.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(entries[:KEPT_PROGRAM_KEYS]), encoding="utf-8")
-        os.replace(tmp, file)
+        plan_store.write_text(file, json.dumps(entries[:KEPT_PROGRAM_KEYS]))
     except OSError:
         COUNTS["unwritten"] += 1
     else:
@@ -4616,7 +5035,7 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
         _walk(ctx, [(text, posixpath.dirname(path), "shell", path, None, None, "")], r)
         # What the wrapper builds is the binary the gate runs in: its sources are read by the run.
         for space, keys in sorted(r.builds.items()):
-            built, space_links, _ = lane_graph.inputs(tree, ctx.spaces[space], keys)
+            built, space_links, _ = lane_graph.inputs(tree, ctx.spaces[space], keys, r.asks.get(space))
             r.files |= built
             r.links.update(space_links)
         r.builds = {}
@@ -4627,6 +5046,7 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
         mode = call_modes(" ".join(argv), path, py_options(text))
         r.modes_read[(path, False)] = mode
         _walk(ctx, [(text, posixpath.dirname(path), "python", path, mode, None, "")], r)
+        _narrow_scripts(tree, r)
     if r.unresolved or r.builds or r.runs_runci or r.environ:
         built = sorted({k for keys in r.builds.values() for k in keys})
         UNKEYED[refused] = "; ".join(
@@ -4683,7 +5103,7 @@ def stored_output(key: str) -> str | int | None:
     if path is None:
         return None
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(plan_store.read_text(path))
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
@@ -4701,10 +5121,7 @@ def store_output(key: str, argv: list[str], got: str | int) -> None:
     if path is None:
         return
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"argv": argv, "out": got}), encoding="utf-8")
-        os.replace(tmp, path)
+        plan_store.write_text(path, json.dumps({"argv": argv, "out": got}))
     except OSError:
         # The store saves work; a run that cannot write it runs the program again next time.
         COUNTS["unwritten"] += 1
@@ -4766,7 +5183,7 @@ def explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvRe
         table: dict[str, str] = {}
         if path is not None:
             try:
-                doc = json.loads(path.read_text(encoding="utf-8"))
+                doc = json.loads(plan_store.read_text(path))
                 if isinstance(doc, dict) and all(isinstance(v, str) for v in doc.values()):
                     table = doc
             except FileNotFoundError:
@@ -5001,7 +5418,7 @@ class _Digests:
             path = self._file(key)
             if path is not None:
                 try:
-                    doc = json.loads(path.read_text(encoding="utf-8"))
+                    doc = json.loads(plan_store.read_text(path))
                     if isinstance(doc, dict) and all(isinstance(v, str) for v in doc.values()):
                         self.tables[key] = doc
                 except FileNotFoundError:
@@ -5025,10 +5442,7 @@ class _Digests:
             if path is None:
                 continue
             try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-                tmp.write_text(json.dumps(self.tables[key], sort_keys=True), encoding="utf-8")
-                os.replace(tmp, path)
+                plan_store.write_text(path, json.dumps(self.tables[key], sort_keys=True))
             except OSError:
                 COUNTS["unwritten"] += 1
             else:
@@ -5042,6 +5456,16 @@ def _one_machine(channel: str | None) -> dict[str, str]:
 
 #: What a record reads of the tree beyond its analysis and the context (`_env`).
 _ENV_PATHS = frozenset({TOOLCHAIN, BX_TOML, UPSTREAM, ORACLE_PIN})
+
+
+def _version_files(root: Path, base: str, head: str) -> frozenset[str]:
+    """The files the tool tables of either commit read their versions from, which a record's env
+    reads as well (`_lane_tools`)."""
+    out: set[str] = set()
+    for rev in (base, head):
+        tables = _tool_tables(_tree(root, rev)) or {}
+        out.update(t.version_file for t in tables.values() if t.version_file)
+    return frozenset(out)
 
 
 def told(root: Path, base: str, head: str, lane_id: str) -> bool | None:
@@ -5065,7 +5489,8 @@ def told(root: Path, base: str, head: str, lane_id: str) -> bool | None:
     if (before.opaque or after.opaque) and d.paths:
         COUNTS["told moved"] += 1
         return True
-    if d.wide or before is not after or after.opaque or not d.paths.isdisjoint(_ENV_PATHS):
+    if (d.wide or before is not after or after.opaque
+            or not d.paths.isdisjoint(_ENV_PATHS | _version_files(root, base, head))):
         return None
     moved = any(p not in after.views for p in d.paths & after.files)
     COUNTS["told moved" if moved else "told unmoved"] += 1
@@ -5425,9 +5850,10 @@ def selftest() -> int:
         rec = record(root, first, "C", env_reader=reader)
         expect("a record recomputes its own digest", digest_of(rec) == d(first, "C"))
         expect("the digest is 64 hex digits", re.fullmatch(r"[0-9a-f]{64}", d(first, "C")) is not None)
-        # Red if the D lane's key carries the machine (`_env` stops dropping it for D).
+        # Red if a lane's key carries the machine that plans it (`_env` stops dropping it).
         expect("a D lane's key holds no machine identity", "machine" not in rec["env"]["machine"], rec["env"])
-        expect("an E lane's key holds it", record(root, first, "W", env_reader=reader)["env"]["machine"].get("machine") == "m1")
+        expect("nor does an E lane's: the planning machine is not the one that runs it",
+               "machine" not in record(root, first, "W", env_reader=reader)["env"]["machine"])
         listed = record(root, first, "C", env_reader=reader)["inputs"]
         # Red if a listing's bytes made from its rows' are not the canonical bytes of the listing.
         expect("a listing is encoded as its canonical bytes",
@@ -5477,7 +5903,7 @@ def selftest() -> int:
         declared = globbed = step({"docs/notes/a.md": "b\n"})
         # Red if the `decl` globs leave the inputs.
         expect("a file a lane declares moves it", moved(declared, "G") and not moved(declared, "C"))
-        imported = step({"scripts/lib/helper.py": "X = 2\n"})
+        imported = step({"scripts/lib/helper.py": FIXTURE["scripts/lib/helper.py"] + "print(X)\n"})
         # Red if python imports leave the script closure.
         expect("a module a lane's script imports moves it", moved(imported, "G") and not moved(imported, "C"))
         inner = step({"crates/core/src/inner.rs": "pub fn i() { }\n"})
@@ -5602,11 +6028,51 @@ def selftest() -> int:
         # Red if the machine's toolchain leaves env.
         expect("the machine's compiler moves every lane", d(cls[1], "C") != digest(root, cls[1], "C", env_reader=lambda c: dict(machine, rustc="rustc 1.0.0 (fixture)")))
         machine["rustc"] = "rustc 1.0.0 (fixture)"
-        before_m = d(cls[1], "G")
+        before_m = {lane: d(cls[1], lane) for lane in ("G", "W")}
         machine["machine"] = "m2"
-        expect("another machine moves an E lane and not a D lane",
-               d(cls[1], "G") == before_m and record(root, cls[1], "W", env_reader=reader)["env"]["machine"]["machine"] == "m2")
+        expect("another planning machine moves no lane, an E lane included",
+               {lane: digest(root, cls[1], lane, env_reader=lambda c: dict(machine)) for lane in ("G", "W")} == before_m)
         machine["machine"] = "m1"
+
+        # The tools of bx.toml a lane's key holds are the ones it asks: C by `--layer C`, G by the
+        # script it runs (`gate.py`), W none.
+        bx_text = ('[tools.alpha]\nversion_file = "deploy/alpha.pin"\nversion_pattern = \'^ALPHA=([0-9.]+)\'\n'
+                   'needed_by = ["--layer C"]\n\n'
+                   '[tools.beta]\nversion_file = "deploy/beta.pin"\nversion_pattern = \'^BETA=([0-9.]+)\'\n'
+                   'needed_by = ["gate.py"]\n')
+        # A commit of its own first: a record of the commit before is held with another machine.
+        step({"deploy/alpha.pin": "x\nALPHA=1.0\n", "deploy/beta.pin": "BETA=2.0\n"})
+        tooled = step({BX_TOML: bx_text})
+        # Red if a lane's key holds every tool table (the whole of `[tools.*]` hashed for each).
+        expect("a tool table moves the lanes that ask it and no other",
+               moved(tooled, "C") and moved(tooled, "G") and not moved(tooled, "W"),
+               {lane: record(root, tooled[1], lane, env_reader=reader)["env"]["tools"] for lane in "CGW"})
+        expect("a lane's key names the tools it asks and the version each holds",
+               record(root, tooled[1], "C", env_reader=reader)["env"]["tools"]
+               == {"alpha": {"table": {"version_file": "deploy/alpha.pin", "version_pattern": "^ALPHA=([0-9.]+)",
+                                       "needed_by": ["--layer C"]}, "version": ["1.0"]}}
+               and record(root, tooled[1], "W", env_reader=reader)["env"]["tools"] == {})
+        bumped = step({"deploy/alpha.pin": "x\nALPHA=1.1\n"})
+        # Red if the version a tool's file holds leaves the key: a bump would reuse the old tool's pass.
+        expect("a tool's version moves the lanes that ask it alone",
+               moved(bumped, "C") and not moved(bumped, "G") and not moved(bumped, "W"))
+        # Red if `told` reads a version file as no input of the env: it would call the bump unmoved.
+        expect("a tool's version file is read by the env, so told leaves it to the records",
+               told(root, bumped[0], bumped[1], "C") is None)
+        retold = step({BX_TOML: bx_text.replace('needed_by = ["gate.py"]', 'needed_by = ["gate.py"]\ncheck = "b"')})
+        expect("another tool's table moves only the lanes that ask it",
+               moved(retold, "G") and not moved(retold, "C") and not moved(retold, "W"))
+        noted_bx = step({BX_TOML: "# what the tools are\n" + bx_text.replace("[tools.beta]", "# beta\n[tools.beta]")
+                         .replace('needed_by = ["gate.py"]', 'needed_by = ["gate.py"]\ncheck = "b"')})
+        # Red if a comment in bx.toml is read as part of the table above it.
+        expect("a comment in bx.toml moves no lane",
+               not any(moved(noted_bx, lane) for lane in ("C", "G", "W")))
+        refused_bx = step({BX_TOML: bx_text + "\nodd = 1.5\n"})
+        # Red if a bx.toml the reader refuses keys a lane by no tool: a tool change would then move none.
+        expect("a bx.toml the reader refuses keys every lane by all its tables",
+               all(moved(refused_bx, lane) for lane in ("C", "G", "W"))
+               and set(record(root, refused_bx[1], "W", env_reader=reader)["env"]["tools"]) == {"*"})
+        step({BX_TOML: None, "deploy/alpha.pin": None, "deploy/beta.pin": None})
 
         # Red if explaining a lane makes again the two records its digests made.
         digest(root, dep[1], "C", env_reader=reader)
@@ -6107,11 +6573,38 @@ def selftest() -> int:
         # Red if the planner leaves the key: the code that runs every unit would move no lane.
         expect("the planner's code a unit runs moves every lane", hmovers(reached) == list(sorted(transparent)),
                hmovers(reached))
+        lib_now = plan_lib.replace("open(path).read()", "open(path).read(1)")
+        # Red if a module the planner reaches is keyed by its blob again: every edit of it, a
+        # definition no unit calls included, would move every lane.
+        aside = hstep({"scripts/lib/plan_lib.py": "def added():\n    return 2\n\n\n"
+                       + lib_now.replace("return plan_census.ROWS", "return plan_census.ROWS + 1"),
+                       PLANNER: planner.replace("return plan_cases.CASES", "return plan_cases.CASES + 1")})
+        expect("an edit of a definition no unit reaches, in a module or the planner it reaches, moves no lane",
+               hmovers(aside) == [], hmovers(aside))
+        lib_now = "def added():\n    return 2\n\n\n" + lib_now.replace("return plan_census.ROWS", "return plan_census.ROWS + 1")
+        # Red if a reached definition's signature leaves the key: what it takes is what it does.
+        signed = hstep({"scripts/lib/plan_lib.py": lib_now.replace("def hosted(path):", "def hosted(path, n=1):")})
+        expect("the signature of a definition a unit reaches moves every lane",
+               hmovers(signed) == list(sorted(transparent)), hmovers(signed))
     quoted = "grep -aE '^\\.github/workflows/' log"
     bare = "ls \\.github/workflows"
     expect("a name after a backslash names no file in a quoted pattern and names one unquoted",
            _escaped(quoted, quoted.index(".github"), shell=True)
            and not _escaped(bare, bare.index(".github"), shell=True), (quoted, bare))
+    # Red if a message that names a script is read as running it (every lane of a function
+    # that says which module it needs would read that module's inputs).
+    printed = ['echo "Layer X FAIL: python3 not on PATH (needed by scripts/lib/x.py)" >&2',
+               'if ! ok; then echo "see scripts/lib/x.py"; fi', "true && printf '%s\\n' scripts/lib/x.py",
+               '(cd crates && echo scripts/lib/x.py)']
+    expect("a path an echo or a printf only prints is no name",
+           all(_said(t)[t.index("scripts/")] for t in printed), [t for t in printed if not _said(t)[t.index("scripts/")]])
+    # Red if a command that takes the path as an argument, or prints it to what may run it, stops
+    # naming it: those read or run the file.
+    taken = ["cat scripts/lib/x.txt", 'grep -q y "scripts/lib/x.txt"', "echo scripts/lib/x.sh | bash",
+             'bash "$(echo scripts/lib/x.sh)"', "printf -v run %s scripts/lib/x.sh", "echo y > scripts/lib/x.txt",
+             'x="$(\n  echo scripts/lib/x.sh\n)"', "echo `echo scripts/lib/x.sh`", "python3 scripts/lib/x.py --echo"]
+    expect("a path a command reads, runs or prints to what may run it is a name",
+           not any(_said(t)[t.index("scripts/")] for t in taken), [t for t in taken if _said(t)[t.index("scripts/")]])
     pattern = python_refs('import re\n\nP = re.compile(r"^\\.github/workflows/")\nQ = ".github/workflows"\n')
     expect("a python pattern names no file and a plain string does",
            pattern is not None and [f for f, _ in pattern.found if f.startswith(".github")] == [".github/workflows"],
@@ -6238,10 +6731,12 @@ def selftest() -> int:
         ctx3 = context(fx3.root, noted)
         wanted3 = [(lane, None) for lane in ctx3.dispatch] + [("Nope", None)]
         pooled = _make_all(ctx3, wanted3, jobs=2)
+        pooled3 = _make_all(ctx3, wanted3, jobs=3)
         alone = [_try_analyse(ctx3, lane, part) for lane, part in wanted3]
-        expect("analyses made by workers are the ones made in this process, and a failing one is none",
-               pooled == alone and pooled[-1] is None and any(a is not None for a in pooled),
-               (pooled, alone))
+        expect("analyses made by workers are the ones made in this process, whatever the number of "
+               "workers, and a failing one is none",
+               pooled == pooled3 == alone and pooled[-1] is None and any(a is not None for a in pooled),
+               (pooled, pooled3, alone))
         # Red if an analysis is carried to a commit where it is not the analysis made there: each
         # step of revs3 changes one Rust source, a test body, a test module or a kept line.
         stood = []
@@ -6297,11 +6792,25 @@ def selftest() -> int:
                bool(sources3) and all(lane_graph.scan_known(ctx3.tree, p)
                                       and lane_graph.scan_of(ctx3.tree, p) == lane_graph.rust_scan(ctx3.tree.text(p) or "")
                                       for p in sources3), sources3)
-        # Red if bx's grant is not followed, a loaded machine is given every CPU, an idle one more
-        # than the cap, or a machine loaded past its CPUs no worker or every CPU.
-        expect("workers: the grant, else the idle CPUs, at least a quarter, at most the cap",
-               [_workers("6", 32, 40.0), _workers("", 32, 20.5), _workers("", 64, 0.0), _workers("", 32, 90.0),
-                _workers("0", 2, 5.0), _workers("x", 8, 0.0)] == [6, 12, _POOL_CAP, 8, 1, 8])
+        # Red if a plan starts more than one worker unasked, more than its variable asks, or more
+        # than the CPUs of its mask.
+        expect("workers: what WZ_PLAN_JOBS asks, one unset or no count, at most the CPUs of the mask",
+               [_workers("", 32), _workers("4", 32), _workers("64", 8), _workers("0", 8), _workers("x", 8)]
+               == [1, 4, 8, 1, 1])
+        mask = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+        saved_jobs = os.environ.pop(JOBS_ENV, None)
+        try:
+            unset_jobs = _cpus()
+            os.environ[JOBS_ENV] = str(mask + 7)
+            wide_jobs = _cpus()
+        finally:
+            if saved_jobs is None:
+                os.environ.pop(JOBS_ENV, None)
+            else:
+                os.environ[JOBS_ENV] = saved_jobs
+        # Red if `_cpus` reads another variable than WZ_PLAN_JOBS, or not this process's CPU mask.
+        expect("a plan reads WZ_PLAN_JOBS and this process's CPU mask", (unset_jobs, wide_jobs) == (1, mask),
+               (unset_jobs, wide_jobs, mask))
         with tempfile.TemporaryDirectory(prefix="wz-lane-digest-kept-") as kept_dir:
             CONTEXT_STORE = DIGEST_STORE = Path(kept_dir)
             readings = []
@@ -6382,6 +6891,13 @@ def selftest() -> int:
                    runs[0]["made"] > 0 and runs[0]["written"] > 0 and runs[1]["made"] == 0
                    and runs[1]["stored"] > 0 and runs[0]["moved"] == runs[1]["moved"] == applied
                    and runs[0]["version"] == runs[1]["version"] == _reader_version(), runs)
+            # Red if a store its trim emptied gives a plan another answer than a full one, or the
+            # plan reads back what was let go: a record let go is made again, to the same value.
+            emptied = [plan_store.trim(kept, 0, spare=()) for kept in sorted(Path(store).glob("*/*")) if kept.is_dir()]
+            again = _plan_in_a_new_process(fx3.root, revs3[0], revs3[1], Path(store), tables, machine, "import", "3")
+            expect("a plan over a trimmed store makes its analyses again and selects the same",
+                   emptied and all(n == 0 for n in emptied) and again["made"] == runs[0]["made"]
+                   and again["stored"] == 0 and again["moved"] == runs[0]["moved"], (emptied, again, runs[0]))
     with tempfile.TemporaryDirectory(prefix="wz-lane-digest-reader-") as kept_dir:
         READER_STORE = Path(kept_dir)
         _reader_version.cache_clear()
@@ -6571,7 +7087,7 @@ def selftest() -> int:
         target4 = fx4.commit({"crates/core/tests/t.rs": "#[test]\nfn t() {}\n"})
         notes4 = fx4.commit({"docs/notes/a.md": "b\n"})
         manifest4 = fx4.commit({"tool/Cargo.toml": FIXTURE["tool/Cargo.toml"] + "\n[features]\nx = []\n"})
-        code4 = fx4.commit({"scripts/lib/q.py": prog + "X = 1\n"})
+        code4 = fx4.commit({"scripts/lib/q.py": prog + "print(1)\n"})
         keys = [pd(rev) for rev in (source4, notes4, manifest4, code4)]
         expect("a source the program does not read leaves its key, whatever its graph discovers in it",
                key is not None and keys[0] == key, (key, keys))
@@ -6688,6 +7204,34 @@ def selftest() -> int:
                stored_output(key) == "out\n" and stored_output(keys[1]) == 2 and stored_output(keys[2]) is None
                and stored_output("not a key") is None)
         PROGRAMS_STORE = None
+    fcalls = cargo_calls('cargo test -p wz-capi-core --features "x y" -F z,w --no-default-features -- --features advanced\n'
+                         'cargo build -p b --all-features\ncargo build -p c --features "$F"\ncargo build -p d\n'
+                         "F2=m\ncargo test -p e --features=$F2\n")
+    # Red if a computed or an all-features value narrows a build, or words after `--` are read.
+    expect("a call's features are read, and every one where they are computed or all asked",
+           [(c.features, c.default) for c in fcalls] == [(("x", "y", "z", "w"), False), (None, True), (None, True),
+                                                       ((), True), (("m",), True)], fcalls)
+    feat_runci = _RUNCI_FIXTURE.replace(
+        'exit "$overall"', 'layer_f_feat() {\n    (cd feat && cargo test -p top) || return 1\n}\n'
+        'run_layer F layer_f_feat || overall=1\nexit "$overall"')
+    feat_decl = _DECL_FIXTURE + '\n[[lane]]\nid = "F"\nfn = "layer_f_feat"\nclass = "D"\n'
+    with Fixture() as fx6:
+        frevs = [fx6.commit({**FIXTURE, **lane_graph.FEATURE_FIXTURE, RUNCI: feat_runci, lane_decl.DECL_PATH: feat_decl,
+                             "feat/never/src/lib.rs": "pub fn n() {}\n", "feat/deep/src/lib.rs": "pub fn d() {}\n",
+                             "feat/imp/src/lib.rs": "pub fn i() {}\n"}, lane_graph.FIXTURE_LINKS)]
+
+        def fmoved(files: dict[str, str], lane: str) -> bool:
+            frevs.append(fx6.commit(files))
+            return digest(fx6.root, frevs[-2], lane, env_reader=reader) != digest(fx6.root, frevs[-1], lane, env_reader=reader)
+        # Red if the lane's inputs are the lock's closure (`asks` not passed to `lane_graph.inputs`).
+        expect("a source of an optional dependency the lane's features leave off does not move it",
+               not fmoved({"feat/never/src/lib.rs": "pub fn n2() {}\n"}, "F"))
+        expect("one its features turn on does", fmoved({"feat/deep/src/lib.rs": "pub fn d2() {}\n"}, "F"))
+        # Red if every member's manifest is an input of every lane (`workspace_files`).
+        expect("the manifest of a member outside the closure does not move it",
+               not fmoved({"feat/imp/Cargo.toml": lane_graph.FEATURE_FIXTURE["feat/imp/Cargo.toml"] + "# note\n"}, "F"))
+        expect("the workspace's own manifest does",
+               fmoved({"feat/Cargo.toml": lane_graph.FEATURE_FIXTURE["feat/Cargo.toml"] + "# note\n"}, "F"))
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
 

@@ -242,6 +242,9 @@ _add(
         # Layer C1p32's own job: the pico C ABI library built for i686, whose
         # host preset reaches zenoh-pico-sys (bindgen over pico's headers).
         "pico-i686",
+        # Layer Zpu's own job: it builds the pico C ABI library for the host, whose preset
+        # reaches zenoh-pico-sys (bindgen over pico's headers), as Layer C1p32's does.
+        "pico-upstream-linux",
         # R3016 -- Layers B and B2 and the sce-codegen build left
         # `validate-codegen` for this job and took the install line with them.
         "codegen-verify",
@@ -298,6 +301,9 @@ _add(
         # C1z, C1bl, C1bi), none reaching `zenoh-pico-sys` or
         # `wz-integration-tests`, so it takes this row's package and not cmake.
         "feature-gates-peel",
+        # The third peel (night run 48197397628) builds what C1j builds, so it
+        # takes the rows the job above takes.
+        "feature-gates-peel-3",
         # Six lanes peeled off `feature-gates` for its budget a second time (C2,
         # C4, C4b, C1i, C1bo, C1cj). C2 is the workspace clippy, so every member
         # this row reaches is reached.
@@ -333,6 +339,8 @@ _add(
     [
         "ci",
         "pico-i686",
+        # Layer Zpu's own job: the same build as pico-i686's, for the host.
+        "pico-upstream-linux",
         "codegen-verify",
         "formal-models",
         "verdict-legs",
@@ -377,6 +385,9 @@ _add(
         # C1z, C1bl, C1bi), none reaching `zenoh-pico-sys` or
         # `wz-integration-tests`, so it takes this row's package and not cmake.
         "feature-gates-peel",
+        # The third peel (night run 48197397628) builds what C1j builds, so it
+        # takes the rows the job above takes.
+        "feature-gates-peel-3",
         # The second peel: C2 is the workspace clippy (see the libclang row).
         "feature-gates-peel-2",
         "routing-adminspace",
@@ -442,6 +453,9 @@ _add(
         # C1z, C1bl, C1bi), none reaching `zenoh-pico-sys` or
         # `wz-integration-tests`, so it takes this row's package and not cmake.
         "feature-gates-peel",
+        # The third peel (night run 48197397628) builds what C1j builds, so it
+        # takes the rows the job above takes.
+        "feature-gates-peel-3",
         # The second peel: C2 is the workspace clippy, which selects the TLS and
         # QUIC link features where `ring` is reached.
         "feature-gates-peel-2",
@@ -621,6 +635,9 @@ _add(
     [
         "ci",
         "pico-i686",
+        # Layer Zpu's own job: it builds zenoh-pico and Mbed TLS by cmake, whose TLS arm reads
+        # `.pc` files with this tool.
+        "pico-upstream-linux",
         "validate-codegen",
         "codegen-verify",
         # The sce-codegen build of Layer FM's job reaches `libxml`, whose build
@@ -673,6 +690,9 @@ _add(
         # C1z, C1bl, C1bi), none reaching `zenoh-pico-sys` or
         # `wz-integration-tests`, so it takes this row's package and not cmake.
         "feature-gates-peel",
+        # The third peel (night run 48197397628) builds what C1j builds, so it
+        # takes the rows the job above takes.
+        "feature-gates-peel-3",
         "feature-gates-peel-2",
         "routing-adminspace",
         # The adminspace lanes, peeled off the job above for its budget: the same

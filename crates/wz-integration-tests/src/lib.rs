@@ -3873,7 +3873,18 @@ pub mod common {
     pub struct ChildGuard {
         child: Child,
         label: String,
+        captures: Vec<File>,
+        keep: Option<PathBuf>,
     }
+
+    /// The directory `run-ci.sh` names for the lane it runs, kept and uploaded when the lane
+    /// fails: a guard dropped by a failing test writes its child's captures under it, in a
+    /// directory named for the test. Unset, as in a test run by hand, a failure prints the end of
+    /// each capture and keeps nothing.
+    pub const FAILED_DIR_ENV: &str = "RUNCI_FAILED_DIR";
+
+    /// How much of the end of a capture a failing test prints; the kept file has all of it.
+    const CAPTURE_TAIL_BYTES: usize = 8 * 1024;
 
     impl ChildGuard {
         /// Wrap an already-spawned `Child` in the panic-safe guard.
@@ -3881,10 +3892,29 @@ pub mod common {
         /// for forensic logs; the label is exposed via `label()` but
         /// otherwise opaque.
         pub fn wrap(label: impl Into<String>, child: Child) -> Self {
+            let keep = std::env::var_os(FAILED_DIR_ENV).map(PathBuf::from);
             Self {
                 child,
                 label: label.into(),
+                captures: Vec::new(),
+                keep: keep.map(|root| test_keep_dir(&root)),
             }
+        }
+
+        /// The guard also holds `capture`, a reader of a file the child writes its output to:
+        /// when the test fails while the guard is alive, the end of the capture is printed and
+        /// the whole of it kept (`FAILED_DIR_ENV`). It is read by position once the child is
+        /// reaped, so the caller may go on reading through a clone of the same handle.
+        pub fn holding(mut self, capture: File) -> Self {
+            self.captures.push(capture);
+            self
+        }
+
+        /// Keep a failure's captures under `root` rather than the lane's directory.
+        #[cfg(test)]
+        pub(crate) fn keeping_in(mut self, root: &Path) -> Self {
+            self.keep = Some(test_keep_dir(root));
+            self
         }
 
         /// Mutable access to the wrapped `Child` for direct
@@ -3902,6 +3932,84 @@ pub mod common {
         pub fn label(&self) -> &str {
             &self.label
         }
+
+        /// What a failing test is told of the captures: the end of each, printed, and the whole
+        /// of each written into the test's directory when there is one. A failure to write is
+        /// said and passed over: this runs while the test unwinds.
+        fn tell_captures(&self) {
+            for (n, capture) in self.captures.iter().enumerate() {
+                let bytes = read_all_quietly(capture);
+                eprintln!(
+                    "--- the end of what `{}` (pid {}) wrote ---\n{}",
+                    self.label,
+                    self.child.id(),
+                    String::from_utf8_lossy(capture_tail(&bytes, CAPTURE_TAIL_BYTES))
+                );
+                let Some(dir) = &self.keep else {
+                    continue;
+                };
+                let path = dir.join(format!(
+                    "{}-{}-{n}.log",
+                    file_name_part(&self.label),
+                    self.child.id()
+                ));
+                match std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, &bytes)) {
+                    Ok(()) => eprintln!("    (all of it is kept at {})", path.display()),
+                    Err(e) => eprintln!("    (it could not be kept at {}: {e})", path.display()),
+                }
+            }
+        }
+    }
+
+    /// The directory under `root` for the test running on this thread: libtest names a test's
+    /// thread after the test, and a guard is made where the test runs.
+    fn test_keep_dir(root: &Path) -> PathBuf {
+        root.join(file_name_part(
+            thread::current().name().unwrap_or("unnamed-thread"),
+        ))
+    }
+
+    /// `text` as one part of a file name: every character but an ASCII letter, a digit, `-`,
+    /// `_` and `.` becomes `_`, so a test path `files::a::b` is `files__a__b`.
+    fn file_name_part(text: &str) -> String {
+        text.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    }
+
+    /// The last `max` bytes of `bytes` at most, from the start of a line where one starts
+    /// inside them.
+    pub(crate) fn capture_tail(bytes: &[u8], max: usize) -> &[u8] {
+        if bytes.len() <= max {
+            return bytes;
+        }
+        let tail = &bytes[bytes.len() - max..];
+        match tail.iter().position(|&b| b == b'\n') {
+            Some(newline) if newline + 1 < tail.len() => &tail[newline + 1..],
+            _ => tail,
+        }
+    }
+
+    /// Every byte of `file` from its start, read by position, up to the first error: for a
+    /// guard's drop, which must not panic while the test unwinds.
+    fn read_all_quietly(file: &File) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut buf = vec![0u8; CAPTURE_READ_CHUNK];
+        loop {
+            match read_at(file, &mut buf, bytes.len() as u64) {
+                Ok(0) => break,
+                Ok(n) => bytes.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        bytes
     }
 
     impl Drop for ChildGuard {
@@ -3925,7 +4033,8 @@ pub mod common {
             // The bounded wait states this for the child IT bounds; the
             // listener beside it, the other half of every such failure, said
             // nothing.
-            if std::thread::panicking() {
+            let failing = std::thread::panicking();
+            if failing {
                 if let Ok(None) = self.child.try_wait() {
                     eprintln!(
                         "--- `{}` (pid {}) was still running when the test failed; its threads ---\n{}",
@@ -3937,6 +4046,11 @@ pub mod common {
             }
             let _ = self.child.kill();
             let _ = self.child.wait();
+            // Read once the child is reaped: all it wrote is in the file, and a read that moves
+            // a cursor shared with the child's handle can no longer move where it writes.
+            if failing {
+                self.tell_captures();
+            }
         }
     }
 
@@ -5319,9 +5433,13 @@ pub mod common {
         mut mk_stderr: impl FnMut() -> File,
     ) -> (ChildGuard, File) {
         const ATTEMPTS: usize = 6;
+        // Every attempt's guard is held to the end: when none subscribed, the panic below
+        // prints and keeps what each attempt wrote.
+        let mut failed_attempts = Vec::with_capacity(ATTEMPTS);
         for attempt in 1..=ATTEMPTS {
             let out = mk_stderr();
             let out_writer = out.try_clone().expect("dup z_sub stdout handle");
+            let held = out.try_clone().expect("dup z_sub capture for its guard");
             let mut out_reader = out;
             let mut child = ChildGuard::wrap(
                 "z_sub client (zenoh-pico)",
@@ -5335,7 +5453,8 @@ pub mod common {
                     .stdout(Stdio::from(out_writer))
                     .spawn()
                     .expect("spawn z_sub via stdbuf"),
-            );
+            )
+            .holding(held);
             let deadline = Instant::now() + Duration::from_secs(8);
             loop {
                 let cap = read_captured(&mut out_reader);
@@ -5352,8 +5471,12 @@ pub mod common {
             let _ = child.child_mut().kill();
             let _ = child.child_mut().wait();
             eprintln!("z_sub open attempt {attempt}/{ATTEMPTS} did not subscribe; retrying");
+            failed_attempts.push(child);
         }
-        panic!("pico z_sub failed to open a session to {router_label} after {ATTEMPTS} attempts");
+        panic!(
+            "pico z_sub failed to open a session to {router_label} after {} attempts",
+            failed_attempts.len()
+        );
     }
 
     /// Spawn a zenoh-pico `z_pub` against a router (`-e <endpoint> -m client`)
@@ -5981,13 +6104,8 @@ pub mod common {
         command
             .arg("--no-multicast-scouting")
             .arg("--rest-http-port")
-            .arg("none")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut guard = ChildGuard::wrap(
-            "zenohd (reference router)",
-            command.spawn().expect("spawn zenohd"),
-        );
+            .arg("none");
+        let (mut guard, _log) = spawn_zenohd_captured("zenohd (reference router)", &mut command);
         if let Err(e) =
             wait_for_tcp_accept_alive(guard.child_mut(), accept_port, ZENOHD_TCP_ACCEPT_BUDGET)
         {
@@ -6511,6 +6629,33 @@ pub mod common {
         (writer, reader)
     }
 
+    /// Spawn `command`, a zenohd, with its log at `z=debug`, stdout and stderr alike, written
+    /// into one capture (`zenohd_stdout_capture`): the guard holds the capture, so a test that
+    /// fails prints and keeps what the router logged, and the reader returned is the same
+    /// capture for a caller that parses what zenohd announced.
+    ///
+    /// The level is pinned rather than inherited: zenohd builds its filter with
+    /// `EnvFilter::try_from_default_env()`, so an inherited `RUST_LOG=warn` would filter away
+    /// the announcements the discovering helpers wait on and each would burn its whole budget on
+    /// a healthy router. R2230 (open-debt item 579) moved it from `info` to `debug`, because
+    /// `ZENOHD_LISTENER_LINE` is a `debug!` and the `info!` line read before stopped covering
+    /// loopback in 1.10.0. R311y606 sent stderr to the same capture: the filter can send a
+    /// needle either way, and discarding one half made a failed spawn unanswerable.
+    fn spawn_zenohd_captured(label: &str, command: &mut Command) -> (ChildGuard, File) {
+        let (writer, reader) = zenohd_stdout_capture();
+        command
+            .env("RUST_LOG", "z=debug")
+            .stderr(Stdio::from(
+                writer.try_clone().expect("dup zenohd stderr handle"),
+            ))
+            .stdout(Stdio::from(writer));
+        let child = command
+            .spawn()
+            .unwrap_or_else(|e| panic!("spawn {label}: {e}"));
+        let held = reader.try_clone().expect("dup zenohd capture reader");
+        (ChildGuard::wrap(label, child).holding(held), reader)
+    }
+
     pub fn spawn_zenohd_dialer_on_ephemeral_tcp(
         zenohd_bin: &std::path::Path,
         label: &'static str,
@@ -6579,35 +6724,15 @@ pub mod common {
     ) -> (ChildGuard, Vec<u16>) {
         use super::common::ZENOHD_LISTENER_LINE as LISTEN_LINE;
 
-        let (writer, mut reader) = zenohd_stdout_capture();
         let mut command = Command::new(zenohd_bin);
+        // The announcement this parses is a log line, at the level the spawn pins
+        // (`spawn_zenohd_captured`).
         command
-            // PIN the log level. This helper is the only one in the crate that reads
-            // zenohd's LOG rather than probing its socket, so the announcement it
-            // parses is a functional dependency, not diagnostics: zenohd builds its
-            // filter with `EnvFilter::try_from_default_env()`, so an inherited
-            // `RUST_LOG=warn` silently filters the line away and every leg then burns
-            // its full budget on a healthy process. `spawn_on_ephemeral_port` pins the
-            // same variable for the wz demo for the same reason.
-            //
-            // R2230 (open-debt item 579) — `info` -> `debug`, because
-            // `ZENOHD_LISTENER_LINE` is a `debug!` and the `info!` line this used
-            // to read stopped covering loopback in 1.10.0. Read that constant for
-            // why the needle moved rather than being re-spelled.
-            .env("RUST_LOG", "z=debug")
             .arg("-l")
             .arg("tcp/127.0.0.1:0")
             .arg("--no-multicast-scouting")
             .arg("--rest-http-port")
-            .arg("none")
-            // R311y606 — stderr goes to the SAME capture as stdout rather than
-            // to /dev/null. zenohd's readiness needles are log lines and the
-            // filter can send them either way; discarding one half made a
-            // failed spawn unanswerable.
-            .stderr(Stdio::from(
-                writer.try_clone().expect("dup zenohd stderr handle"),
-            ))
-            .stdout(Stdio::from(writer));
+            .arg("none");
         // Additional listeners (e.g. a unixpipe endpoint alongside the tcp one). Only a
         // TCP announcement carries the `tcp/127.0.0.1:` needle, so a non-tcp extra
         // listen can never be mistaken for the port being discovered.
@@ -6629,10 +6754,7 @@ pub mod common {
         for cfg in extra_cfgs {
             command.arg("--cfg").arg(cfg);
         }
-        let mut guard = ChildGuard::wrap(
-            label,
-            command.spawn().expect("spawn zenohd ephemeral-tcp dialer"),
-        );
+        let (mut guard, mut reader) = spawn_zenohd_captured(label, &mut command);
         // LIVENESS-AWARE: a zenohd that dies at startup (bad --config, unreadable
         // trust anchor) reports its real ExitStatus here in milliseconds instead of
         // costing the full budget and leaving the caller to guess the cause.
@@ -6808,31 +6930,14 @@ pub mod common {
         use super::common::ZENOHD_SCOUT_LINE as SCOUT_LINE;
         let listen_line = listen_needle;
 
-        let (writer, mut reader) = zenohd_stdout_capture();
         let mut command = Command::new(zenohd_binary());
+        // Both readiness needles are log lines, at the level the spawn pins
+        // (`spawn_zenohd_captured`); `SCOUT_LINE` is carried by it too.
         command
-            // PIN the log level for the same reason the dialer helper does: both
-            // readiness needles are LOG lines, so an inherited `RUST_LOG=warn`
-            // would filter them away and the spawn would burn its full budget on
-            // a perfectly healthy router.
-            //
-            // R2230 (open-debt item 579) — `info` -> `debug`, with the port
-            // needle. `SCOUT_LINE` is unaffected either way: `debug` is the more
-            // permissive filter, so a level that carries the new needle carries
-            // the old ones too.
-            .env("RUST_LOG", "z=debug")
             .arg("-l")
             .arg(listen)
             .arg("--rest-http-port")
-            .arg("none")
-            // R311y606 — stderr goes to the SAME capture as stdout rather than
-            // to /dev/null. zenohd's readiness needles are log lines and the
-            // filter can send them either way; discarding one half made a
-            // failed spawn unanswerable.
-            .stderr(Stdio::from(
-                writer.try_clone().expect("dup zenohd stderr handle"),
-            ))
-            .stdout(Stdio::from(writer));
+            .arg("none");
         // LAST, so a caller can override anything above it: zenohd's clap parse
         // keeps the final occurrence, and the readiness needles this helper waits
         // on are what constrain what a caller may sensibly override.
@@ -6843,12 +6948,7 @@ pub mod common {
         // listen address is a parameter of this function for exactly that
         // reason.
         command.args(extra_args);
-        let mut guard = ChildGuard::wrap(
-            label,
-            command
-                .spawn()
-                .expect("spawn zenohd multicast-scouting router"),
-        );
+        let (mut guard, mut reader) = spawn_zenohd_captured(label, &mut command);
         // ONE wait for BOTH needles: the port is only reported once the scout
         // announcement is also present, so a caller that got a port has a router
         // whose group socket is bound and joined.
@@ -7019,13 +7119,9 @@ pub mod common {
             .arg("--cfg")
             .arg("transport/unicast/lowlatency:true")
             .arg("--cfg")
-            .arg("transport/unicast/qos/enabled:false")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut guard = ChildGuard::wrap(
-            "zenohd (reference router, lowlatency)",
-            command.spawn().expect("spawn zenohd (lowlatency)"),
-        );
+            .arg("transport/unicast/qos/enabled:false");
+        let (mut guard, _log) =
+            spawn_zenohd_captured("zenohd (reference router, lowlatency)", &mut command);
         if let Err(e) = wait_for_tcp_accept_alive(guard.child_mut(), port, ZENOHD_TCP_ACCEPT_BUDGET)
         {
             panic!("zenohd (lowlatency): {e}");
@@ -7262,13 +7358,9 @@ pub mod common {
             .arg(&cfg_path)
             .arg("--no-multicast-scouting")
             .arg("--rest-http-port")
-            .arg("none")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut guard = ChildGuard::wrap(
-            "zenohd (reference router, tls)",
-            command.spawn().expect("spawn zenohd (tls)"),
-        );
+            .arg("none");
+        let (mut guard, _log) =
+            spawn_zenohd_captured("zenohd (reference router, tls)", &mut command);
         if let Err(e) =
             wait_for_tcp_accept_alive(guard.child_mut(), tcp_port, ZENOHD_TCP_ACCEPT_BUDGET)
         {
@@ -7313,13 +7405,9 @@ pub mod common {
             .arg(&cfg_path)
             .arg("--no-multicast-scouting")
             .arg("--rest-http-port")
-            .arg("none")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut guard = ChildGuard::wrap(
-            "zenohd (reference router, quic)",
-            command.spawn().expect("spawn zenohd (quic)"),
-        );
+            .arg("none");
+        let (mut guard, _log) =
+            spawn_zenohd_captured("zenohd (reference router, quic)", &mut command);
         if let Err(e) =
             wait_for_tcp_accept_alive(guard.child_mut(), tcp_port, ZENOHD_TCP_ACCEPT_BUDGET)
         {
@@ -8466,6 +8554,7 @@ pub mod common {
 #[cfg(test)]
 mod tests {
     use super::bounded::{BoundedChild as _, BoundedStatus as _};
+    use super::common::capture_tail;
     use super::common::demo_log_filter_over;
     use super::common::{
         cargo_tree_of_demo, configured_zid_value, coop_engine_build_refusal, demo_newest_source,
@@ -9021,6 +9110,89 @@ mod tests {
             !pid_alive(pid),
             "ChildGuard::drop did not reap PID {pid} after panic-unwind"
         );
+    }
+
+    /// A guard dropped by a failing test keeps all its child wrote, under a directory named for
+    /// the test, and the guard reads the capture by position, so a caller that read through it
+    /// first loses nothing.
+    #[test]
+    fn a_guard_a_failing_test_drops_keeps_its_childs_capture_under_the_test() {
+        use std::io::Read as _;
+        let root = tempfile::tempdir().expect("tempdir for the kept captures");
+        let kept_root = root.path().to_path_buf();
+        let failed = thread::Builder::new()
+            .name("files::probe::fails_after_its_child_spoke".into())
+            .spawn(move || {
+                let mut capture = tempfile::tempfile().expect("capture file");
+                let writer = capture.try_clone().expect("dup capture for the child");
+                let held = capture.try_clone().expect("dup capture for the guard");
+                let child = Command::new("sh")
+                    .args(["-c", "echo first-line; echo said-before-failing >&2"])
+                    .stdout(std::process::Stdio::from(
+                        writer.try_clone().expect("dup capture for stdout"),
+                    ))
+                    .stderr(std::process::Stdio::from(writer))
+                    .spawn()
+                    .expect("spawn sh");
+                let mut guard = ChildGuard::wrap("probe child", child)
+                    .holding(held)
+                    .keeping_in(&kept_root);
+                guard.child_mut().wait().expect("wait for sh");
+                let mut read_first = String::new();
+                capture
+                    .read_to_string(&mut read_first)
+                    .expect("the caller reads the capture");
+                panic!("the test fails after reading {read_first:?}");
+            })
+            .expect("spawn the failing test's thread")
+            .join();
+        assert!(failed.is_err(), "the probe's thread did not fail");
+        let dir = root
+            .path()
+            .join("files__probe__fails_after_its_child_spoke");
+        let kept: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("no directory kept for the failed test at {dir:?}: {e}"))
+            .map(|entry| entry.expect("entry of the kept directory").path())
+            .collect();
+        assert_eq!(kept.len(), 1, "one capture held, one kept: {kept:?}");
+        let name = kept[0].file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            name.starts_with("probe_child-") && name.ends_with("-0.log"),
+            "the kept file is named for the label, the pid and the capture: {name}"
+        );
+        let text = std::fs::read_to_string(&kept[0]).expect("read the kept capture");
+        assert_eq!(text, "first-line\nsaid-before-failing\n");
+    }
+
+    /// A test that passes keeps nothing.
+    #[test]
+    fn a_guard_a_passing_test_drops_keeps_nothing() {
+        let root = tempfile::tempdir().expect("tempdir for the kept captures");
+        let capture = tempfile::tempfile().expect("capture file");
+        let writer = capture.try_clone().expect("dup capture for the child");
+        let child = Command::new("sh")
+            .args(["-c", "echo passing"])
+            .stdout(std::process::Stdio::from(writer))
+            .spawn()
+            .expect("spawn sh");
+        let mut guard = ChildGuard::wrap("probe child", child)
+            .holding(capture)
+            .keeping_in(root.path());
+        guard.child_mut().wait().expect("wait for sh");
+        drop(guard);
+        let left: Vec<_> = std::fs::read_dir(root.path())
+            .expect("read the root")
+            .collect();
+        assert!(left.is_empty(), "a passing test kept {left:?}");
+    }
+
+    /// The end of a capture is printed from the start of a line inside it, and a capture no
+    /// longer than the end is printed whole.
+    #[test]
+    fn the_tail_of_a_capture_starts_at_a_line() {
+        assert_eq!(capture_tail(b"one\ntwo\n", 64), b"one\ntwo\n");
+        assert_eq!(capture_tail(b"first\nsecond\nthird\n", 10), b"third\n");
+        assert_eq!(capture_tail(b"abcdefghij", 4), b"ghij");
     }
 
     /// The structural property that fixes the R311y376 Layer Z flake: when the

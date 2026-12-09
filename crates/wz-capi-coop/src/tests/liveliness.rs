@@ -620,3 +620,79 @@ fn a_token_answering_a_snapshot_is_the_snapshots_and_an_announced_one_the_subscr
         "the announced token answers no snapshot"
     );
 }
+
+/// A zenoh-pico peer tells a peer it meets the tokens it holds as declarations of the initial
+/// interest, ended by that interest's Final (`vendor/zenoh-pico/src/session/interest.c` @
+/// `z_result_t _z_interest_push_declarations_to_peer(_z_session_t *zn, void *peer) {`), and
+/// zenoh-pico hands each to every liveliness subscriber whatever its history
+/// (`vendor/zenoh-pico/src/session/liveliness.c` @ `_z_liveliness_process_remote_token_declare(`):
+/// a pico-dialect session's subscriber with no history hears its token as the history one does,
+/// so an observer that waits for both asks its liveliness get while the link is up, and the get
+/// asks the peer with an Interest of its own that the peer's token answers. The CONTROL is the
+/// history subscriber, which hears its token either way. Turned red by reading the initial
+/// interest's id as an answer to a CURRENT Interest (`answers_current_interest` in
+/// session-core's `extbound`), which keeps the subscriber with no history deaf to the token
+/// until it goes.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_pico_peers_initial_tokens_reach_every_subscriber_before_a_get_asks_it() {
+    use wz_capi_port::ReplyCallback;
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+    use wz_session_core::wire_dialect::WireDialect;
+    use wz_session_core::WhatAmI;
+
+    let router = Router::start(CatchAll::None);
+    let engine = open_with(CoopConfig {
+        whatami: WhatAmI::Peer,
+        wire_dialect: WireDialect::Pico,
+        ..config(&router)
+    });
+    let (_, ready) = subscribe(&engine, "demo/liveliness/ready", false);
+    let (_, alive) = subscribe(&engine, "demo/liveliness/alive", true);
+    until(
+        &engine,
+        "the router to see both subscribers' Interests",
+        || router.seen(|s| s.interests >= 2),
+    );
+    router.send(Command::InitialTokens(&[
+        (1, "demo/liveliness/alive"),
+        (2, "demo/liveliness/ready"),
+    ]));
+    until(
+        &engine,
+        "CONTROL: the history subscriber to hear its token",
+        || *alive.lock().unwrap() == [put("demo/liveliness/alive")],
+    );
+    until(
+        &engine,
+        "the subscriber with no history to hear its token",
+        || *ready.lock().unwrap() == [put("demo/liveliness/ready")],
+    );
+    let asked_before = router.seen(|s| s.interests);
+    let answered: Arc<Mutex<Vec<String>>> = Arc::default();
+    let into = answered.clone();
+    let issued = engine.get(
+        wz_capi_port::GetAsk {
+            keyexpr: "demo/liveliness/alive",
+            wire: &WireKey::literal(),
+            of: wz_capi_port::GetOf::Tokens {
+                timeout_ms: 0,
+                told: DeadlineTold::Reply,
+            },
+        },
+        None,
+        ReplyCallback::shared(move |view: &ReplyRef<'_>| {
+            into.lock().unwrap().push(view.keyexpr.to_owned());
+        }),
+    );
+    assert_eq!(issued, Ok(1), "one leg: the link's peer");
+    until(&engine, "the get's answer", || {
+        !answered.lock().unwrap().is_empty()
+    });
+    assert_eq!(
+        router.seen(|s| s.interests),
+        asked_before + 1,
+        "the get asks the peer with one Interest"
+    );
+    assert_eq!(*answered.lock().unwrap(), ["demo/liveliness/alive"]);
+}

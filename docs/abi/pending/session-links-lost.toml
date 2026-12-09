@@ -1,8 +1,0 @@
-summary = '''
-The links a session lost (the link-facts capability): `zext_session_links_t` appends `links_lost`,
-the unicast links that came up and went since the session opened, each departure counted whether
-or not a listener of the links was declared, of the session's scope and reset by no link's life.
-`ZEXT_LINKS_LOST_UNREAD` marks a session whose engine keeps no such count. A program sized before
-the member is written as before.
-'''
-change = "addition"

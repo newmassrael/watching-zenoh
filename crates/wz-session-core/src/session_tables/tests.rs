@@ -7574,6 +7574,64 @@ fn a_local_key_listener_counts_none_of_its_own_where_the_build_carries_no_own_de
     let _ = tables.undeclare_subscriber(sub.handle);
 }
 
+/// The session's own entities are counted on the plane of their kind alone: a queryable on a key
+/// meets no subscriber plane's ask and a subscriber no queryable plane's, an incomplete queryable
+/// meets no ask that wants a complete one, and one that answers only the peers meets no ask for
+/// what the session itself sends, while the status, which counts every origin, meets it. Turned
+/// red by the scan's kind test of either plane (`samples`, `queries` in `own_reach`), its
+/// `complete_required` read, or its `local_only` origin test dropped or always on.
+#[test]
+fn own_entities_reach_a_key_on_the_plane_of_their_kind_alone() {
+    let mut tables = of_build::<Calls>();
+    let any = Plane::Queryables {
+        complete_required: false,
+    };
+    let complete = Plane::Queryables {
+        complete_required: true,
+    };
+    let _sub = subscribe(&mut tables, "k", Locality::Any, 1);
+    let _incomplete = tables
+        .declare_queryable("q", Locality::Any, false, KeyForm::default(), 2)
+        .unwrap();
+    let _remote = tables
+        .declare_queryable("r", Locality::Remote, true, KeyForm::default(), 3)
+        .unwrap();
+    assert!(
+        tables.local_declares(Plane::Subscribers, "k"),
+        "CONTROL: the subscriber meets its own plane"
+    );
+    assert!(
+        tables.local_declares(any, "q"),
+        "CONTROL: the queryable meets its own plane"
+    );
+    assert!(
+        !tables.local_declares(Plane::Subscribers, "q"),
+        "a queryable meets no subscriber plane's ask"
+    );
+    assert!(
+        !tables.local_declares(any, "k"),
+        "a subscriber meets no queryable plane's ask"
+    );
+    assert!(
+        !tables.local_declares(complete, "q"),
+        "an incomplete queryable meets no ask for a complete one"
+    );
+    assert!(
+        !tables.local_declares(any, "r"),
+        "a queryable that answers only the peers hears nothing the session sends"
+    );
+    #[cfg(feature = "key-matching-listener")]
+    {
+        assert!(
+            tables.local_matches(complete, "r"),
+            "the status counts a queryable whatever its origin"
+        );
+        assert!(!tables.local_matches(Plane::Subscribers, "q"));
+        assert!(!tables.local_matches(any, "k"));
+        assert!(!tables.local_matches(complete, "q"));
+    }
+}
+
 /// An Interest keeps the rest of the key it names as a range of its own key: the tail where the
 /// rest ends the key, the place inside the key where it lies elsewhere, and the key whole by no
 /// declaration where it lies nowhere in the key, which names the same key. Turned red by a rest
@@ -11807,4 +11865,264 @@ fn a_listener_ask_states_its_kind_and_makes_its_callback_by_it() {
         refused.into_callback(),
         EntityCallback::Samples(3)
     ));
+}
+
+/// A get narrowed to one node takes the replies and the Final of the member of a group that is
+/// that node, and none of another member's or of no member named; before it is narrowed it takes
+/// any member's (the CONTROL). Turned red by an admission that does not read the member
+/// (`SessionTables::admit_reply_of`, `answered_by`), or by a leg another member's Final ends
+/// (`SessionTables::answer_leg_of`).
+#[cfg(all(feature = "storage-profile", feature = "addressed-gets"))]
+#[test]
+fn a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone() {
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    use crate::session_zid::SessionZid;
+    let mut tables = of_build::<Calls>();
+    let get = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
+            1,
+        )
+        .unwrap()
+        .handle;
+    assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Members(1), true));
+    let reply = ReplyRef::new(0, "k/0", ReplyKind::Put, b"1");
+    let node: &[u8] = &[0xa1, 0x02];
+    let other: &[u8] = &[0xb0];
+    let admitted = |tables: &mut SessionTables<Calls, Built>, member: Option<&[u8]>| {
+        matches!(
+            tables.admit_reply_from(
+                get,
+                Answering::Reply(&mut open_keys()),
+                ASKED_AT,
+                member,
+                &reply
+            ),
+            ReplyAdmitted::Passed(_)
+        )
+    };
+    assert!(
+        admitted(&mut tables, Some(other)),
+        "CONTROL: a get not narrowed takes any member's reply"
+    );
+    assert!(tables.admit_answers_only_of(get, SessionZid::from([0xa1, 0x02])));
+    assert!(!admitted(&mut tables, Some(other)), "another member's");
+    assert!(!admitted(&mut tables, None), "a reply of no member named");
+    assert!(admitted(&mut tables, Some(node)), "the node's");
+    assert!(
+        admitted(&mut tables, Some(&[0xa1, 0x02, 0, 0])),
+        "the node's id padded with zero bytes names it"
+    );
+    assert_eq!(
+        tables.answer_leg_from(get, ASKED_AT, Some(other)),
+        None,
+        "another member's Final ends nothing"
+    );
+    assert!(admitted(&mut tables, Some(node)), "the get still stands");
+    assert_eq!(
+        tables.answer_leg_from(get, ASKED_AT, Some(node)),
+        Some(LegEnded::Over),
+        "the node's Final ends the get"
+    );
+}
+
+/// The tables of a session whose `declared-key-announce` and `declared-key-retire` are `announce`
+/// and `retire`.
+fn ruled(
+    announce: crate::policy::DeclaredKeyAnnounce,
+    retire: crate::policy::DeclaredKeyRetire,
+) -> SessionTables<Calls, Built> {
+    let mut tables = of_build::<Calls>();
+    tables.rule_keyexprs(announce, retire);
+    tables
+}
+
+/// Where the row of `declared` stands toward the peers.
+fn stage_of<P: crate::bounded::Storage>(
+    tables: &SessionTables<Calls, P>,
+    declared: &KeyexprDeclared,
+) -> KeyexprStage {
+    tables
+        .keyexprs()
+        .get(declared.handle)
+        .expect("the declared row")
+        .stage()
+}
+
+/// Under `at-first-entity` a declaration is the session's alone until its first entity tells it:
+/// a key it begins goes whole, as an entity's key named by it does, and the first tell moves it on
+/// the wire once. Upstream's `at-declare` makes it told. Turned red by a new row made told
+/// whatever the rule (`KeyexprRules::made`), or by a naming that reads a held-back row's id
+/// (`SessionTables::named_at`, `wire_form_under`).
+#[test]
+fn a_declaration_held_back_names_no_key_until_its_first_entity_tells_it() {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    let mut tables = ruled(
+        DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyRetire::AtUndeclare,
+    );
+    let declared = tables.declare_keyexpr("demo/k").unwrap();
+    let by_id = KeyexprRef::by_id(declared.id);
+    assert_eq!(stage_of(&tables, &declared), KeyexprStage::Local);
+    assert!(!tables.names_on_wire(by_id));
+    assert_eq!(
+        tables
+            .named_by("demo/k/x", declared.id)
+            .map(|named| named.wire().id()),
+        Some(0),
+        "a put on it goes whole"
+    );
+    let form = tables.key_form(declared.id, Retraction::AsAnnounced);
+    let sub = tables
+        .declare_subscriber("demo/k/x", Locality::Any, form, 1)
+        .unwrap();
+    let key = tables.subscribers().get(sub.handle).unwrap().key();
+    assert_eq!(
+        tables.wire_of(key).mapping,
+        0,
+        "an entity on it is named whole"
+    );
+
+    assert_eq!(tables.tell_keyexpr(by_id), Some(declared.handle));
+    assert_eq!(tables.tell_keyexpr(by_id), None, "told once");
+    assert_eq!(stage_of(&tables, &declared), KeyexprStage::OnWire);
+    assert!(tables.names_on_wire(by_id));
+    assert_eq!(
+        tables
+            .named_by("demo/k/x", declared.id)
+            .map(|named| named.wire().id()),
+        Some(declared.id)
+    );
+    let key = tables.subscribers().get(sub.handle).unwrap().key();
+    assert_eq!(tables.wire_of(key).mapping, declared.id);
+    // A tell no peer took holds it back again.
+    tables.untell_keyexpr(declared.handle);
+    assert_eq!(stage_of(&tables, &declared), KeyexprStage::Local);
+    assert_eq!(
+        tables.tell_keyexpr(KeyexprRef::by_id(0)),
+        None,
+        "the id 0 names none"
+    );
+
+    // CONTROL: upstream's rule tells a declaration as it is made.
+    let mut upstream = of_build::<Calls>();
+    let told = upstream.declare_keyexpr("demo/k").unwrap();
+    assert_eq!(stage_of(&upstream, &told), KeyexprStage::OnWire);
+    assert_eq!(upstream.tell_keyexpr(KeyexprRef::by_id(told.id)), None);
+}
+
+/// A declaration no peer was told goes with its last holder with nothing to retract, by every way
+/// a declaration goes; a told one is retracted as before. Turned red by a gone declaration that
+/// says it was told whatever its stage (`release_keyexpr`), or a retraction of a held-back one
+/// that answers its id (`SessionTables::retract_keyexpr`, `SessionTables::undeclare_keyexpr`).
+#[test]
+fn a_declaration_no_peer_was_told_goes_with_nothing_to_retract() {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    let mut tables = ruled(
+        DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyRetire::AtUndeclare,
+    );
+    let held = tables.declare_keyexpr("demo/held").unwrap();
+    let gone = tables
+        .let_go_of_keyexpr(held.handle)
+        .expect("the last hold");
+    assert_eq!((gone.id, gone.told), (held.id, false));
+    assert!(tables.keyexprs().is_empty());
+
+    let taken_back = tables.declare_keyexpr("demo/back").unwrap();
+    assert_eq!(tables.undeclare_keyexpr(taken_back.handle), None);
+    assert!(tables.keyexprs().is_empty());
+
+    let retracted = tables.declare_keyexpr("demo/retracted").unwrap();
+    assert_eq!(tables.retract_keyexpr(retracted.handle), None);
+    assert!(tables.keyexprs().is_empty());
+
+    let told = tables.declare_keyexpr("demo/told").unwrap();
+    assert!(tables.tell_keyexpr(KeyexprRef::by_id(told.id)).is_some());
+    let gone = tables
+        .let_go_of_keyexpr(told.handle)
+        .expect("the last hold");
+    assert_eq!((gone.id, gone.told), (told.id, true));
+}
+
+/// Under `at-close` a told declaration's last holder retires it: its row and its id stay, nothing
+/// is answered to retract, an entity's going included, and the next declaration of its key holds
+/// it again under the same id with nothing new to tell. The take-back of a declaration no link
+/// took removes it whatever the rule. Turned red by a release that removes a told row under
+/// `at-close` (`release_keyexpr`), or a declaration that makes a new row beside a retired one
+/// (`SessionTables::declare_keyexpr_on`).
+#[test]
+fn a_retired_declaration_keeps_its_id_and_is_held_again_with_nothing_told() {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    let mut tables = ruled(DeclaredKeyAnnounce::AtDeclare, DeclaredKeyRetire::AtClose);
+    let declared = tables.declare_keyexpr("demo/kept").unwrap();
+    assert_eq!(tables.let_go_of_keyexpr(declared.handle), None);
+    assert_eq!(stage_of(&tables, &declared), KeyexprStage::Retired);
+    assert_eq!(tables.keyexprs().len(), 1, "the row stays");
+    assert_eq!(tables.keyexpr_by_id(declared.id), Some(declared.handle));
+
+    let again = tables.declare_keyexpr("demo/kept").unwrap();
+    assert!(!again.new, "nothing new to tell");
+    assert_eq!((again.handle, again.id), (declared.handle, declared.id));
+    assert_eq!(stage_of(&tables, &again), KeyexprStage::OnWire);
+    assert_eq!(tables.keyexprs().get(again.handle).unwrap().holds(), 1);
+
+    // An entity's going retires the declaration its key is named by, as its holder's does.
+    let form = tables.key_form(again.id, Retraction::AsAnnounced);
+    let sub = tables
+        .declare_subscriber("demo/kept/x", Locality::Any, form, 1)
+        .unwrap();
+    assert_eq!(
+        tables.let_go_of_keyexpr(again.handle),
+        None,
+        "the subscriber holds it"
+    );
+    let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
+    assert_eq!(undeclared.keyexpr, None, "nothing to retract");
+    assert_eq!(stage_of(&tables, &again), KeyexprStage::Retired);
+
+    // A declaration taken back goes, retired or not.
+    let held = tables.declare_keyexpr("demo/kept").unwrap();
+    assert_eq!(tables.undeclare_keyexpr(held.handle), Some(held.id));
+    assert!(tables.keyexprs().is_empty());
+
+    // CONTROL: upstream's rule retracts with the last holder.
+    let mut upstream = of_build::<Calls>();
+    let told = upstream.declare_keyexpr("demo/kept").unwrap();
+    let gone = upstream.let_go_of_keyexpr(told.handle).expect("retracted");
+    assert_eq!((gone.id, gone.told), (told.id, true));
+}
+
+/// A full table under `at-close` makes room of a retired declaration, answered to be retracted,
+/// and refuses while none is retired. Turned red by an eviction that takes a held row, or answers
+/// a retired one untold (`SessionTables::evict_retired_keyexpr`).
+#[test]
+fn a_full_table_makes_room_of_a_retired_declaration() {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    let mut tables = held_tables(&small_rows());
+    tables.rule_keyexprs(DeclaredKeyAnnounce::AtDeclare, DeclaredKeyRetire::AtClose);
+    let first = tables.declare_keyexpr("k/0").unwrap();
+    let second = tables.declare_keyexpr("k/1").unwrap();
+    assert_eq!(
+        tables.declare_keyexpr("other").map(|_| ()),
+        Err(RegisterError::TableFull)
+    );
+    assert_eq!(tables.evict_retired_keyexpr(), None, "none is retired");
+    assert_eq!(tables.let_go_of_keyexpr(first.handle), None);
+    let gone = tables.evict_retired_keyexpr().expect("the retired row");
+    assert_eq!((gone.id, gone.told), (first.id, true));
+    assert_eq!(tables.keyexpr_by_id(first.id), None);
+    assert!(tables.declare_keyexpr("other").is_ok());
+    assert_eq!(
+        stage_of(&tables, &second),
+        KeyexprStage::OnWire,
+        "the held row stays"
+    );
 }

@@ -195,23 +195,68 @@ fn test_path(corpus: &Corpus, test: &str) -> String {
         .unwrap_or_else(|| format!("{TESTS}/{test}"))
 }
 
-fn armings(text: &str) -> BTreeSet<String> {
-    ARMING.findall(text).into_iter().collect()
+/// The script's commands as the shell reads them: a line ending in `\` joined to the next with
+/// one space, each with the number of its first line. A comment's last `\` continues nothing.
+fn logical_lines(text: &str) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = Vec::new();
+    let mut open: Option<(usize, String)> = None;
+    for (number, line) in text.split('\n').enumerate() {
+        let (first, mut joined) = match open.take() {
+            Some((first, head)) => (first, format!("{head} {}", py::lstrip(line))),
+            None => (number + 1, line.to_string()),
+        };
+        if !py::lstrip(line).starts_with('#') && joined.ends_with('\\') {
+            joined.pop();
+            open = Some((first, py::rstrip(&joined).to_string()));
+        } else {
+            out.push((first, joined));
+        }
+    }
+    out.extend(open);
+    out
 }
 
-/// Assignments that are neither an arming nor prose about one, decided by where they sit.
+/// Whether byte `at` of a command sits inside a double-quoted string: a message, never a run.
+fn quoted(line: &str, at: usize) -> bool {
+    let mut inside = false;
+    let mut escaped = false;
+    for c in line[..at].chars() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => inside = !inside,
+            _ => {}
+        }
+    }
+    inside
+}
+
+fn armings(text: &str) -> BTreeSet<String> {
+    logical_lines(text)
+        .iter()
+        .flat_map(|(_, line)| ARMING.findall(line))
+        .collect()
+}
+
+/// Assignments that are neither an arming nor prose about one, decided by where they sit in the
+/// command the shell reads: an arming prefixes `cargo`, after an `env` or across a continued
+/// line too, and prose is a comment, an `echo` or a double-quoted string.
 fn unclassifiable(text: &str) -> Vec<(usize, String, String)> {
     let mut out = Vec::new();
-    for (number, line) in text.split('\n').enumerate() {
+    for (number, line) in logical_lines(text) {
+        let line = line.as_str();
         let nested: BTreeSet<usize> = NESTED.finditer(line).iter().map(|m| m.start()).collect();
         for m in ANY_ASSIGN.finditer(line) {
             if m.g(2).starts_with("cargo") || nested.contains(&m.start()) {
                 continue;
             }
-            if py::lstrip(line).starts_with('#') || line[..m.start()].contains("echo ") {
+            if py::lstrip(line).starts_with('#')
+                || line[..m.start()].contains("echo ")
+                || quoted(line, m.start())
+            {
                 continue;
             }
-            out.push((number + 1, m.g(1).to_string(), m.g(2).to_string()));
+            out.push((number, m.g(1).to_string(), m.g(2).to_string()));
         }
     }
     out
@@ -948,6 +993,29 @@ mod tests {
             [(1, "WZ_P_REQUIRE".to_string(), "Ewire".to_string())]
         );
         assert!(unclassifiable(nested).is_empty());
+    }
+
+    #[test]
+    fn armed_oracle_reads_a_continued_arming_and_a_quoted_message() {
+        // Red if a continued line is read alone: the arming before the `\` prefixes no `cargo`.
+        let text = concat!(
+            "    _runci_guarded_test \"label\" env WZ_X_REQUIRE=1 \\\n",
+            "        cargo test -p x\n",
+            "    _runci_leg absent -- _x_absent \\\n",
+            "        \"  FAIL: absent but WZ_Y_REQUIRE=1 \u{2014} the job\" \\\n",
+            "        \"    provisions it.\"\n",
+            "# a comment ends in \\\n",
+            "WZ_Z_REQUIRE=1 env y\n",
+        );
+        assert_eq!(
+            armings(text).into_iter().collect::<Vec<_>>(),
+            ["WZ_X_REQUIRE"]
+        );
+        // Red if a quoted message is read as code, or a comment's `\` hides the next command.
+        assert_eq!(
+            unclassifiable(text),
+            [(7, "WZ_Z_REQUIRE".to_string(), "env".to_string())]
+        );
     }
 
     #[test]

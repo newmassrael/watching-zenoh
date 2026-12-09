@@ -375,13 +375,19 @@ fn each_declaration_limit_is_the_snapshots_under_the_builds_value() {
             ArenaLimit::MaxPublishers,
             caps::MAX_PUBLISHERS,
             SessionLimits::select_max_publishers,
-            |plan| plan.entities().of_kind(crate::arena::EntityKind::Publisher),
+            |plan| {
+                plan.entities()
+                    .of_kind(wz_session_core::session_tables::EntityKind::Publisher)
+            },
         ),
         (
             ArenaLimit::MaxQueriers,
             caps::MAX_QUERIERS,
             SessionLimits::select_max_queriers,
-            |plan| plan.entities().of_kind(crate::arena::EntityKind::Querier),
+            |plan| {
+                plan.entities()
+                    .of_kind(wz_session_core::session_tables::EntityKind::Querier)
+            },
         ),
         (
             ArenaLimit::MaxMatchingListeners,
@@ -389,7 +395,7 @@ fn each_declaration_limit_is_the_snapshots_under_the_builds_value() {
             SessionLimits::select_max_matching_listeners,
             |plan| {
                 plan.entities()
-                    .of_kind(crate::arena::EntityKind::MatchingListener)
+                    .of_kind(wz_session_core::session_tables::EntityKind::MatchingListener)
             },
         ),
         (
@@ -2796,7 +2802,8 @@ fn the_arena_of_a_session_by_row_measured() {
 #[cfg(not(wz_on_use))]
 #[test]
 fn a_pending_get_keeps_no_place_beside_its_row() {
-    use crate::arena::{EntityKind, HeldPlaces};
+    use crate::arena::HeldPlaces;
+    use wz_session_core::session_tables::EntityKind;
     let place = core::alloc::Layout::new::<u64>();
     let held = HeldPlaces::default()
         .with_entity(EntityKind::PendingGet, place)
@@ -2827,7 +2834,8 @@ fn a_pending_get_keeps_no_place_beside_its_row() {
 #[cfg(not(wz_on_use))]
 #[test]
 fn a_matching_listener_keeps_no_place_beside_its_row() {
-    use crate::arena::{EntityKind, HeldPlaces};
+    use crate::arena::HeldPlaces;
+    use wz_session_core::session_tables::EntityKind;
     let place = core::alloc::Layout::new::<u64>();
     let held = HeldPlaces::default().with_entity(EntityKind::MatchingListener, place);
     let mut plan = ArenaPlan::of(&client_config(), &SessionLimits::defaults())
@@ -2852,7 +2860,8 @@ fn a_matching_listener_keeps_no_place_beside_its_row() {
 #[cfg(not(wz_on_use))]
 #[test]
 fn a_declaration_watch_keeps_no_place_beside_its_row() {
-    use crate::arena::{EntityKind, HeldPlaces};
+    use crate::arena::HeldPlaces;
+    use wz_session_core::session_tables::EntityKind;
     let place = core::alloc::Layout::new::<u64>();
     let held = HeldPlaces::default().with_entity(EntityKind::DeclWatch, place);
     let mut plan = ArenaPlan::of(&client_config(), &SessionLimits::defaults())
@@ -2878,12 +2887,13 @@ fn a_declaration_watch_keeps_no_place_beside_its_row() {
 /// A querier keeps no place of the ABI's, its handle being its engine and its write filter, whose
 /// row keeps its key and its loan: an ABI that names a place for the kind is laid out none, while
 /// the session keeps as many rows of queriers as `MAX_QUERIERS` admits, each a write filter's.
-/// Turned red by places laid out for the kind (`EntityKind::keeps_place` or `place_parts`
+/// Turned red by places laid out for the kind (`keeps_place` or `place_parts`
 /// naming parts for it), or rows no longer counted by its limit.
 #[cfg(not(wz_on_use))]
 #[test]
 fn a_querier_keeps_no_place_beside_its_filters_row() {
-    use crate::arena::{EntityKind, HeldPlaces};
+    use crate::arena::HeldPlaces;
+    use wz_session_core::session_tables::EntityKind;
     let place = core::alloc::Layout::new::<u64>();
     let held = HeldPlaces::default().with_entity(EntityKind::Querier, place);
     assert_eq!(held, HeldPlaces::default(), "the ABI names no place for it");
@@ -2904,12 +2914,13 @@ fn a_querier_keeps_no_place_beside_its_filters_row() {
 /// engine and their id on their session's hub, whose row keeps the rest of them: an ABI that names a
 /// place for either kind is laid out none, while the session still counts its rows of each kind by
 /// its limit in a build with `connectivity`, and none without it. Turned red by places laid out for
-/// either kind (`EntityKind::keeps_place` or `place_parts` naming parts for it), or rows no longer
+/// either kind (`keeps_place` or `place_parts` naming parts for it), or rows no longer
 /// counted by their limits.
 #[cfg(not(wz_on_use))]
 #[test]
 fn an_events_listener_keeps_no_place_beside_its_hubs_row() {
-    use crate::arena::{EntityKind, HeldPlaces};
+    use crate::arena::HeldPlaces;
+    use wz_session_core::session_tables::EntityKind;
     let place = core::alloc::Layout::new::<u64>();
     for (kind, limit) in [
         (
@@ -2950,8 +2961,9 @@ fn an_events_listener_keeps_no_place_beside_its_hubs_row() {
 /// table laid out under the part of its flags twice, turns this red too.
 #[test]
 fn a_plan_with_every_row_holds_exactly_arena_rows() {
-    use crate::arena::{EntityKind, HeldPlaces};
+    use crate::arena::HeldPlaces;
     use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
+    use wz_session_core::session_tables::EntityKind;
 
     let join = GroupJoin {
         endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),

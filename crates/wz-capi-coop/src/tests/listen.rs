@@ -373,15 +373,22 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
     });
 }
 
-/// A connection that arrives when the session holds as many faces as it may is closed unread, and
-/// the faces it holds go on. The control is the same flow with room for one more, where the
-/// connection is kept once the world rests: it is the listener's bound and not its handling of a
-/// raw connection that closes the first. Run under each seed of `SEEDS`.
+/// A connection that arrives when the session holds as many faces as it may is closed unread under
+/// `link-refusal` `fin`, and the faces it holds go on. The control is the same flow with room for
+/// one more, where the connection is kept once the world rests: it is the listener's bound and not
+/// its handling of a raw connection that closes the first. Run under each seed of `SEEDS`.
 #[test]
 fn a_connection_past_max_faces_is_closed_unread() {
+    use wz_session_core::policy::LinkRefusal;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (full, endpoint) = world_listening(&sim, |config| config.max_faces = 1);
+        let (full, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| config.max_faces = 1,
+            |config| refusing(config, LinkRefusal::Fin),
+        );
+        let full = sim.hand(full);
         let _held = world_client(&sim, &endpoint, 3, 0xc1);
         sim.turns_until("the one face to be up", || full.faces_up() == 1);
         let over = raw_dial(&endpoint, 4);
@@ -401,6 +408,67 @@ fn a_connection_past_max_faces_is_closed_unread() {
             !closed_by_peer(&kept),
             "CONTROL: with room for another face the connection is kept"
         );
+    });
+}
+
+/// The session's policies, with `link-refusal` at `value`.
+fn refusing(
+    config: &CoopConfig,
+    value: wz_session_core::policy::LinkRefusal,
+) -> wz_session_core::policy::SessionPolicy {
+    let mut policy = crate::engine::resolve_policy(config);
+    policy
+        .select_link_refusal(value)
+        .expect("policy-selection keeps every value in the test build's domain");
+    policy
+}
+
+/// Read what `stream` holds into `into`: whether the other end has closed it, the end of the
+/// stream read past every byte before it. A stream still open reads nothing more.
+fn read_to_end(stream: &SimStream, into: &mut Vec<u8>) -> bool {
+    let mut buf = [0u8; 256];
+    loop {
+        match stream.try_read(&mut buf) {
+            Ok(Some(0)) | Err(_) => return true,
+            Ok(Some(n)) => into.extend_from_slice(buf.get(..n).unwrap_or_default()),
+            Ok(None) => return false,
+        }
+    }
+}
+
+/// What a peer whose connection a full listener has no room for reads is the session's
+/// `link-refusal` policy: under upstream's `close-with-reason`, a Close of the link with the
+/// reason MAX_LINKS (the stream's two bytes of length, the Close's header with the session flag
+/// clear, the reason), then the stream's end; under `fin`, as zenoh-pico's accept task, the end
+/// alone. Either way the face the listener holds stands. Turned red by a refusal that does not read
+/// the policy (`Session::accept_links`), or a Close that does not reach the stream before its end
+/// (`refuse_with_reason`). Run under each seed of `SEEDS`.
+#[test]
+fn a_full_listener_tells_a_refused_connection_why_where_the_policy_says() {
+    use wz_session_core::policy::LinkRefusal;
+    each_seed(|seed| {
+        for (value, told) in [
+            (LinkRefusal::CloseWithReason, &[2u8, 0, 0x03, 0x04][..]),
+            (LinkRefusal::Fin, &[][..]),
+        ] {
+            let sim = Sim::new(seed);
+            let (full, endpoint) = world_listener_under(
+                &sim,
+                SESSION_HOST,
+                |config| config.max_faces = 1,
+                |config| refusing(config, value),
+            );
+            let full = sim.hand(full);
+            let _held = world_client(&sim, &endpoint, 3, 0xc1);
+            sim.turns_until("the one face to be up", || full.faces_up() == 1);
+            let over = raw_dial(&endpoint, 4);
+            let mut read = Vec::new();
+            sim.turns_until("the listener, full, to close the connection", || {
+                read_to_end(&over, &mut read)
+            });
+            assert_eq!(read, told, "{value:?}: what the refused peer reads");
+            assert_eq!(full.faces_up(), 1, "{value:?}: the face it holds stands");
+        }
     });
 }
 

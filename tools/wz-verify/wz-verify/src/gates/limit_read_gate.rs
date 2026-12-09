@@ -105,6 +105,21 @@ pub const ALLOWED: &[Site] = &[
         "_",
         "a build-time assertion on the storage the constant sizes: a held row is linked by its place counted from one, in a u16",
     ),
+    Site::new(
+        "crates/wz-session-core/src/process_limits.rs",
+        "e2e_sender_slots",
+        "the limit of a build without the capability that reads it (`e2e-sender-demux`): no runtime row exists then, so the build's E2E_SENDER_SLOTS is the bound every reader of the row takes",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/process_limits.rs",
+        "instance_key_fields",
+        "the limit of a build without the capability that reads it (`instance-key`): no runtime row exists then, so the build's INSTANCE_KEY_FIELDS is the bound every reader of the row takes",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/process_limits.rs",
+        "instances_per_message",
+        "the limit of a build without the capability that reads it (`instance-key`): no runtime row exists then, so the build's INSTANCES_PER_MESSAGE is the bound every reader of the row takes",
+    ),
 ];
 
 /// A site that reads a snapshot it built itself from another statement than its creator's, so
