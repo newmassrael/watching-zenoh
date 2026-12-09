@@ -425,21 +425,6 @@ const KEY: &str = "demo/example/shm-session-keys";
 /// for it (the receiver leaves once it holds both payloads).
 const RECEIVER_SECONDS: &str = "60";
 
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<PathBuf> {
-    match zenoh_c_oracle() {
-        Some((include, _libdir, _examples)) => Some(include),
-        None => {
-            eprintln!(
-                "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers \
-                 and libzenohc.so (default prefix ~/.local, override WZ_ZENOH_C_PREFIX). \
-                 Layer C1cc with WZ_C1CC_REQUIRE=1 fails instead of skipping."
-            );
-            None
-        }
-    }
-}
-
 /// Whether `include` is an oracle without the shared-memory and unstable arms, where neither the
 /// provider nor `z_bytes_as_loaned_shm` is declared.
 fn lacks_the_shm_arm(include: &Path) -> bool {
@@ -474,7 +459,7 @@ fn compile(name: &str, source: &str, include: &Path, work: &Path, arm: Arm) -> B
     std::fs::write(src_dir.join(format!("{name}.c")), source).expect("write the source");
     let (libdir, link) = match arm {
         Arm::Reference => {
-            let reference = zenoh_c_shared_library().expect("the oracle resolved above");
+            let reference = zenoh_c_shared_library();
             let libdir = reference
                 .parent()
                 .expect("libzenohc.so has a parent")
@@ -605,9 +590,7 @@ fn expected_rows(case: &PromotionCase) -> Vec<String> {
 /// Run every case with the real library's sender first, holding it to upstream's rule, then with
 /// wz's, holding it to what the real library did.
 fn promotion_differential(cases: &[PromotionCase]) {
-    let Some(include) = oracle_or_note() else {
-        return;
-    };
+    let (include, _, _) = zenoh_c_oracle();
     if lacks_the_shm_arm(&include) {
         eprintln!(
             "skip: this zenoh-c oracle is built without Z_FEATURE_SHARED_MEMORY and \
@@ -828,9 +811,7 @@ fn segments_by_mode(probe: &Built, work: &Path) -> [i64; 3] {
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn the_shared_memory_mode_decides_whether_the_open_maps_the_subsystem_on_wz_and_libzenohc() {
-    let Some(include) = oracle_or_note() else {
-        return;
-    };
+    let (include, _, _) = zenoh_c_oracle();
     if lacks_the_shm_arm(&include) {
         eprintln!(
             "skip: this zenoh-c oracle is built without Z_FEATURE_SHARED_MEMORY and \

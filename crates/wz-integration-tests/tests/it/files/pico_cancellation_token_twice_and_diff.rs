@@ -81,7 +81,7 @@
 //! on every path, so a count read either side of the cancel says exactly when
 //! the get ended.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
@@ -407,21 +407,6 @@ fn run_both_arms() -> (String, String) {
     (wz_stdout, ref_stdout)
 }
 
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<PathBuf> {
-    let lib = zenoh_pico_library_dir().join("libzenohpico.so");
-    if lib.is_file() {
-        return Some(lib);
-    }
-    eprintln!(
-        "skip: the zenoh-pico ORACLE is absent. This leg needs the CMake-built \
-         libzenohpico.so and its generated config.h — run \
-         scripts/build-zenoh-pico-cli.sh. Hosted CI provisions it before the \
-         sweep that runs this, so a skip here is a LOCAL gap, not a passing run."
-    );
-    None
-}
-
 /// The lines that must appear on EITHER arm before the two are compared.
 ///
 /// R311y570: a diff gate is an EQUALITY, and two arms that both ignored the
@@ -489,9 +474,7 @@ fn assert_anchored(arm: &str, stdout: &str) {
 #[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
             whose ignored-test sweep carries no --skip token this file matches"]
 fn cancellation_token_stops_a_get_identically_on_wz_and_libzenohpico() {
-    if oracle_or_note().is_none() {
-        return;
-    }
+    zenoh_pico_shared_library();
     let (wz_stdout, ref_stdout) = run_both_arms();
 
     assert_anchored("REFERENCE", &ref_stdout);

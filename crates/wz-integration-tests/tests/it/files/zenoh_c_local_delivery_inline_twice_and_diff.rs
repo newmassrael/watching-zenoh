@@ -21,7 +21,6 @@
 //! a get (the queryable, its reply, the reply's callback and the final, all before `z_get`
 //! returns), a get from inside a callback, and a subscriber declared from inside one.
 
-use std::path::PathBuf;
 use std::process::Command;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
@@ -216,20 +215,6 @@ query@c replied@c reply@c done@c [ret:get] \
 g-begin@c query@c replied@c reply@c done@c g-end@c [ret:put-that-gets] \
 d-begin@c sub-fresh@c d-end@c [ret:put-that-declares]";
 
-fn oracle_or_note() -> Option<PathBuf> {
-    match zenoh_c_oracle() {
-        Some((include, _libdir, _examples)) => Some(include),
-        None => {
-            eprintln!(
-                "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers \
-                 and libzenohc.so (default prefix ~/.local, override WZ_ZENOH_C_PREFIX). \
-                 Layer C1cc with WZ_C1CC_REQUIRE=1 fails instead of skipping."
-            );
-            None
-        }
-    }
-}
-
 /// Run the probe linked to `libdir`'s library and return its one line of log.
 fn run(exe: &std::path::Path, libdir: &std::path::Path) -> String {
     let out = Command::new(exe)
@@ -252,16 +237,14 @@ fn run(exe: &std::path::Path, libdir: &std::path::Path) -> String {
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_delivery_a_session_makes_to_itself_runs_inside_the_call_on_wz_and_libzenohc() {
-    let Some(include) = oracle_or_note() else {
-        return;
-    };
+    let (include, _, _) = zenoh_c_oracle();
     assert_zenoh_c_arm_pairing(&include);
     let work = tempfile::tempdir().expect("tempdir for the compiled programs");
     let src = work.path().join("src");
     std::fs::create_dir_all(&src).expect("source dir");
     std::fs::write(src.join("inline_probe.c"), PROBE).expect("write the source");
 
-    let reference_lib = zenoh_c_shared_library().expect("the oracle resolved above");
+    let reference_lib = zenoh_c_shared_library();
     let reference_dir = reference_lib.parent().expect("libzenohc.so has a parent");
     let wz_lib = wz_capi_c_cdylib();
     let wz_dir = wz_lib.parent().expect("cdylib has a parent");

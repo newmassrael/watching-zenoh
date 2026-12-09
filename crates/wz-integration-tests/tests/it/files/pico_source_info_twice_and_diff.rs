@@ -55,7 +55,7 @@
 //! in), never the zid bytes. Printing them would make the diff fail for the one
 //! reason that is not a defect — the same rule the zenoh-c adjudicator records.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
@@ -283,21 +283,6 @@ fn run_both_arms() -> (String, String) {
     (wz_stdout, ref_stdout)
 }
 
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<PathBuf> {
-    let lib = zenoh_pico_library_dir().join("libzenohpico.so");
-    if lib.is_file() {
-        return Some(lib);
-    }
-    eprintln!(
-        "skip: the zenoh-pico ORACLE is absent. This leg needs the CMake-built \
-         libzenohpico.so and its generated config.h — run \
-         scripts/build-zenoh-pico-cli.sh. Hosted CI provisions it before the \
-         sweep that runs this, so a skip here is a LOCAL gap, not a passing run."
-    );
-    None
-}
-
 /// THE ADJUDICATOR: a patched upstream program carries a `source_info`
 /// identically on wz's pico ABI and on the real `libzenohpico.so`.
 ///
@@ -314,9 +299,7 @@ fn oracle_or_note() -> Option<PathBuf> {
 #[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
             whose ignored-test sweep carries no --skip token this file matches"]
 fn a_patched_upstream_put_carries_source_info_identically_on_wz_and_libzenohpico() {
-    if oracle_or_note().is_none() {
-        return;
-    }
+    zenoh_pico_shared_library();
     let (wz_stdout, ref_stdout) = run_both_arms();
 
     // Asserted BEFORE the diff: two empty captures are equal, and an equality

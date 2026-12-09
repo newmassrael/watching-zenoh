@@ -216,21 +216,6 @@ const PUTTER_OPENED: &str = "open=0 cfg=0";
 const PUT_SECS: u32 = 3;
 const LISTEN_SECS: u32 = 7;
 
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<PathBuf> {
-    match zenoh_c_oracle() {
-        Some((include, _libdir, _examples)) => Some(include),
-        None => {
-            eprintln!(
-                "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers \
-                 and libzenohc.so (default prefix ~/.local, override WZ_ZENOH_C_PREFIX). \
-                 Layer C1cd with WZ_C1CD_REQUIRE=1 fails instead of skipping."
-            );
-            None
-        }
-    }
-}
-
 /// One program compiled against one library: the executable and the directory its library is in.
 struct Built {
     exe: PathBuf,
@@ -255,15 +240,15 @@ fn compile(source_dir: &Path, out: &Path, include: &Path, libdir: &Path, link: &
     }
 }
 
-fn programs() -> Option<Programs> {
-    let include = oracle_or_note()?;
+fn programs() -> Programs {
+    let (include, _, _) = zenoh_c_oracle();
     assert_zenoh_c_arm_pairing(&include);
     let work = tempfile::tempdir().expect("tempdir for the compiled programs");
     let src = work.path().join("src");
     std::fs::create_dir_all(&src).expect("source dir");
     std::fs::write(src.join("qos_node.c"), QOS_NODE).expect("write the source");
 
-    let reference_lib = zenoh_c_shared_library().expect("the oracle resolved above");
+    let reference_lib = zenoh_c_shared_library();
     let reference_dir = reference_lib.parent().expect("libzenohc.so has a parent");
     let wz_lib = wz_capi_c_cdylib();
     let wz_dir = wz_lib.parent().expect("cdylib has a parent");
@@ -281,11 +266,11 @@ fn programs() -> Option<Programs> {
         wz_dir,
         "wz_capi_c",
     );
-    Some(Programs {
+    Programs {
         _work: work,
         reference,
         wz,
-    })
+    }
 }
 
 /// A running copy of the program, read line by line.
@@ -357,9 +342,7 @@ fn observed(subscriber: &Built, putter: &Built, rule: bool) -> (String, String, 
 #[ignore = "compiles a C program against libzenohc and wz-capi-c and runs it on loopback; \
             needs the machine-local zenoh-c oracle; run-ci Layer C1cd drives it"]
 fn a_publication_rule_overwrites_the_qos_of_its_keys_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     let mut disagreements = Vec::new();
     for (rule, expect) in [(false, UNRULED), (true, RULED)] {
         let oracle = observed(&programs.reference, &programs.reference, rule);

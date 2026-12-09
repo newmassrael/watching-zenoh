@@ -1454,19 +1454,27 @@ pub mod common {
     /// The zenoh-c ORACLE: its include dir, its library dir, and its example corpus.
     ///
     /// The `zenoh-c` test fixture unless the caller names its own (`zenoh_c_locations`), so a
-    /// test run by name provides it as a lane does. `None` when a part is missing from the
-    /// locations read.
-    pub fn zenoh_c_oracle() -> Option<(PathBuf, PathBuf, PathBuf)> {
+    /// test run by name provides it as a lane does. A part missing from the locations read fails
+    /// the caller with the part and the path: the oracle is something the tree makes, so its
+    /// absence is never a reason to skip.
+    pub fn zenoh_c_oracle() -> (PathBuf, PathBuf, PathBuf) {
         let (prefix, examples) = zenoh_c_provided();
         let include = prefix.join("include");
         let libdir = prefix.join("lib");
-        if !include.join("zenoh.h").is_file()
-            || !libdir.join("libzenohc.so").is_file()
-            || !examples.join("z_put.c").is_file()
-        {
-            return None;
+        for (part, path) in [
+            ("headers", include.join("zenoh.h")),
+            ("library", libdir.join("libzenohc.so")),
+            ("examples", examples.join("z_put.c")),
+        ] {
+            assert!(
+                path.is_file(),
+                "the zenoh-c oracle has no {part} at {}: a location named by WZ_ZENOH_C_PREFIX, \
+                 WZ_ZENOH_C_EXAMPLES or WZ_ZENOH_C_REF lacks it, or the zenoh-c fixture is not \
+                 whole (python3 scripts/lib/fixtures.py ensure zenoh-c)",
+                path.display()
+            );
         }
-        Some((include, libdir, examples))
+        (include, libdir, examples)
     }
 
     /// The REAL `libzenohc.so` — the zenoh-c ORACLE, as an artifact.
@@ -1481,12 +1489,10 @@ pub mod common {
     ///
     /// It is exactly what made `api-compat-c` carry no reference-implementation
     /// proof while a twice-and-diff against that very library ran on every C1cc
-    /// pass. Returns `None` rather than panicking, because the oracle is
-    /// machine-local and each caller decides whether absence is a skip.
-    pub fn zenoh_c_shared_library() -> Option<PathBuf> {
-        let (_include, libdir, _examples) = zenoh_c_oracle()?;
-        let path = libdir.join("libzenohc.so");
-        path.is_file().then_some(path)
+    /// pass. Made present and checked by `zenoh_c_oracle`, which fails the caller when it cannot.
+    pub fn zenoh_c_shared_library() -> PathBuf {
+        let (_include, libdir, _examples) = zenoh_c_oracle();
+        libdir.join("libzenohc.so")
     }
 
     /// Compile ONE upstream zenoh-c example against a chosen library.
