@@ -30,18 +30,14 @@
 //! No lane off the ledger stops between two or more checks: a line ending `|| return 1` that runs
 //! a gate, a `cargo` command or a `_runci_guarded_test` is a check, a gate's spellings and modes
 //! counting as one, and a lane with two of them is a finding of its own, since the first red hides
-//! the rest. Every lane is on the ledger, so there is no count of these left to hold.
+//! the rest.
 //!
-//! # The ratchet
-//!
-//! One count of what still hides a red, held by `RATCHET` at exactly what the script has, so it can
-//! only fall: a rise is a finding, and a fall is a finding until `RATCHET` is lowered to it. It is
-//! the number of `cargo test` commands anywhere in the script that can run more than one test
-//! binary and carry no `--no-fail-fast`, so the first binary that fails stops the rest unseen. One
-//! binary is one package (at most one `-p`, no `--workspace`) and exactly one target (`--lib`,
-//! `--doc`, or one `--test`, `--bin`, `--example` or `--bench`); `"${WZ_TEST_ARGS[@]}"` and
-//! `"${WZ_TEST_TARGET[@]}"` are one `--test`, which is all `wz_test_args` writes there
-//! (`scripts/lib/test_target.sh`). A target this reader cannot see, such as one a variable holds,
+//! No `cargo test` anywhere in the script can run more than one test binary and carry no
+//! `--no-fail-fast`, since the first binary that fails would stop the rest unseen; each such
+//! command is a finding of its own, by line. One binary is one package (at most one `-p`, no
+//! `--workspace`) and exactly one target (`--lib`, `--doc`, or one `--test`, `--bin`,
+//! `--example` or `--bench`); `"${WZ_TEST_ARGS[@]}"` and `"${WZ_TEST_TARGET[@]}"` are one
+//! `--test`, which is all `wz_test_args` writes there (`scripts/lib/test_target.sh`). A target this reader cannot see, such as one a variable holds,
 //! is not one target. A function that runs `cargo` with its own arguments (`cargo "$@"`, the
 //! lanes' `_<lane>_cargo` wrappers) is read as `cargo` where it is called, and a leg's command
 //! (`_runci_leg <leg> ... -- <command>`) is read as that command.
@@ -119,16 +115,6 @@ static RETURN_TRAP: LazyLock<Re> = LazyLock::new(|| {
 });
 static SETTLE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r#"_runci_legs_settle\s+"\$name""#, pyre::NONE));
-
-/// The count of [the ratchet](self#the-ratchet).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Ratchet {
-    /// `cargo test` commands that can run more than one test binary with no `--no-fail-fast`.
-    pub fail_fast: usize,
-}
-
-/// What the script holds today. Lowered with every command that leaves the count; never raised.
-pub const RATCHET: Ratchet = Ratchet { fail_fast: 10 };
 
 /// A numbered line.
 type Numbered = Vec<(usize, String)>;
@@ -694,7 +680,7 @@ fn check_ledger(lane: &str, code: &[(usize, String)]) -> (Vec<String>, usize) {
 }
 
 /// The findings and the summary for one run-ci.sh text.
-pub fn grade(text: &str, ratchet: &Ratchet) -> (Vec<String>, String) {
+pub fn grade(text: &str) -> (Vec<String>, String) {
     let mut findings = Vec::new();
     let table = lanes(text);
     if table.is_empty() {
@@ -787,37 +773,23 @@ pub fn grade(text: &str, ratchet: &Ratchet) -> (Vec<String>, String) {
                 .to_string(),
         );
     }
-    let tests = fail_fast_tests(text, &wrappers);
-    let (count, held) = (tests.len(), ratchet.fail_fast);
-    let what = "`cargo test` command(s) can run more than one test binary with no `--no-fail-fast`";
-    match count.cmp(&held) {
-        std::cmp::Ordering::Greater => {
-            let which = tests
-                .iter()
-                .map(|(n, l)| format!("line {n} `{}`", first_chars(py::strip(l), 60)))
-                .collect::<Vec<_>>()
-                .join("; ");
-            findings.push(format!(
-                "{count} {what}, where the ratchet holds {held}; the first red in each hides the \
-                 rest: {which}"
-            ));
-        }
-        std::cmp::Ordering::Less => findings.push(format!(
-            "{count} {what}, where the ratchet holds {held}; lower it to {count} in this file so \
-             the count cannot rise back"
-        )),
-        std::cmp::Ordering::Equal => {}
+    for (n, l) in fail_fast_tests(text, &wrappers) {
+        findings.push(format!(
+            "line {n}: `{}` can run more than one test binary with no `--no-fail-fast`; the \
+             first red binary hides the rest, so add `--no-fail-fast` or name one target",
+            first_chars(py::strip(&l), 60)
+        ));
     }
     let summary = format!(
-        "{} lane(s), {ledger_lanes} on the leg ledger with {legs} leg(s); {count} multi-binary \
-         `cargo test` without `--no-fail-fast`, as the ratchet holds",
+        "{} lane(s), {ledger_lanes} on the leg ledger with {legs} leg(s); every `cargo test` runs \
+         past a red binary",
         table.len()
     );
     (findings, summary)
 }
 
-/// The script's `check` over a tree, graded with `ratchet` (the gate passes [`RATCHET`]).
-fn check_with(corpus: &Corpus, root: &Path, ratchet: &Ratchet) -> Report {
+/// The script's `check` over a tree.
+fn check_with(corpus: &Corpus, root: &Path) -> Report {
     let path = root.join(RUN_CI);
     let shown = path.display();
     let text = match corpus.text(RUN_CI) {
@@ -834,7 +806,7 @@ fn check_with(corpus: &Corpus, root: &Path, ratchet: &Ratchet) -> Report {
             ))
         }
     };
-    let (findings, summary) = grade(&text, ratchet);
+    let (findings, summary) = grade(&text);
     let mut report = Report::default();
     for finding in &findings {
         report.err(format!("  runci-leg-ledger: FAIL -- {finding}"));
@@ -893,16 +865,12 @@ fn fixture(ledger: &str, stopper: &str, dispatch: &str) -> String {
     format!("{RUNTIME}{ledger}{stopper}{dispatch}")
 }
 
-/// One arm: its label, the text, the finding it must produce (none: no finding at all) and the
-/// ratchet it is graded with.
+/// One arm: its label, the text and the finding it must produce (none: no finding at all).
 struct Arm {
     label: &'static str,
     text: String,
     needle: Option<&'static str>,
-    ratchet: Ratchet,
 }
-
-const NOTHING_HELD: Ratchet = Ratchet { fail_fast: 0 };
 
 fn arms() -> Vec<Arm> {
     let clean = fixture(LEDGER, STOPPER, DISPATCH_TABLE);
@@ -910,7 +878,6 @@ fn arms() -> Vec<Arm> {
         label,
         text,
         needle,
-        ratchet: NOTHING_HELD,
     };
     let in_b = |line: &str| {
         clean.replacen(
@@ -920,8 +887,7 @@ fn arms() -> Vec<Arm> {
         )
     };
     const STOPS: &str = "stops between two or more checks off the leg ledger";
-    const FAST: &str =
-        "command(s) can run more than one test binary with no `--no-fail-fast`, where";
+    const FAST: &str = "can run more than one test binary with no `--no-fail-fast`; the first";
     let wired = clean.replace(
         "python3 scripts/lib/one.py",
         "bash scripts/wz-verify.sh one",
@@ -1114,30 +1080,14 @@ fn arms() -> Vec<Arm> {
             two_gates.clone(),
             Some(STOPS),
         ),
-        Arm {
-            ratchet: Ratchet { fail_fast: 1 },
-            ..arm(
-                "the same lane, which no ratchet holds",
-                two_gates,
-                Some(STOPS),
-            )
-        },
-        Arm {
-            ratchet: Ratchet { fail_fast: 1 },
-            ..arm(
-                "a fail-fast ratchet at what the script has",
-                in_b("cargo test --workspace"),
-                None,
-            )
-        },
-        Arm {
-            ratchet: Ratchet { fail_fast: 1 },
-            ..arm(
-                "a fail-fast ratchet above what the script has",
-                clean.clone(),
-                Some("lower it to 0"),
-            )
-        },
+        arm(
+            "two fail-fast tests, each its own finding",
+            two_gates.replace(
+                "    return 0\n}\n",
+                "    cargo test --workspace\n    cargo test -p x --tests\n    return 0\n}\n",
+            ),
+            Some("`cargo test -p x --tests` can run more than one test binary"),
+        ),
         arm(
             "a gate and a cargo command that stop at the first red",
             clean.replace(
@@ -1282,7 +1232,7 @@ fn arms() -> Vec<Arm> {
 
 /// Whether an arm behaves as claimed, and what it found.
 fn behaves(arm: &Arm) -> (bool, Vec<String>) {
-    let (findings, _) = grade(&arm.text, &arm.ratchet);
+    let (findings, _) = grade(&arm.text);
     let ok = match arm.needle {
         None => findings.is_empty(),
         Some(needle) => findings.iter().any(|f| f.contains(needle)),
@@ -1339,7 +1289,7 @@ impl Gate for RunciLegLedgerGate {
 
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
-            Ok(corpus) => check_with(corpus, cx.root(), &RATCHET),
+            Ok(corpus) => check_with(corpus, cx.root()),
             Err(e) => Report::refused(format!(
                 "  runci-leg-ledger: FAIL -- cannot read {}: {e}",
                 cx.root().join(RUN_CI).display()
@@ -1374,7 +1324,7 @@ mod tests {
     #[test]
     fn every_selftest_arm_behaves_as_claimed() {
         let all = arms();
-        assert_eq!(all.len(), 53);
+        assert_eq!(all.len(), 51);
         for arm in &all {
             let (ok, findings) = behaves(arm);
             assert!(ok, "{}: {findings:?}", arm.label);
@@ -1383,7 +1333,7 @@ mod tests {
         assert_eq!(report.code, 0);
         assert!(report
             .stdout
-            .ends_with("runci-leg-ledger selftest: 53/53 arm(s) behaved as claimed\n"));
+            .ends_with("runci-leg-ledger selftest: 51/51 arm(s) behaved as claimed\n"));
         assert!(report.stdout.starts_with(
             "  ok   a clean ledger lane and a one-gate stopper pass\n  ok   the open names"
         ));
@@ -1397,12 +1347,12 @@ mod tests {
 
     #[test]
     fn the_clean_fixture_counts_its_lanes_and_legs() {
-        let (findings, summary) = grade(&fixture(LEDGER, STOPPER, DISPATCH_TABLE), &NOTHING_HELD);
+        let (findings, summary) = grade(&fixture(LEDGER, STOPPER, DISPATCH_TABLE));
         assert_eq!(findings, Vec::<String>::new());
         assert_eq!(
             summary,
-            "2 lane(s), 1 on the leg ledger with 6 leg(s); 0 multi-binary `cargo test` without \
-             `--no-fail-fast`, as the ratchet holds"
+            "2 lane(s), 1 on the leg ledger with 6 leg(s); every `cargo test` runs past a red \
+             binary"
         );
     }
 
@@ -1445,50 +1395,25 @@ mod tests {
     #[test]
     fn the_tree_is_reported_on_its_streams() {
         let root = Path::new("/nonexistent");
-        let missing = check_with(
-            &Corpus::in_memory(Vec::<(&str, &str)>::new()),
-            root,
-            &NOTHING_HELD,
-        );
+        let missing = check_with(&Corpus::in_memory(Vec::<(&str, &str)>::new()), root);
         assert_eq!(missing.code, 1);
         assert_eq!(
             missing.stderr,
             "  runci-leg-ledger: FAIL -- cannot read /nonexistent/scripts/run-ci.sh: [Errno 2] No \
              such file or directory: '/nonexistent/scripts/run-ci.sh'\n"
         );
-        // The fixture is graded with a ratchet of its own, so what the tree's `RATCHET` holds
-        // moves nothing here.
         let text = fixture(LEDGER, STOPPER, DISPATCH_TABLE);
-        let report = check_with(
-            &Corpus::in_memory([(RUN_CI, text.as_str())]),
-            root,
-            &Ratchet { fail_fast: 2 },
-        );
-        assert_eq!(report.code, 1);
-        assert_eq!(report.stdout, "");
-        assert_eq!(
-            report.stderr,
-            "  runci-leg-ledger: FAIL -- 0 `cargo test` command(s) can run more than one test \
-             binary with no `--no-fail-fast`, where the ratchet holds 2; lower it to 0 in this \
-             file so the count cannot rise back\n"
-        );
-        // A script with exactly what the ratchet holds passes.
-        let held = format!("{text}cargo test --workspace\ncargo test --workspace\n");
-        let report = check_with(
-            &Corpus::in_memory([(RUN_CI, held.as_str())]),
-            root,
-            &Ratchet { fail_fast: 2 },
-        );
+        let report = check_with(&Corpus::in_memory([(RUN_CI, text.as_str())]), root);
         assert_eq!((report.code, report.stderr.as_str()), (0, ""));
         assert_eq!(
             report.stdout,
-            "  runci-leg-ledger: OK (2 lane(s), 1 on the leg ledger with 6 leg(s); 2 multi-binary \
-             `cargo test` without `--no-fail-fast`, as the ratchet holds)\n"
+            "  runci-leg-ledger: OK (2 lane(s), 1 on the leg ledger with 6 leg(s); every `cargo \
+             test` runs past a red binary)\n"
         );
     }
 
     #[test]
-    fn a_lane_that_stops_between_checks_is_refused_whatever_the_ratchet_holds() {
+    fn a_lane_that_stops_between_checks_is_refused() {
         let root = Path::new("/nonexistent");
         let text = fixture(LEDGER, STOPPER, DISPATCH_TABLE).replace(
             "    python3 scripts/lib/three.py || return 1\n",
@@ -1498,51 +1423,50 @@ mod tests {
             .split('\n')
             .position(|l| l.contains("cargo build -p x"))
             .unwrap();
-        for fail_fast in [0, 1, usize::MAX] {
-            let report = check_with(
-                &Corpus::in_memory([(RUN_CI, text.as_str())]),
-                root,
-                &Ratchet { fail_fast },
-            );
-            assert_eq!(report.code, 1, "fail_fast {fail_fast}");
-            assert!(
-                report.stderr.contains(&format!(
-                    "  runci-leg-ledger: FAIL -- Layer B stops between two or more checks off the \
-                     leg ledger (line {at}, three); the first red hides the rest, so put the lane \
-                     on the ledger\n"
-                )),
-                "{}",
-                report.stderr
-            );
-        }
-    }
-
-    #[test]
-    fn a_fail_fast_count_above_the_ratchet_names_each_command() {
-        let root = Path::new("/nonexistent");
-        let text = format!(
-            "{}cargo test --workspace\ncargo test -p x --test y --test z\n",
-            fixture(LEDGER, STOPPER, DISPATCH_TABLE)
-        );
-        let report = check_with(
-            &Corpus::in_memory([(RUN_CI, text.as_str())]),
-            root,
-            &Ratchet { fail_fast: 1 },
-        );
+        let report = check_with(&Corpus::in_memory([(RUN_CI, text.as_str())]), root);
         assert_eq!(report.code, 1);
         assert_eq!(report.stdout, "");
-        let lines = text.split('\n').count();
         assert_eq!(
             report.stderr,
             format!(
-                "  runci-leg-ledger: FAIL -- 2 `cargo test` command(s) can run more than one test \
-                 binary with no `--no-fail-fast`, where the ratchet holds 1; the first red in \
-                 each hides the rest: line {} `cargo test --workspace`; line {} `cargo test -p x \
-                 --test y --test z`\n",
-                lines - 2,
-                lines - 1
+                "  runci-leg-ledger: FAIL -- Layer B stops between two or more checks off the leg \
+                 ledger (line {at}, three); the first red hides the rest, so put the lane on the \
+                 ledger\n"
             )
         );
+    }
+
+    #[test]
+    fn every_fail_fast_test_is_refused_by_its_line() {
+        let root = Path::new("/nonexistent");
+        let base = fixture(LEDGER, STOPPER, DISPATCH_TABLE);
+        let text = format!("{base}cargo test --workspace\ncargo test -p x --test y --test z\n");
+        let report = check_with(&Corpus::in_memory([(RUN_CI, text.as_str())]), root);
+        assert_eq!(report.code, 1);
+        assert_eq!(report.stdout, "");
+        let lines = text.split('\n').count();
+        let finding = |n: usize, cmd: &str| {
+            format!(
+                "  runci-leg-ledger: FAIL -- line {n}: `{cmd}` can run more than one test binary \
+                 with no `--no-fail-fast`; the first red binary hides the rest, so add \
+                 `--no-fail-fast` or name one target\n"
+            )
+        };
+        assert_eq!(
+            report.stderr,
+            format!(
+                "{}{}",
+                finding(lines - 2, "cargo test --workspace"),
+                finding(lines - 1, "cargo test -p x --test y --test z")
+            )
+        );
+        // The same two commands, each running past a red binary, pass.
+        let control = format!(
+            "{base}cargo test --workspace --no-fail-fast\n\
+             cargo test -p x --test y --test z --no-fail-fast\n"
+        );
+        let report = check_with(&Corpus::in_memory([(RUN_CI, control.as_str())]), root);
+        assert_eq!((report.code, report.stderr.as_str()), (0, ""));
     }
 
     #[test]
