@@ -822,6 +822,94 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'pinned-library/C1pl') }}
         run: bash scripts/run-ci.sh --layer C1pl
 
+  # Layer Zpu, in a job of its own: zenoh-pico's own programs on the release profile's POSIX library
+  # without std (release-proof row L23), each scenario with zenoh-pico in the library's place first
+  # as the control. It is where the library is judged on the scenarios a Windows host cannot carry
+  # (pico_upstream_programs.py HOST_CANNOT_CARRY): zenoh-pico itself fails them there, so the
+  # Platform night's `pico-upstream-windows` reads the host on them and this host reads the library.
+  # A night's lane because it builds the library, zenoh-pico, the router and Mbed TLS and plays over
+  # a hundred scenarios twice each, which no push affords (PUSH TIER); as a lane step it is planned by
+  # its digest like every other (scripts/lib/lane_verdicts.py), so a night whose key did not move
+  # reuses its last pass.
+  #
+  # Its apt list: valgrind, which zenoh-pico's leak script runs its programs under; the cmake that
+  # builds zenoh-pico's control and Mbed TLS is the runner image's. The router is built from its pinned source by
+  # scripts/build-zenohd.sh with the channel its release declares, installed here as the interop
+  # job installs it; the run provides the router, Mbed TLS and kconfiglib itself.
+  #
+  # NO BUDGET GATE YET, on the precedent of `pico-client-only`: the first hosted run is the
+  # measurement. The Windows night's same run took 67 to 70 minutes with its control (Platform run
+  # 48121151063); the deadline the lane gives the scenarios (WZ_PICO_UPSTREAM_SECONDS, 6600 s) ends
+  # their last play inside the step's 130 minutes after the builds.
+  pico-upstream-linux:
+    name: zenoh-pico's programs on the release profile's Linux library (Layer Zpu)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: Restore apt archives (R311y882 — keep the mirror off the path)
+        id: apt-archives
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}
+          restore-keys: |
+            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}-
+
+      - name: Install system dependencies
+        run: |
+          bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
+
+      - name: Save apt archives
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Install the Rust toolchain the pinned zenoh release declares
+        # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
+        # read from the release record, as the interop job reads it.
+        run: |
+          set -euo pipefail
+          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
+          echo "zenoh's pinned release declares $channel"
+          rustup toolchain install "$channel" --profile minimal
+
+      - name: Cache Cargo registry + build artifacts
+        # A READER of the `ci` job's entry (class `rust-ci`); see there.
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+          add-job-id-key: "false"
+          save-if: "false"
+          workspaces: |
+            crates -> target
+            vendor/sce -> target
+
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
+      - name: Layer Zpu — zenoh-pico's own programs on the library, zenoh-pico as the control
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 130
+        run: bash scripts/run-ci.sh --layer Zpu
+
   # Layers C1pw and C1pd, in a job of their own: each release profile's library (the two arms of
   # configs/profiles/host-peer-ext-admin*.conf) compiled for x64 Windows, its debug and its release
   # build (C1pw), then linked as the packager links its DLL and read as the packager reads it

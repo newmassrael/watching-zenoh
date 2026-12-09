@@ -5438,6 +5438,12 @@ def selftest() -> int:
         # Red if the closure's gitlinks leave M(L, t).
         expect("a submodule pointer the closure builds moves the lane", moved(pin, "C"))
         expect("a submodule pointer moves no lane that does not build it", not moved(pin, "G"))
+        step({lane_decl.DECL_PATH: _DECL_FIXTURE.replace('decl = ["docs/notes/**"]', 'decl = ["docs/notes/**", "vendor/sub"]')})
+        declared_pin = step({}, {"vendor/sub": "3" * 40})
+        # Red if a declared glob that matches a gitlink leaves M(L, t): a lane that builds from a
+        # submodule by a tool this reader does not follow would keep its verdict over a new pointer.
+        expect("a submodule pointer a lane's entry declares moves that lane", moved(declared_pin, "G"))
+        step({lane_decl.DECL_PATH: _DECL_FIXTURE})
         tool = step({"rust-toolchain.toml": '[toolchain]\nchannel = "1.0.1"\n'})
         # Red if the toolchain pin leaves both the workspace files and env.
         expect("the toolchain pin moves a cargo lane", moved(tool, "C"))
