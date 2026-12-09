@@ -607,6 +607,37 @@ def ids_without(ids: list[str], held: list[str]) -> list[str]:
     return [i for i in ids if split_id(i)[0] not in out]
 
 
+#: The lines of `scripts/land.sh` that make its `--verify` flow, in the order they must run.
+_LAND_STEPS = (
+    ("the round descriptor's commit", re.compile(r'git commit -q -F - -- "\$descriptor"')),
+    ("the merge of origin/main", re.compile(r"\bgit merge\b.*\borigin/main\b")),
+    ("the verification", re.compile(r"^\s*bash scripts/verify-once\.sh\b")),
+    ("the refusal of a red verification", re.compile(r"^\s*if \[\[ \$verify_rc -ne 0 \]\]; then$")),
+    ("the submission", re.compile(r'"\$bx_bin" --land "\$submitted"')),
+)
+
+
+def land_verify_problems(text: str) -> list[str]:
+    """What keeps `land.sh`'s text (`text`) from landing one lane as one verified item: an option
+    `--verify`, and, in this order, the round descriptor's commit (the judged commit carries it),
+    the merge of origin/main (the item is judged as the queue merges it), verify-once, the
+    refusal when it is not 0, and the submission of the commit it judged."""
+    lines = text.splitlines()
+    problems: list[str] = []
+    if not any(line.strip() == "--verify)" for line in lines):
+        problems.append("no --verify option")
+    found: list[tuple[str, int]] = []
+    for what, pattern in _LAND_STEPS:
+        at = next((i for i, line in enumerate(lines) if pattern.search(line)), None)
+        if at is None:
+            problems.append(f"no line makes {what}")
+        else:
+            found.append((what, at))
+    problems += [f"{a} (line {i + 1}) comes after {b} (line {j + 1})"
+                 for (a, i), (b, j) in zip(found, found[1:]) if i > j]
+    return problems
+
+
 def land_class_problems(text: str) -> list[str]:
     """What keeps `verify-once.sh`'s text (`text`) from running its bx calls, and only them, as
     landing work: the class is exported once, after the branch where a plan or a check exits (a
@@ -1573,6 +1604,27 @@ def selftest() -> int:
     shapes_text = (REPO_ROOT / "scripts/preflight-shapes.sh").read_text(encoding="utf-8")
     # Red when the shapes' call sets a class of its own and does not take verify-once's.
     expect("scripts/preflight-shapes.sh takes its caller's class", "BX_CLASS" not in shapes_text)
+    # One lane, one verified item (`land.sh --verify`, owner decision 2026-12-10).
+    land_good = ("    --verify)\n"
+                 "        | git commit -q -F - -- \"$descriptor\"; then\n"
+                 "        if ! git merge -q --no-ff -m \"m\" origin/main; then\n"
+                 "    bash scripts/verify-once.sh || verify_rc=$?\n"
+                 "    if [[ $verify_rc -ne 0 ]]; then\n"
+                 "\"$bx_bin\" --land \"$submitted\" || rc=$?\n")
+    expect("a land that merges, verifies, refuses a red and then submits is sound",
+           land_verify_problems(land_good) == [], str(land_verify_problems(land_good)))
+    land_lines = land_good.splitlines()
+    # Red when the item is submitted before its verification ends, or judged before it holds main.
+    expect("a submission before the verification is refused",
+           land_verify_problems("\n".join([*land_lines[:3], land_lines[5], land_lines[3], land_lines[4]])) != [])
+    expect("a verification before the merge of origin/main is refused",
+           land_verify_problems("\n".join([land_lines[0], land_lines[1], land_lines[3], land_lines[2],
+                                           *land_lines[4:]])) != [])
+    # Red when a red verification does not stop the submission.
+    expect("a verification nothing refuses on is refused",
+           land_verify_problems("\n".join(land_lines[:4] + land_lines[5:])) != [])
+    said = land_verify_problems((REPO_ROOT / "scripts/land.sh").read_text(encoding="utf-8"))
+    expect("scripts/land.sh lands one lane as one verified item with --verify", said == [], str(said))
     print(f"gate-ledger selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
 
