@@ -895,20 +895,20 @@
 "wz-capi-coop:engine::atomic:::dcea87c0 atomic-tx" = ""
 "wz-capi-coop:engine::atomic:::dcea87c0 listen" = ""
 
-# The same tables on use beside the planes no on-use row above names: the ring of the advanced
-# publishers' caches, taken zeroed at its first use (`engine::cache_ring::`, `advanced`), a
+# The same tables on use beside the planes no on-use row above names: the table of the advanced
+# publishers' caches, whose chunks it takes at its first use (`engine::cache_table::`, `advanced`), a
 # group's face that counts every member's aliases (`engine::registry::counted::`,
 # `multicast-declarations`), and the plans of a session that joins groups and of one that
 # listens on a `udp/` port, each sized with no row laid out (`tests::arena::`, `group` and
 # `udp-listen`). One build for the three rows, the lane's; each filter is its module path.
 # 1, 4 and 49 passed in 19 s, 69 s and 20 s through bx on a 32-core host (2026-12-03).
-"wz-capi-coop:engine::cache_ring:::b791bf90" = "wz-capi-coop|lane|engine::cache_ring::|"
-"wz-capi-coop:engine::cache_ring:::b791bf90 advanced" = ""
-"wz-capi-coop:engine::cache_ring:::b791bf90 app-transport" = ""
-"wz-capi-coop:engine::cache_ring:::b791bf90 group" = ""
-"wz-capi-coop:engine::cache_ring:::b791bf90 multicast-declarations" = ""
-"wz-capi-coop:engine::cache_ring:::b791bf90 tables-on-use" = ""
-"wz-capi-coop:engine::cache_ring:::b791bf90 udp-listen" = ""
+"wz-capi-coop:engine::cache_table:::b791bf90" = "wz-capi-coop|lane|engine::cache_table::|"
+"wz-capi-coop:engine::cache_table:::b791bf90 advanced" = ""
+"wz-capi-coop:engine::cache_table:::b791bf90 app-transport" = ""
+"wz-capi-coop:engine::cache_table:::b791bf90 group" = ""
+"wz-capi-coop:engine::cache_table:::b791bf90 multicast-declarations" = ""
+"wz-capi-coop:engine::cache_table:::b791bf90 tables-on-use" = ""
+"wz-capi-coop:engine::cache_table:::b791bf90 udp-listen" = ""
 
 # The declaration watch (`decl_watch`, compiled with `remote-declaration-watch` or
 # `declarations-synced-event`): the router's declarations told to the watches of their kind,
@@ -5237,6 +5237,12 @@
 # A table of the allocator's buffers that grow as they are written (`growing-chains`).
 "wz-session-core:byte_cells::tests:::d0d5d718" = "wz-session-core|hook|byte_cells::tests::|"
 "wz-session-core:byte_cells::tests:::d0d5d718 growing-chains" = ""
+
+# A byte string lent in several slices (`advanced-cache`, which `wz-ext-pubsub` turns on where it
+# builds the cache that answers out of chunks): a walked run read, copied and compared slice by
+# slice, and copied whole (`byte_run::tests::`).
+"wz-session-core:byte_run::tests:::2daa451b" = "wz-session-core|hook|byte_run::tests::|"
+"wz-session-core:byte_run::tests:::2daa451b advanced-cache" = ""
 
 # The endpoint list a node dials (`connect_endpoints::`, a module built with `connect-endpoints`
 # alone): a group's count of its entries and the bounds that refuse on every backing.

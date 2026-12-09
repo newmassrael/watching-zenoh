@@ -17,6 +17,7 @@
   <sce:feature name="accept-cookie"/>
   <sce:feature name="action-trace"/>
   <sce:feature name="addressed-gets"/>
+  <sce:feature name="advanced-cache"/>
   <sce:feature name="alloc" requires="storage-profile"/>
   <sce:feature name="app-link" requires="alloc"/>
   <sce:feature name="attachment-bytes"/>
