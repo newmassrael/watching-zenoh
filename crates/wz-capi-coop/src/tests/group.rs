@@ -1911,6 +1911,7 @@ mod asked {
     #[test]
     fn a_get_to_a_node_no_link_reaches_falls_back_to_its_group_and_takes_its_answer_alone() {
         use std::time::Duration;
+        use wz_capi_port::PeerLists as _;
         use wz_session_core::peer_target::NodeFallback;
 
         let network = Arc::new(Network::default());
