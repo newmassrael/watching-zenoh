@@ -11570,24 +11570,29 @@ inbound_reply_put_body_is_dropped_when_reply_consumer_off"
     local query_expected="inbound_query_attachment_is_dropped_when_query_attachment_off
 inbound_query_parameters_are_dropped_when_query_selector_parameters_off
 inbound_query_source_info_is_dropped_when_query_source_info_off"
-    local got
-    got=$(_c1e_neg_set reply::decode_isolation_tests) || return 1
-    if [ "$got" != "$(printf '%s' "$reply_expected" | sort)" ]; then
-        echo "  C1e FAIL: the reply decode-isolation NEG set drifted (cfg elided a guard, or one was renamed)"
-        echo "    expected:"; printf '%s\n' "$reply_expected" | sort | sed 's/^/      /'
-        echo "    got:";      printf '%s\n' "$got" | sed 's/^/      /'
-        return 1
-    fi
-    got=$(_c1e_neg_set query::request_decode_isolation_tests) || return 1
-    if [ "$got" != "$(printf '%s' "$query_expected" | sort)" ]; then
-        echo "  C1e FAIL: the query request decode-isolation NEG set drifted (cfg elided a guard, or one was renamed)"
-        echo "    expected:"; printf '%s\n' "$query_expected" | sort | sed 's/^/      /'
-        echo "    got:";      printf '%s\n' "$got" | sed 's/^/      /'
-        return 1
-    fi
-    (cd crates \
-        && cargo test -p wz-session-core --features query-queryable,query-attachment,query-selector-parameters,query-reply-err,query-source-info,codec-response-final --quiet \
-        && cargo test -p wz-session-core --features query-queryable --quiet)
+    _c1e_neg_compare() {
+        local module="$1" what="$2" expected="$3" got
+        got=$(_c1e_neg_set "$module") || return 1
+        if [ "$got" != "$(printf '%s' "$expected" | sort)" ]; then
+            echo "  C1e FAIL: the $what NEG set drifted (cfg elided a guard, or one was renamed)"
+            echo "    expected:"; printf '%s\n' "$expected" | sort | sed 's/^/      /'
+            echo "    got:";      printf '%s\n' "$got" | sed 's/^/      /'
+            return 1
+        fi
+    }
+    _c1e_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1e || return 1
+    _runci_leg reply-neg-set -- \
+        _c1e_neg_compare reply::decode_isolation_tests "reply decode-isolation" "$reply_expected"
+    _runci_leg query-neg-set -- \
+        _c1e_neg_compare query::request_decode_isolation_tests "query request decode-isolation" "$query_expected"
+    _runci_leg test-session-core.query-queryable.query-attachment..query-source-info.codec-response-final -- \
+        _c1e_cargo test -p wz-session-core --features query-queryable,query-attachment,query-selector-parameters,query-reply-err,query-source-info,codec-response-final --no-fail-fast --quiet
+    _runci_leg test-session-core.query-queryable -- \
+        _c1e_cargo test -p wz-session-core --features query-queryable --no-fail-fast --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1f — cargo test -p wz-session-core (reply dispatch plane) ──
