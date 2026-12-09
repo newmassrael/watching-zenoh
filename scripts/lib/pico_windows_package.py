@@ -391,6 +391,10 @@ EXT_LIBRARY = "zext_pico"
 # The build input that names the core library the additional library imports from (its build
 # script's, `wz_cdylib_build::PICO_CORE_NAME_ENV`): the package's core library.
 CORE_NAME_ENV = "WZ_CAPI_PICO_CORE_NAME"
+# The build input that gives the core library's copyright line, which its DLL's version resource
+# states as its `LegalCopyright` (its build script's, `wz_cdylib_build::PICO_COPYRIGHT_ENV`): the
+# package's maker's (`Licensing.copyright`). The core names no holder of its own.
+COPYRIGHT_ENV = "WZ_CAPI_PICO_COPYRIGHT"
 APART_CFG = "wz_additional_apart"
 # `cargo rustc` gives the arguments after `--` to the library's own crate alone, so the cfg reaches
 # the ABI crate through the target's flags; with `--target` they are not given to build scripts.
@@ -1036,6 +1040,12 @@ def licensing_selection(options: list[str]) -> tuple[list[str], Licensing]:
         if not ONE_LINE_RE.match(given[word]):
             raise Refusal(f"`{word}` takes one line of text, not {given[word]!r}")
     return rest, Licensing(tuple(files), given["--notice-name"], given["--spdx-id"], given["--copyright"])
+
+
+def licensing_env(licensing: Licensing) -> dict[str, str]:
+    """What the build of a package's libraries is given of `licensing`: its copyright line, which
+    the core's DLL states in its version resource (`COPYRIGHT_ENV`)."""
+    return {COPYRIGHT_ENV: licensing.copyright}
 
 
 def licensed_text(text: str, licensing: Licensing) -> str:
@@ -3506,7 +3516,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     features = library_features(plan["features"], wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
     multi = THREAD_SWITCH in features
     header = package_header(decl, features, plan["env"], arch)
-    env = {**os.environ, **plan["env"], **DEBUG_INFO_ENV, **toolset_env(vs_instances())}
+    env = {**os.environ, **plan["env"], **DEBUG_INFO_ENV, **toolset_env(vs_instances()), **licensing_env(licensing)}
 
     # The workspace the library is built in: wz's own, or a pinning repository's, whose crate builds
     # the library over the ABI crate under the library's own name.
@@ -5371,6 +5381,12 @@ def selftest() -> int:
            and all(naming.library != LIBRARY and naming.crate != LIB_CRATE and naming.ext_header != DEFAULT_EXT_HEADER
                    and naming.ext_library != EXT_LIBRARY for _, naming in CHECK_NAMINGS[1:])
            and not shipped_names.core_names(" ".join(CHECK_LICENSING.own)))
+    expect("the libraries' build is given the maker's copyright line, by the name the core's build script reads",
+           licensing_env(licensing) == {COPYRIGHT_ENV: "Copyright (c) 2026 a maker"}
+           and f'pub const PICO_COPYRIGHT_ENV: &str = "{COPYRIGHT_ENV}";'
+           in (CRATES / "wz-cdylib-build" / "src" / "pico.rs").read_text(encoding="utf-8")
+           and f'pub const PICO_CORE_NAME_ENV: &str = "{CORE_NAME_ENV}";'
+           in (CRATES / "wz-cdylib-build" / "src" / "pico.rs").read_text(encoding="utf-8"))
     rest, given = licensing_selection(["--arch", "x64", "--license-file", "/p/LICENSE", "--notice-name", "Pinned Pico",
                                        "--spdx-id", "LicenseRef-pinned OR MIT", "--license-file", "/p/NOTICE.txt",
                                        "--copyright", "Copyright (c) 2026 a maker"])

@@ -18,6 +18,9 @@ pub struct LibraryVersion<'a> {
     pub major: u32,
     /// The contract revision within the major.
     pub revision: u32,
+    /// The copyright line the library's maker gives it, stated as the resource's `LegalCopyright`:
+    /// `None` states none, as the core names no holder of its own.
+    pub copyright: Option<&'a str>,
 }
 
 impl LibraryVersion<'_> {
@@ -106,7 +109,8 @@ const LANGUAGE: u16 = 0x0409;
 const CODE_PAGE: u16 = 0x04B0;
 
 /// The `VS_VERSIONINFO` tree of a library: the fixed part (a DLL, of 32-bit Windows or later, its
-/// file and product version `major.revision`) and the strings a reader of the file shows.
+/// file and product version `major.revision`) and the strings a reader of the file shows, its
+/// `LegalCopyright` only where the library's maker gives one.
 pub fn version_info(version: &LibraryVersion<'_>) -> Vec<u8> {
     let (high, low) = version.words();
     let mut fixed = Vec::with_capacity(52);
@@ -134,15 +138,16 @@ pub fn version_info(version: &LibraryVersion<'_>) -> Vec<u8> {
         version.library, version.major, version.revision
     );
     let strings: Vec<Vec<u8>> = [
-        ("FileDescription", description.as_str()),
-        ("FileVersion", text.as_str()),
-        ("InternalName", version.library),
-        ("OriginalFilename", file_name.as_str()),
-        ("ProductName", version.library),
-        ("ProductVersion", text.as_str()),
+        ("FileDescription", Some(description.as_str())),
+        ("FileVersion", Some(text.as_str())),
+        ("InternalName", Some(version.library)),
+        ("LegalCopyright", version.copyright),
+        ("OriginalFilename", Some(file_name.as_str())),
+        ("ProductName", Some(version.library)),
+        ("ProductVersion", Some(text.as_str())),
     ]
     .iter()
-    .map(|(key, value)| block(key, Value::Text(value), &[]))
+    .filter_map(|(key, value)| Some(block(key, Value::Text((*value)?), &[])))
     .collect();
     let table = block(
         &format!("{LANGUAGE:04X}{CODE_PAGE:04X}"),
@@ -230,6 +235,15 @@ mod tests {
         library: "wz_capi_pico",
         major: 1,
         revision: 10,
+        copyright: None,
+    };
+
+    /// A library as a package names it, with its maker's copyright.
+    const MADE: LibraryVersion<'static> = LibraryVersion {
+        library: "made_pico",
+        major: 1,
+        revision: 10,
+        copyright: Some("Copyright (c) 2026 a maker"),
     };
 
     fn word(bytes: &[u8], at: usize) -> u16 {
@@ -273,6 +287,75 @@ mod tests {
         }
         assert_eq!(at, length, "the children end where the block's length says");
         (String::from_utf16(&key).unwrap(), kind, value, children)
+    }
+
+    /// The strings of the resource's one table, each key with its text.
+    fn strings(version: &LibraryVersion<'_>) -> Vec<(String, String)> {
+        let (_, _, _, children) = read_block(&version_info(version));
+        let (_, _, _, tables) = read_block(&children[0]);
+        let (_, _, _, strings) = read_block(&tables[0]);
+        strings
+            .iter()
+            .map(|string| {
+                let (key, kind, value, _) = read_block(string);
+                assert_eq!(kind, 1, "a string is text");
+                (key, text(&value))
+            })
+            .collect()
+    }
+
+    /// Whether `bytes` holds `text` as little-endian UTF-16.
+    fn holds_utf16(bytes: &[u8], text: &str) -> bool {
+        let wide: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        bytes
+            .windows(wide.len())
+            .any(|window| window == wide.as_slice())
+    }
+
+    /// A library its maker gives a copyright states it as its `LegalCopyright`, in UTF-16 in the
+    /// resource file the link reads, beside the other strings; one given none has no such key at
+    /// all, not an empty one. The CONTROL is the file name both state. Turned red by a copyright
+    /// left out of the table, one stated under another key, or a key written for none.
+    #[test]
+    fn the_makers_copyright_is_stated_and_none_states_no_key() {
+        let made = strings(&MADE);
+        let get = |name: &str| {
+            made.iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(get("OriginalFilename"), Some("made_pico-1.dll"), "CONTROL");
+        assert_eq!(get("LegalCopyright"), Some("Copyright (c) 2026 a maker"));
+        assert!(holds_utf16(
+            &version_resource(&MADE),
+            "Copyright (c) 2026 a maker"
+        ));
+        let plain = strings(&PICO);
+        assert!(
+            plain.iter().any(|(key, _)| key == "OriginalFilename"),
+            "CONTROL"
+        );
+        assert!(plain.iter().all(|(key, _)| key != "LegalCopyright"));
+        assert!(!holds_utf16(&version_resource(&PICO), "LegalCopyright"));
+        assert_eq!(
+            plain.len() + 1,
+            made.len(),
+            "the copyright is the one string more"
+        );
+    }
+
+    /// A library a package names holds no name of the core in its resource: every string is the
+    /// package's library name, its version, its maker's copyright or the resource's own words.
+    /// Turned red by a string that states the core, its crates or its repository by name.
+    #[test]
+    fn a_named_librarys_resource_names_nothing_of_the_core() {
+        let resource = version_resource(&MADE);
+        for word in ["wz", "WZ", "Wz", "zenoh", "watching"] {
+            assert!(!holds_utf16(&resource, word), "the resource holds {word:?}");
+        }
+        for (key, value) in strings(&MADE) {
+            assert!(!value.to_lowercase().contains("wz"), "{key}: {value}");
+        }
     }
 
     fn text(value: &[u8]) -> String {
