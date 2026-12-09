@@ -9209,6 +9209,36 @@ row; when the table is full, one of them is undeclared on the wire to make
 room. A key that never went on the wire sends nothing under either value.
 '''
 
+[[policy]]
+id = "link-refusal"
+kind = "choice"
+kconfig = "WZ_POLICY_LINK_REFUSAL"
+choices = ["close-with-reason", "fin"]
+default = "close-with-reason"
+upstream = "Closes a link past the count it holds with a Close that says why (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the peer reads a Close with its reason, or the stream's end alone.
+wire = "visible"
+since = 2
+help = '''
+What a listening session tells a peer whose connection it has no room for:
+it holds as many links as max_faces admits, or no place or memory for another.
+`close-with-reason` is upstream's: the session reads what the peer sent, writes
+a Close of the link with the reason MAX_LINKS, which the peer's handshake reads
+in place of its answer, and closes the connection. `fin`, as zenoh-pico's
+accept task does, closes the connection unread, and the peer reads the end of
+the stream. A connection that arrives while as many handshakes are under way as
+accept_pending admits is not refused here (accept-pending-close).
+'''
+
+[policy.original_default]
+# zenoh-pico's accept task closes a connection past its count of peers before it reads anything
+# (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+# `_Z_INFO("Refusing connection as max connections currently reached");`).
+zenoh-pico = "fin"
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and
@@ -9304,6 +9334,7 @@ declare-qos-ext = "stamped"
 redeclared-key-announce = "once"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
+link-refusal = "close-with-reason"
 
 # `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
 # and send no declarations needs, each argued in docs/design/fixed-keys-profile.md.
@@ -9392,6 +9423,7 @@ declare-qos-ext = "stamped"
 redeclared-key-announce = "once"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
+link-refusal = "close-with-reason"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
 # on wz's own behaviours in one line. A build that leaves out one of those capabilities refuses the
@@ -9477,6 +9509,7 @@ declare-qos-ext = "stamped"
 redeclared-key-announce = "once"
 declared-key-announce = "at-first-entity"
 declared-key-retire = "at-close"
+link-refusal = "close-with-reason"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────
 #

@@ -11638,7 +11638,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Take the connections that wait on the ports the session listens on, each as a face of its
     /// own: a free row of the face table under the session's lock (`AddedFaces::take_face`), then the
     /// link's session made in that row's place (`Self::take_link`). Called with no face's slot
-    /// held. A connection the session takes no face for is closed unread; none is taken while the
+    /// held. A connection the session has no room for is closed, told why first under the
+    /// session's `link-refusal` policy (`refuse_with_reason`); none is taken while the
     /// handshakes under way are as many as the session takes at once, and those wait on their
     /// port (`AddedFaces::hold_ports_while_handshaking`). The ports whose time to be listened on again
     /// came are listened on first (`LinkPlan::listen_again`). A port whose open under way was refused
@@ -11677,11 +11678,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 // Where the tables take their memory on use, the face's row is made at its place's
                 // first face, before the place takes it: a link the allocator has no room for is
-                // closed unread, as one past `max_faces` is.
-                let Some(at) = core.take_face(row, |core, at| self.make_row(core, at)) else {
-                    continue;
-                };
-                (opened, endpoint, at)
+                // refused as one past `max_faces` is.
+                match core.take_face(row, |core, at| self.make_row(core, at)) {
+                    Ok(at) => (opened, endpoint, at),
+                    Err(faces_added::Untaken::Full)
+                        if core.engine.policy.link_refusal()
+                            == wz_session_core::policy::LinkRefusal::CloseWithReason =>
+                    {
+                        refuse_with_reason(&opened);
+                        continue;
+                    }
+                    Err(_) => continue,
+                }
             };
             self.take_link(at, opened, endpoint);
         }
@@ -14355,4 +14363,42 @@ mod given_up_for_room {
         assert!(plan.holds_final(0b10));
         assert_eq!(plan.replayed(0b11), 0b10);
     }
+}
+
+/// Tell the peer of `opened`, a link taken off a port that the session has no room for, why it
+/// goes before it goes (`link-refusal` `close-with-reason`): a Close of the link with the reason
+/// upstream gives a link past the count it holds (`io/zenoh-transport/src/unicast/universal/transport.rs`
+/// @ `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`), which a peer's handshake reads
+/// in place of its answer. What the peer sent first is read away before, so that the link ends
+/// with the Close readable and not with the reset a socket closed over unread bytes answers with.
+#[cfg(feature = "listen")]
+fn refuse_with_reason<P: SharedPump<N>, N: wz_runtime_coop::link_cells::CountKind>(
+    opened: &OpenedLink<P, N>,
+) {
+    use wz_session_core::link::BoxedLinkDriver as _;
+    use wz_session_core::tx_buf::TxBuf as _;
+    // A peer that dials writes its first message and waits: a few reads take what it sent.
+    const READS: usize = 4;
+    for _ in 0..READS {
+        if !opened.pump().recv_with(&mut |_| {}) {
+            break;
+        }
+    }
+    let mut storage = [0u8; 4];
+    let mut close = wz_session_core::tx_buf::SliceTxBuf::new(&mut storage);
+    if wz_session_core::handshake_encode::encode_close_into(
+        &mut close,
+        wz_session_core::close_reason::CloseReason::MaxLinks as u8,
+        false,
+    )
+    .is_err()
+    {
+        return;
+    }
+    let _ = opened.sink().tx_last(
+        close.as_slice(),
+        wz_session_core::reliability::Reliability::Reliable,
+        true,
+    );
+    opened.pump().service();
 }

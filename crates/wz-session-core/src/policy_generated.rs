@@ -1378,6 +1378,50 @@ impl Default for DeclaredKeyRetire {
     }
 }
 
+/// `link-refusal`: What a listening session tells a peer whose connection it has no room
+/// for: it holds as many links as max_faces admits, or no place or memory for another.
+/// `close-with-reason` is upstream's: the session reads what the peer sent, writes a Close
+/// of the link with the reason MAX_LINKS, which the peer's handshake reads in place of its
+/// answer, and closes the connection. `fin`, as zenoh-pico's accept task does, closes the
+/// connection unread, and the peer reads the end of the stream. A connection that arrives
+/// while as many handshakes are under way as accept_pending admits is not refused here
+/// (accept-pending-close).
+/// Upstream: Closes a link past the count it holds with a Close that says why
+/// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+/// `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkRefusal {
+    /// `close-with-reason`.
+    CloseWithReason,
+    /// `fin`.
+    Fin,
+}
+
+impl LinkRefusal {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::CloseWithReason => "close-with-reason",
+            Self::Fin => "fin",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["close-with-reason", "fin"];
+    const ALL: [Self; 2] = [Self::CloseWithReason, Self::Fin];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_LINK_REFUSAL");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::CloseWithReason)
+    }
+}
+
+impl Default for LinkRefusal {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
 /// that implementation's own behaviour ([`SessionPolicy::of_original`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1434,6 +1478,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("declare-qos-ext", Original::ZenohPico, "implied"),
     ("held-replies-at-deadline", Original::ZenohPico, "discard"),
     ("redeclared-key-announce", Original::ZenohPico, "again"),
+    ("link-refusal", Original::ZenohPico, "fin"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -1773,6 +1818,10 @@ pub struct SessionPolicy {
     /// last holder lets go of it (`zenoh/src/api/session.rs` @
     /// `body: DeclareBody::UndeclareKeyExpr(UndeclareKeyExpr { id: expr_id }),`).
     declared_key_retire: DeclaredKeyRetireBound,
+    /// `link-refusal`. Upstream: Closes a link past the count it holds with a Close that
+    /// says why (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+    /// `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`).
+    link_refusal: LinkRefusalBound,
 }
 
 impl SessionPolicy {
@@ -1853,6 +1902,7 @@ impl SessionPolicy {
             redeclared_key_announce: Bound::build_default(),
             declared_key_announce: Bound::build_default(),
             declared_key_retire: Bound::build_default(),
+            link_refusal: Bound::build_default(),
         }
     }
 
@@ -1888,6 +1938,7 @@ impl SessionPolicy {
             declare_qos_ext: Bound::inside(DeclareQosExt::of_original(original)),
             held_replies_at_deadline: Bound::inside(HeldRepliesAtDeadline::of_original(original)),
             redeclared_key_announce: Bound::inside(RedeclaredKeyAnnounce::of_original(original)),
+            link_refusal: Bound::inside(LinkRefusal::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -2908,6 +2959,20 @@ impl SessionPolicy {
         value: DeclaredKeyRetire,
     ) -> Result<(), OutsideDomain<DeclaredKeyRetire>> {
         self.declared_key_retire = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `link-refusal` as this snapshot holds it.
+    pub const fn link_refusal(&self) -> LinkRefusal {
+        self.link_refusal.get()
+    }
+
+    /// Selects `link-refusal`, when the build's domain holds `value`.
+    pub fn select_link_refusal(
+        &mut self,
+        value: LinkRefusal,
+    ) -> Result<(), OutsideDomain<LinkRefusal>> {
+        self.link_refusal = Bound::select(value)?;
         Ok(())
     }
 }
@@ -10442,6 +10507,93 @@ impl PolicyField for DeclaredKeyRetire {
     }
 }
 
+/// How `link-refusal` is held: in no byte when its domain is one value.
+type LinkRefusalBound = Bound<LinkRefusal, { LinkRefusal::HELD }>;
+
+impl PolicyValue for LinkRefusal {
+    const POLICY: &'static str = "link-refusal";
+    const ALL: &'static [Self] = &[Self::CloseWithReason, Self::Fin];
+    const IDS: &'static [&'static str] = &["close-with-reason", "fin"];
+    const NAMES: &'static str = "link-refusal\0close-with-reason\0fin";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LINK_REFUSAL_ALLOWS_CLOSE_WITH_REASON"),
+            option_env!("WZ_POLICY_LINK_REFUSAL_ALLOWS_FIN"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LINK_REFUSAL_ALLOWS_FIN"),
+        Self::Fin as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::CloseWithReason,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl LinkRefusal {
+    /// Whether the build's environment states `link-refusal` (`WZ_POLICY_LINK_REFUSAL`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LINK_REFUSAL").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::Fin,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_LINK_REFUSAL_ALLOWS_FIN"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    LinkRefusal::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<LinkRefusal>(LinkRefusal::DEFAULT as usize),
+    "the default of link-refusal is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for LinkRefusal {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_link_refusal(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.link_refusal.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
 const CARRIED: [bool; 30] = [
@@ -10493,7 +10645,7 @@ const fn count_set(flags: &[bool]) -> usize {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 43 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 44 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -10601,6 +10753,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<RedeclaredKeyAnnounce>(),
     PolicyEntry::of::<DeclaredKeyAnnounce>(),
     PolicyEntry::of::<DeclaredKeyRetire>(),
+    PolicyEntry::of::<LinkRefusal>(),
 ];
 
 /// The profile `standard`: Every policy at upstream's behaviour, stated explicitly, so a
@@ -10712,11 +10865,12 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("redeclared-key-announce", "once"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
+        Statement::new("link-refusal", "close-with-reason"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 42 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 43 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -10830,11 +10984,12 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("redeclared-key-announce", "once"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
+        Statement::new("link-refusal", "close-with-reason"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 42 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 43 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -10944,11 +11099,12 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("redeclared-key-announce", "once"),
         Statement::new("declared-key-announce", "at-first-entity"),
         Statement::new("declared-key-retire", "at-close"),
+        Statement::new("link-refusal", "close-with-reason"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 42 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 43 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];
