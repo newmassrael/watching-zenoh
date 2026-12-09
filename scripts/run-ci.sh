@@ -27402,7 +27402,11 @@ layer_c1cd_api_compat_c_attachment() {
         echo "  Layer C1cd SKIP (needs the zenoh-c oracle AND zenohd AND the pico CLIs)"
         return 0
     fi
-    _runci_build_capi_c_for_oracle C1cd || return 1
+    _c1cd_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1cd || return 1
+    _runci_leg capi-c-oracle-build -- _runci_build_capi_c_for_oracle C1cd
     # R311y519 — the lane's OWN dependency, and it is not the subject under test.
     # `spawn_zenohd` gates readiness by driving a real wz open against the router
     # (`wait_for_zenohd_handshake_ready`), and that probe is the wz-ap-demo
@@ -27417,13 +27421,13 @@ layer_c1cd_api_compat_c_attachment() {
     # zenoh-c oracle, but never the demo. Provisioned HERE rather than as a
     # workflow step so the lane behaves identically hosted and locally, and so a
     # clean checkout cannot reintroduce it.
-    (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
+    _runci_leg build-ap-demo -- _c1cd_cargo build -p wz-ap-demo --quiet
     wz_test_args wz-integration-tests zenoh_c_capi_c_pico_interop
-    _runci_guarded_test "C1cd attachment through zenohd" \
+    _runci_leg attachment-through-zenohd --after capi-c-oracle-build,build-ap-demo -- \
+        _runci_guarded_test "C1cd attachment through zenohd" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}upstream_z_sub_on_wz_capi_c_renders_a_pico_attachment_through_zenohd" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}upstream_z_sub_on_wz_capi_c_renders_a_pico_attachment_through_zenohd"
     # The two `aggregation/*` keys, each against libzenohc with a zenohd's admin space as the
     # observer: what the router holds for a client's subscribers and publishers is the declaration
     # the key changes, and only a router reports it. HERE for the zenohd this job builds.
@@ -27431,19 +27435,21 @@ layer_c1cd_api_compat_c_attachment() {
         subscribers_under_a_listed_aggregate_are_declared_as_it_identically_on_wz_and_libzenohc \
         publishers_under_a_listed_aggregate_ask_as_it_identically_on_wz_and_libzenohc; do
         wz_test_args wz-integration-tests zenoh_c_declaration_aggregation_twice_and_diff
-        _runci_guarded_test "C1cd $leg" \
+        _runci_leg "aggregation.${leg%%_*}" --after capi-c-oracle-build,build-ap-demo -- \
+            _runci_guarded_test "C1cd $leg" \
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+            --exact "${WZ_TEST_PREFIX}$leg"
     done
     # `qos/publication` against libzenohc, read off the samples a real library's subscriber
     # receives. Needs only the zenoh-c oracle; beside the leg above, which builds the same arm.
     wz_test_args wz-integration-tests zenoh_c_publication_qos_twice_and_diff
-    _runci_guarded_test "C1cd qos/publication" \
+    _runci_leg qos-publication --after capi-c-oracle-build -- \
+        _runci_guarded_test "C1cd qos/publication" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_publication_rule_overwrites_the_qos_of_its_keys_identically_on_wz_and_libzenohc" \
-        || return 1
+        --exact "${WZ_TEST_PREFIX}a_publication_rule_overwrites_the_qos_of_its_keys_identically_on_wz_and_libzenohc"
+    _runci_legs_close
 }
 
 layer_c1bv_dynamic_volume_loading() {
