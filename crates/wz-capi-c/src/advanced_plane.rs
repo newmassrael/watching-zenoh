@@ -27,9 +27,9 @@ use wz_capi_core::faces::SharedSession;
 #[cfg(any(wz_tokio_node, feature = "os-host"))]
 use wz_capi_port::SessionApi;
 use wz_capi_port::{FilterId, FilterPlane, WireKey};
-#[cfg(any(feature = "router-node", all(test, feature = "engine-tokio")))]
+#[cfg(any(wz_tokio_node, all(test, feature = "timestamping", feature = "peer")))]
 use wz_ext_pubsub::advanced_cache::CacheStore;
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 use wz_ext_pubsub::advanced_publisher::heartbeat_publish_options;
 use wz_ext_pubsub::advanced_publisher::host::PublisherEntities;
 use wz_ext_pubsub::advanced_publisher::{
@@ -40,7 +40,7 @@ use wz_ext_pubsub::advanced_publisher::{
 use wz_node_time::node_clock::NodeHlc;
 use wz_node_time::node_clock::NodeHlcRef;
 use wz_session_core::declare_form::InterestAsk;
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::session_zid::SessionZid;

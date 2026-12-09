@@ -1556,17 +1556,31 @@ mod tests {
 
     // A peer's runtime admin space, each test in the build of its own cfg: the module is compiled
     // in the builds where one of them is.
-    #[cfg(any(
-        not(feature = "queryable"),
-        all(feature = "query", feature = "queryable", feature = "peer")
+    // Its sessions meet in the simulated world (`crate::sim_world`), which the three features of
+    // the program's transport, drive and step make.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step",
+        any(
+            not(feature = "queryable"),
+            all(feature = "query", feature = "queryable", feature = "peer")
+        )
     ))]
     mod admin_space;
     // A callback that blocks past the lease, against the keep-alives beside the read: its listener
     // is a peer's.
     #[cfg(feature = "peer")]
     mod blocked_callback;
-    // A second link to a node the session holds, against the one transport zenoh-c holds to it.
-    #[cfg(all(feature = "link-admission", not(feature = "zenoh-c-no-unstable-api")))]
+    // A second link to a node the session holds, against the one transport zenoh-c holds to it, in
+    // the simulated world.
+    #[cfg(all(
+        feature = "link-admission",
+        not(feature = "zenoh-c-no-unstable-api"),
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
     mod one_transport;
     // A peer's lease that expires, against what zenoh-c's session puts on the wire for it: its
     // listener is a peer's.
@@ -4753,14 +4767,38 @@ mod tests {
     }
 
     /// What the replies of a get carried, as text, and how many of its gets ended.
-    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        feature = "peer",
+        any(
+            feature = "local-queryable",
+            all(
+                feature = "app-transport",
+                feature = "config-drive",
+                feature = "session-step"
+            )
+        )
+    ))]
     #[derive(Default)]
     struct Texts {
         texts: std::sync::Mutex<Vec<String>>,
         ended: std::sync::atomic::AtomicUsize,
     }
 
-    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        feature = "peer",
+        any(
+            feature = "local-queryable",
+            all(
+                feature = "app-transport",
+                feature = "config-drive",
+                feature = "session-step"
+            )
+        )
+    ))]
     unsafe extern "C" fn take_text(
         reply: *mut crate::abi::z_loaned_reply_t,
         context: *mut std::ffi::c_void,
@@ -4794,7 +4832,19 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        feature = "peer",
+        any(
+            feature = "local-queryable",
+            all(
+                feature = "app-transport",
+                feature = "config-drive",
+                feature = "session-step"
+            )
+        )
+    ))]
     unsafe extern "C" fn end_texts(context: *mut std::ffi::c_void) {
         // SAFETY: the context is a leaked `Texts` of the test's.
         unsafe { &*(context as *const Texts) }
@@ -4802,12 +4852,23 @@ mod tests {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// The texts the replies to one get of `key` on `session` carried, once the get ended.
-    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
-    unsafe fn texts_of_get(session: &z_owned_session_t, key: &str) -> Vec<String> {
+    /// Ask one get of `key` on `session`, whose replies' texts and end the answer counts.
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        feature = "peer",
+        any(
+            feature = "local-queryable",
+            all(
+                feature = "app-transport",
+                feature = "config-drive",
+                feature = "session-step"
+            )
+        )
+    ))]
+    unsafe fn ask_texts(session: &z_owned_session_t, key: &str) -> &'static Texts {
         use crate::abi::{z_moved_closure_reply_t, z_owned_closure_reply_t, z_view_keyexpr_t};
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-        use std::sync::atomic::Ordering::SeqCst;
 
         let texts: &'static Texts = Box::leak(Box::default());
         let key = CString::new(key).unwrap();
@@ -4838,6 +4899,21 @@ mod tests {
                 Z_OK
             );
         }
+        texts
+    }
+
+    /// The texts the replies to one get of `key` on `session` carried, once the get ended.
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        feature = "local-queryable",
+        feature = "peer"
+    ))]
+    unsafe fn texts_of_get(session: &z_owned_session_t, key: &str) -> Vec<String> {
+        use std::sync::atomic::Ordering::SeqCst;
+
+        // SAFETY: the session is the caller's.
+        let texts = unsafe { ask_texts(session, key) };
         let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while texts.ended.load(SeqCst) == 0 && std::time::Instant::now() < stall {
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -4848,7 +4924,19 @@ mod tests {
     }
 
     /// The zid of `session` as zenoh prints it, which its admin space's keys carry.
-    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        feature = "peer",
+        any(
+            feature = "local-queryable",
+            all(
+                feature = "app-transport",
+                feature = "config-drive",
+                feature = "session-step"
+            )
+        )
+    ))]
     fn zid_text(session: &z_owned_session_t) -> String {
         // SAFETY: the session is the test's, live for the call.
         let zid = unsafe { crate::zid::z_info_zid(z_session_loan(session)) };
