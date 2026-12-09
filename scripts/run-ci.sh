@@ -10785,48 +10785,17 @@ layer_c1bm_cargo_test_pico_failfast() {
 # graph with, so the `nostd_workspace_members` gate derives it out of Layer C1's `cargo test
 # --workspace` and Layer C2's clippy, and its tests and clippy run here instead.
 layer_c1pc_capi_pico_engines() {
-    _runci_guarded_test "C1pc wz-capi-pico, the cooperative engine (default)" \
-        cargo test -p wz-capi-pico --no-fail-fast || return 1
-    (cd crates && cargo clippy -p wz-capi-pico --all-targets --quiet -- -D warnings) || return 1
-    # The merged test executable `it` requires the pools' door (`object-pool`), its harness
-    # reserving through it the share of the programs it runs in one process
-    # (`crates/wz-capi-pico/Cargo.toml`). The runs above leave it out, so the library and the other
-    # targets are tested in the forms that ship; it runs here, with the door.
-    _runci_guarded_test "C1pc wz-capi-pico it, the cooperative engine" \
-        cargo test -p wz-capi-pico --features object-pool --test it --no-fail-fast || return 1
-    (cd crates && cargo clippy -p wz-capi-pico --features object-pool --test it --quiet \
-        -- -D warnings) || return 1
-    # The tests whose subject is what a build refuses have nothing to refuse in the builds above:
-    # the test build keeps every value of every policy (`policy-selection`, the crate's
-    # dev-dependency) and its tables grow: no statement is outside a domain and no count past a
-    # bound, and each asserts what that build does instead. They run again over a build whose
-    # policies keep their defaults alone (`WZ_POLICY_DOMAINS=defaults`) and whose tables are fixed
-    # (`wz-session-core/bounded-heapless`), where each reads its refusal. That build
-    # changes what every test selecting a policy value reads, so only these five run, in a target
-    # directory of their own. Their doors are extensions a build names (`config-limits`,
-    # `config-policy`, `device-requires`), off in the default build as in zenoh-pico's own.
-    _runci_guarded_test "C1pc wz-capi-pico, what a build refuses" \
-        env WZ_POLICY_DOMAINS=defaults cargo test -p wz-capi-pico \
-        --lib --features wz-session-core/bounded-heapless,config-limits,config-policy,device-requires \
-        --target-dir "$WZ_ARTIFACTS/crates/target/policy-defaults" -- \
-        a_count_past_the_builds_value_is_refused \
-        the_open_resolves_the_snapshots_the_record_of_origins_resolves \
-        a_refused_statement_fails_the_open_and_opens_nothing \
-        a_config_whose_policies_the_open_refuses_is_refused \
-        a_scout_refuses_a_config_whose_policies_the_open_refuses || return 1
-    # The library of each profile a release ships (`RELEASE_PROFILES` of
-    # scripts/lib/pico_windows_package.py), on this host, with the cargo arguments, limits and
-    # policies the packager builds it with (`wz_config.py --resolve-build`): the multi-threaded arm,
-    # whose links cross threads and so ask every socket they hold to, and the single-threaded one.
-    # The packager's own build is the Windows host's, after a change lands; this one runs on every
-    # change. Clippy is a check, and a check sees both ways that build has broken: a socket a
-    # threaded link cannot hold, and a `tls/` link's stream that outgrows the place a link holds
-    # its socket in, which the host's links state where they are composed (`stream_fits_a_link`).
-    bash scripts/provision-kconfiglib.sh || return 1
-    local releases release resolved
-    local -a release_lines=() release_args=()
-    releases="$(python3 -c 'import sys; sys.path.insert(0, "scripts/lib"); import pico_windows_package; print(" ".join(pico_windows_package.RELEASE_PROFILES))')" || return 1
-    for release in $releases; do
+    local releases="" release
+    _c1pc_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _c1pc_release_profiles() {
+        releases="$(python3 -c 'import sys; sys.path.insert(0, "scripts/lib"); import pico_windows_package; print(" ".join(pico_windows_package.RELEASE_PROFILES))')"
+    }
+    # One release profile's library, resolved and built as the packager builds it, under clippy.
+    _c1pc_release_clippy() {
+        local release="$1" resolved
+        local -a release_lines=() release_args=()
         if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-build pico \
             "configs/profiles/$release.conf")"; then
             echo "  C1pc FAIL: release profile $release did not resolve" >&2
@@ -10840,8 +10809,52 @@ layer_c1pc_capi_pico_engines() {
             echo "  C1pc FAIL: the library of release profile $release does not pass clippy" >&2
             return 1
         }
+    }
+    _runci_legs_open C1pc || return 1
+    _runci_leg cooperative-engine -- _runci_guarded_test "C1pc wz-capi-pico, the cooperative engine (default)" \
+        cargo test -p wz-capi-pico --no-fail-fast
+    _runci_leg clippy-capi-pico-alltargets -- _c1pc_cargo clippy -p wz-capi-pico --all-targets --quiet -- -D warnings
+    # The merged test executable `it` requires the pools' door (`object-pool`), its harness
+    # reserving through it the share of the programs it runs in one process
+    # (`crates/wz-capi-pico/Cargo.toml`). The runs above leave it out, so the library and the other
+    # targets are tested in the forms that ship; it runs here, with the door.
+    _runci_leg it-cooperative-engine -- _runci_guarded_test "C1pc wz-capi-pico it, the cooperative engine" \
+        cargo test -p wz-capi-pico --features object-pool --test it --no-fail-fast
+    _runci_leg clippy-capi-pico-it.object-pool -- _c1pc_cargo clippy -p wz-capi-pico --features object-pool --test it --quiet \
+        -- -D warnings
+    # The tests whose subject is what a build refuses have nothing to refuse in the builds above:
+    # the test build keeps every value of every policy (`policy-selection`, the crate's
+    # dev-dependency) and its tables grow: no statement is outside a domain and no count past a
+    # bound, and each asserts what that build does instead. They run again over a build whose
+    # policies keep their defaults alone (`WZ_POLICY_DOMAINS=defaults`) and whose tables are fixed
+    # (`wz-session-core/bounded-heapless`), where each reads its refusal. That build
+    # changes what every test selecting a policy value reads, so only these five run, in a target
+    # directory of their own. Their doors are extensions a build names (`config-limits`,
+    # `config-policy`, `device-requires`), off in the default build as in zenoh-pico's own.
+    _runci_leg what-a-build-refuses -- _runci_guarded_test "C1pc wz-capi-pico, what a build refuses" \
+        env WZ_POLICY_DOMAINS=defaults cargo test -p wz-capi-pico \
+        --lib --features wz-session-core/bounded-heapless,config-limits,config-policy,device-requires \
+        --target-dir "$WZ_ARTIFACTS/crates/target/policy-defaults" -- \
+        a_count_past_the_builds_value_is_refused \
+        the_open_resolves_the_snapshots_the_record_of_origins_resolves \
+        a_refused_statement_fails_the_open_and_opens_nothing \
+        a_config_whose_policies_the_open_refuses_is_refused \
+        a_scout_refuses_a_config_whose_policies_the_open_refuses
+    # The library of each profile a release ships (`RELEASE_PROFILES` of
+    # scripts/lib/pico_windows_package.py), on this host, with the cargo arguments, limits and
+    # policies the packager builds it with (`wz_config.py --resolve-build`): the multi-threaded arm,
+    # whose links cross threads and so ask every socket they hold to, and the single-threaded one.
+    # The packager's own build is the Windows host's, after a change lands; this one runs on every
+    # change. Clippy is a check, and a check sees both ways that build has broken: a socket a
+    # threaded link cannot hold, and a `tls/` link's stream that outgrows the place a link holds
+    # its socket in, which the host's links state where they are composed (`stream_fits_a_link`).
+    _runci_leg provision-kconfiglib -- bash scripts/provision-kconfiglib.sh
+    _runci_leg release-profiles -- _c1pc_release_profiles
+    for release in $releases; do
+        _runci_leg "clippy-release.$release" --after provision-kconfiglib,release-profiles -- \
+            _c1pc_release_clippy "$release"
     done
-    _runci_lane_did C1pc 5 "test run(s) of wz-capi-pico, the crate and its it target per engine, each clippy-gated, and what a build refuses; the library of each release profile clippy-gated"
+    _runci_legs_close
 }
 
 # ─── Layer C1pw — each release profile's library, compiled for Windows ─────
