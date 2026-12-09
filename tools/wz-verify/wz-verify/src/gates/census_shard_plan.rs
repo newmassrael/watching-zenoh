@@ -32,7 +32,7 @@ use wz_corpus::argparse::{Arg, Args, Cli};
 use wz_corpus::{py, Corpus};
 
 #[cfg(test)]
-use crate::gate::LaneRun;
+use crate::gate::{lane_file, LaneRun};
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::py_str_list;
 
@@ -634,16 +634,26 @@ impl Gate for CensusShardPlan {
     }
 
     /// The census's deal, as `nondefault-tests-gate.sh` pipes it the units it listed, whole and
-    /// narrowed to some members.
+    /// narrowed to some members, over the weights it wrote (the measured times before the
+    /// committed table's rows).
     #[cfg(test)]
-    fn lane_runs(&self, _scratch: &std::path::Path) -> Vec<LaneRun> {
+    fn lane_runs(&self, scratch: &std::path::Path) -> Vec<LaneRun> {
         let units = b"wz-session-core:population wz-session-core wz-session-core:population\n";
+        let weights = lane_file(scratch, "census.weights", "wz-session-core 30\n");
         [&["--units"][..], &["--units", "--narrowed"]]
             .into_iter()
             .map(|flags| LaneRun {
                 argv: flags
                     .iter()
-                    .chain(&["--shards", "2", "--shard", "1"])
+                    .copied()
+                    .chain([
+                        "--weights",
+                        weights.as_str(),
+                        "--shards",
+                        "2",
+                        "--shard",
+                        "1",
+                    ])
                     .map(|arg| arg.to_string())
                     .collect(),
                 stdin: units.to_vec(),
