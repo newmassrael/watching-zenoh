@@ -1,0 +1,332 @@
+# The Linux cells wz loses to zenoh-pico, by cause (lane perf-1209)
+
+Status: reading and design, 2026-12-09, on `origin/main` `a6db769dd5`. Nothing here was built, run or measured
+by this lane. The figures of section 1 are those of one run the main session made (L-M0 of
+`docs/design/perf-cells-win-1209.md` section 5); the verdicts are the gate's own lines in that run's log. The
+per-side figures of section 2 are the same log's (the gate prints each figure of a cell, each side's user and
+kernel seconds and peak resident set among them); what this note divides them into is arithmetic on those lines,
+not a run. Every attribution is marked: **R** read from the code, **L** read from that run's figures, **E** a
+reading an earlier lane made (the note it is in), **M** a cell to measure (section 5). A structure whose cause is
+still **M** is a candidate, and says what reading decides it. It is the Linux companion of
+`docs/design/perf-cells-win-1209.md` (C1 to C3 there) and extends `docs/design/rss-parity.md`; it changes
+neither.
+
+## 1. The reading
+
+Run `host-20261208T231519-25` on the Linux host held for it, 3 repetitions, client side on CPUs 1 and 5, server side
+on 2 and 6 (one whole core a side). Arm W the zenoh-pico preset of `libwz_capi_pico` on the cooperative engine
+without `std` (features `os-host, link-udp, scout, peer, multicast-transport, query, queryable, liveliness,
+liveliness-get, multi-thread, lease-expiry-close, tables-on-use`, built as the size gate's `pico-client-coop-nostd`),
+arm P zenoh-pico `6a881c21dad1` as the same build. 210 cells measured, 6 lost (the reference, in
+`tcp/off/thr/1024` and `tcp/on/thr/1024`), 72 not applicable.
+
+| set | rows | WIN | TIE | LOSS | reference lost |
+|---|---:|---:|---:|---:|---:|
+| tcp and multicast, gated rows | 84 | 13 | 15 | 50 | 6 |
+
+The 13 won are every multicast throughput figure (W ahead 0.30 to 0.86 of P's cost) and one multicast round
+trip's pong CPU. Must-win counts a TIE as not won, so the work is the 65 rows that are not WIN. Each row (W and
+P the medians; a cost ratio, below 1 W ahead; the cause is section 2's):
+
+| row | W | P | cost ratio [interval] | verdict | cause |
+|---|---:|---:|---|---|---|
+| `tcp/off/rtt/8/rtt_p50_us` | 23.08 | 21.7 | 1.064 [0.988, 1.096] | TIE | C2 |
+| `tcp/off/rtt/8/rtt_p99_us` | 29.02 | 26.82 | 1.082 [1.029, 1.143] | LOSS | C2 |
+| `tcp/off/rtt/8/pong_cpu_ns_per_rtt` | 1.278e+04 | 1.116e+04 | 1.145 [1.037, 1.196] | LOSS | C2 |
+| `tcp/off/rtt/8/rss_kib` | 5196 | 4868 | 1.067 [1.041, 1.070] | LOSS | C4 |
+| `tcp/off/thr/8/msgs_per_s` | 2.694e+05 | 2.944e+05 | 1.093 [1.028, 1.170] | LOSS | C1 |
+| `tcp/off/thr/8/cpu_ns_per_msg` | 6883 | 6418 | 1.072 [0.995, 1.145] | TIE | C1 |
+| `tcp/off/thr/8/rss_kib` | 5108 | 4824 | 1.059 [1.058, 1.059] | LOSS | C4 |
+| `tcp/off/rtt/64/rtt_p50_us` | 23.36 | 21.65 | 1.079 [1.021, 1.087] | LOSS | C2 |
+| `tcp/off/rtt/64/rtt_p99_us` | 28.64 | 27.36 | 1.047 [1.004, 1.094] | LOSS | C2 |
+| `tcp/off/rtt/64/pong_cpu_ns_per_rtt` | 1.213e+04 | 1.134e+04 | 1.070 [1.039, 1.198] | LOSS | C2 |
+| `tcp/off/rtt/64/rss_kib` | 5256 | 4864 | 1.081 [1.015, 1.081] | LOSS | C4 |
+| `tcp/off/thr/64/msgs_per_s` | 2.692e+05 | 3.004e+05 | 1.116 [1.090, 1.321] | LOSS | C1 |
+| `tcp/off/thr/64/cpu_ns_per_msg` | 6850 | 6359 | 1.077 [1.071, 1.237] | LOSS | C1 |
+| `tcp/off/thr/64/rss_kib` | 5112 | 4820 | 1.061 [1.059, 1.061] | LOSS | C4 |
+| `tcp/off/rtt/1024/rtt_p50_us` | 22.45 | 22.12 | 1.015 [0.976, 1.096] | TIE | C2 |
+| `tcp/off/rtt/1024/rtt_p99_us` | 29.16 | 28.27 | 1.031 [0.978, 1.197] | TIE | C2 |
+| `tcp/off/rtt/1024/pong_cpu_ns_per_rtt` | 1.206e+04 | 1.175e+04 | 1.026 [0.966, 1.187] | TIE | C2 |
+| `tcp/off/rtt/1024/rss_kib` | 5188 | 4868 | 1.066 [1.066, 1.067] | LOSS | C4 |
+| `tcp/on/rtt/8/rtt_p50_us` | 23.68 | 21.85 | 1.084 [1.031, 1.126] | LOSS | C2 |
+| `tcp/on/rtt/8/rtt_p99_us` | 29.02 | 28.22 | 1.028 [0.985, 1.220] | TIE | C2 |
+| `tcp/on/rtt/8/pong_cpu_ns_per_rtt` | 1.228e+04 | 1.083e+04 | 1.134 [1.023, 1.186] | LOSS | C2 |
+| `tcp/on/rtt/8/rss_kib` | 5192 | 4864 | 1.067 [1.053, 1.080] | LOSS | C4 |
+| `tcp/on/thr/8/msgs_per_s` | 3.048e+06 | 3.931e+06 | 1.290 [1.252, 1.319] | LOSS | C1, C1k |
+| `tcp/on/thr/8/cpu_ns_per_msg` | 632.9 | 470.6 | 1.345 [1.212, 1.369] | LOSS | C1, C1k |
+| `tcp/on/thr/8/rss_kib` | 5112 | 4828 | 1.059 [1.058, 1.061] | LOSS | C4 |
+| `tcp/on/rtt/64/rtt_p50_us` | 23.96 | 22.08 | 1.085 [0.808, 1.189] | TIE | C2 |
+| `tcp/on/rtt/64/rtt_p99_us` | 28.79 | 27.28 | 1.055 [0.772, 1.189] | TIE | C2 |
+| `tcp/on/rtt/64/pong_cpu_ns_per_rtt` | 1.235e+04 | 1.123e+04 | 1.100 [0.983, 1.309] | TIE | C2 |
+| `tcp/on/rtt/64/rss_kib` | 5196 | 4868 | 1.067 [1.032, 1.086] | LOSS | C4 |
+| `tcp/on/thr/64/msgs_per_s` | 2.233e+06 | 3.159e+06 | 1.414 [1.251, 2.773] | LOSS | C1, C1k |
+| `tcp/on/thr/64/cpu_ns_per_msg` | 847.1 | 578.5 | 1.464 [1.243, 3.482] | LOSS | C1, C1k |
+| `tcp/on/thr/64/rss_kib` | 5108 | 4824 | 1.059 [1.058, 1.061] | LOSS | C4 |
+| `tcp/on/rtt/1024/rtt_p50_us` | 24.32 | 22.71 | 1.071 [1.069, 1.132] | LOSS | C2 |
+| `tcp/on/rtt/1024/rtt_p99_us` | 30.48 | 28.44 | 1.072 [1.045, 1.128] | LOSS | C2 |
+| `tcp/on/rtt/1024/pong_cpu_ns_per_rtt` | 1.288e+04 | 1.168e+04 | 1.103 [1.027, 1.223] | LOSS | C2 |
+| `tcp/on/rtt/1024/rss_kib` | 5112 | 4864 | 1.051 [1.043, 1.081] | LOSS | C4 |
+| `multicast/off/rtt/8/rtt_p50_us` | 18.01 | 16.4 | 1.098 [1.055, 1.127] | LOSS | C3 |
+| `multicast/off/rtt/8/rtt_p99_us` | 23.98 | 22.02 | 1.089 [1.074, 1.104] | LOSS | C3 |
+| `multicast/off/rtt/8/pong_cpu_ns_per_rtt` | 8877 | 9687 | 0.916 [0.837, 1.128] | TIE | C3 |
+| `multicast/off/rtt/8/rss_kib` | 5220 | 4864 | 1.073 [1.047, 1.073] | LOSS | C4 |
+| `multicast/off/thr/8/rss_kib` | 5112 | 4824 | 1.060 [1.058, 1.060] | LOSS | C4 |
+| `multicast/off/rtt/64/rtt_p50_us` | 17.77 | 16 | 1.110 [1.048, 1.172] | LOSS | C3 |
+| `multicast/off/rtt/64/rtt_p99_us` | 23.07 | 21.49 | 1.074 [0.146, 1.164] | TIE | C3 |
+| `multicast/off/rtt/64/pong_cpu_ns_per_rtt` | 9138 | 9049 | 1.010 [0.952, 1.071] | TIE | C3 |
+| `multicast/off/rtt/64/rss_kib` | 5216 | 4860 | 1.073 [1.062, 1.077] | LOSS | C4 |
+| `multicast/off/thr/64/rss_kib` | 5116 | 4824 | 1.061 [1.060, 1.061] | LOSS | C4 |
+| `multicast/off/rtt/1024/rtt_p50_us` | 18.15 | 17.04 | 1.065 [1.048, 1.105] | LOSS | C3 |
+| `multicast/off/rtt/1024/rtt_p99_us` | 23.54 | 22.47 | 1.048 [1.015, 1.108] | LOSS | C3 |
+| `multicast/off/rtt/1024/rss_kib` | 5076 | 4864 | 1.044 [1.031, 1.074] | LOSS | C4 |
+| `multicast/off/thr/1024/rss_kib` | 5108 | 4820 | 1.060 [1.057, 1.061] | LOSS | C4 |
+| `multicast/on/rtt/8/rtt_p50_us` | 18.42 | 16.21 | 1.137 [1.081, 1.179] | LOSS | C3 |
+| `multicast/on/rtt/8/rtt_p99_us` | 24.23 | 21.54 | 1.125 [1.095, 1.157] | LOSS | C3 |
+| `multicast/on/rtt/8/pong_cpu_ns_per_rtt` | 8976 | 8872 | 1.012 [0.917, 1.079] | TIE | C3 |
+| `multicast/on/rtt/8/rss_kib` | 5076 | 4864 | 1.044 [1.042, 1.056] | LOSS | C4 |
+| `multicast/on/thr/8/rss_kib` | 5108 | 4824 | 1.059 [1.058, 1.061] | LOSS | C4 |
+| `multicast/on/rtt/64/rtt_p50_us` | 19.04 | 16.77 | 1.135 [1.101, 1.161] | LOSS | C3 |
+| `multicast/on/rtt/64/rtt_p99_us` | 25.85 | 22.11 | 1.169 [1.096, 1.441] | LOSS | C3 |
+| `multicast/on/rtt/64/pong_cpu_ns_per_rtt` | 9819 | 9520 | 1.031 [0.990, 1.172] | TIE | C3 |
+| `multicast/on/rtt/64/rss_kib` | 5080 | 4856 | 1.046 [1.045, 1.060] | LOSS | C4 |
+| `multicast/on/thr/64/rss_kib` | 5116 | 4820 | 1.061 [1.061, 1.061] | LOSS | C4 |
+| `multicast/on/rtt/1024/rtt_p50_us` | 19.01 | 17.22 | 1.104 [1.093, 1.143] | LOSS | C3 |
+| `multicast/on/rtt/1024/rtt_p99_us` | 27.4 | 22.49 | 1.218 [1.059, 1.272] | LOSS | C3 |
+| `multicast/on/rtt/1024/pong_cpu_ns_per_rtt` | 9656 | 9551 | 1.011 [0.914, 1.057] | TIE | C3 |
+| `multicast/on/rtt/1024/rss_kib` | 5160 | 4856 | 1.063 [1.044, 1.070] | LOSS | C4 |
+| `multicast/on/thr/1024/rss_kib` | 5112 | 4816 | 1.061 [1.061, 1.063] | LOSS | C4 |
+
+By cause: C4 (the resident set) 22 rows, C2 (a stream's round trip) 18, C3 (a group's round trip) 17, C1 (a
+put's user time) 8, four of them with C1k (a batched put's kernel time).
+
+## 2. The causes
+
+### 2.1 C1: the publisher's work a put, in user mode
+
+Each side's CPU a message, split by the side's user and kernel seconds in the proportion the run measured them
+(ns; P, W; **L**):
+
+| cell | publisher's CPU a message | its user part | its kernel part | subscriber's user part | subscriber's kernel part |
+|---|---|---|---|---|---|
+| tcp off thr 8 | 3382, 3742 | 772, 1079 (+306) | 2610, 2663 (+54) | 1098, 1161 | 1938, 1980 |
+| tcp off thr 64 | 3344, 3715 | 743, 1073 (+330) | 2601, 2642 (+41) | 1023, 1113 | 1939, 2023 |
+| tcp on thr 8 | 216, 327 | 214, 306 (+93) | 2, 21 (+18) | 246, 277 | 9, 27 |
+| tcp on thr 64 | 262, 446 | 212, 333 (+121) | 50, 113 (+63) | 267, 324 | 49, 78 |
+| multicast off thr 8 | 10290, 3049 | 1863, 810 (+-1053) | 8427, 2239 (+-6188) | 1290, 1031 | 1922, 1208 |
+| multicast on thr 8 | 417, 294 | 315, 265 (+-51) | 102, 29 (+-73) | 236, 274 | 23, 13 |
+| multicast on thr 64 | 936, 387 | 554, 282 (+-272) | 382, 105 (+-277) | 294, 303 | 95, 50 |
+
+Where one put is one send (batching off), the send's kernel time is level (2,610 against 2,663 ns at 8 B) and W's
+put costs 306 to 330 ns more of user time, 1.40 and 1.44 times P's: that is the whole LOSS of `tcp/off/thr/8` and `/64`
+(`msgs_per_s` 1.09 and 1.12). With batching on the publisher is the bottleneck of both arms and W's put costs
+93 to 121 ns more of user time (1.43 and 1.57 times P's). The same shape as the Windows cells (C1 there: 1.41
+times P's user time a batched put, 1.23 to 1.30 unbatched). The multicast throughput cells, where W wins, put
+through a group, which C1's structure leaves on the take (section 3.1).
+
+**Where (R, E).** As on Windows: wz's put on this build (`wz_face_places`, which a `threads` build that takes
+faces and keeps the face's locks has, `crates/wz-capi-coop/build.rs`) takes the session's lock, decides the
+put, looks up the filter's row and its plan, then sends each face's leg under its send place;
+zenoh-pico's is a counted reference, the filter's flag, the transmit mutex and the encode
+(`docs/batch-tx-cost.md` section 1). **M**: whether C1's structure, built on the landing candidate
+(`perf-1209-land`), removes the 306 ns and the 93 to 121 ns (M4 of section 5).
+
+### 2.2 C1k: the batched put's kernel time
+
+With batching on, W's publisher spends 18 (8 B) and 63 (64 B) ns more of kernel time a put, 10 and 2.3 times P's,
+and its subscriber 18 and 29 ns more, 3.0 and 1.6 times. P's figures are those of a 2,048 byte batch sent when
+full (`vendor/zenoh-pico/src/transport/common/tx.c`, `_z_transport_tx_batch_overflow`, **R**); both arms
+negotiate the same batch size (`BATCH_UNICAST_SIZE`, **R**). The W publisher's process also spends more than one
+CPU's worth of time where P's spends one (user and kernel 11.0 s against 9.5 s at 8 B, **L**): a second thread
+of W's is busy beside the one that puts.
+
+Two readings fit and the run cannot tell them apart: W sends a batch before it is full (more sends a put, and
+more receives a message on the other side), or W hands each full batch to another thread to send (a wake a
+batch, and that thread's send). **M**: the calls of each kind a batched put costs, and on which thread
+(M2: `PICO_CMP_BATCH=1 scripts/pico-compare.sh profile` and `tids`, which count them by kind and by thread).
+
+### 2.3 C2: a stream's round trip
+
+| cell | rtt p50 (us, P, W) | rtt min | pong CPU a round trip (ns) | pong's user s | pong's kernel s | ping's CPU a round trip |
+|---|---|---|---|---|---|---|
+| tcp off rtt 8 | 21.70, 23.08 | 21.16, 22.49 | 11,160, 12,780 | 1.144 | 1.021 | 1.030 |
+| tcp off rtt 64 | 21.65, 23.36 | 21.14, 22.80 | 11,340, 12,130 | 1.097 | 0.979 | 1.048 |
+| tcp off rtt 1024 | 22.12, 22.45 | 21.59, 21.82 | 11,750, 12,060 | 1.082 | 0.989 | 1.002 |
+| tcp on rtt 8 | 21.85, 23.68 | 21.43, 23.23 | 10,830, 12,280 | 1.173 | 0.993 | 1.055 |
+| tcp on rtt 1024 | 22.71, 24.32 | 22.16, 23.82 | 11,680, 12,880 | 1.148 | 0.989 | 1.049 |
+
+(The ratios of the last four columns are W over P, **L**.) The round trip is 1.3 to 1.8 us longer in every
+percentile including the least (at 1024 B unbatched 0.2 to 0.9 us, a TIE but for its resident set), the pong spends 0.3 to 1.6 us more CPU on it, all of it user time (its kernel
+time is level or lower), and the ping's main thread, which spins on the answer, spends what the round trip
+lasts. A round trip is the pong's read, its delivery to the callback and the callback's put: its user time is
+the path. One put a round trip is C1's (0.3 us on the unbatched path, 2.1); the rest, up to 1.3 us, is the read
+and the delivery. Unlike Windows (C2 there, a wake of the seat), nothing here points at a wait: the kernel times
+are level. **M**: the instructions a round trip on each side (M3, `PICO_CMP_RTT_TOOL=perfstat`, whose events
+include `instructions`), and the C1 arm's round trip (M4): what of the 1.3 to 1.8 us C1 takes, and what is
+left to the receive.
+
+### 2.4 C3: a group's round trip
+
+| cell | rtt min (us, P, W) | rtt p50 | rtt p99 | ping's kernel s | pong's CPU a round trip |
+|---|---|---|---|---|---|
+| multicast off rtt 8 | 13.47, 17.48 | 16.40, 18.01 | 22.02, 23.98 | 0.652 | 0.916 |
+| multicast off rtt 64 | 12.82, 17.28 | 16.00, 17.77 | 21.49, 23.07 | 0.618 | 1.010 |
+| multicast off rtt 1024 | 14.93, 17.64 | 17.04, 18.15 | 22.47, 23.54 | 0.663 | 0.910 |
+| multicast on rtt 8 | 13.58, 17.91 | 16.21, 18.42 | 21.54, 24.23 | 0.621 | 1.012 |
+| multicast on rtt 1024 | 15.01, 18.41 | 17.22, 19.01 | 22.49, 27.40 | 0.635 | 1.011 |
+
+(**L**.) Here W spends less CPU than P on both sides (the ping's kernel time 0.62 to 0.66 of P's, the pong's
+CPU level or below) and the round trip is longer, most at its least: 2.7 to 4.5 us at the minimum, 1.1 to 2.2 at
+the median. Less work and more time is a wait: P's ping process spends more time in the kernel and answers sooner, which
+is the shape of a receive that is ready when the datagram lands against one that blocks and is woken. **M**: the
+calls a round trip on each side and the thread of each (M6), and where the ping's read thread waits in each arm
+(**R**, to read before a structure: zenoh-pico's multicast read task and its receive,
+`vendor/zenoh-pico/src/transport/multicast/read.c`, against the read of the pico ABI's group link in
+`crates/wz-capi-pico`).
+
+### 2.5 C4: the resident set
+
+`rss_kib` is the sum of a cell's two processes' peaks. Each side (KiB; P, W; **L**):
+
+| cell | client | W - P | server | W - P |
+|---|---|---:|---|---:|
+| `tcp/off/rtt/8` | 2448, 2712 | +264 | 2416, 2484 | +68 |
+| `tcp/off/rtt/64` | 2448, 2776 | +328 | 2416, 2480 | +64 |
+| `tcp/off/rtt/1024` | 2448, 2712 | +264 | 2420, 2480 | +60 |
+| `tcp/off/thr/8` | 2408, 2584 | +176 | 2416, 2524 | +108 |
+| `tcp/off/thr/64` | 2408, 2588 | +180 | 2412, 2524 | +112 |
+| `tcp/on/rtt/8` | 2448, 2712 | +264 | 2420, 2480 | +60 |
+| `tcp/on/rtt/64` | 2448, 2712 | +264 | 2412, 2484 | +72 |
+| `tcp/on/rtt/1024` | 2448, 2636 | +188 | 2416, 2476 | +60 |
+| `tcp/on/thr/8` | 2412, 2584 | +172 | 2416, 2528 | +112 |
+| `tcp/on/thr/64` | 2408, 2584 | +176 | 2416, 2524 | +108 |
+| `multicast/off/rtt/8` | 2448, 2708 | +260 | 2416, 2512 | +96 |
+| `multicast/off/rtt/64` | 2448, 2708 | +260 | 2412, 2512 | +100 |
+| `multicast/off/rtt/1024` | 2448, 2568 | +120 | 2412, 2508 | +96 |
+| `multicast/off/thr/8` | 2412, 2556 | +144 | 2412, 2556 | +144 |
+| `multicast/off/thr/64` | 2412, 2560 | +148 | 2412, 2556 | +144 |
+| `multicast/off/thr/1024` | 2408, 2556 | +148 | 2412, 2552 | +140 |
+| `multicast/on/rtt/8` | 2448, 2584 | +136 | 2416, 2512 | +96 |
+| `multicast/on/rtt/64` | 2448, 2568 | +120 | 2408, 2512 | +104 |
+| `multicast/on/rtt/1024` | 2448, 2648 | +200 | 2408, 2508 | +100 |
+| `multicast/on/thr/8` | 2408, 2552 | +144 | 2416, 2556 | +140 |
+| `multicast/on/thr/64` | 2408, 2560 | +152 | 2412, 2556 | +144 |
+| `multicast/on/thr/1024` | 2404, 2560 | +156 | 2412, 2552 | +140 |
+
+P's figure is the same in every cell of a role (2,448 ping, 2,408 to 2,412 publisher, 2,408 to 2,420 server
+sides): its resident set does not move with the cell. W's has a part that does not move either (server +60 to
++112 on tcp, +96 to +144 on multicast; publisher +144 to +180) and a part that does: the ping's +120 to +328,
+the largest of every side, whose value changes between cells of one transport. So the gap is not only static:
+the ping adds pages of its own path, by cell.
+
+What the static part is made of was last read on 2026-12-01 (`rss-parity.md` section 1, **E**: the main thread's
+stack +116, anonymous +100 to +148 of which the session arena, the library +124, the C library 0 to -56, a
+process). The stack's cause (the face table's rows held inline) was removed since (`rss-parity.md` sections 3
+and 4, R1 and R2, landed, **R**), and section 6 there names why the library's laid-out text did not hold. So of
+the three the coordinator asked to tell apart, the binary's text is the one earlier readings name largest, the
+arena the second, the thread stacks the least (the read thread +4); this run carries no page map to confirm it.
+**M**: M1 (`PERF_SMAPS=1`, its `smaps_*` figures by part and side, and `perf_matrix.py resident-text` of each
+arm's library): each side's resident set by part, and which part the ping's moving pages are.
+
+## 3. The structures
+
+### 3.1 C1: a publisher's put is a write its declaration prepared
+
+The structure of `perf-cells-win-1209.md` section 3.1, as built on `perf-1209-land` (`PreparedPuts`,
+`crates/wz-session-core/src/filter_verdicts.rs`; a bare put reads the slot with nothing taken and sends to the
+faces the keeping take marked up). It is platform-free: it removes the session's take, the row's look-up and the
+plan's check from each put of a declared publisher whose word stands, where each face's leg is sent apart
+(`wz_face_places`), which this build is (2.1). A put through a group goes by the take as before; the multicast
+throughput cells, which W wins, are not its cells.
+
+**Expected (estimate).** The unbatched put's 306 to 330 ns of user time to P's or under, `tcp/off/thr/8` and
+`/64` from 1.09 and 1.12 to at most 1.0 on `msgs_per_s`; the batched put's 93 to 121 ns likewise; C2's pong
+put with it. **Decided by** M4: the same cells of the landing candidate against those of M1, each W over P.
+
+### 3.2 C1k: a full batch leaves on the thread that filled it
+
+**What.** A batch that fills inside the caller's window is written by the caller's own thread, under the face's
+send place it already holds, as zenoh-pico's overflow writes it (`_z_transport_tx_batch_overflow`): no hand-off,
+no wake, and the batch is full when it leaves. A window's stop writes the rest the same way, as
+`SessionActions::batch_stop` already does (`crates/wz-session-core/src/session_actions.rs`, **R**).
+
+**Why there.** Whichever of the two readings of 2.2 M2 confirms: a batch cut short sends more often, a batch
+handed off wakes another thread a batch; both disappear when the thread that filled the batch writes it when it
+is full and only then.
+
+**Expected (estimate).** The batched put's kernel time to P's (18 and 63 ns a put, about 6 and 15 percent of
+`tcp/on/thr/8` and `/64`), and the subscriber's 18 and 29 ns with it. **Decided by** M2: if a batched put of W
+costs the sends of P's (about one send per 2,048 bytes of messages) and no futex, C1k is not this, and the kernel
+time is the receive's (M6).
+
+### 3.3 C2: the round trip's receive and delivery
+
+**What, a candidate.** After C1, what remains of C2 is the pong's read and the delivery to its callback, in user
+time. The structure that removes a fixed per-message cost on that path is the one the put gets in 3.1, on the
+receive side: what a delivery to a declared subscriber decides (its row, its callback, the key's match) kept by
+the declaration and read with nothing taken while the tables stand, so a read of one Push is the decode and the
+call. It is written only when M3 shows the instructions a round trip on the pong's side above P's once M4 has
+taken C1's part, and in which functions (a callgrind profile of the pong, L-M1 of the Windows note, names them).
+
+### 3.4 C3: a group's receive is ready when the datagram lands
+
+**What, a candidate.** The ping's read thread of a group link waits in the kernel for the next datagram and is
+woken by it; zenoh-pico's, by the reading of 2.4, is in the kernel less long or not asleep when the answer
+lands. The structure is the receive itself, not a wait before it: a group link's read thread blocks in the
+receive call (one call a datagram, the socket's receive timeout bounding it for the lease), not in a readiness
+wait followed by a receive (two calls and a wake between them). **Decided by** M6 and the reading of both read
+loops (2.4): if W's ping enters the kernel once a datagram and P's more often, the difference is P's polling and
+the structure is a bounded spin before the block, which costs CPU P already spends; if W's enters twice, it is
+this one.
+
+### 3.5 C4: the library's text, the arena, the ping's pages
+
+**What.** The structures already named, in the order M1 will rank them: the library's run text laid out by
+path, not by name (`rss-parity.md` section 6.3, its own steps), the session arena's rows written when first
+taken (`docs/c-abi-migration/base-rss.md` L3), and for the ping's moving part, whatever M1 shows it to be (a
+stack the ping's role reaches deeper than the others, or arena pages written by its round trips). **Decided by**
+M1. The ratios are 1.04 to 1.08: the fixed part is some 230 to 290 KiB a cell, and no one of these structures
+alone is estimated to close it (`rss-parity.md` section 4 left about +124 KiB of text and +60 to +110 of arena a
+process).
+
+## 4. What is not a cause here
+
+- **The batch size.** Both arms send and expect 2,048 byte batches (`BATCH_UNICAST_SIZE`, the preset's), **R**.
+- **The host.** Both sides were pinned to whole cores of their own, and the foreign share of a cell's CPUs was at
+  most 3.41 percent, 0.00 in most cells; the one cell the host disturbed was measured again, **L**.
+- **The multicast throughput.** W wins every figure (0.30 to 0.86 of P's cost), **L**; only its resident set
+  rows are debts.
+- **`tcp/off/thr/1024` and `tcp/on/thr/1024`.** The reference lost its repetitions there; those six rows are no
+  verdict on W and are not counted above.
+- **The value locks.** A one-lock build (`WZ_COOP_VALUE_LOCKS=off`) is not measured: the face locks are kept face
+  by face by an earlier ruling, so it is not a structure this note may choose.
+
+## 5. Measurements for the main session
+
+From the repository root, through `bx` on the host of section 1, `D` that host's `target/pico-compare` and
+`L` the run of section 1's `perf.json`; the tree the lane's tip unless it says otherwise.
+
+- **M1, where a cell's time goes, the resident set by part, on the debts alone**:
+  `PERF_SMAPS=1 PICO_CMP_PERF_TRANSPORTS=tcp,multicast PICO_CMP_PERF_ONLY_DEBTS=$L scripts/pico-compare.sh perf 3
+  8,64,1024`, then `perf_matrix.py phases` of its `perf.json` and `perf_matrix.py resident-text` of it with
+  `$D/perf/lib-W/libwz_capi_pico.so W` and `$D/perf/lib-P/libzenohpico.so P`. Decides C4; its tcp cells are
+  M4's base.
+- **M2, the calls of a batched put**: `PICO_CMP_BATCH=1 scripts/pico-compare.sh profile 8 2000000`, the same at
+  64 B and 1,000,000, and `PICO_CMP_BATCH=1 scripts/pico-compare.sh tids 8 2000000`. Decides C1k.
+- **M3, a stream's round trip a side**: `PICO_CMP_RTT_TOOL=perfstat scripts/pico-compare.sh rtt`. Decides what
+  of C2 is the receive.
+- **M4, C1 on Linux**: on `perf-1209-land`, `PICO_CMP_PERF_TRANSPORTS=tcp PICO_CMP_PERF_WORKLOADS=rtt,thr
+  scripts/pico-compare.sh perf 3 8,64` (that tree selects by axes), each W over P against M1's same cells.
+- **M5, the cells' length**: M1 again with `PICO_CMP_PERF_WINDOW_S=2 PICO_CMP_PERF_WARMUP_MS=1000`, then
+  `perf_matrix.py lengths` of M1 and M5: whether the rows of 1.02 to 1.05 hold at a shorter length.
+- **M6, a group's round trip a side**: the calls of each thread of the ping and the pong of
+  `multicast/off/rtt/8`, by `perf trace -s` around `PICO_CMP_NO_BUILD=1 PICO_CMP_PERF_CELLS=multicast/off/rtt/8
+  scripts/pico-compare.sh perf 1 8` (the run's own verdict is not read). Decides C3.
+
+## 6. What this note does not claim
+
+- No figure here is a run of this lane's; section 1's are one run of three repetitions, and section 2's splits
+  of CPU into user and kernel parts take each side's whole-run seconds, which include its open and close.
+- No structure of section 3 is measured, and none is claimed to make a cell WIN. C1's is built (on
+  `perf-1209-land`) and measured on neither platform yet.
+- C1k, C2's receive and C3 are candidates until M2, M3 and M6 read them; the readings of 2.2 and 2.4 are each
+  two hypotheses the run fits, not a cause found.
