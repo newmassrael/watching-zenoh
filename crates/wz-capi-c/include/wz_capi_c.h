@@ -120,7 +120,7 @@ int32_t wz_capi_c_abi_version(void);
  * ------------------------------------------------------------------ */
 
 /* In builds with the `layout-doors` feature, which is OFF by default
- * (zenoh-c has no such doors; a program reads a type's size from its
+ * (zenoh-c has no such functions; a program reads a type's size from its
  * header): the tools that hold this library's types to upstream's read
  * the report out of a build with it on.
  *
