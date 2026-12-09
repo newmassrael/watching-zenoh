@@ -14,7 +14,7 @@
 # PART is one of the two trees, each of which bx keeps as a tool of its own (`[tools.zephyr-sdk]` and
 # `[tools.zephyr-venv]` in bx.toml, built into a tool-store prefix by `bx-provision`):
 #
-#   --workspace   the venv, the zephyr tree at the pin with the patch queue, and its modules, in ZEPHYR_HOME
+#   --workspace   the venv, the zephyr tree at the pin and its modules, in ZEPHYR_HOME
 #   --sdk         the SDK, in ZEPHYR_SDK_DIR
 #
 # With no PART both are checked and provisioned. The SDK is fetched by zephyr's own `west sdk install`,
@@ -27,11 +27,6 @@
 # workspace is a host that builds against a tree hosted CI never saw. The steps are the ones of that
 # workflow's `Provision Zephyr` step; its `Verify` step is `--check`: it RUNS the venv's tools and
 # does not stat them, because a venv whose interpreter is gone still has an executable `west`.
-#
-# THE TREE IS THE PIN WITH THE QUEUE. The workspace's zephyr is `ZEPHYR_REF` with the patches of
-# deploy/zephyr-patches committed on it in order (scripts/lib/zephyr_patch_queue.py, which says why a
-# defect of the pinned tree is fixed there and not beside it): `--check` fails on a tree without them,
-# and provisioning commits them. The SDK part needs only a zephyr tree at the pin to run `west sdk`.
 #
 # Where: `ZEPHYR_HOME` (default ~/zephyrproject, holding .venv, zephyr and the modules) and
 # `ZEPHYR_SDK_DIR` (default ~/zephyr-sdk-<version>), which are the places the repository's lanes look.
@@ -82,7 +77,6 @@ REF="$(pin ZEPHYR_REF)"
 SDK_VERSION="$(pin ZEPHYR_SDK_VERSION)"
 SDK_DIR="${ZEPHYR_SDK_DIR:-$HOME/zephyr-sdk-$SDK_VERSION}"
 VENV="$HOME_DIR/.venv"
-QUEUE_TOOL="$ROOT/scripts/lib/zephyr_patch_queue.py"
 ZEPHYR="$HOME_DIR/zephyr"
 failures=0
 
@@ -123,10 +117,14 @@ check_workspace() {
         item FAIL "the venv's west does not run: $VENV/bin/west (the venv is missing, or its interpreter is gone)"
         west=""
     fi
-    if state="$(python3 "$QUEUE_TOOL" --tree "$ZEPHYR" 2>&1)"; then
-        item ok "zephyr is $state"
+    if head="$(git -C "$ZEPHYR" rev-parse HEAD 2>/dev/null)"; then
+        if [[ "$head" == "$REF" ]]; then
+            item ok "zephyr is at the pinned revision ${REF:0:12}"
+        else
+            item FAIL "zephyr is at ${head:0:12}, the pin is ${REF:0:12}"
+        fi
     else
-        item FAIL "zephyr is not the pin ${REF:0:12} with the queue of deploy/zephyr-patches: $state"
+        item FAIL "$ZEPHYR is not a git checkout of zephyr"
     fi
     if [[ -n "$west" ]] && listed="$(cd "$HOME_DIR" && "$west" list -f '{abspath}' 2>&1)"; then
         while IFS= read -r path; do
@@ -229,10 +227,7 @@ provision_west() {
     if [[ ! -d "$ZEPHYR/.git" ]]; then
         run git clone --filter=blob:none https://github.com/zephyrproject-rtos/zephyr "$ZEPHYR"
     fi
-    # A tree that is already the pin with the patch queue stays (the queue changes no file `west sdk`
-    # reads); any other is moved to the pin, and the workspace part commits the queue on it.
-    if [[ "$(git -C "$ZEPHYR" rev-parse HEAD 2>/dev/null || true)" != "$REF" ]] \
-        && ! python3 "$QUEUE_TOOL" --tree "$ZEPHYR" >/dev/null 2>&1; then
+    if [[ "$(git -C "$ZEPHYR" rev-parse HEAD 2>/dev/null || true)" != "$REF" ]]; then
         # Never move a tree that holds work that is not committed: that is somebody's.
         if [[ -n "$(git -C "$ZEPHYR" status --porcelain 2>/dev/null || true)" ]]; then
             echo "provision-zephyr: FAIL - $ZEPHYR has uncommitted changes and is not at the pin; not moving it" >&2
@@ -249,7 +244,6 @@ provision_west() {
 }
 
 provision_workspace() {
-    run python3 "$QUEUE_TOOL" --apply "$ZEPHYR"
     run_in "$HOME_DIR" "$VENV/bin/west" update --narrow -o=--depth=1
     run_in "$HOME_DIR" "$VENV/bin/west" zephyr-export
 }

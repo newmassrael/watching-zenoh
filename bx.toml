@@ -131,10 +131,7 @@ min_free_gb = 170
 # store with the repository's own script, one part per tool (`--sdk`, `--workspace`), and links the
 # whole entry at the directory the lanes look in (`prefix_link`). The script reads the pins from
 # ci.yml, so both files are `install_inputs`: a moved pin or a changed step is a new store entry.
-# The workspace's version is the zephyr revision `ZEPHYR_REF`, so a new pin is a new entry too; the
-# workspace is that pin with the patches of deploy/zephyr-patches committed on it, so the patches and
-# the module that applies them are inputs as well, and `zephyr_patch_queue.py --check` holds the list
-# to the directory (a patch missing here is a workspace built without it). The
+# The workspace's version is the zephyr revision `ZEPHYR_REF`, so a new pin is a new entry too. The
 # SDK is fetched by zephyr's own `west sdk install`, which needs a west and a zephyr tree; its
 # install makes those under `{scratch}`, not in the workspace's entry. `packages` is what the
 # script runs: git and a venv for both, cmake for zephyr's SDK lookup and wget for the SDK's
@@ -166,13 +163,7 @@ version_pattern = 'ZEPHYR_REF: *"?([0-9a-f]+)"?'
 path = "~/zephyrproject/.venv/bin/west"
 check = "West version"
 install = "ZEPHYR_HOME={prefix} bash scripts/provision-zephyr.sh --workspace"
-install_inputs = [
-    "scripts/provision-zephyr.sh",
-    ".github/workflows/ci.yml",
-    "scripts/lib/zephyr_patch_queue.py",
-    "deploy/zephyr-patches/0001-drivers-ethernet-smsc911x-read-the-FCS-past-the-frame.patch",
-    "deploy/zephyr-patches/0002-drivers-ethernet-smsc911x-discard-a-frame-by-reading-it.patch",
-]
+install_inputs = ["scripts/provision-zephyr.sh", ".github/workflows/ci.yml"]
 prefix_link = "~/zephyrproject"
 packages = ["git", "python3-venv"]
 needed_by = ["Qz", "kit-size-delta"]

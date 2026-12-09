@@ -1,23 +1,22 @@
 # The Zephyr patch queue
 
-The Zephyr tree every lane builds with is the pin `ZEPHYR_REF` of .github/workflows/ci.yml with the
-patches of this directory committed on it, in the order of their numbers. A defect of the pinned tree
-that a lane meets is fixed here, as a patch of Zephyr's own source, and not beside the tree.
+The fixes this workspace carries over the pinned Zephyr tree (`ZEPHYR_REF` of
+.github/workflows/ci.yml): a defect of the pin that a measurement meets is fixed here, as a patch of
+Zephyr's own source, and not beside the tree.
 
 - **Form.** A `git format-patch` mail per fix, `NNNN-<subject>.patch`, numbered from 0001 without a
   gap. Its message says what was wrong and why the change is right, in Zephyr's own words for a
   Zephyr commit, and ends with two trailers:
   `Applies-to: <the pin it was written against>` and `Upstream: <the upstream commit it copies, or
   that upstream's main does not have it, as of which of its commits>`.
-- **Who applies it.** `scripts/provision-zephyr.sh` (and the Provision steps of ci.yml, which run the
-  same module) check the pin out and commit each patch with `git am`, as the committer
-  `wz zephyr patch queue`; `scripts/lib/zephyr_patch_queue.py --tree` says whether a workspace is
-  the pin with this queue, by the patches' `git patch-id`, and `provision-zephyr.sh --check` fails
-  when it is not. A workspace with changes not committed, or with commits over the pin the queue did
-  not make, is not moved.
-- **bx.** bx builds the workspace (`[tools.zephyr-venv]` in bx.toml) from the files its
-  `install_inputs` list, so every patch is listed there, and the module with them;
-  `zephyr_patch_queue.py --check` holds the list to this directory.
+  `scripts/lib/zephyr_patch_queue.py --check` holds both to the pin.
+- **The tree it makes.** The provisioned workspace stays the pin: every lane and measurement on a host
+  shares it, so nothing commits on it. The pin with the queue is a tree of its own,
+  `zephyr_patch_queue.py --materialize`, built beside the workspace from a `git clone --shared` of it
+  (which only reads it) and named by the queue's digest; its commits carry a fixed committer and the
+  pin's date, so the same queue is the same commits on every host.
+- **Who chooses.** A command that builds Zephyr names its tree: `scripts/mcu-speed.sh --zephyr-queue
+  none|apply`, which records the choice and the digest in its run (`zephyr`).
 - **A move of the pin.** Every patch's `Applies-to` is checked against the pin, so a new pin is
   refused until each patch is written again on it, or dropped because the pin carries the fix (its
   `Upstream` trailer says where to look).

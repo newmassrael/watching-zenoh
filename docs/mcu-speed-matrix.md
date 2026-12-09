@@ -341,8 +341,10 @@ the allocator caps a packet of no family at the interface's MTU and the Ethernet
 discards the frame without a count. Any frame of 1,513 or 1,514 bytes is lost so, on the emulator as on a
 board with this card, and the first IPv4 fragment of every datagram past the MTU is one. Upstream's main does not have a fix
 (read at 584f5160ebfc); patch 0001 of deploy/zephyr-patches reads the frame into a packet of its own
-length and the sequence past it, so with the queue applied the cells receive their samples, and a tree
-without it (the run records which, as `zephyr`) loses them all, every run.
+length and the sequence past it. The tree is a choice of the run, `scripts/mcu-speed.sh --zephyr-queue
+none|apply`: `none` builds on the provisioned pin, which loses every fragmenting sample, every run;
+`apply` builds on the pin with the queue, a tree of its own beside the provisioned one, which stays the
+pin for every other lane. The run records which, as `zephyr`, with the queue's digest.
 
 **The receiving cells: a burst the guest's Ethernet layer never recovered from.** One cell of the
 twenty-four lost its window: the guest's IPv4 layer took 78 frames of 3,351 and its Ethernet layer
