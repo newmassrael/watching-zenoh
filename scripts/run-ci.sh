@@ -24792,11 +24792,15 @@ layer_e4_router_reject() {
 # -- the same structural hole the `zenoh_ext` family carries, and an instance of
 # this project's "pin SETS, not counts".
 layer_e4i_demo_inert_flags() {
-    (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
+    _e4i_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E4i || return 1
+    _runci_leg demo -- _e4i_cargo build -p wz-ap-demo --quiet
     wz_test_args wz-integration-tests wz_ap_demo_inert_flags
-    _runci_guarded_test E4i cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        || return 1
+    _runci_leg inert-flags --after demo -- _runci_guarded_test E4i cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+    _runci_legs_close
 }
 
 # ─── Layer E5 — router data-plane FORWARDING e2e (R311qc) ───────────
