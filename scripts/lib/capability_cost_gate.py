@@ -152,8 +152,9 @@ the reference's, by its row in `deploy/pico_host_ceiling.json`:
 The cases are independent builds, and each ends in a fat LTO link that runs on one core: built one
 after another, a run granted 22 cores used 1.5 of them on average and took 985 s. So a run builds
 them side by side, as many at once as its cores and its memory allow (`build_width`): the cores
-and the memory are what bx granted the run (`BX_GRANT_CORES`, `BX_GRANT_MEM_MB`), else the
-process's CPU affinity and the memory the kernel calls available, each build held to
+are the count every pool of the tools takes (`scripts/lib/jobs.py`: `WZ_JOBS`, else what bx
+granted, `BX_GRANT_CORES`, else one), the memory what bx granted (`BX_GRANT_MEM_MB`), else what
+the kernel calls available, each build held to
 `CASE_BUILD_MB`, and each cargo given its share of the cores as `CARGO_BUILD_JOBS`. The builds
 start heaviest first by the seconds of `c1cs_case_weights.tsv`, and are graded and printed in the
 order of `CASES` and then `STATEMENT_CASES` whatever order they end in: what a build's commands
@@ -237,6 +238,7 @@ from artifact_root import artifact  # noqa: E402  (a sibling: where products are
 import capi_library_build  # noqa: E402  (how a C library's build names its target)
 import pico_windows_package  # noqa: E402  (the Windows lane, whose cases share the ceiling table)
 import wz_package  # noqa: E402  (the shipping entry: how a release file is made from its build)
+import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 from pico_host_ceiling import (  # noqa: E402  (the one rule of the ceiling table's rows)
     DEBT_PLACEHOLDER, HOST_CEILING, HOST_CEILING_SCHEMA, RATIO_TOLERANCE, TARGET_BUDGET, TARGET_RATCHET,
     TARGET_WIN, ceil_ratio, ceiling_reading, ceiling_row, ceiling_rows, format_row, grade_ceiling, load_ceiling,
@@ -3264,7 +3266,7 @@ def pico_reference_tree(asked: dict[str, int], env: Mapping[str, str],
                        "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=ON",
                        "-DBUILD_EXAMPLES=OFF", "-DBUILD_TESTING=OFF", *flags], env)
             run_quiet(["cmake", "--build", str(work / "build"), "--parallel",
-                       str(jobs or os.cpu_count() or 1)], env)
+                       str(jobs or wz_jobs.jobs())], env)
     return work, pin, toolchain
 
 
@@ -3405,14 +3407,6 @@ CASE_BUILD_MB = 4096
 GRANT = re.compile(r"[1-9][0-9]*")
 
 
-def available_cpus() -> int:
-    """The CPUs this process may run on."""
-    try:
-        return len(os.sched_getaffinity(0)) or 1
-    except AttributeError:
-        return os.cpu_count() or 1
-
-
 def available_mb(meminfo: pathlib.Path = pathlib.Path("/proc/meminfo")) -> int | None:
     """The memory the kernel calls available, in MB, or None where it does not say."""
     try:
@@ -3424,16 +3418,13 @@ def available_mb(meminfo: pathlib.Path = pathlib.Path("/proc/meminfo")) -> int |
 
 
 def granted(env: Mapping[str, str], cpus: int, available: int | None) -> tuple[int, int | None, str]:
-    """The cores and the memory in MB the builds of a run share, and where each was read: what bx
-    granted the run (`BX_GRANT_CORES`, `BX_GRANT_MEM_MB`), else `cpus` (`available_cpus`) and
+    """The cores and the memory in MB the builds of a run share, and where each was read: the
+    cores every pool of the tools takes (`wz_jobs.read`: `WZ_JOBS`, else `BX_GRANT_CORES`, else
+    one, at most `cpus`), the memory what bx granted the run (`BX_GRANT_MEM_MB`), else
     `available` (`available_mb`, None when unknown). A grant that is no positive whole number is
     read as none."""
-    cores_given = env.get("BX_GRANT_CORES", "")
+    cores, cores_from = wz_jobs.read(env.get(wz_jobs.JOBS_ENV), env.get(wz_jobs.GRANT_ENV), cpus)
     memory_given = env.get("BX_GRANT_MEM_MB", "")
-    if GRANT.fullmatch(cores_given):
-        cores, cores_from = int(cores_given), "BX_GRANT_CORES"
-    else:
-        cores, cores_from = max(1, cpus), "the CPU affinity"
     memory: int | None
     if GRANT.fullmatch(memory_given):
         memory, memory_from = int(memory_given), "BX_GRANT_MEM_MB"
@@ -3605,7 +3596,7 @@ def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None
         return 2
     print(f"  capability-cost: every library and zenoh-pico reference is linked by {linker} "
           f"(cc {GNU_LD})")
-    cores, memory, read_from = granted(os.environ, available_cpus(), available_mb())
+    cores, memory, read_from = granted(os.environ, wz_jobs.cpus(), available_mb())
     width, jobs = build_width(len(sized) + len(stating), cores, memory)
     print(f"  capability-cost: {len(sized) + len(stating)} build(s), {width} at a time with {jobs} "
           f"cargo job(s) each ({read_from}; {CASE_BUILD_MB} MB held for a build)")
@@ -5038,14 +5029,33 @@ def cmd_selftest() -> int:
            and build_width(24, 4, 14000, 4096) == (3, 2)
            and build_width(24, 22, 1000, 4096) == (1, 22)
            and build_width(0, 4, None, 4096) == (1, 4))
-    expect("the cores and the memory are bx's grant, else the affinity and the available memory",
+    # Red if the cores are read otherwise than every pool's count, or the memory than bx's grant.
+    expect("the cores are the pools' count, the memory bx's grant, else the available memory",
            granted({"BX_GRANT_CORES": "22", "BX_GRANT_MEM_MB": "32768"}, 64, 100000)[:2]
            == (22, 32768)
-           and granted({}, 6, 12000)[:2] == (6, 12000)
+           and granted({"WZ_JOBS": "4", "BX_GRANT_CORES": "22"}, 64, None)[:2] == (4, None)
+           and granted({"BX_GRANT_CORES": "22"}, 8, None)[:2] == (8, None)
+           and granted({}, 6, 12000)[:2] == (1, 12000)
            and granted({}, 0, None)[:2] == (1, None)
-           and granted({"BX_GRANT_CORES": "0", "BX_GRANT_MEM_MB": "4G"}, 6, 900)[:2] == (6, 900)
+           and granted({"BX_GRANT_CORES": "0", "BX_GRANT_MEM_MB": "4G"}, 6, 900)[:2] == (1, 900)
+           and "WZ_JOBS" in granted({"WZ_JOBS": "4", "BX_GRANT_CORES": "2"}, 6, None)[2]
            and "BX_GRANT_CORES" in granted({"BX_GRANT_CORES": "2"}, 6, None)[2]
            and "the memory unknown" in granted({"BX_GRANT_CORES": "2"}, 6, None)[2])
+    paces = {"a": 0.05, "b": 0.0, "c": 0.02}
+
+    def paced(key: str, pace: float) -> types.SimpleNamespace:
+        time.sleep(pace)
+        return types.SimpleNamespace(held=(), key=key)
+
+    graded = []
+    for width in (1, 3):
+        with Builds(width) as builds:
+            for key, pace in paces.items():
+                builds.start(key, functools.partial(paced, key, pace))
+            graded.append([builds.result(key).key for key in sorted(paces)])
+    # Red if a build is graded by the order the builds end in, which depends on how many run at once.
+    expect("builds are read back in the order they are graded, for any number at once",
+           graded == [sorted(paces)] * 2)
     with tempfile.TemporaryDirectory() as tmp:
         meminfo = pathlib.Path(tmp) / "meminfo"
         meminfo.write_text("MemTotal:       65536000 kB\nMemAvailable:   32768000 kB\n",

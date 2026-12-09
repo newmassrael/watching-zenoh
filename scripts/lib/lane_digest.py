@@ -264,6 +264,7 @@ import lane_decl  # noqa: E402
 import lane_graph  # noqa: E402
 import runci_plan  # noqa: E402
 import plan_store  # noqa: E402
+import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 from wz_config import read_decl_toml  # noqa: E402
 from git_tree import Fixture, GitError, GitTree, git, glob_regex, in_scratch, repo_env, scratch_objects  # noqa: E402
 
@@ -3482,35 +3483,16 @@ def _made(commit: str, lane: str, canon: bytes, part: str | None, a: Analysis) -
 
 #: Fewer analyses to make than this are made in this process: starting workers costs more.
 _POOL_FLOOR = 8
-#: How many workers a plan may start (`_cpus`), the count every pool of the tools follows
-#: (`wz_corpus::jobs`). Unset, one: a plan shares its machine with builds and other runs, and takes
-#: more of it only where its caller asks.
-JOBS_ENV = "WZ_JOBS"
-
-
-def _cpus() -> int:
-    """How many workers a plan starts (`_make_all`, `_prescan`, the part listers of `_planned`):
-    what `WZ_JOBS` asks, one when it is unset or no count, and never more than the CPUs this
-    process may run on (`os.sched_getaffinity`, the mask bx sets to the cores it grants). What a
-    plan finds does not depend on it (`_make_all`)."""
-    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
-    return _workers(os.environ.get(JOBS_ENV, ""), cpus)
-
-
-def _workers(asked: str, cpus: int) -> int:
-    """`_cpus` of what it reads: the count the variable spells and the CPUs of the mask."""
-    wanted = int(asked) if asked.isdigit() and int(asked) > 0 else 1
-    return max(1, min(wanted, cpus))
 
 
 def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None = None) -> list[Analysis | None]:
     """`_analyse` of each (lane, part) of `wanted` at ctx's tree, None where it raises. From
     `_POOL_FLOOR` of them on, the Rust sources not yet scanned are scanned side by side first
-    (`_prescan`), the first analysis is made here and the rest in `jobs` forked processes (`_cpus`
-    unless given), each starting from this process's tree and caches and taking the next one in
-    turn. What a worker that dies held is made here; what is made is the same for any `jobs`."""
+    (`_prescan`), the first analysis is made here and the rest in `jobs` forked processes
+    (`wz_jobs.jobs` unless given), each starting from this process's tree and caches and taking
+    the next one in turn. What a worker that dies held is made here; what is made is the same for any `jobs`."""
     if jobs is None:
-        jobs = _cpus() if len(wanted) >= _POOL_FLOOR else 1
+        jobs = wz_jobs.jobs() if len(wanted) >= _POOL_FLOOR else 1
     jobs = min(jobs, len(wanted) - 1)
     if jobs < 2 or "fork" not in multiprocessing.get_all_start_methods():
         started = time.monotonic()
@@ -4845,8 +4827,8 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
                     return None
 
             # Each lister is a process of its own, which reads the checkout and writes nothing; as
-            # many at once as the plan has workers (`_cpus`).
-            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(len(todo), _cpus()))) as listers:
+            # many at once as the plan has workers (`wz_jobs.workers`).
+            with concurrent.futures.ThreadPoolExecutor(max_workers=wz_jobs.workers(len(todo))) as listers:
                 got = list(listers.map(lambda ask: read(*ask), todo))
             for (lane, argv), parts in zip(todo, got):
                 if parts is None:
@@ -6820,25 +6802,6 @@ def selftest() -> int:
                bool(sources3) and all(lane_graph.scan_known(ctx3.tree, p)
                                       and lane_graph.scan_of(ctx3.tree, p) == lane_graph.rust_scan(ctx3.tree.text(p) or "")
                                       for p in sources3), sources3)
-        # Red if a plan starts more than one worker unasked, more than its variable asks, or more
-        # than the CPUs of its mask.
-        expect("workers: what WZ_JOBS asks, one unset or no count, at most the CPUs of the mask",
-               [_workers("", 32), _workers("4", 32), _workers("64", 8), _workers("0", 8), _workers("x", 8)]
-               == [1, 4, 8, 1, 1])
-        mask = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
-        saved_jobs = os.environ.pop(JOBS_ENV, None)
-        try:
-            unset_jobs = _cpus()
-            os.environ[JOBS_ENV] = str(mask + 7)
-            wide_jobs = _cpus()
-        finally:
-            if saved_jobs is None:
-                os.environ.pop(JOBS_ENV, None)
-            else:
-                os.environ[JOBS_ENV] = saved_jobs
-        # Red if `_cpus` reads another variable than WZ_JOBS, or not this process's CPU mask.
-        expect("a plan reads WZ_JOBS and this process's CPU mask", (unset_jobs, wide_jobs) == (1, mask),
-               (unset_jobs, wide_jobs, mask))
         with tempfile.TemporaryDirectory(prefix="wz-lane-digest-kept-") as kept_dir:
             CONTEXT_STORE = DIGEST_STORE = Path(kept_dir)
             readings = []
