@@ -348,6 +348,30 @@ def version_tags(data: bytes) -> list[str]:
     return sorted(tags)
 
 
+def _dynamic_symbols(data: bytes) -> tuple[list[Section], int, list[tuple[int, int, int]], bytes] | None:
+    """The file's sections, the index of its dynamic symbol table, each entry of it as (name
+    offset, info, section index), and the strings the names are read from; `None` without one."""
+    end = _byte_order(data)
+    secs = sections(data)
+    table_index = next((i for i, s in enumerate(secs) if s.kind == SHT_DYNSYM), None)
+    if table_index is None:
+        return None
+    table = secs[table_index]
+    strings = _linked_strings(data, secs, table)
+    body = section_bytes(data, table)
+    if data[4] == 2:
+        size, layout, fields = 24, end + "IBBHQQ", (0, 1, 3)  # name, info, other, shndx, value, size
+    else:
+        size, layout, fields = 16, end + "IIIBBH", (0, 3, 5)  # name, value, size, info, other, shndx
+    if len(body) % size:
+        raise ElfError(f"the dynamic symbol table is {len(body)} bytes, not a whole number of {size}-byte entries")
+    entries = []
+    for pos in range(0, len(body), size):
+        unpacked = struct.unpack_from(layout, body, pos)
+        entries.append(tuple(unpacked[i] for i in fields))
+    return secs, table_index, entries, strings
+
+
 def imported_symbols(data: bytes) -> list[str]:
     """The symbols the file's code can call in another object (the C library, for an artifact of
     this tree), sorted: each is undefined in the dynamic symbol table AND bound by a dynamic
@@ -358,22 +382,13 @@ def imported_symbols(data: bytes) -> list[str]:
     with no relocation naming either), and no code can reach a shared object's function without a
     slot. Both tables survive `strip`, since the loader binds through them, and they hold only what
     the linker kept, so a call in code a feature left out is in neither."""
-    end = _byte_order(data)
-    secs = sections(data)
-    table_index = next((i for i, s in enumerate(secs) if s.kind == SHT_DYNSYM), None)
-    if table_index is None:
+    read = _dynamic_symbols(data)
+    if read is None:
         return []
-    table = secs[table_index]
-    strings = _linked_strings(data, secs, table)
-    body = section_bytes(data, table)
+    secs, table_index, entries, strings = read
+    end = _byte_order(data)
     wide = data[4] == 2
-    if wide:
-        size, layout = 24, end + "IBBHQQ"  # name, info, other, shndx, value, size
-    else:
-        size, layout = 16, end + "IIIBBH"  # name, value, size, info, other, shndx
-    if len(body) % size:
-        raise ElfError(f"the dynamic symbol table is {len(body)} bytes, not a whole number of {size}-byte entries")
-    count = len(body) // size
+    count = len(entries)
     bound: set[int] = set()
     for section in secs:
         if section.kind not in (SHT_REL, SHT_RELA) or section.link != table_index:
@@ -390,9 +405,39 @@ def imported_symbols(data: bytes) -> list[str]:
             bound.add(index)
     names: set[str] = set()
     for index in sorted(bound - {0}):  # symbol 0 is the null symbol
-        fields = struct.unpack_from(layout, body, index * size)
-        name, shndx = fields[0], (fields[3] if wide else fields[5])
+        name, _info, shndx = entries[index]
         if shndx == SHN_UNDEF and name:
+            names.add(_cstring(strings, name, "a dynamic symbol name"))
+    return sorted(names)
+
+
+def unbound_imports(data: bytes) -> list[str]:
+    """The strong symbols the file's dynamic symbol table leaves undefined with no version of a
+    library it needs, sorted: names no library the file needs defined when it was linked, so a
+    program linked against the file must define them itself.
+
+    A linker that links a program refuses the program while a library it links leaves one
+    undefined (GNU ld's `--no-allow-shlib-undefined`, its default for a program), and it reads the
+    table, not the relocations: a symbol the linker left there after dropping the code that used it
+    (`imported_symbols`) refuses the program as much as a call does. A symbol a needed library
+    defined is bound to that library's version (`.gnu.version`, an index of 2 or more); a weak one
+    may stay undefined. A file with no symbol versions binds none, so every strong undefined symbol
+    is one."""
+    read = _dynamic_symbols(data)
+    if read is None:
+        return []
+    secs, table_index, entries, strings = read
+    end = _byte_order(data)
+    versym = next((s for s in secs if s.kind == SHT_GNU_VERSYM and s.link == table_index), None)
+    versions = section_bytes(data, versym) if versym is not None else b""
+    if versym is not None and len(versions) != 2 * len(entries):
+        raise ElfError(f"the symbol versions are {len(versions)} bytes for {len(entries)} symbols")
+    names: set[str] = set()
+    for index, (name, info, shndx) in enumerate(entries):
+        if index == 0 or shndx != SHN_UNDEF or not name or info >> 4 == STB_WEAK:
+            continue
+        version = struct.unpack_from(end + "H", versions, 2 * index)[0] & 0x7FFF if versions else 1
+        if version < 2:
             names.add(_cstring(strings, name, "a dynamic symbol name"))
     return sorted(names)
 

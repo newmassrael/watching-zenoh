@@ -7,6 +7,7 @@ path of its build and no internal name (docs/design/capi-library-shipping.md sec
 
     shipped_names.py --check PATH... [--own NAME]... [--internal NAME]... [--names-file FILE]
     shipped_names.py --uninhabited PATH...
+    shipped_names.py --imports PATH...
     shipped_names.py --selftest
 
 A file a deployer receives (a C library, its import library, a header) is read as text the way
@@ -36,6 +37,12 @@ checked file by file.
   name as the export directory and the import library record it) are not a finding.
 * In an ELF, a symbol table (`.symtab`) or a debug section: a shipped library keeps its exports
   (`.dynsym`) alone, and its debug information is kept apart (owner, 2026-12-01).
+* In an ELF, a strong symbol it leaves undefined that no library it needs defined, by that
+  library's symbol version (`elf_facts.unbound_imports`): a program that links the library must
+  define it, and a linker refuses the program that does not (a Rust crate's link-time hook, such as
+  `critical-section`'s `_critical_section_1_0_acquire`, left by a graph that links no
+  implementation of it). Every build of a C library a program links is held to this rule alone,
+  a debug one too (`--imports`).
 * In a shipped text a program or a tool reads (a header, a configuration document; `text_findings`),
   besides the rules above: a directory of the source tree a citation names (`vendor/`, `docs/`,
   `deploy/`), and the name of a file the package ships under another name (wz's extension header
@@ -289,8 +296,25 @@ def run_findings(run: str, rule: Rule) -> list[tuple[str, str]]:
     return out
 
 
+#: The finding of a symbol a library leaves to the program that links it (`import_findings`).
+IMPORT_KIND = "a symbol no library it needs defines, which a program linking it must"
+
+
+def import_findings(data: bytes) -> list[str]:
+    """Each strong symbol an ELF leaves undefined with no version of a library it needs
+    (`elf_facts.unbound_imports`); nothing for another format."""
+    if not data.startswith(b"\x7fELF"):
+        return []
+    try:
+        names = elf_facts.unbound_imports(data)
+    except elf_facts.ElfError as err:
+        return [f"an ELF that cannot be read: {err}"]
+    return [f"{IMPORT_KIND}: {name!r}" for name in names]
+
+
 def elf_findings(data: bytes) -> list[str]:
-    """A symbol table or a debug section of an ELF; nothing for another format."""
+    """A symbol table or a debug section of an ELF, and each symbol it leaves to the program that
+    links it (`import_findings`); nothing for another format."""
     if not data.startswith(b"\x7fELF"):
         return []
     try:
@@ -298,7 +322,7 @@ def elf_findings(data: bytes) -> list[str]:
     except elf_facts.ElfError as err:
         return [f"an ELF that cannot be read: {err}"]
     return [f"the section {s.name}, which a shipped library does not keep" for s in secs
-            if s.kind == SHT_SYMTAB or s.name.startswith((".debug", ".zdebug"))]
+            if s.kind == SHT_SYMTAB or s.name.startswith((".debug", ".zdebug"))] + import_findings(data)
 
 
 def findings(data: bytes, rule: Rule, what: str) -> list[str]:
@@ -918,6 +942,7 @@ def main(argv: list[str]) -> int:
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", nargs="+", metavar="PATH")
     mode.add_argument("--uninhabited", nargs="+", metavar="PATH")
+    mode.add_argument("--imports", nargs="+", metavar="PATH")
     mode.add_argument("--selftest", action="store_true")
     ap.add_argument("--own", action="append", default=[], metavar="NAME")
     ap.add_argument("--internal", action="append", default=[], metavar="NAME")
@@ -934,6 +959,17 @@ def main(argv: list[str]) -> int:
                 return 2
             for finding in uninhabited_path_findings(path):
                 print(f"  shipped-names FAIL: {finding}", file=sys.stderr)
+                rc = 1
+        return rc
+    if args.imports:
+        rc = 0
+        for name in args.imports:
+            path = pathlib.Path(name)
+            if not path.is_file():
+                print(f"shipped-names: {path} is not a file", file=sys.stderr)
+                return 2
+            for finding in import_findings(path.read_bytes()):
+                print(f"  shipped-names FAIL: {path}: {finding}", file=sys.stderr)
                 rc = 1
         return rc
     try:
