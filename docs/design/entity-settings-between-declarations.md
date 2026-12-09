@@ -12,10 +12,10 @@ words; a shape that belongs to one consumer (its function names, its arguments, 
 built in that consumer's adapter, on wz's general doors; and a gain over another implementation is
 stated only once measured.
 
-**The ruling.** wz adds one door, for the last of the seven (section 7): no door of wz or of
-upstream reads a query's request id. Each of the other six is met by a door wz already exports or
-by an upstream door wz implements; what is left is a record the program keeps and the order in
-which it calls those doors, which is the adapter's. The sections say, for each need, its meaning,
+**The ruling.** wz adds no door. Six of the seven needs are met by a door wz already exports or by
+an upstream door wz implements; what is left is a record the program keeps and the order in which
+it calls those doors, which is the adapter's. The seventh, a query's request id, is refused
+(section 7): it is the wire's, and a test pairs it on the wire. The sections say, for each need, its meaning,
 the wz mechanism, the adapter's share and how a gain would be measured.
 
 ## 0. What a change between declarations means on the wire
@@ -141,37 +141,33 @@ message or a new door.
   session-local one (section 1).
 - **Measurement plan.** None.
 
-## 7. A query's request id, read for correlation
+## 7. A query's request id: refused
 
-- **Meaning.** A queryable reads the id of the request its query was carried under, so the program
-  can tie the query, its replies and its final to one request in its own traces.
-- **wz mechanism.** One new door, `zext_query_get_request_id`, in a build with the
-  `query-request-id` capability. Every query already holds the id: zenoh 1.10.2 keeps it in the
-  query for its replies and its final to echo (`zenoh/src/api/queryable.rs` @
-  `pub(crate) qid: RequestId,`), zenoh-pico in its query (`vendor/zenoh-pico/include/zenoh-pico/net/query.h` @
-  `uint32_t _request_id;`), wz in the query a queryable is handed (`QueryRef::rid`); neither
-  upstream lets a program read it, and no other door of wz does. The id is the protocol's
-  (`commons/zenoh-protocol/src/network/request.rs` @ `pub type RequestId = u32;`), so the door
-  writes a `uint32_t`:
-
-  ```c
-  z_result_t zext_query_get_request_id(const z_loaned_query_t *query, uint32_t *out);
-  ```
-
-  `Z_OK` with the id written; `Z_ERR_NULL` for a NULL query or out, `out` left as it was. A
-  request id is unique per requester, not per session: each link's requester numbers its own
-  requests, and a query of the session's own carries the id of the session's own get. So the key
-  that names one request across a session is the pair of this id and the query's link peer
-  (`zext_query_get_link_peer`, `ZEXT_ERR_NOT_FOUND` for a query of the session's own), which the
-  note states rather than a second door that would have to choose one engine's notion of a link.
-  A copy of the query (`z_query_clone`, `z_query_take_from_loaned`) keeps the id with the rest,
-  and the query's final is sent when the last copy is let go, so no object a program holds can
-  name a request already finished. Nothing is allocated; both engines hand the id.
-- **Adapter's share.** Its own handle and its refusals: a handle of another session, a handle used
-  after its final.
-- **Measurement plan.** Behaviour, not a figure: a kept copy reads the id its callback read, after
-  the callback has returned, until the copy is let go; two queries from one requester read the two
-  ids that requester sent. Nothing is claimed of cost: the read is one field of the query.
+- **Meaning.** A program that tests a queryable ties the query it is handed to the request a
+  requester sent on the link, so that its replies and its final can be matched to that request.
+- **Ruling: no door.** wz exports no reader of a query's request id. A conformance test arranged
+  by the coordinated method of ISO/IEC 9646, and its TTCN-3 form, divides the work between two
+  testers: the upper tester drives the implementation under test through its own API and names
+  each of its objects by the handle that API gives it, and the lower tester, at the far end of the
+  link, sees the protocol's units and matches them to what the upper tester asked. The request id
+  is a field of those units (`commons/zenoh-protocol/src/network/request.rs` @
+  `pub type RequestId = u32;`), numbered by each requester and echoed by every reply and final;
+  pairing it with a query is the lower tester's work, done on the wire. A door that handed it out
+  through the API would draw a field of the implementation's inside into the test's contract, and
+  a contract that names it could not be kept by an implementation that numbers its requests
+  another way. Neither upstream exposes it: zenoh 1.10.2 keeps it in the query for its replies to
+  echo (`zenoh/src/api/queryable.rs` @ `pub(crate) qid: RequestId,`), zenoh-pico in its query
+  (`vendor/zenoh-pico/include/zenoh-pico/net/query.h` @ `uint32_t _request_id;`), and no
+  public function of either reads it.
+- **What a program uses instead.** The query's handle names the query inside the implementation:
+  the loaned query a queryable's callback is handed, or the owned copy `z_query_clone` and
+  `z_query_take_from_loaned` make of it, which keeps the query, and holds its final, until the
+  last copy is let go. `zext_query_get_link_peer` says which node's link the query came over
+  (`ZEXT_ERR_NOT_FOUND` for a query of the session's own), which is what a test that runs one
+  lower tester per link needs to know of the query from inside.
+- **Adapter's share.** A function that reads the request id through the program's API is a
+  deviation of the adapter's surface from wz's, recorded there as one, and not built on a wz door.
+- **Measurement plan.** None: no door.
 
 ## 8. Tests
 
@@ -188,4 +184,4 @@ and `a_change_refuses_what_it_cannot_take` (section 1);
 `an_encoding_reads_as_its_id_its_text_and_its_schema_in_place` (section 5);
 `the_exported_predicates_answer_picos_table` (section 6); `each_id_answers_its_feature` for the
 capability reads. The behaviour of the held record is the adapter's, and so are its tests. Section
-7's door has its own, named with it.
+7 adds no door, so no test.
