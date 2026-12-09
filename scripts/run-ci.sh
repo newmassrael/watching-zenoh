@@ -13097,7 +13097,7 @@ layer_c1co_pico_client_dials_a_listener() {
     # The real zenoh-pico dials each listener too: upstream's own `z_pub`, `z_sub` and `z_get`
     # against the node, so the accepting side's handshake is read by a foreign implementation
     # and not only by this tree's codec (`crates/wz-integration-tests/tests/pico_dials_a_wz_listener.rs`).
-    _runci_leg build-zenoh-pico-cli -- bash scripts/build-zenoh-pico-cli.sh
+    _runci_leg build-zenoh-pico-cli -- _runci_fixture zenoh-pico
     local listener="$examples/hold_a_listener" answering admin
     wz_test_args wz-integration-tests pico_dials_a_wz_listener
     _runci_leg zenoh-pico-dials-a-listener --after build-hold-a-listener,build-zenoh-pico-cli -- \
@@ -18815,6 +18815,7 @@ layer_d_validate_deploy() {
 # fails on a missing file. A lane whose subject is dynamic loading must provide
 # the thing to load.
 layer_c1bp_plugin_dynamic_loading() {
+    _runci_fixture zenoh-pico || return 1
     # Open-debt item 776 — this lane OWNS the example cdylib it builds on the next
     # line, so for the length of this lane its absence is a failure, not a skip.
     # `plugin.rs` and `plugin_plane.rs` tests step over their subject when the
@@ -18861,7 +18862,7 @@ layer_c1bp_plugin_dynamic_loading() {
     _runci_leg build-ap-demo-nodefault.preset-ap-full -- _c1bp_cargo build -p wz-ap-demo --no-default-features \
         --features preset-ap-full --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get ]]; then
-        _runci_leg pico-cli -- _pico_cli_unavailable "Layer C1bp"
+        _runci_leg pico-cli -- _pico_fixture_lacks "Layer C1bp"
         _runci_legs_close
         return
     fi
@@ -19003,28 +19004,29 @@ layer_l_lockfile_freshness() {
 #
 # Pre-requisites:
 #   1. wz-ap-demo binary built (cargo build -p wz-ap-demo).
-#   2. zenoh-pico CLI binaries built (scripts/build-zenoh-pico-cli.sh
-#      produces target/zenoh-pico-cli/{z_put,z_sub,...}).
-# Both are local-build artifacts. Layer E SKIPs gracefully when
-# either is missing (developer running --layer E without prep) and
-# surfaces the install hint instead of a hard failure.
-# R311y266 — the shared zenoh-pico-CLI prereq guard for the hosted proof lanes.
-#
-# E / E2 / E6 / E8 each SKIP green when the pico CLIs are absent. On a developer's box
-# that is honest: the CLIs are FOREIGN binaries built from a vendored submodule and a
-# machine may legitimately not have them. In the hosted jobs it is not honest -- a step
-# builds them, and Layer A4 reads "this lane is in ci.yml" as evidence its proofs
-# EXECUTED. Delete that build step and every one of these lanes would go green having
-# proved nothing, while A4 kept reporting them as executed. WZ_PICO_REQUIRE=1 (set in the
-# workflow) turns the skip into a failure. Same rule as WZ_QZ_REQUIRE / WZ_Z_REQUIRE.
-_pico_cli_unavailable() {
-    if [[ -n "${WZ_PICO_REQUIRE:-}" ]]; then
-        echo "  $1 FAIL — required (WZ_PICO_REQUIRE set) but the zenoh-pico CLI is not built" >&2
+#   2. the zenoh-pico fixture (target/zenoh-pico-cli/{z_put,z_sub,...}),
+#      which the lane asks for first (`_runci_fixture`).
+# A test fixture (scripts/lib/fixtures.toml) made present for the lane, from the machine's store
+# (scripts/lib/fixtures.py): built there once for the state of its inputs, linked into this tree
+# either way. A lane that needs one asks for it here, first, and a fixture that cannot be made
+# fails the lane with its reason; it is never a decline, because the tree can build it.
+_runci_fixture() {
+    local entry
+    if ! entry="$(python3 scripts/lib/fixtures.py ensure "$1")"; then
+        echo "  FAIL: the test fixture $1 could not be made (its reason is above)" >&2
         return 1
     fi
-    echo "$1 SKIP (zenoh-pico CLI not built; run: bash scripts/build-zenoh-pico-cli.sh)"
-    _runci_leg_declines
-    return 0
+    echo "  fixture $1: $entry"
+}
+
+# A zenoh-pico program or library the lane looks for is absent although the lane asked for the
+# zenoh-pico fixture first (`_runci_fixture`): the declaration and its recipe disagree, which is a
+# failure of the tree. Until 2026-12-09 this was a decline ("SKIP (zenoh-pico CLI not built)"),
+# and a lane run on a machine that had not built the CLI passed having run nothing.
+_pico_fixture_lacks() {
+    echo "  $1 FAIL — the zenoh-pico fixture was made and lacks what this lane runs" \
+         "(scripts/lib/fixtures.toml and scripts/build-zenoh-pico-cli.sh disagree)" >&2
+    return 1
 }
 
 # R311y628 (§1.1g) — the pico LIBRARY oracles: the legs whose counterparty is
@@ -19049,6 +19051,7 @@ _pico_cli_unavailable() {
 # lane — the register recorded that as §11.9 and it stayed true. A proof that
 # only ever runs when someone remembers is a proof the tree cannot depend on.
 layer_epico_library_oracles() {
+    _runci_fixture zenoh-pico || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=default
     # The legs below read the tree and not each other's verdicts, so the lane is a leg ledger: a
@@ -19058,7 +19061,7 @@ layer_epico_library_oracles() {
     # machine without it skips them, as the zenoh-pico CLI's absence is skipped elsewhere.
     local oracle=1
     if [[ ! -f "$WZ_ARTIFACTS"/target/zenoh-pico-build/lib/libzenohpico.so ]]; then
-        _pico_cli_unavailable "Layer Epico" || return 1
+        _pico_fixture_lacks "Layer Epico" || return 1
         oracle=0
     fi
     _runci_legs_open Epico || return 1
@@ -19135,6 +19138,7 @@ _epico_two_forms_on_the_wire() {
 # payload. The Err-rejecting assertion is therefore not yet shown reachable, and
 # the test's own header says so rather than implying it fired.
 layer_ewire_pico_wire_dissection() {
+    _runci_fixture zenoh-pico || return 1
     # BUILD FIRST, GUARD SECOND — the Layer E9 rule: a wz artifact is never a
     # reason to skip, only the FOREIGN binary is.
     _ewire_cargo() {
@@ -19150,7 +19154,7 @@ layer_ewire_pico_wire_dissection() {
     _runci_legs_open Ewire || return 1
     _runci_leg demo -- _ewire_cargo build -p wz-ap-demo --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
-        _runci_leg pico-cli -- _pico_cli_unavailable "Layer Ewire"
+        _runci_leg pico-cli -- _pico_fixture_lacks "Layer Ewire"
     else
         wz_test_args wz-integration-tests pico_wire_dissection
         _runci_leg stock-byte-dissection --after demo -- _ewire_then_say \
@@ -19175,7 +19179,7 @@ layer_ewire_pico_wire_dissection() {
         # build-zenoh-pico-cli.sh), and the stock pico as the control. The arm is guarded on its
         # own binary: an older oracle build without it refuses under WZ_PICO_REQUIRE.
         if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli-nofrag/z_put ]]; then
-            _runci_leg pico-cli-nofrag -- _pico_cli_unavailable "Layer Ewire (fragmentation-disabled arm)"
+            _runci_leg pico-cli-nofrag -- _pico_fixture_lacks "Layer Ewire (fragmentation-disabled arm)"
         else
             wz_test_args wz-integration-tests pico_nofrag_patch_answer
             _runci_leg patch-answer-to-a-pre-patch-pico --after demo -- _ewire_then_say \
@@ -19532,6 +19536,7 @@ layer_ewirez_zenohd_wire_dissection() {
 }
 
 layer_e_ap_demo_round_trip() {
+    _runci_fixture zenoh-pico || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=reference
     # R311y478 — z_pong joins the guarded set. It is the counterparty for the
@@ -19553,7 +19558,7 @@ layer_e_ap_demo_round_trip() {
     # indistinguishable to this lane — the exact gap the two prior extensions
     # closed for their own binaries.
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub_attachment || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_pub_attachment || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_pong || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_liveliness || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub_liveliness || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_queryable ]]; then
-        _pico_cli_unavailable "Layer E" || return 1
+        _pico_fixture_lacks "Layer E" || return 1
         return 0
     fi
     # A LEG LEDGER. The lane has three halves that read nothing of each other: the tokio
@@ -19967,11 +19972,12 @@ layer_e_ap_demo_round_trip() {
 # SKIPs with the build hint). Runs only the `wz_e2e_*` family that
 # Layer E skips, so no test runs twice.
 layer_e2_facade_subset_e2e() {
+    _runci_fixture zenoh-pico || return 1
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get \
           || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_queryable \
           || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_liveliness \
           || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get_liveliness ]]; then
-        _pico_cli_unavailable "Layer E2" || return 1
+        _pico_fixture_lacks "Layer E2" || return 1
         return 0
     fi
     # R311y265 — the lane BUILDS its own wz binaries instead of SKIPping when they are
@@ -20727,7 +20733,7 @@ layer_g_cross_compile_cortex_m() {
 
 # R2247 — the ONE place Layer Q decides that a missing tool is a skip.
 #
-# Same idiom as `_z_unavailable` / `_qz_unavailable` / `_pico_cli_unavailable`,
+# Same idiom as `_z_unavailable` / `_qz_unavailable`,
 # and here for the reason those exist: the arming has to be on EVERY branch that
 # declines to run a leg, and thirteen branches meant thirteen chances to forget
 # it. Eleven had. The two that remembered were copied by hand, which is the
@@ -21615,7 +21621,7 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     # script makes the real library and the reference header first, and the drop-in is read off
     # that header. One test at a time, since the timing of a stall is what is measured and the
     # group legs join groups of their own.
-    _runci_leg pico-cli -- bash scripts/build-zenoh-pico-cli.sh
+    _runci_leg pico-cli -- _runci_fixture zenoh-pico
     _runci_leg pico-library --after pico-cli -- pico_build_coop_reference
     wz_test_args wz-integration-tests pico_link_qos_on_wz_capi
     _runci_leg link-qos --after pico-library,pico-cli -- _runci_guarded_test "S link qos against the real zenoh-pico" \
@@ -21665,6 +21671,7 @@ print(found[0])')" || [[ -z "$bin" ]]; then
 # with transport-fragmentation for the oversize-put e2e (publisher
 # fragments at the group batch budget, subscriber reassembles).
 layer_m_scouting_multicast() {
+    _runci_fixture zenoh-pico || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=reference
     # R311y421 — WZ_M_REQUIRE arms this lane the way WZ_QZ_REQUIRE / WZ_A3_REQUIRE
@@ -22052,8 +22059,7 @@ run: bash scripts/build-zenohd.sh)"
                 "    provisions it, so its absence is a provisioning regression, not a" \
                 "    reason to skip the only witnesses two atoms have."
         else
-            _runci_skip "Layer M SKIP wz->pico multicast interop (zenoh-pico CLI not built; \
-run: bash scripts/build-zenoh-pico-cli.sh)"
+            _runci_leg pico-cli.provisioned -- _pico_fixture_lacks "Layer M (zenoh-pico z_sub)"
         fi
         _runci_legs_close
         return
@@ -22601,6 +22607,7 @@ _z_unavailable() {
 }
 
 layer_z_zenohd_interop() {
+    _runci_fixture zenoh-pico || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=reference
     # Default gate (R311pt — opt-in axis retired). The "external binary,
@@ -23066,7 +23073,7 @@ layer_z_zenohd_interop() {
         env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub ]]; then
-        _runci_leg pico-cli.z-sub -- _z_unavailable "zenoh-pico z_sub not built (run: bash scripts/build-zenoh-pico-cli.sh)"
+        _runci_leg pico-cli.z-sub -- _pico_fixture_lacks "Layer Z (zenoh-pico z_sub)"
         _runci_legs_close
         return
     fi
@@ -23075,7 +23082,7 @@ layer_z_zenohd_interop() {
     # cli.sh builds z_pub + z_sub together, so this is a symmetry guard, not an
     # expected split — SKIP (not FAIL) on the near-impossible z_sub-without-z_pub.
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_pub ]]; then
-        _runci_leg pico-cli.z-pub -- _z_unavailable "zenoh-pico z_pub not built (run: bash scripts/build-zenoh-pico-cli.sh)"
+        _runci_leg pico-cli.z-pub -- _pico_fixture_lacks "Layer Z (zenoh-pico z_pub)"
         _runci_legs_close
         return
     fi
@@ -23086,7 +23093,7 @@ layer_z_zenohd_interop() {
     # impossible symmetry guard as z_pub: build-zenoh-pico-cli.sh emits all CLIs
     # together, so a missing z_querier means a stale build -> SKIP, not FAIL.
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_querier ]]; then
-        _runci_leg pico-cli.z-querier -- _z_unavailable "zenoh-pico z_querier not built (run: bash scripts/build-zenoh-pico-cli.sh)"
+        _runci_leg pico-cli.z-querier -- _pico_fixture_lacks "Layer Z (zenoh-pico z_querier)"
         _runci_legs_close
         return
     fi
@@ -23165,7 +23172,7 @@ layer_z_zenohd_interop() {
     # build-zenoh-pico-cli.sh alongside z_liveliness; same near-impossible symmetry
     # guard as z_querier -> SKIP (not FAIL) on a stale build missing it.
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub_liveliness ]]; then
-        _runci_leg pico-cli.z-sub-liveliness -- _z_unavailable "zenoh-pico z_sub_liveliness not built (run: bash scripts/build-zenoh-pico-cli.sh)"
+        _runci_leg pico-cli.z-sub-liveliness -- _pico_fixture_lacks "Layer Z (zenoh-pico z_sub_liveliness)"
         _runci_legs_close
         return
     fi
@@ -23178,7 +23185,7 @@ layer_z_zenohd_interop() {
     # build-zenoh-pico-cli.sh emits every CLI together, so a missing z_get means
     # a stale build -> SKIP, not FAIL.
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get ]]; then
-        _runci_leg pico-cli.z-get -- _z_unavailable "zenoh-pico z_get not built (run: bash scripts/build-zenoh-pico-cli.sh)"
+        _runci_leg pico-cli.z-get -- _pico_fixture_lacks "Layer Z (zenoh-pico z_get)"
         _runci_legs_close
         return
     fi
@@ -24762,7 +24769,7 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)"
     # z_liveliness CLI on top of zenohd; the presence gates at the top of this
     # lane cover z_sub/z_pub/z_querier, so this one is checked here.
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_liveliness ]]; then
-        _runci_leg pico-cli.z-liveliness -- _z_unavailable "zenoh-pico z_liveliness not built (run: bash scripts/build-zenoh-pico-cli.sh)"
+        _runci_leg pico-cli.z-liveliness -- _pico_fixture_lacks "Layer Z (zenoh-pico z_liveliness)"
         _runci_legs_close
         return
     fi
@@ -25092,6 +25099,7 @@ layer_e4i_demo_inert_flags() {
 # `routing-routes` binary is a superset of the `routing-router` one, so building
 # it here does not invalidate E3's assertions.
 layer_e5_router_forward() {
+    _runci_fixture zenoh-pico || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=reference
     _e5_cargo() {
@@ -25116,7 +25124,7 @@ layer_e5_router_forward() {
     # per-router pico spawns from contending.
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_pub || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put \
           || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub ]]; then
-        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E5 (routing-routes pico interop)"
+        _runci_leg pico-cli -- _pico_fixture_lacks "Layer E5 (routing-routes pico interop)"
     else
         wz_test_args wz-integration-tests wz_router_routes_pico_interop
         _runci_leg wz-router-routes-pico-interop --after demo -- _e5_cargo test -p wz-integration-tests \
@@ -25133,7 +25141,7 @@ layer_e5_router_forward() {
         # different feature sets is the shape this file already records as a
         # misdiagnosis.
         if [[ ! -f "$WZ_ARTIFACTS"/target/zenoh-pico-build/lib/libzenohpico.so ]]; then
-            _runci_leg pico-library -- _pico_cli_unavailable "Layer E5 (pico peer beside a router, libzenohpico oracle)"
+            _runci_leg pico-library -- _pico_fixture_lacks "Layer E5 (pico peer beside a router, libzenohpico oracle)"
         else
             _runci_leg pico-coop-reference -- pico_build_coop_reference
             wz_test_args wz-integration-tests pico_keyexpr_declaration_twice_and_diff wz_router_hears_a_pico_peer
@@ -25241,6 +25249,7 @@ layer_e5u_router_unixpipe_forward() {
 # single-session path is unchanged), so building it does not invalidate other
 # Layer E assertions.
 layer_e6_peer_mesh() {
+    _runci_fixture zenoh-pico || return 1
     # R311y51 — the E6 binary is built with `adminspace-write` so the §5.23
     # config-write GATE (permissions.write) is compiled in: the config-write e2es
     # grant it with `--config-write-permit`, and the deny e2e omits it to witness
@@ -25337,7 +25346,7 @@ layer_e6_peer_mesh() {
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     else
-        _runci_leg wz-peer-adminspace-write-from-pico-zput.no-pico-cli -- _pico_cli_unavailable "Layer E6 (pico adminspace config-write z_put/z_pub)"
+        _runci_leg wz-peer-adminspace-write-from-pico-zput.no-pico-cli -- _pico_fixture_lacks "Layer E6 (pico adminspace config-write z_put/z_pub)"
     fi
     # R311y368 — pico ACCESS-CONTROL cross-impl (§5.16): a pico z_put to a wz
     # peer's DENIED keyexpr (secret/**, via --acl-deny) is dropped by the ACL
@@ -25352,7 +25361,7 @@ layer_e6_peer_mesh() {
         _runci_leg wz-peer-acl-pico-interop --after demo -- _e6_cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     else
-        _runci_leg wz-peer-acl-pico-interop.no-pico-cli -- _pico_cli_unavailable "E6 leg wz_peer_acl_pico_interop"
+        _runci_leg wz-peer-acl-pico-interop.no-pico-cli -- _pico_fixture_lacks "E6 leg wz_peer_acl_pico_interop"
     fi
     # R311y459 — pico ACCESS-CONTROL cross-impl, LIVELINESS plane (§5.16): the
     # foreign witness for the three kinds R311y458 added arms for. z_liveliness
@@ -25372,7 +25381,7 @@ layer_e6_peer_mesh() {
         _runci_leg wz-peer-acl-liveliness-pico-interop --after demo -- _e6_cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     else
-        _runci_leg wz-peer-acl-liveliness-pico-interop.no-pico-cli -- _pico_cli_unavailable "E6 leg wz_peer_acl_liveliness_pico_interop"
+        _runci_leg wz-peer-acl-liveliness-pico-interop.no-pico-cli -- _pico_fixture_lacks "E6 leg wz_peer_acl_liveliness_pico_interop"
     fi
     # R311y509 — the PEER's liveliness-TOKEN plane, foreign-witnessed on both ends.
     # Four legs: the client-leaf tier and the mesh tier, each with its `-h`-off twin
@@ -25386,7 +25395,7 @@ layer_e6_peer_mesh() {
         _runci_leg wz-peer-liveliness-token-pico-interop --after demo -- _e6_cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     else
-        _runci_leg wz-peer-liveliness-token-pico-interop.no-pico-cli -- _pico_cli_unavailable "E6 leg wz_peer_liveliness_token_pico_interop"
+        _runci_leg wz-peer-liveliness-token-pico-interop.no-pico-cli -- _pico_fixture_lacks "E6 leg wz_peer_liveliness_token_pico_interop"
     fi
     # R311y512 — §5.21 routing-interest-pending-gc, on the SAME E6 binary. A real
     # pico `z_get_liveliness` against a wz peer whose upstream is SIGSTOPped: pico
@@ -25411,7 +25420,7 @@ layer_e6_peer_mesh() {
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     else
-        _runci_leg wz-peer-interest-pending-gc-pico-interop.no-pico-cli -- _pico_cli_unavailable "E6 leg wz_peer_interest_pending_gc_pico_interop"
+        _runci_leg wz-peer-interest-pending-gc-pico-interop.no-pico-cli -- _pico_fixture_lacks "E6 leg wz_peer_interest_pending_gc_pico_interop"
     fi
     # R311y451 — pico LOW-PASS cross-impl (§5.16 access-quota), the size-budget
     # sibling of the ACL leg above and on the SAME E6 binary (routing-peer pulls
@@ -25428,7 +25437,7 @@ layer_e6_peer_mesh() {
         _runci_leg wz-peer-low-pass-attachment-pico-interop --after demo -- _e6_cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     else
-        _runci_leg wz-peer-low-pass-attachment-pico-interop.no-pico-cli -- _pico_cli_unavailable "E6 leg wz_peer_low_pass_attachment_pico_interop"
+        _runci_leg wz-peer-low-pass-attachment-pico-interop.no-pico-cli -- _pico_fixture_lacks "E6 leg wz_peer_low_pass_attachment_pico_interop"
     fi
     # R311y452 — pico DOWNSAMPLING cross-impl (§5.16 access-downsampling), the
     # rate-limit sibling of the two legs above and on the SAME E6 binary
@@ -25447,7 +25456,7 @@ layer_e6_peer_mesh() {
         _runci_leg wz-peer-downsampling-pico-interop --after demo -- _e6_cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     else
-        _runci_leg wz-peer-downsampling-pico-interop.no-pico-cli -- _pico_cli_unavailable "E6 leg wz_peer_downsampling_pico_interop"
+        _runci_leg wz-peer-downsampling-pico-interop.no-pico-cli -- _pico_fixture_lacks "E6 leg wz_peer_downsampling_pico_interop"
     fi
     # R311y453 — pico §5.16 SUBJECT-SCOPING cross-impl, the axis that decides
     # whether a rule governs a face at all. Two A/B arms on the SAME pico burst
@@ -25464,7 +25473,7 @@ layer_e6_peer_mesh() {
         _runci_leg wz-peer-subject-scoping-pico-interop --after demo -- _e6_cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     else
-        _runci_leg wz-peer-subject-scoping-pico-interop.no-pico-cli -- _pico_cli_unavailable "E6 leg wz_peer_subject_scoping_pico_interop"
+        _runci_leg wz-peer-subject-scoping-pico-interop.no-pico-cli -- _pico_fixture_lacks "E6 leg wz_peer_subject_scoping_pico_interop"
     fi
     # R311y165 — the STRONG peer-mode future-push CROSS-IMPL e2e (the leg-5 peer analog,
     # now that D4 gave the peer a client data plane): a pico z_pub CLIENT of peer-A
@@ -25478,7 +25487,7 @@ layer_e6_peer_mesh() {
         _runci_leg wz-peer-future-push-pico-interop --after demo -- _e6_cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     else
-        _runci_leg wz-peer-future-push-pico-interop.no-pico-cli -- _pico_cli_unavailable "E6 leg wz_peer_future_push_pico_interop"
+        _runci_leg wz-peer-future-push-pico-interop.no-pico-cli -- _pico_fixture_lacks "E6 leg wz_peer_future_push_pico_interop"
     fi
     # The client-QUERYABLE hosting CROSS-IMPL e2e (the query-plane twin of the
     # future-push leg above): a pico z_queryable CLIENT of peer-A hosts demo/**; a pico
@@ -25491,7 +25500,7 @@ layer_e6_peer_mesh() {
         _runci_leg wz-peer-qabl-pico-interop --after demo -- _e6_cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     else
-        _runci_leg wz-peer-qabl-pico-interop.no-pico-cli -- _pico_cli_unavailable "E6 leg wz_peer_qabl_pico_interop"
+        _runci_leg wz-peer-qabl-pico-interop.no-pico-cli -- _pico_fixture_lacks "E6 leg wz_peer_qabl_pico_interop"
     fi
     # The TRANSIT-source client-delivery cross-impl e2e (3-peer line A->B->C, pico z_sub
     # on the terminal C): proves peer-C delivers a multi-hop (non-zero-routing-source)
@@ -25502,7 +25511,7 @@ layer_e6_peer_mesh() {
         _runci_leg wz-peer-transit-push-pico-interop --after demo -- _e6_cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     else
-        _runci_leg wz-peer-transit-push-pico-interop.no-pico-cli -- _pico_cli_unavailable "E6 leg wz_peer_transit_push_pico_interop"
+        _runci_leg wz-peer-transit-push-pico-interop.no-pico-cli -- _pico_fixture_lacks "E6 leg wz_peer_transit_push_pico_interop"
     fi
     _runci_legs_close
 }
@@ -25523,6 +25532,7 @@ layer_e6_peer_mesh() {
 # `wz_peer_` fn prefix keeps the default Layer E sweep's `--skip wz_peer` from
 # double-running it on an arbitrary-feature binary.
 layer_e6b_adminspace_introspection() {
+    _runci_fixture zenoh-pico || return 1
     _e6b_cargo() {
         (cd crates && cargo "$@")
     }
@@ -25543,7 +25553,7 @@ layer_e6b_adminspace_introspection() {
     # FAIL wherever the job provisions pico, so a hosted lane cannot go green having
     # run nothing.
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get ]]; then
-        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E6b (pico adminspace z_get)"
+        _runci_leg pico-cli -- _pico_fixture_lacks "Layer E6b (pico adminspace z_get)"
     else
         wz_test_args wz-integration-tests wz_peer_adminspace_to_pico_zget
         _runci_leg adminspace-to-pico-zget --after demo -- _e6b_cargo test -p wz-integration-tests \
@@ -25660,6 +25670,7 @@ layer_e6d_peer_multilink_qos() {
 # wire format, so no cross-impl leg is needed). The `wz_peer_` fn prefix keeps the
 # default Layer E sweep's `--skip wz_peer` from double-running it.
 layer_e6e_adminspace_plugins() {
+    _runci_fixture zenoh-pico || return 1
     _e6e_cargo() {
         (cd crates && cargo "$@")
     }
@@ -25678,7 +25689,7 @@ layer_e6e_adminspace_plugins() {
     # never on a wz one — the R311y265 rule; WZ_PICO_REQUIRE escalates that skip to a
     # FAIL wherever the job provisions pico.
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get ]]; then
-        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E6e (pico adminspace plugins z_get)"
+        _runci_leg pico-cli -- _pico_fixture_lacks "Layer E6e (pico adminspace plugins z_get)"
     else
         wz_test_args wz-integration-tests wz_peer_adminspace_plugins_to_pico_zget
         _runci_leg plugins-to-pico-zget --after demo -- _e6e_cargo test -p wz-integration-tests \
@@ -25713,6 +25724,7 @@ layer_e6e_adminspace_plugins() {
 # was written for, so it runs FIRST; the second build replaces that binary.
 # The wz leg needs no foreign binary, so it runs whether or not pico is here.
 layer_e6f_adminspace_metrics() {
+    _runci_fixture zenoh-pico || return 1
     _e6f_cargo() {
         (cd crates && cargo "$@")
     }
@@ -25723,7 +25735,7 @@ layer_e6f_adminspace_metrics() {
         _runci_leg wz-peer-adminspace-metrics-to-pico-zget --after demo -- _e6f_cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     else
-        _runci_leg wz-peer-adminspace-metrics-to-pico-zget.no-pico-cli -- _pico_cli_unavailable "Layer E6f (pico adminspace metrics z_get)"
+        _runci_leg wz-peer-adminspace-metrics-to-pico-zget.no-pico-cli -- _pico_fixture_lacks "Layer E6f (pico adminspace metrics z_get)"
     fi
     _runci_leg demo-transport-stats -- _e6f_cargo build -p wz-ap-demo --features routing-peer,adminspace-metrics,wz/transport-stats --quiet
     _runci_leg admin-probe -- _e6f_cargo build -p wz-e2e-admin-probe --quiet
@@ -25761,13 +25773,14 @@ layer_e6f_adminspace_metrics() {
 # SKIPs on the FOREIGN binary only (the pico CLI a machine may legitimately lack),
 # never on a wz one — the R311y265 rule; WZ_PICO_REQUIRE escalates that SKIP to a FAIL.
 layer_e6g_adminspace_read() {
+    _runci_fixture zenoh-pico || return 1
     _e6g_cargo() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open E6g || return 1
     _runci_leg demo -- _e6g_cargo build -p wz-ap-demo --features routing-peer,adminspace-read --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get ]]; then
-        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E6g (pico adminspace read-deny z_get)"
+        _runci_leg pico-cli -- _pico_fixture_lacks "Layer E6g (pico adminspace read-deny z_get)"
     else
         wz_test_args wz-integration-tests wz_peer_adminspace_read_deny_to_pico_zget
         _runci_leg read-deny-to-pico-zget --after demo -- _e6g_cargo test -p wz-integration-tests \
@@ -25806,6 +25819,7 @@ layer_e6g_adminspace_read() {
 # never on a wz one — the R311y265 rule; WZ_PICO_REQUIRE escalates that SKIP to a FAIL
 # wherever the job provisions pico.
 layer_e6h_adminspace_config_hotreload() {
+    _runci_fixture zenoh-pico || return 1
     _e6h_cargo() {
         (cd crates && cargo "$@")
     }
@@ -25813,7 +25827,7 @@ layer_e6h_adminspace_config_hotreload() {
     _runci_leg demo -- _e6h_cargo build -p wz-ap-demo --features adminspace-config-hotreload --quiet
     _runci_leg demo-clippy -- _e6h_cargo clippy -p wz-ap-demo --features adminspace-config-hotreload -- -D warnings
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get ]]; then
-        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E6h (pico config-hotreload z_put/z_get)"
+        _runci_leg pico-cli -- _pico_fixture_lacks "Layer E6h (pico config-hotreload z_put/z_get)"
     else
         # Two legs: the storage lifecycle and (open-debt item 781) the volume lifecycle with its
         # cascade.
@@ -25868,6 +25882,7 @@ layer_e6h_adminspace_config_hotreload() {
 # SKIPs on the FOREIGN binary only (the pico CLI a machine may legitimately lack),
 # never on a wz one — the R311y265 rule; WZ_PICO_REQUIRE escalates that SKIP to a FAIL.
 layer_e6i_storage_host_adminspace_read_deny() {
+    _runci_fixture zenoh-pico || return 1
     # R2374 — `adminspace-write` joined the build, and it is load-bearing rather
     # than additive. This lane now also witnesses that a config write is REFUSED
     # without `--config-write-permit`, and `admin_write_permit` with the gate
@@ -25884,7 +25899,7 @@ layer_e6i_storage_host_adminspace_read_deny() {
     _runci_leg demo -- _e6i_cargo build -p wz-ap-demo \
         --features adminspace-config-hotreload,adminspace-read,adminspace-write --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get ]]; then
-        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E6i (pico storage-host adminspace read-deny z_get)"
+        _runci_leg pico-cli -- _pico_fixture_lacks "Layer E6i (pico storage-host adminspace read-deny z_get)"
     else
         wz_test_args wz-integration-tests wz_storage_host_adminspace_read_deny_to_pico_zget
         _runci_leg read-deny-to-pico-zget --after demo -- _e6i_cargo test -p wz-integration-tests \
@@ -25916,7 +25931,7 @@ layer_e6i_storage_host_adminspace_read_deny() {
 # The host needs its three adminspace features; the probe pins its own minimal
 # getter+publisher subset and must not inherit them.
 #
-# No foreign binary, so no `_pico_cli_unavailable` guard: both ends are wz, which
+# No foreign binary, so no zenoh-pico fixture: both ends are wz, which
 # is what makes this witness reachable at all on a machine with no pico CLI.
 layer_e6j_admin_permit_per_get_one_session() {
     _e6j_cargo() {
@@ -25947,6 +25962,7 @@ layer_e6j_admin_permit_per_get_one_session() {
 # federation E2E. The test fns carry the `wz_router_hat_` prefix so the default
 # Layer E sweep's `--skip wz_router` excludes them from the arbitrary-feature run.
 layer_e7_router_hat() {
+    _runci_fixture zenoh-pico || return 1
     # R311y273 — the binary now also carries adminspace-router-linkstate (a superset
     # of the prior router-hat-router; the router admin legs are additive, so the
     # existing wz<->wz router mesh tests are unaffected) so the pico router-adminspace
@@ -25979,7 +25995,7 @@ layer_e7_router_hat() {
             "${WZ_TEST_ARGS[@]}" \
             -- --ignored --quiet --test-threads=1
     else
-        _runci_leg pico-cli-liveliness -- _pico_cli_unavailable "Layer E7 (pico liveliness history z_liveliness/z_sub_liveliness)"
+        _runci_leg pico-cli-liveliness -- _pico_fixture_lacks "Layer E7 (pico liveliness history z_liveliness/z_sub_liveliness)"
     fi
     # R311y273 — the CROSS-IMPL half: a pico z_get reads the router's link-state DOT +
     # the computed route-successor table across a two-router federation. FULL (all three
@@ -25990,7 +26006,7 @@ layer_e7_router_hat() {
         _runci_leg adminspace-to-pico-zget --after demo -- _e7_cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     else
-        _runci_leg pico-cli-zget -- _pico_cli_unavailable "Layer E7 (pico router adminspace z_get)"
+        _runci_leg pico-cli-zget -- _pico_fixture_lacks "Layer E7 (pico router adminspace z_get)"
     fi
     _runci_legs_close
 }
@@ -26214,6 +26230,7 @@ layer_e7c_router_adminspace_linkstate() {
 # DENIAL and not an emptiness. Guarded on the FOREIGN binary only (R311y265);
 # WZ_PICO_REQUIRE escalates the skip.
 layer_e7g_router_adminspace_read_deny() {
+    _runci_fixture zenoh-pico || return 1
     _e7g_cargo() {
         (cd crates && cargo "$@")
     }
@@ -26226,7 +26243,7 @@ layer_e7g_router_adminspace_read_deny() {
         _runci_leg read-deny-to-pico-zget --after demo -- _e7g_cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     else
-        _runci_leg pico-cli-zget -- _pico_cli_unavailable "Layer E7g (pico router adminspace read-deny z_get)"
+        _runci_leg pico-cli-zget -- _pico_fixture_lacks "Layer E7g (pico router adminspace read-deny z_get)"
     fi
     # The router's capacity report (R3523; docs/router-data-plane-scaling.md section 7.4), served
     # at `zext/@/<zid>/capacity` outside upstream's admin space and behind the same read permit:
@@ -26449,8 +26466,9 @@ layer_e7m_wz_mesh_client_conformance() {
 # test fn's `wz_router_hat_` prefix keeps the default Layer E sweep's `--skip
 # wz_router` from double-running it on an arbitrary-feature binary.
 layer_e8_router_hat_pico() {
+    _runci_fixture zenoh-pico || return 1
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub ]]; then
-        _pico_cli_unavailable "Layer E8" || return 1
+        _pico_fixture_lacks "Layer E8" || return 1
         return 0
     fi
     _e8_cargo() {
@@ -26494,8 +26512,9 @@ layer_e8_router_hat_pico() {
 #
 # Needs the zenoh-pico CLI; SKIPs if absent (like Layer E8), FAILs on a real break.
 layer_e8t_router_hat_hlc_stamp_pico() {
+    _runci_fixture zenoh-pico || return 1
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub_attachment ]]; then
-        _pico_cli_unavailable "Layer E8t" || return 1
+        _pico_fixture_lacks "Layer E8t" || return 1
         return 0
     fi
     _e8t_cargo() {
@@ -26615,6 +26634,7 @@ layer_e8t_router_hat_hlc_stamp_pico() {
 #
 # Only the control and the capi count are asserted (both stable across 20 runs).
 layer_e10_close_frame_on_teardown() {
+    _runci_fixture zenoh-pico || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=reference
     _e10_cargo() {
@@ -26623,7 +26643,7 @@ layer_e10_close_frame_on_teardown() {
     _runci_legs_open E10 || return 1
     _runci_leg demo -- _e10_cargo build -p wz-ap-demo --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
-        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E10"
+        _runci_leg pico-cli -- _pico_fixture_lacks "Layer E10"
     else
         # The C ABI's closer is the drop-in of the pico CLI it is measured beside, so it links the
         # build of the same reference header, as Layer E's drop-in legs do; built here, since a lane
@@ -26639,6 +26659,7 @@ layer_e10_close_frame_on_teardown() {
 }
 
 layer_e9_apfull_preset_pico() {
+    _runci_fixture zenoh-pico || return 1
     # BUILD FIRST, GUARD SECOND — deliberately in this order. The pico guard below
     # can SKIP-green on a machine without the foreign CLI, and a SKIP is green: if
     # the build sat behind it, the `preset-ap-full` demo key would get NO gate at
@@ -26656,7 +26677,7 @@ layer_e9_apfull_preset_pico() {
         || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_pub || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get \
         || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_queryable \
         || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_queryable_attachment ]]; then
-        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E9"
+        _runci_leg pico-cli -- _pico_fixture_lacks "Layer E9"
     else
         wz_test_args wz-integration-tests apfull_preset_pico_interop
         _runci_leg preset-acceptor-round-trip --after demo -- _runci_guarded_test "E9 preset acceptor round trip" \
@@ -26731,6 +26752,7 @@ layer_e9_apfull_preset_pico() {
 # so a build sitting behind the guard would leave the preset's advanced membership
 # ungated on machines without the foreign CLI.
 layer_e11_apfull_advanced_pubsub_pico() {
+    _runci_fixture zenoh-pico || return 1
     _e11_cargo() {
         (cd crates && cargo "$@")
     }
@@ -26739,7 +26761,7 @@ layer_e11_apfull_advanced_pubsub_pico() {
         --features preset-ap-full --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_advanced_sub \
         || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_advanced_pub ]]; then
-        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E11"
+        _runci_leg pico-cli -- _pico_fixture_lacks "Layer E11"
     else
         wz_test_args wz-integration-tests apfull_advanced_pubsub_pico_interop
         _runci_leg cache-history-recovered --after demo -- _runci_guarded_test "E11 cache history recovered" \
@@ -26792,6 +26814,7 @@ layer_e11_apfull_advanced_pubsub_pico() {
 # membership ungated on every machine without the foreign CLI — which is exactly
 # how the membership drift this lane exists to catch would reach main invisibly.
 layer_e12_apfull_adminspace_pico() {
+    _runci_fixture zenoh-pico || return 1
     # The probe decodes the ONE leg pico cannot: the metrics document outgrew
     # pico's reassembly bound once it carried the node registry (R2844).
     _e12_cargo() {
@@ -26802,7 +26825,7 @@ layer_e12_apfull_adminspace_pico() {
         --features preset-ap-full --quiet
     _runci_leg admin-probe -- _e12_cargo build -p wz-e2e-admin-probe --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
-        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E12"
+        _runci_leg pico-cli -- _pico_fixture_lacks "Layer E12"
     else
         # Named `--exact` one per invocation, like E9 and E11 and for the same reason:
         # a rename or a silently-dropped test then fails the lane instead of shrinking
@@ -27497,10 +27520,7 @@ layer_c1cc_api_compat_c() {
     # to build them, and judged a missing program as a failed leg. Build them
     # when absent, as the other pico-CLI layers do, so the lane judges the same
     # tree wherever it runs.
-    _c1cc_pico_cli() {
-        [[ -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]] || bash scripts/build-zenoh-pico-cli.sh
-    }
-    _runci_leg pico-cli -- _c1cc_pico_cli
+    _runci_leg pico-cli -- _runci_fixture zenoh-pico
     for leg in \
         upstream_z_sub_on_wz_capi_c_receives_from_a_real_pico_zput \
         upstream_z_put_on_wz_capi_c_reaches_a_real_pico_zsub \
@@ -28225,6 +28245,7 @@ layer_c1cq_capi_c_on_the_coop_engine() {
 # The leg gains what C1cc's cannot have: TWO foreign implementations on the path.
 # pico encodes the attachment, zenohd routes it, and only the rendering is wz's.
 layer_c1cd_api_compat_c_attachment() {
+    _runci_fixture zenoh-pico || return 1
     if [[ ! -f "${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include/zenoh.h" \
        || ! -f "${WZ_ZENOH_C_EXAMPLES:-$HOME/zenoh-c-ref/examples}/z_sub.c" \
        || ! -x "$WZ_ARTIFACTS"/target/zenohd/zenohd \
@@ -28335,6 +28356,7 @@ layer_c1bv_dynamic_volume_loading() {
 # host answering itself), 3 is the calibration that the same payload mounts NOTHING
 # without the volume, and 4 is the refusal path with the node surviving.
 layer_e14_apfull_dynamic_volume_pico() {
+    _runci_fixture zenoh-pico || return 1
     _e14_cargo() {
         (cd crates && cargo "$@")
     }
@@ -28343,7 +28365,7 @@ layer_e14_apfull_dynamic_volume_pico() {
     _runci_leg demo -- _e14_cargo build -p wz-ap-demo --no-default-features \
         --features preset-ap-full --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
-        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E14"
+        _runci_leg pico-cli -- _pico_fixture_lacks "Layer E14"
     else
         # Named `--exact` one per invocation, like E9/E11/E12/E13: a rename or a
         # silently dropped test then fails the lane instead of shrinking it quietly.
@@ -28363,6 +28385,7 @@ layer_e14_apfull_dynamic_volume_pico() {
 }
 
 layer_e13_apfull_storage_plane_pico() {
+    _runci_fixture zenoh-pico || return 1
     _e13_cargo() {
         (cd crates && cargo "$@")
     }
@@ -28370,7 +28393,7 @@ layer_e13_apfull_storage_plane_pico() {
     _runci_leg demo -- _e13_cargo build -p wz-ap-demo --no-default-features \
         --features preset-ap-full --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
-        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E13"
+        _runci_leg pico-cli -- _pico_fixture_lacks "Layer E13"
     else
         # Named `--exact` one per invocation, like E9/E11/E12: a rename or a silently
         # dropped test then fails the lane instead of shrinking it quietly.
@@ -28401,6 +28424,7 @@ layer_e13_apfull_storage_plane_pico() {
 # Leg 5 (the garbage collection flags) stays E13's: the cooperative host takes a storage's
 # collection from its document and refuses the flags by name.
 layer_e13c_storage_plane_coop_pico() {
+    _runci_fixture zenoh-pico || return 1
     _e13c_cargo() {
         (cd crates && cargo "$@")
     }
@@ -28408,7 +28432,7 @@ layer_e13c_storage_plane_coop_pico() {
     _runci_leg demo -- _e13c_cargo build -p wz-ap-demo \
         --features engine-coop,storage-backend-filesystem --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
-        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E13c"
+        _runci_leg pico-cli -- _pico_fixture_lacks "Layer E13c"
     else
         # Named `--exact` one per invocation, like E13: a rename or a silently dropped
         # test then fails the lane instead of shrinking it quietly.
@@ -28438,6 +28462,7 @@ layer_e13c_storage_plane_coop_pico() {
 # binary — so the claim binds to the reconcile path, and the existing AP-full
 # composition proof demonstrably survives a dead reconcile.
 layer_e15_apfull_reconcile_federation_pico() {
+    _runci_fixture zenoh-pico || return 1
     _e15_cargo() {
         (cd crates && cargo "$@")
     }
@@ -28445,7 +28470,7 @@ layer_e15_apfull_reconcile_federation_pico() {
     _runci_leg demo -- _e15_cargo build -p wz-ap-demo --no-default-features \
         --features preset-ap-full --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_pub ]]; then
-        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E15"
+        _runci_leg pico-cli -- _pico_fixture_lacks "Layer E15"
     else
         # Named `--exact` one per invocation, like E9/E11/E12/E13/E14: a rename or a
         # silently dropped test then fails the lane instead of shrinking it quietly.
