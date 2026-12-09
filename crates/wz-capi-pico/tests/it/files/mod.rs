@@ -25,6 +25,7 @@ mod coop_threads_share_a_session;
 mod decl_watch_doors;
 mod dial_beside_a_link_up;
 mod e2e_doors;
+mod encoding_absent_reads_as_default;
 mod ext_handles_across_threads;
 mod fragmentation_roundtrip;
 mod get_roundtrip;
