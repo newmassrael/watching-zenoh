@@ -685,7 +685,6 @@
 # `tests::snapshot::`), which the zenoh-pico preset's rows below leave off.
 "wz-capi-coop:*:7ceb4a1c" = "wz-capi-coop|hook||"
 "wz-capi-coop:*:7ceb4a1c advanced" = ""
-"wz-capi-coop:*:7ceb4a1c close-scope-link" = ""
 "wz-capi-coop:*:7ceb4a1c connectivity" = ""
 "wz-capi-coop:*:7ceb4a1c interest-answer" = ""
 "wz-capi-coop:*:7ceb4a1c link-admission" = ""
@@ -1469,6 +1468,13 @@
 "wz-capi-coop:tests::face_routers:::233058fa std" = ""
 "wz-capi-coop:tests::face_routers:::233058fa ticker" = ""
 "wz-capi-coop:tests::face_routers:::233058fa transport-stats" = ""
+
+# A peer of the build whose every Close names its link alone (`close-scope-link`) closes its
+# session, and its face departs lost with its link at the listener, as zenoh's peer tells it.
+"wz-capi-coop:tests::faces::a_face_whose_peer_closes_its_session_departs_lost_with_its_link:dd858408" = "wz-capi-coop|hook|tests::faces::a_face_whose_peer_closes_its_session_departs_lost_with_its_link|"
+"wz-capi-coop:tests::faces::a_face_whose_peer_closes_its_session_departs_lost_with_its_link:dd858408 close-scope-link" = ""
+"wz-capi-coop:tests::faces::a_face_whose_peer_closes_its_session_departs_lost_with_its_link:dd858408 listen" = ""
+"wz-capi-coop:tests::faces::a_face_whose_peer_closes_its_session_departs_lost_with_its_link:dd858408 transport-closed-whole" = ""
 
 # The same build's write filter under the `fixed-keys` profile, whose deployments share a key
 # dictionary (`tests::filter_scope::`, the module path; the module asks `listen`).
@@ -5088,7 +5094,6 @@
 # built with, named; the filter is EMPTY so a test added later is claimed
 # without touching this row.
 "wz-session-core:*:742376dd" = "wz-session-core|hook||"
-"wz-session-core:*:742376dd close-scope-link" = ""
 "wz-session-core:*:742376dd codec-close" = ""
 "wz-session-core:*:742376dd codec-frame" = ""
 "wz-session-core:*:742376dd codec-init-body" = ""
@@ -6274,6 +6279,12 @@
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 codec-response" = ""
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 reply-egress-gate" = ""
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 session-unicast" = ""
+
+# A link that is the whole of an established session closes it link-scoped in the build of
+# zenoh's transport (`close-scope-link`); the bundle's tests compile with `codec-init-body`.
+"wz-session-core:session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says:355b2b46" = "wz-session-core|hook|session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says|"
+"wz-session-core:session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says:355b2b46 close-scope-link" = ""
+"wz-session-core:session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says:355b2b46 codec-init-body" = ""
 
 # The query plane's reply hold left out (`query-replies-with-final`, a default of the crate), as
 # the zenoh-pico preset builds the session core: the rows' features above with the batching

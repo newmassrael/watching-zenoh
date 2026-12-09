@@ -426,6 +426,27 @@ fn bundle_reading_regions(
     (actions, link)
 }
 
+/// The Close of a link that is the whole of an established session names the session in a build
+/// of zenoh-pico's transport and the link alone in one of zenoh's (`close-scope-link`), as each
+/// transport writes it; the CONTROL is the same link before its handshake completed, whose Close
+/// names the link in both. Turned red by a scope that does not read the build's flag.
+#[cfg(feature = "codec-close")]
+#[test]
+fn the_close_of_an_established_sessions_last_link_names_what_the_build_says() {
+    let (actions, _link) = bundle();
+    assert!(
+        !actions.close_scope_is_session(),
+        "CONTROL: before its handshake a link closes itself"
+    );
+    actions
+        .link
+        .set_establish_phase(super::EstablishPhase::Established);
+    assert_eq!(
+        actions.close_scope_is_session(),
+        !cfg!(feature = "close-scope-link")
+    );
+}
+
 /// A session holds the keys it declares to canon form only where it states so
 /// (`SessionInitParams::key_gate`), in a build with the outbound key gate: a declaration of a key a
 /// zenoh-pico peer's canonizer aborts on, or of one not in canon form, is refused under `Canon` and

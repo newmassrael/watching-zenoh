@@ -325,8 +325,10 @@ fn departures(engine: &EngineHold<super::sim::SimEngine>) -> Arc<Mutex<Vec<bool>
 /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @
 /// `fn handle_close(&self, link: &Link, _reason: u8, session: bool) -> ZResult<()> {`). Turned red
 /// by a session that takes the peer's Close of the session as a link it lost. Only a build that
-/// tells the two ends apart (`transport-closed-whole`) keeps the fact.
-#[cfg(feature = "transport-closed-whole")]
+/// tells the two ends apart (`transport-closed-whole`) keeps the fact. The stand-in of a build
+/// whose every Close names its link alone (`close-scope-link`) closes no session whole, so that
+/// build holds the link-scoped close instead (the test below).
+#[cfg(all(feature = "transport-closed-whole", not(feature = "close-scope-link")))]
 #[test]
 fn a_face_the_peer_closes_whole_departs_closed_whole() {
     each_seed(|seed| {
