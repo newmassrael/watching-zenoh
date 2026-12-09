@@ -3089,6 +3089,117 @@ mod tests {
         );
     }
 
+    /// A peer that states a batch of 64 bytes, under the room of its handshake's messages, opens a
+    /// client that dials it, and a put longer than that batch crosses each way in fragments and is
+    /// rejoined whole: the batch bounds what the link carries once open, not its handshake. Turned
+    /// red by an acceptor whose handshake reads or writes at the batch it states, or whose
+    /// fragments of a message overrun the batch it agreed.
+    #[test]
+    fn a_peer_of_a_batch_under_its_handshake_opens_a_client_and_rejoins_its_puts() {
+        const LENGTH: usize = 300;
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let small = Config::from_json5(&format!(
+            r#"{{ mode: "peer",
+                  listen: {{ endpoints: [{endpoint}] }},
+                  transport: {{ link: {{ tx: {{ batch_size: 64 }} }} }},
+                  scouting: {{ multicast: {{ enabled: false }} }} }}"#
+        ))
+        .expect("a configuration zenoh reads");
+        let listener = crate::open(small)
+            .wait()
+            .expect("the peer of a small batch opens");
+        let dialler = crate::open(client(&endpoint))
+            .wait()
+            .expect("a client of the peer of a small batch opens");
+        let payload: Vec<u8> = (0..LENGTH).map(|at| (at % 251) as u8).collect();
+        for (from, to, key) in [
+            (&dialler, &listener, "lab/coop/small/up"),
+            (&listener, &dialler, "lab/coop/small/down"),
+        ] {
+            let (sender, received) = std::sync::mpsc::channel();
+            let sender = std::sync::Mutex::new(sender);
+            let _subscriber = to
+                .declare_subscriber(key)
+                .callback(move |sample: crate::sample::Sample| {
+                    let _ = sender
+                        .lock()
+                        .unwrap()
+                        .send(sample.payload().to_bytes().into_owned());
+                })
+                .wait()
+                .expect("declares");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut heard = None;
+            while heard.is_none() && Instant::now() < deadline {
+                from.put(key, payload.clone()).wait().expect("puts");
+                heard = received.recv_timeout(Duration::from_millis(200)).ok();
+            }
+            assert!(
+                heard.as_deref() == Some(payload.as_slice()),
+                "a put of {LENGTH} bytes on {key}: {:?} bytes heard",
+                heard.as_deref().map(<[u8]>::len)
+            );
+        }
+        dialler.close().wait().expect("closes");
+        listener.close().wait().expect("closes");
+    }
+
+    /// A put a client sends just before it closes reaches the subscriber of the peer it dialled:
+    /// the peer hands on what it read ahead of the client's `Close`, as upstream's receive task
+    /// does. CONTROL: the client matches the subscriber before it puts, so the put is sent. Turned
+    /// red by a face that drops what it read but has not delivered once the `Close` behind it is
+    /// read, or by a close that does not send what was put before it.
+    #[test]
+    fn a_put_a_client_sends_just_before_it_closes_reaches_its_peer() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let (sender, received) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        let _subscriber = listener
+            .declare_subscriber("lab/coop/last")
+            .callback(move |sample: crate::sample::Sample| {
+                let _ = sender
+                    .lock()
+                    .unwrap()
+                    .send(sample.payload().to_bytes().into_owned());
+            })
+            .wait()
+            .expect("declares");
+        let dialler = crate::open(client(&endpoint))
+            .wait()
+            .expect("the client opens");
+        let publisher = dialler
+            .declare_publisher("lab/coop/last")
+            .wait()
+            .expect("declares");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !publisher
+            .matching_status()
+            .wait()
+            .expect("the matching status of a declared publisher")
+            .matching()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "CONTROL: the client matched the peer's subscriber"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        publisher.put("last").wait().expect("puts");
+        drop(publisher);
+        dialler.close().wait().expect("closes");
+        assert_eq!(
+            received
+                .recv_timeout(Duration::from_secs(5))
+                .ok()
+                .as_deref(),
+            Some(&b"last"[..])
+        );
+        listener.close().wait().expect("closes");
+    }
+
     /// A queryable of `session` on `key` that answers each query with `answer`, on the query's key.
     fn answering(
         session: &crate::Session,
