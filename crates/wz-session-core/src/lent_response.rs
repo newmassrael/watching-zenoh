@@ -82,7 +82,8 @@ struct KeyName<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResponseRefusal {
     /// The reply names no keyexpr. A literal reply carries its key inline, and the
-    /// owned builder refuses a reply with none.
+    /// owned builder refuses a reply with none; an Err alone goes with none
+    /// (`ReplyParts::is_keyless_err`).
     EmptyKeyexpr,
     /// The responder identity's zid is empty or longer than 16 bytes, which the wire
     /// cannot hold: the refusal of an identity, never a truncated one.
@@ -110,7 +111,7 @@ pub struct ResponseWriter<'a> {
 impl<'a> ResponseWriter<'a> {
     /// The writer for `parts`, or the refusal of a reply the wire cannot carry.
     pub fn new(parts: ReplyParts<'a>) -> Result<Self, ResponseRefusal> {
-        if parts.keyexpr.is_empty() {
+        if parts.keyexpr.is_empty() && !parts.is_keyless_err() {
             return Err(ResponseRefusal::EmptyKeyexpr);
         }
         let responder = match parts.responder {
@@ -141,7 +142,8 @@ impl<'a> ResponseWriter<'a> {
     /// reply is refused before its key is named: a shorter rest does not make it sendable.
     #[cfg(feature = "shared-key-ids")]
     pub fn naming(mut self, key: crate::shared_key_ids::ReplyKey<'a>) -> Self {
-        if self.parts.keyexpr.len() <= usize::from(u16::MAX) {
+        // An Err that names no key names none by any id either.
+        if !self.parts.keyexpr.is_empty() && self.parts.keyexpr.len() <= usize::from(u16::MAX) {
             self.key = key;
         }
         self
@@ -162,9 +164,11 @@ impl<'a> ResponseWriter<'a> {
                 sender_mapping,
             };
         }
+        // An Err that names no key is id 0 and no text, as zenoh-pico's empty key
+        // (`vendor/zenoh-pico/include/zenoh-pico/protocol/core.h` @ `_z_wireexpr_t expr = {0};`).
         KeyName {
             id: 0,
-            suffix: Some(self.parts.keyexpr),
+            suffix: (!self.parts.keyexpr.is_empty()).then_some(self.parts.keyexpr),
             sender_mapping: true,
         }
     }
@@ -1017,6 +1021,83 @@ mod tests {
             }
         }
         assert_eq!(compared, 3 * 2 * 2 * 2);
+    }
+
+    /// An Err under `reply-err-key` = `empty` names no key: the header carries `M` and not `N`,
+    /// the id 0 follows the request id and nothing of the query's key does; the lent and the owned
+    /// paths write the same bytes, and what it saves is the key's length and its text. A Reply
+    /// keeps its key under either value, and one with no key is still refused. Turned red by
+    /// `ReplyParts::with_err_key` leaving the key, a writer that refuses an Err with none, or a
+    /// key written as an empty text.
+    #[cfg(feature = "query-reply-err")]
+    #[test]
+    fn an_err_under_the_empty_key_names_no_key() {
+        use crate::policy::ReplyErrKey;
+        let key = "demo/err";
+        let parts = ReplyParts {
+            rid: 300,
+            keyexpr: key,
+            responder: None,
+            qos: QosLevel::DEFAULT,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: None,
+            kind: PartsKind::Err {
+                encoding: None,
+                payload: b"boom",
+            },
+        };
+        let keyed = parts.with_err_key(ReplyErrKey::QueryKey);
+        assert_eq!(keyed.keyexpr, key);
+        assert!(!keyed.is_keyless_err());
+        let keyless = parts.with_err_key(ReplyErrKey::Empty);
+        assert!(keyless.is_keyless_err());
+        let with_key = lent_bytes(keyed);
+        let without = lent_bytes(keyless);
+        assert_eq!(
+            without,
+            owned_bytes(&keyless),
+            "the owned path writes the same"
+        );
+        assert_eq!(
+            with_key[0],
+            0x1B | crate::wireexpr_build::MAPPING_FLAG | crate::wireexpr_build::NAMED_FLAG
+        );
+        assert_eq!(without[0], 0x1B | crate::wireexpr_build::MAPPING_FLAG);
+        assert_eq!(
+            &without[1..4],
+            &[0xAC, 0x02, 0x00],
+            "the request id, then the id 0"
+        );
+        assert_eq!(
+            with_key.len() - without.len(),
+            1 + key.len(),
+            "the key's length and its text"
+        );
+        assert_eq!(
+            with_key[5 + key.len()..],
+            without[4..],
+            "the Err after the key is the same"
+        );
+        let reply = ReplyParts {
+            kind: PartsKind::Reply {
+                body: PartsBody::Put(b"ok"),
+                encoding: None,
+                timestamp: None,
+                attachment: None,
+                source_info: None,
+            },
+            ..parts
+        };
+        assert_eq!(reply.with_err_key(ReplyErrKey::Empty).keyexpr, key);
+        assert!(
+            ResponseWriter::new(ReplyParts {
+                keyexpr: "",
+                ..reply
+            })
+            .err()
+                == Some(ResponseRefusal::EmptyKeyexpr),
+            "a Reply with no key is refused"
+        );
     }
 
     /// The bytes the direct path writes for `parts` against the codec's own encoder, through a window

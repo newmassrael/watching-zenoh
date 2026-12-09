@@ -217,6 +217,8 @@ pub struct MulticastReplySink<Q> {
     queue: Q,
     /// The form the group's session writes its Declares in: no byte in a build of one form.
     form: crate::declare_ext_qos::DeclareForm,
+    /// The key the group's session names on an Err (`reply-err-key`).
+    err_key: crate::policy::ReplyErrKey,
 }
 
 impl<Q: Clone> Clone for MulticastReplySink<Q> {
@@ -224,6 +226,7 @@ impl<Q: Clone> Clone for MulticastReplySink<Q> {
         Self {
             queue: self.queue.clone(),
             form: self.form,
+            err_key: self.err_key,
         }
     }
 }
@@ -235,7 +238,14 @@ impl<Q> MulticastReplySink<Q> {
         Self {
             queue,
             form: crate::declare_ext_qos::DeclareForm::of(form),
+            err_key: crate::policy::ReplyErrKey::default(),
         }
+    }
+
+    /// The sink naming on each Err the key `err_key` says (the group's `reply-err-key`); one
+    /// made by [`Self::new`] names the build's default.
+    pub fn answering_errs_with(self, err_key: crate::policy::ReplyErrKey) -> Self {
+        Self { err_key, ..self }
     }
 
     /// The enqueue backing the sink wraps, as its holder made it.
@@ -264,7 +274,8 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastR
     // where they wait builds no owned record of it.
     #[cfg(feature = "codec-response")]
     fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
-        self.queue.enqueue_reply(MulticastReply::Parts(parts));
+        self.queue
+            .enqueue_reply(MulticastReply::Parts(parts.with_err_key(self.err_key)));
     }
     #[cfg(feature = "codec-response-final")]
     fn send_response_final(

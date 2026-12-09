@@ -3368,18 +3368,18 @@ pub struct KeyIdPlan {
 
 #[cfg(feature = "shared-key-ids")]
 impl KeyIdPlan {
-    /// The plan of a session whose own form is `session`, whose limits are `limits`, and which
-    /// dials `connect` and listens on `listen`, from what its open was handed: refused as the
-    /// forms of `at_open` are, and when its dictionary has more entries than the session's
-    /// `MAX_SHARED_KEY_IDS` admits.
+    /// The plan of a session opened under `policy`, whose limits are `limits`, and which dials
+    /// `connect` and listens on `listen`, from what its open was handed: refused as the forms of
+    /// `at_open` are under `policy` (`KeyIdsAtOpen::forms_under`), and when its dictionary has
+    /// more entries than the session's `MAX_SHARED_KEY_IDS` admits.
     pub fn new(
         at_open: &wz_session_core::shared_key_ids::KeyIdsAtOpen,
-        session: wz_session_core::policy::KeyWireForm,
+        policy: &SessionPolicy,
         limits: &SessionLimits,
         connect: &[String],
         listen: &[String],
     ) -> Result<Self, wz_session_core::shared_key_ids::KeyIdsRefused> {
-        let forms = at_open.forms(session)?;
+        let forms = at_open.forms_under(policy)?;
         at_open.check_limits(limits)?;
         Ok(Self {
             ids: at_open.ids.clone(),
@@ -14030,7 +14030,7 @@ mod declared_key_put_tests {
             let mut resources = zenoh_c();
             resources.key_ids = KeyIdPlan::new(
                 &at_open,
-                KeyWireForm::Declared,
+                &resources.session_policy,
                 &resources.session_limits,
                 &[],
                 &[SHARED_AT.to_owned(), DECLARED_AT.to_owned()],
@@ -17182,7 +17182,7 @@ mod face_reception_tests {
         ));
         resources.key_ids = KeyIdPlan::new(
             &at_open,
-            KeyWireForm::Declared,
+            &resources.session_policy,
             &resources.session_limits,
             &[],
             &[LISTEN_AT.to_owned()],
@@ -17259,7 +17259,7 @@ mod face_reception_tests {
         let mut resources = SessionResources::under(policy);
         resources.key_ids = KeyIdPlan::new(
             &at_open,
-            policy.key_wire_form(),
+            &policy,
             &resources.session_limits,
             &[],
             &[LISTEN_AT.to_owned()],

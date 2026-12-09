@@ -1562,6 +1562,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // reference made through a handle of the join before is live.
         // The members the join's table may hold, which its cells keep as many of.
         let declare_form = params.policy.declare_qos_ext();
+        let err_key = params.policy.reply_err_key();
         let members = members_config.member_cap::<crate::PeerGrowth>(GROUP_MEMBERS);
         let (link, tx, shared) = unsafe {
             slot.row().place(
@@ -1646,7 +1647,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             },
             records: FaceRecords {
                 face,
-                actions: MulticastReplySink::new(replies, declare_form),
+                actions: MulticastReplySink::new(replies, declare_form)
+                    .answering_errs_with(err_key),
                 #[cfg(feature = "queryable")]
                 plane,
                 #[cfg(feature = "queryable")]
@@ -1706,7 +1708,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             #[cfg(feature = "queryable")]
             generation,
             #[cfg(feature = "queryable")]
-            replies: MulticastReplySink::new(replies, declare_form),
+            replies: MulticastReplySink::new(replies, declare_form).answering_errs_with(err_key),
             counts,
             #[cfg(all(
                 test,
@@ -2773,10 +2775,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     #[cfg(feature = "queryable")]
     fn answer(&self, f: &mut dyn FnMut(&dyn ResponseSink)) {
-        f(&MulticastReplySink::new(
-            StageReplies(self),
-            self.stage.declare_form(),
-        ));
+        f(
+            &MulticastReplySink::new(StageReplies(self), self.stage.declare_form())
+                .answering_errs_with(self.stage.reply_err_key()),
+        );
     }
 
     #[cfg(wz_finals_kept)]

@@ -1399,6 +1399,63 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
     );
 }
 
+/// A walk writes no word at a place no row stands at, wherever the place lies: before the first
+/// row that stands, between two, after the last, and every place once no row is left; the row
+/// that stands keeps its word. Turned red by a pass that leaves a place's word as it was where no
+/// row is next (the `0` of `publish_rows`), or that writes a row's word at another place than
+/// its own (its `place() == at`).
+#[test]
+fn a_walk_clears_every_place_no_row_stands_at() {
+    use crate::filter_verdicts::{FilterVerdicts, RowVerdict};
+    let mut tables = of_build::<Calls>();
+    let verdicts = FilterVerdicts::new();
+    let declare = |tables: &mut Tables, key: &str| {
+        tables
+            .declare_write_filter(Plane::Subscribers, key, false)
+            .unwrap()
+            .handle
+    };
+    let held = |verdicts: &FilterVerdicts, tables: &Tables| {
+        verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict {
+            holds_back: true,
+            ..RowVerdict::default()
+        });
+    };
+    let [first, middle, gap, last] =
+        ["first", "middle", "gap", "last"].map(|key| declare(&mut tables, key));
+    held(&verdicts, &tables);
+    for filter in [first, middle, gap, last] {
+        assert_eq!(
+            verdicts.holds_back(filter),
+            Some(true),
+            "CONTROL: every row written"
+        );
+    }
+    for gone in [first, gap, last] {
+        assert!(tables.undeclare_write_filter_quietly(gone).is_some());
+    }
+    held(&verdicts, &tables);
+    assert_eq!(
+        verdicts.holds_back(first),
+        None,
+        "before the first row that stands"
+    );
+    assert_eq!(verdicts.holds_back(gap), None, "after a row that stands");
+    assert_eq!(
+        verdicts.holds_back(last),
+        None,
+        "after the last row that stands"
+    );
+    assert_eq!(
+        verdicts.holds_back(middle),
+        Some(true),
+        "the row that stands keeps its own word"
+    );
+    assert!(tables.undeclare_write_filter_quietly(middle).is_some());
+    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
+    assert_eq!(verdicts.holds_back(middle), None, "no row is left");
+}
+
 /// The tables' one-call walks visit what a walk through each table's lend visits, in slot order,
 /// a row let go of left out: the entities (`SessionTables::entity_rows`) and the write filters
 /// (`SessionTables::kept_write_filter_rows`). Turned red by either walking a table other than its

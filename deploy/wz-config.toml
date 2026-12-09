@@ -9202,6 +9202,60 @@ id and one declaration in the session.
 zenoh-pico = "again"
 
 [[policy]]
+id = "reply-err-key"
+kind = "choice"
+kconfig = "WZ_POLICY_REPLY_ERR_KEY"
+choices = ["query-key", "empty"]
+default = "query-key"
+upstream = "Writes the query's key into the Response that carries an Err (`zenoh/src/api/builders/reply.rs` @ `suffix: std::borrow::Cow::Owned(self.query.key_expr().as_str().to_owned()),`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: an Err carries the query's key or none.
+wire = "visible"
+since = 2
+help = '''
+Which key the Response that carries an Err names. `query-key` is zenoh's: the
+key of the query it answers. `empty`, as zenoh-pico does, names no key: id 0
+and no text. Neither original reads the key of an Err it receives, which goes
+to its query by the request id, so `empty` saves the key's bytes on every
+Err and changes nothing a querier reads.
+'''
+
+[policy.original_default]
+# zenoh-pico's Err names the empty key (`vendor/zenoh-pico/src/protocol/definitions/network.c` @
+# `dst->_body._response._key = _z_wireexpr_null();`), sent by `_z_send_reply_err`
+# (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_n_msg_make_reply_err(&msg, &zn->_local_zid, query->_request_id, Z_RELIABILITY_DEFAULT, qos, payload, encoding,`).
+zenoh-pico = "empty"
+
+[[policy]]
+id = "liveliness-interest-keyexprs"
+kind = "choice"
+kconfig = "WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS"
+choices = ["ask", "omit"]
+default = "ask"
+upstream = "Asks the peer for its key expression declarations with its tokens in the Interest of a liveliness subscriber and of a liveliness get (`zenoh/src/api/session.rs` @ `options: InterestOptions::KEYEXPRS + InterestOptions::TOKENS,`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the Interest asks for key expressions or not, and the peer answers so.
+wire = "visible"
+since = 2
+help = '''
+What the Interest of a liveliness subscriber and of a liveliness get asks the
+peer for besides its tokens. `ask` is upstream's, and zenoh-pico's: the
+peer's key expression declarations too, so the peer may declare an id for a
+key before it names a token by it. `omit` asks for the tokens alone, for a
+deployment whose nodes name keys by the key-id dictionary they all hold, where
+the peer needs no declaration to shorten a key. A session opened with `omit`
+is refused unless its `key-wire-form` and the value stated for each of its
+endpoints are all `shared`, and a build without the shared-key-ids capability
+and a router node refuse `omit` always.
+'''
+# zenoh-pico asks the same two kinds (`vendor/zenoh-pico/src/net/liveliness.c` @
+# `_Z_INTEREST_FLAG_KEYEXPRS | _Z_INTEREST_FLAG_TOKENS | _Z_INTEREST_FLAG_RESTRICTED | mode);`).
+
+[[policy]]
 id = "declared-key-announce"
 kind = "choice"
 kconfig = "WZ_POLICY_DECLARED_KEY_ANNOUNCE"
@@ -9371,6 +9425,8 @@ tls-material-at-link = "off"
 tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 redeclared-key-announce = "once"
+reply-err-key = "query-key"
+liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
 link-refusal = "close-with-reason"
@@ -9460,6 +9516,8 @@ tls-material-at-link = "off"
 tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 redeclared-key-announce = "once"
+reply-err-key = "query-key"
+liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
 link-refusal = "close-with-reason"
@@ -9546,6 +9604,8 @@ tls-material-at-link = "off"
 tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 redeclared-key-announce = "once"
+reply-err-key = "query-key"
+liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-first-entity"
 declared-key-retire = "at-close"
 link-refusal = "close-with-reason"

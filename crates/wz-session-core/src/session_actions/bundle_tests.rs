@@ -5156,6 +5156,53 @@ mod staged_replies {
         );
     }
 
+    /// An Err leaves with the query's key under `reply-err-key` = `query-key` and with none under
+    /// `empty`, the session's value read where the reply is written: the frame of the second is
+    /// shorter by the key's length and its text, and holds no byte of the key. Turned red by a
+    /// `send_reply_parts` that writes the parts as staged whatever the session's value.
+    #[cfg(feature = "query-reply-err")]
+    #[test]
+    fn an_err_leaves_with_the_key_the_sessions_policy_names() {
+        use crate::policy::ReplyErrKey;
+        use alloc::sync::Arc;
+        let key = "demo/asked/err";
+        let frame_for = |value: ReplyErrKey| {
+            let link = Arc::new(super::CountingLink::default());
+            let mut params = super::params();
+            params
+                .policy
+                .select_reply_err_key(value)
+                .expect("the policy's domain holds every value");
+            let actions =
+                super::SessionLinkActions::<super::PlainRuntime, super::StillClock>::new_generic(
+                    super::sink_of(&link),
+                    params,
+                    super::StillClock,
+                )
+                .expect("the heap has room");
+            actions.enter_established();
+            actions.send_reply_parts(ReplyParts {
+                kind: PartsKind::Err {
+                    encoding: None,
+                    payload: b"refused",
+                },
+                ..staged(key, None)
+            });
+            let frames = link.frames.lock().expect("no write panicked").clone();
+            assert_eq!(frames.len(), 1, "{value:?}: one frame");
+            frames[0].clone()
+        };
+        let keyed = frame_for(ReplyErrKey::QueryKey);
+        let keyless = frame_for(ReplyErrKey::Empty);
+        let holds_key = |frame: &[u8]| frame.windows(key.len()).any(|at| at == key.as_bytes());
+        assert!(
+            holds_key(&keyed),
+            "CONTROL: query-key carries the query's key"
+        );
+        assert!(!holds_key(&keyless), "empty carries none of it");
+        assert_eq!(keyed.len() - keyless.len(), 1 + key.len());
+    }
+
     /// A staged reply written from its parts is counted once, as the owned reply of the same parts
     /// is counted by a session that sends that record: one network message, one reply in the space
     /// of the key it is stamped with, by its payload.
@@ -10016,6 +10063,108 @@ mod namespace_egress {
         assert!(
             wrote(&link, from, "demo/s") && !wrote(&link, from, "myns/"),
             "the subscriber's retraction names its key as held"
+        );
+    }
+}
+
+/// A liveliness get and a liveliness subscriber ask for the key expressions with the tokens under
+/// `liveliness-interest-keyexprs` = `ask` and for the tokens alone under `omit`, the session's
+/// value read where the Interest is written, from its parts under `tx-lend-only` and from the
+/// owned message otherwise: the two frames differ in the `K` bit of the body header and nowhere
+/// else. Turned red by a send that asks `K` whatever the session's value.
+#[cfg(feature = "declare-interest")]
+#[test]
+fn a_liveliness_interest_asks_for_key_expressions_as_the_sessions_policy_says() {
+    use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot, TxSlotGrant};
+    use crate::policy::LivelinessInterestKeyexprs;
+    use crate::qos::Priority;
+    use std::sync::Mutex;
+
+    /// A link that lends one slot and keeps each frame it is handed, as bytes or as a slot.
+    #[derive(Default)]
+    struct KeptFrames {
+        slot: Mutex<alloc::vec::Vec<u8>>,
+        sent: Mutex<alloc::vec::Vec<alloc::vec::Vec<u8>>>,
+    }
+
+    impl BoxedLinkDriver for KeptFrames {
+        fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            self.sent.lock().expect("the sends").push(bytes.to_vec());
+            LinkSendOutcome::Sent
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {}
+
+        fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+            // Wide enough for either Interest, whatever the session asks.
+            self.slot.lock().expect("the slot").resize(512, 0);
+            Some(TxSlotGrant {
+                slot: TxSlot(0),
+                headroom: 0,
+            })
+        }
+
+        fn tx_slot_storage(&self, _slot: TxSlot) -> (*mut u8, usize) {
+            let mut slot = self.slot.lock().expect("the slot");
+            (slot.as_mut_ptr(), slot.len())
+        }
+
+        fn tx_slot_send(
+            &self,
+            _slot: TxSlot,
+            start: usize,
+            len: usize,
+            _reliability: Reliability,
+            _priority: Priority,
+        ) -> LinkSendOutcome {
+            let written = self.slot.lock().expect("the slot")[start..start + len].to_vec();
+            self.sent.lock().expect("the sends").push(written);
+            LinkSendOutcome::Sent
+        }
+
+        fn tx_slot_abort(&self, _slot: TxSlot) {}
+    }
+
+    let frames_for = |value: LivelinessInterestKeyexprs| {
+        let link = Arc::new(KeptFrames::default());
+        let mut params = params();
+        params
+            .policy
+            .select_liveliness_interest_keyexprs(value)
+            .expect("the policy's domain holds every value");
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        assert_eq!(
+            actions.send_interest_liveliness_get(6, 0, Some("demo/alive")),
+            Ok(())
+        );
+        assert_eq!(
+            actions.send_interest_liveliness_subscriber(7, true, 0, Some("demo/alive")),
+            Ok(())
+        );
+        let frames = link.sent.lock().expect("the sends").clone();
+        assert_eq!(frames.len(), 2, "{value:?}: one frame each");
+        frames
+    };
+    let asked = frames_for(LivelinessInterestKeyexprs::Ask);
+    let omitted = frames_for(LivelinessInterestKeyexprs::Omit);
+    for (ask, omit) in asked.iter().zip(&omitted) {
+        assert_eq!(ask.len(), omit.len(), "the same bytes but one bit");
+        let differ: alloc::vec::Vec<(u8, u8)> = ask
+            .iter()
+            .zip(omit)
+            .filter(|(a, o)| a != o)
+            .map(|(a, o)| (*a, *o))
+            .collect();
+        assert_eq!(
+            differ,
+            [(0x79, 0x78)],
+            "K | T | R | N | M under ask, K clear under omit"
         );
     }
 }
