@@ -19725,11 +19725,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None => true,
         };
         // Whether groups are asked after the links: a query's, in a build that joins groups, unless
-        // it is limited to a set that names no group's slot. One that names some is asked of the
-        // groups whose slots it names alone (`Reach::groups`).
+        // it is limited to a set that names no group's slot, or addressed to one node with no
+        // fallback to the groups that hold it. One that names some is asked of the groups whose
+        // slots it names alone (`Reach::groups`).
         let asks_groups = cfg!(feature = "group")
             && asked_for.opts.is_some()
-            && !reach.addresses_a_node()
+            && (!reach.addresses_a_node() || reach.fallback_node().is_some())
             && link_sets::may_reach_a_group(asked_for.links);
         let mut issued: usize = 0;
         // The legs refused for want of a row in their face's table of pending gets: a get that
@@ -20124,9 +20125,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // no group.
         #[cfg(feature = "group")]
         if let (Some(opts), Some(request)) = (asked_for.opts.filter(|_| asks_groups), request) {
+            // A get addressed to one node falls back to the groups that hold it only where no link
+            // took it: a link that reaches the node is its one leg.
+            let fallback = reach.fallback_node();
+            let linked = issued > 0;
             for (at, row) in self.direct.group_rows() {
                 // A get the tables refused to begin is asked of no group either.
-                if unbegun.is_some() {
+                if unbegun.is_some() || (fallback.is_some() && linked) {
                     break;
                 }
                 // A row whose place holds no send part is a group no join was seated in yet.
@@ -20156,7 +20161,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .find(|(placed, _)| *placed == group_place)
                     .map(|(_, group)| group)
                     .filter(|group| remote && group.declarations().asks_queries())
-                    .map(|group| (group.id(), opts.remote_finals(group.member_count())))
+                    .filter(|group| fallback.is_none_or(|node| group.holds_member(&node)))
+                    .map(|group| {
+                        // A fallback's leg is owed its node's Final alone.
+                        let finals = match fallback {
+                            Some(_) => 1,
+                            None => opts.remote_finals(group.member_count()),
+                        };
+                        (group.id(), finals)
+                    })
                 else {
                     continue;
                 };
@@ -20206,6 +20219,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         break;
                     }
                 };
+                // Narrowed to its node's answers before the query is written, so no other
+                // member's reply or Final is taken.
+                #[cfg(feature = "get-to-peer")]
+                if let Some(node) = fallback {
+                    if !tables_mut(&mut core.app).admit_answers_only_of(get, node) {
+                        let _ = tables_mut(&mut core.app).unsent_leg(get, at);
+                        continue;
+                    }
+                }
                 let group = core
                     .engine
                     .groups

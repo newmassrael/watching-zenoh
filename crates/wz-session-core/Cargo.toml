@@ -318,6 +318,13 @@ sample-verdict = []
 # and the C ABI's own engine), and the pico ABI, which has no such door, leaves it off.
 publish-statements = []
 
+# `addressed-gets`: a pending get may take the replies and the Final of one node alone, by the
+# member of a group each came from (`SessionTables::admit_answers_only_of`): what an engine sets
+# where it asks a get addressed to one node of a group that holds that node beside others, whose
+# other members answer it too. Off by default, as upstream's get takes every answer; named by the
+# cooperative engine's `get-to-peer`.
+addressed-gets = []
+
 # `face-departures`: a face's departure is held for the session's watchers of its faces until it is
 # told, and its place with it. The dial role's lost link waits in `Departing` until its owner says
 # the departure is told (`link_life::LinkIo::departure`). Without it no departure is held, as in a

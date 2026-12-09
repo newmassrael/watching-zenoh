@@ -569,8 +569,10 @@ publish-target = ["wz-session-core/publish-statements"]
 # `get-to-peer`: a get addressed to one node (its options' target, policy `targeted-query`), as the
 # tokio engine asks one: on the face whose peer is that node alone, of no group and of none of the
 # session's own queryables, and of nobody when no face reaches the node, the get then over with no
-# reply. Without it the engine refuses such a get by name and asks no link.
-get-to-peer = ["query"]
+# reply, unless the get falls back to the groups that hold the node (`peer_target::NodeFallback`):
+# then each group whose member table holds it is asked, and that member's replies and Final alone
+# are taken. Without it the engine refuses such a get by name and asks no link.
+get-to-peer = ["query", "wz-session-core/addressed-gets"]
 # `link-peer`: each sample, query and reply a face's link carried names the node at the link's far
 # end, as its handshake named it (`wz-session-core`'s `link-peer`), read off the face as the
 # message is handed out, in every form (`LINK_PEER_CARRIED`). Without it no message names one and

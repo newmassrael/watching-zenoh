@@ -86,6 +86,8 @@ use super::GetCall;
 use super::{OwnGetDelivery, SubscriberRow};
 #[cfg(wz_face_spans)]
 use crate::arena::FacePeers;
+#[cfg(wz_group_senders)]
+use wz_session_core::multicast_peer_lost::MulticastPeerId;
 use wz_session_core::session_state::{MatchingRead, SessionState};
 #[cfg(feature = "query")]
 use wz_session_core::session_tables::{Answering, PendingGetHandle};
@@ -432,6 +434,26 @@ fn admit_to<Abi: EngineCallbacks>(
     reply: &wz_session_core::reply_sink::ReplyRef<'_>,
 ) -> Option<GetCall<Abi::Reply>> {
     match tables.admit_reply(get, answers, at, reply) {
+        wz_session_core::session_tables::ReplyAdmitted::Passed(call) => call.map(GetCall::new),
+        wz_session_core::session_tables::ReplyAdmitted::Held
+        | wz_session_core::session_tables::ReplyAdmitted::Dropped => None,
+    }
+}
+
+/// [`admit_to`] of a peer's reply that came from `member`, the member of a group that sent it
+/// (`SessionTables::admit_reply_from`): a get that takes one member's answers alone takes no
+/// other's.
+#[cfg(wz_group_senders)]
+#[inline(never)]
+fn admit_from<Abi: EngineCallbacks>(
+    tables: &mut super::CoopTables<Abi>,
+    get: PendingGetHandle,
+    answers: Answering<'_>,
+    at: usize,
+    member: Option<&[u8]>,
+    reply: &wz_session_core::reply_sink::ReplyRef<'_>,
+) -> Option<GetCall<Abi::Reply>> {
+    match tables.admit_reply_from(get, answers, at, member, reply) {
         wz_session_core::session_tables::ReplyAdmitted::Passed(call) => call.map(GetCall::new),
         wz_session_core::session_tables::ReplyAdmitted::Held
         | wz_session_core::session_tables::ReplyAdmitted::Dropped => None,
@@ -1405,8 +1427,14 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
             let others = others_of(others);
             app.dispatch_declare_record(delivery, &mut set.peer, asks, record, &others, READ_TAKES);
         });
+        // A declaration's Final ends a snapshot's leg, which every member of a group owes.
         #[cfg(feature = "query")]
-        self.take_lent_answer(face, record);
+        self.take_lent_answer(
+            face,
+            #[cfg(wz_group_senders)]
+            None,
+            record,
+        );
         self.tell_watches_after(
             face,
             #[cfg(feature = "declarations-synced-event")]
@@ -1418,9 +1446,21 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
     /// the dispatch of a Declare or a reply hands it after the planes: a ResponseFinal ends its leg at the
     /// last its face owes, and then that leg of its get's row, a DeclFinal a snapshot's alike.
     #[cfg(feature = "query")]
-    fn take_lent_answer(&mut self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
+    fn take_lent_answer(
+        &mut self,
+        face: HeldFace,
+        #[cfg(wz_group_senders)] sender: Option<
+            wz_session_core::multicast_peer_lost::MulticastPeerId,
+        >,
+        record: &InPlaceRecord<'_, '_>,
+    ) {
         if let Some(response_final) = record.response_final() {
-            self.end_get_leg(face, response_final.request_id);
+            self.end_get_leg(
+                face,
+                #[cfg(wz_group_senders)]
+                sender,
+                response_final.request_id,
+            );
         }
         #[cfg(feature = "liveliness-get")]
         if let Some(declare) = record.declare() {
@@ -1438,9 +1478,24 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
     /// not hold owed is stray, and ends nothing. Read by the face's place alone, with no look at
     /// the face: a face that left holds no bit of any get (`SessionTables::forget_face_legs`).
     #[cfg(feature = "query")]
-    fn end_get_leg(&mut self, face: HeldFace, rid: wz_session_core::wire_id::RequestId) {
+    fn end_get_leg(
+        &mut self,
+        face: HeldFace,
+        #[cfg(wz_group_senders)] sender: Option<
+            wz_session_core::multicast_peer_lost::MulticastPeerId,
+        >,
+        rid: wz_session_core::wire_id::RequestId,
+    ) {
         if let Some(get) = wz_session_core::session_tables::get_of_request(rid) {
-            // A get already ended or retired has no leg left to end: nothing to say.
+            // A get already ended or retired has no leg left to end: nothing to say. A get that
+            // takes one member's answers alone is ended by that member's Final alone.
+            #[cfg(wz_group_senders)]
+            let _ = self.app.tables.answer_leg_from(
+                get,
+                face.at(),
+                sender.as_ref().map(MulticastPeerId::as_slice),
+            );
+            #[cfg(not(wz_group_senders))]
             let _ = self.app.tables.answer_leg(get, face.at());
         }
     }
@@ -2181,8 +2236,20 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     /// face's peer. A face the face table no longer
     /// holds hears nothing.
     #[cfg(feature = "query")]
-    pub(super) fn dispatch_reply(&mut self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
-        self.control().take_lent_answer(face, record);
+    pub(super) fn dispatch_reply(
+        &mut self,
+        face: HeldFace,
+        #[cfg(wz_group_senders)] sender: Option<
+            wz_session_core::multicast_peer_lost::MulticastPeerId,
+        >,
+        record: &InPlaceRecord<'_, '_>,
+    ) {
+        self.control().take_lent_answer(
+            face,
+            #[cfg(wz_group_senders)]
+            sender,
+            record,
+        );
         // A Response is counted where it is lent (`Self::lend_reply`).
         #[cfg(all(test, feature = "std"))]
         if record.response().is_none() {
@@ -2391,6 +2458,9 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     pub(super) fn admit_reply(
         &mut self,
         face: HeldFace,
+        #[cfg(wz_group_senders)] sender: Option<
+            wz_session_core::multicast_peer_lost::MulticastPeerId,
+        >,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall<Abi::Reply>> {
         let set = face_set(
@@ -2404,13 +2474,27 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         // Every leg to a peer carries its get's one id: the handle is read off it, and the face's
         // key gate, the row and the face's leg are read by the one admission.
         let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
-        admit_to(
-            &mut self.state.app.tables,
-            get,
-            Answering::Reply(&mut set.replies),
-            face.at(),
-            reply,
-        )
+        #[cfg(wz_group_senders)]
+        {
+            admit_from(
+                &mut self.state.app.tables,
+                get,
+                Answering::Reply(&mut set.replies),
+                face.at(),
+                sender.as_ref().map(MulticastPeerId::as_slice),
+                reply,
+            )
+        }
+        #[cfg(not(wz_group_senders))]
+        {
+            admit_to(
+                &mut self.state.app.tables,
+                get,
+                Answering::Reply(&mut set.replies),
+                face.at(),
+                reply,
+            )
+        }
     }
 
     /// The stack `reply` is admitted to its get with and handed on with: its own, completed by

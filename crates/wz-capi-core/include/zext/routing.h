@@ -64,6 +64,13 @@ typedef uint8_t zext_get_end_t;
 #define ZEXT_GET_CLOSED ((zext_get_end_t)3)
 #define ZEXT_GET_REFUSED ((zext_get_end_t)4)
 
+/* How a get's destination no link reaches is asked (the fallback member of
+ * zext_get_options_t): by nobody (0), or of each multicast group whose
+ * members include the destination, its replies and final alone taken. Since
+ * revision @abi-revision. */
+#define ZEXT_GET_FALLBACK_NONE ((uint8_t)0)
+#define ZEXT_GET_FALLBACK_GROUP ((uint8_t)1)
+
 /* Where a liveliness token stands (zext_liveliness_token_state_t::phase). */
 typedef uint8_t zext_token_phase_t;
 #define ZEXT_TOKEN_PENDING ((zext_token_phase_t)0)
@@ -270,8 +277,16 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * Z_EINVAL for an all-zero id; ZEXT_ERR_UNSUPPORTED when the session's
  * engine cannot address a get to one node.
  *
- * fallback is reserved and only 0 is taken; reserved is zero; another value
- * of either is ZEXT_ERR_UNSUPPORTED. */
+ * fallback (get-to-peer, with a destination): ZEXT_GET_FALLBACK_GROUP asks a
+ * destination no link reaches of each joined multicast group whose members
+ * include it and that asks queries, and takes the replies and the final of
+ * that member alone: the other members' answers never reach the callback. A
+ * link that reaches the destination is asked instead, and no group. A session
+ * that joins no group answers ZEXT_ERR_UNSUPPORTED. Since revision
+ * @abi-revision. ZEXT_GET_FALLBACK_NONE (0) asks nobody.
+ *
+ * Another fallback, a fallback without a destination or a reserved byte not
+ * zero is ZEXT_ERR_UNSUPPORTED. */
 typedef struct zext_get_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
