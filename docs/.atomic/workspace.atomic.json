@@ -14595,6 +14595,35 @@
         "The Zephyr QEMU boot of Layer Qz runs in the night tier.",
         "The size reading of the claim change is taken after landing."
       ]
+    },
+    "Round 4994": {
+      "decision_summary": "Four lane branches land as one batch on main.\nA watch id is held to its width, so the 32-bit build compiles.\npico's default arm reads a switchless pico behaviour from pico's header.\nLayer Epico runs its legs as a ledger, so the symbol census runs past a red.\nThe C01 size path is read by form share and by area.\nFive pico tests move to the program world; five are reclassified as system.",
+      "changes_bullets": [
+        "dllreds-epico: DeclWatchId asserts its size only.",
+        "dllreds-epico: wz_config reads switchless pico capabilities as on in a pico header.",
+        "dllreds-epico: Layer E skips the default-form census, which Layer Epico runs.",
+        "dllreds-epico: Layer Epico runs five ledger legs.",
+        "sread-1209: size_form_share.py and docs/design/c01-size-path.md.",
+        "itcoop12-picoworld: program_world and program_streams supports drive pico tests.",
+        "itcoop12-picoworld: session_groups, client_publisher and local_delivery move.",
+        "itcoop12-picoworld: five system-layer rows name the host as the subject."
+      ],
+      "verification_bullets": [
+        "dllreds-epico: i686 check of session-core and wz-capi-pico pass.",
+        "dllreds-epico: wz_config selftest 831 of 831 and the oracle scope selftest pass.",
+        "sread-1209: the coordinator ran section 9's command; the sums match the table.",
+        "itcoop12-picoworld: the moved tests ran 3, 2, 9 and 6; clippy in three forms.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The split_wire red of Layer Epico and eight Layer E reds have an owner.",
+        "C01 closes by structural lanes: one send path and one read turn first."
+      ]
     }
   },
   "inventory_entries": {
