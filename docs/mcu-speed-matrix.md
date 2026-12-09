@@ -117,7 +117,7 @@ After its workload every image reports every thread's stack high-water mark (Zep
 |---|---|---|---|---|
 | `instr_per_put` | put | busy instructions over the loop and its tail, per put that returned success | lower | yes |
 | `put_msgs_per_s` | put | puts that returned success per second of the guest's clock over the loop | higher | yes |
-| `delivered_share` | put | what the probe was handed, over the puts | higher | no |
+| `delivered_share` | put | what the probe was handed before the image's end marker, over the puts | higher | no |
 | `put_failed` | put | puts that returned an error | lower | no |
 | `instr_per_sample` | sub | busy instructions over the window, per sample delivered in it | lower | yes |
 | `sub_msgs_per_busy_s` | sub | samples delivered in the window per second of busy time: the most the core could take if receiving were all it did | higher | yes |
@@ -132,7 +132,11 @@ The stacks are summed because the two arms run different threads: pico's multi-t
 task and a lease task beside the program, and wz's runs its read task, so one thread's mark compared with
 another's says nothing; the network stack's threads are in both sums alike. The share the probe got of a
 put loop is read and not held: a datagram QEMU's user network drops is the network's, and both arms send
-into the same one. Read it beside `put_msgs_per_s` before calling a rate a gain.
+into the same one. Read it beside `put_msgs_per_s` before calling a rate a gain. After its loop the image
+puts an end marker on perf/end carrying its count, three times 50 ms apart, and the probe says how many
+samples it had been handed when the first one came; the marker follows the puts on their one path, so that
+count is every put the path delivered, however long the router took. A probe no marker reached leaves the
+share unknown, never a count read at the moment the run stopped it.
 
 ## 3. Running it
 
@@ -211,19 +215,21 @@ a sample crosses them, so a loss is the first layer whose count falls short of t
 | `guest_udp_sent`, `guest_ipv4_sent` | the guest stack's counters of what it sent (the NET line) |
 | `wire_out_datagrams` | the dump: UDP datagrams the card sent to the router's port |
 | `router_dropped` | the kernel's count of datagrams the router's UDP sockets turned away with a full receive buffer over the cell (the last column of their rows of /proc/<pid>/net/udp) |
-| `probe_received` | what the host probe's subscriber was handed |
+| `probe_received`, `probe_total` | what the host probe's subscriber was handed before the image's end marker; and in all, until the run stopped it |
 | `pacer_sent` | what the host's publisher put until the run stopped it (`paced_pub -x`) |
 | `router_lease_expired` | sessions the router ended because a lease ran out over the cell (its log) |
 | `slirp_dropped` | datagrams the kernel turned away at the emulator's own UDP sockets, the user network's side of the router's datagrams to the guest |
 | `wire_in_ipv4`, `wire_in_datagrams`, `wire_in_split` | the dump: IPv4 frames to the guest; the router's UDP datagrams, each once, and how many of them came in IPv4 fragments |
 | `wire_in_frames`, `wire_in_fragments`, `wire_in_fragments_last`, `wire_in_keepalives`, `wire_in_other` | the dump: what each of those batches begins with, a zenoh frame, a fragment (and whether it ends its chain), a keep-alive or anything else |
 | `card_refused` | frames the emulator could not hand the card (its stderr) |
+| `guest_link_lost` | IPv4 frames the card took (`wire_in_ipv4` less `card_refused`) that the guest's stack never counted (less `guest_ipv4_recv` and `guest_l2_dropped`) |
+| `guest_l2_dropped` | frames the guest stack's Ethernet layer discarded (the NET line's `processing_error`) |
 | `guest_ipv4_recv`, `guest_ipv4_drop`, `guest_udp_recv`, `guest_udp_drop` | the guest stack's counters of what it took and dropped |
 
 The dump sits between the emulator's user network and the card, so it holds the frames the card refused
 too: frames on the wire less `card_refused` is what the card took, and what the card took less
-`guest_ipv4_recv` is what the guest's Ethernet driver dropped before its stack saw it (it drops a frame it
-has no buffer for and counts nothing). A receiving workload's image waits 300 ms after its result or
+`guest_ipv4_recv` and `guest_l2_dropped`, `guest_link_lost`, is what the guest's Ethernet driver dropped
+before its stack saw it (it drops a frame it cannot read into a buffer and counts nothing; section 8). A receiving workload's image waits 300 ms after its result or
 failure before it reads its stack's counters, and the run stops the publisher on that line, so the
 stack's counters and the publisher's count cover the same samples. An unread layer is `?`.
 
@@ -305,3 +311,43 @@ lane that boots its machine.
   makes the cell invalid (section 4) rather than a loss of either arm.
 - **One client, one router, one probe,** UDP unicast, no batching window, payloads under the batch but
   for the two fragmenting cells.
+
+## 8. Where a cell loses samples
+
+Read off the layers of a run of the default matrix at 8 and 3,072 bytes, three repetitions, on one quiet
+host, next to the two paired runs before the layers existed, whose put share moved between 0.34 and 1.0 on
+the same code while their instruction counts agreed to the fourth digit.
+
+**The put share: when the run read the count.** The instructions per put of those runs were the same, so
+the guest sent the same puts; what moved was after the card. The run read the probe's count when it
+stopped the probe, half a second after the image said DONE, and the router forwards in real time on the
+host the cell shares with QEMU: a router behind the guest by more than that left the rest uncounted.
+With the layers, every put cell delivered every put (`puts` = `probe_received`, `router_dropped` and
+`slirp_dropped` 0), so nothing on the path dropped them. The count is now read at the image's end marker
+(section 2), which no stop of the probe can cut short, and a probe no marker reached leaves the share
+unknown.
+
+**The fragmenting cells: the guest's driver drops every full-size frame.** A 3,072-byte sample reaches the
+guest as two zenoh fragments, the first in a batch of 2,048 bytes, a datagram the user network sends in two
+IPv4 fragments of 1,514 and 610 bytes on the wire, the second a datagram of 1,110 bytes. Every cell, both
+arms, both threading arms: the card refused nothing, the guest's IPv4 layer counted two frames per sample
+and its bytes received are 610 + 1,110 per sample, so the frame of 1,514 bytes never reached it
+(`guest_link_lost` = `wire_in_split`); the first zenoh fragment is never reassembled and no sample is.
+The cause is Zephyr's driver of the card at the pinned revision (drivers/ethernet/eth_smsc911x.c,
+`smsc_recv_pkt`): the length the card reports counts the frame check sequence, and the driver asks for a
+buffer of that length rounded up to a whole word less the sequence, 1,516 bytes for a 1,514-byte frame;
+the allocator caps a packet of no family at the interface's MTU and the Ethernet header, 1,514 bytes
+(subsys/net/ip/net_pkt.c, `pkt_buffer_length`), so the driver's last write of the frame fails and it
+discards the frame without a count. Any frame of 1,513 or 1,514 bytes is lost so, on the emulator as on a
+board with this card, and the first IPv4 fragment of every datagram past the MTU is one.
+
+**The receiving cells: a burst the guest's Ethernet layer never recovered from.** One cell of the
+twenty-four lost its window: the guest's IPv4 layer took 78 frames of 3,351 and its Ethernet layer
+discarded the rest (`guest_l2_dropped` 3,267). Its publisher had fallen 123 slots behind on the host and
+put what it owed at once, so the guest was handed a burst at the start of the window; no other receiving
+cell shows a discard. Why the stack's Ethernet layer discards every frame after it is not attributed yet.
+
+**What the layers leave.** In the receiving cells the frames on the wire are fewer than the samples, since
+the router batches samples into one frame; the samples are compared with the publisher's count. The router
+says it ended a session whose lease ran out in nearly every cell: an image ends without closing its
+session, so the router ends it when its lease runs out, in the cell after.

@@ -5,7 +5,8 @@
  * the same source is compiled against zenoh-pico (arm P) and linked to wz's pico C ABI (arm W), and it
  * speaks the protocol of the host matrix's probe (scripts/host-bench/perf_probe.c), which plays the
  * other side on the host: perf/ping and perf/pong carry a sequence number in their first eight bytes,
- * perf/stop ends a pong, and perf/thr carries the throughput samples.
+ * perf/stop ends a pong, perf/thr carries the throughput samples, and perf/end ends a put loop with
+ * the count of its puts.
  *
  * One boot runs one cell. The emulator's command line (semihosting SYS_GET_CMDLINE) names it:
  *
@@ -42,6 +43,9 @@
 #define KEY_PONG "perf/pong"
 #define KEY_STOP "perf/stop"
 #define KEY_THR "perf/thr"
+#define KEY_END "perf/end"
+#define END_MARKERS 3
+#define END_MARKER_GAP_MS 50
 #define SEQ_BYTES 8
 #define MAX_PAYLOAD 1024
 /* A received sample is only counted and never copied into `buf`, so the sub workload takes sizes past
@@ -216,6 +220,30 @@ static uint8_t buf[MAX_PAYLOAD];
 
 /* ---- put: the program puts, the host's subscriber counts ---------------------------------------- */
 
+/* The end marker after the counted puts, carrying their count: the probe says how many samples it was
+ * handed before the first marker reached it, and on this one path, in order, that is every put it
+ * will be handed, so the host reads what was delivered off the marker and not off when it stopped
+ * the probe. Sent a few times, apart, since a datagram may be lost; the probe takes the first.
+ */
+static void put_end_markers(uint32_t sent)
+{
+	z_view_keyexpr_t ke;
+	const uint64_t wide = sent;
+
+	if (z_view_keyexpr_from_str(&ke, KEY_END) != Z_OK) {
+		return;
+	}
+	for (int i = 0; i < END_MARKERS; i++) {
+		z_owned_bytes_t payload;
+
+		if (z_bytes_copy_from_buf(&payload, (const uint8_t *)&wide, sizeof(wide)) == Z_OK) {
+			(void)z_put(z_session_loan(&session), z_view_keyexpr_loan(&ke), z_bytes_move(&payload),
+				    NULL);
+		}
+		wait_ms(END_MARKER_GAP_MS);
+	}
+}
+
 static int run_put(uint32_t size, uint32_t count)
 {
 	z_owned_publisher_t pub;
@@ -259,6 +287,7 @@ static int run_put(uint32_t size, uint32_t count)
 	       "hz=%u\n",
 	       size, sent, failed, loop, (unsigned long long)busy, (uint32_t)sys_clock_hw_cycles_per_sec());
 	z_bytes_drop(z_bytes_move(&payload));
+	put_end_markers(sent);
 	return 0;
 }
 
