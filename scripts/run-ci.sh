@@ -24696,22 +24696,27 @@ layer_e6f_adminspace_metrics() {
 # SKIPs on the FOREIGN binary only (the pico CLI a machine may legitimately lack),
 # never on a wz one — the R311y265 rule; WZ_PICO_REQUIRE escalates that SKIP to a FAIL.
 layer_e6g_adminspace_read() {
-    (cd crates && cargo build -p wz-ap-demo --features routing-peer,adminspace-read --quiet) || return 1
+    _e6g_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E6g || return 1
+    _runci_leg demo -- _e6g_cargo build -p wz-ap-demo --features routing-peer,adminspace-read --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get ]]; then
-        _pico_cli_unavailable "Layer E6g (pico adminspace read-deny z_get)" || return 1
-        return 0
+        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E6g (pico adminspace read-deny z_get)"
+    else
+        wz_test_args wz-integration-tests wz_peer_adminspace_read_deny_to_pico_zget
+        _runci_leg read-deny-to-pico-zget --after demo -- _e6g_cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
+        # R3362 — `adminspace/enabled` and `adminspace/permissions/read` from a CONFIG FILE:
+        # the host and the read gate both come from the document, and a document naming
+        # only `enabled` is the control. A build that adds `zenoh-config` to the one above.
+        _runci_leg demo.config -- _e6g_cargo build -p wz-ap-demo --features routing-peer,adminspace-read,zenoh-config --quiet
+        wz_test_args wz-integration-tests wz_peer_adminspace_read_deny_to_pico_zget_from_a_config_file
+        _runci_leg read-deny-from-a-config-file --after demo.config -- _runci_guarded_test "E6g adminspace read-deny from a config file" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     fi
-    wz_test_args wz-integration-tests wz_peer_adminspace_read_deny_to_pico_zget
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
-    # R3362 — `adminspace/enabled` and `adminspace/permissions/read` from a CONFIG FILE:
-    # the host and the read gate both come from the document, and a document naming
-    # only `enabled` is the control. A build that adds `zenoh-config` to the one above.
-    (cd crates && cargo build -p wz-ap-demo --features routing-peer,adminspace-read,zenoh-config --quiet) || return 1
-    wz_test_args wz-integration-tests wz_peer_adminspace_read_deny_to_pico_zget_from_a_config_file
-    _runci_guarded_test "E6g adminspace read-deny from a config file" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet || return 1
+    _runci_legs_close
 }
 
 # ─── Layer E6h — §5.23 adminspace-config-hotreload E2E (vs zenoh-pico) ──────────
