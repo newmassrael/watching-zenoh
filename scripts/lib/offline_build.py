@@ -129,8 +129,6 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import tree_root  # noqa: E402
-
 ROOT = Path(__file__).resolve().parents[2]
 DECL = ROOT / "deploy" / "offline-build.json"
 #: The mode scripts/lib/preflight_shapes.py asks for: the cargo commands of a run, printed, none run.
@@ -1139,64 +1137,71 @@ def build(decl: dict, ids: list[str]) -> None:
     commit = describe_checkout()
     expected = f"v{reader_version}-{commit}"
 
-    with tree_root.held(stage_base(), ROOT) as stage:
-        src = stage / "src"
-        stage_source(decl, src)
-        crates_dir = vendor(decl, src, stage)
-        bindir = toolchain_bin(decl["toolchain"]["channel"])
-        path = [tool_dir(decl, stage, bundles), stub_dir(stage), bindir]
-        target = stage / "target"
-        calls = stage / "calls.log"
-        env = {"HOME": str(stage / "home"), "CARGO_HOME": str(cargo_home(stage, crates_dir)),
-               "CARGO_TARGET_DIR": str(target), "TMPDIR": "/tmp", "OFFLINE_BUILD_CALLS": str(calls),
-               decl["commit_input"]["variable"]: commit}
-        for key in CARRIED:
-            if os.environ.get(key):
-                env[key] = os.environ[key]
-        (stage / "home").mkdir(exist_ok=True)
-        logs = stage / "logs"
-        logs.mkdir(exist_ok=True)
-        workspace = src / Path(decl["cargo"]["manifest"]).parent
-        failed: list[str] = []
-        for b in bundles:
-            calls.write_text("")
-            argv = [str(bindir / "cargo"), *bundle_argv(decl, b)[1:]]
-            log = logs / f"{b['id']}.log"
-            messages = logs / f"{b['id']}.messages.jsonl"
-            print(f"  offline-build: {b['id']}: {' '.join(argv[1:])} (log {log})", flush=True)
-            with log.open("w") as err, messages.open("w") as out:
-                rc = subprocess.run(sandbox_argv(stage, bindir, path, env, workspace) + argv,
-                                    stdout=out, stderr=err, check=False).returncode
-            problems: list[str] = []
-            if rc != 0:
-                tail = log.read_text(errors="replace").splitlines()[-40:]
-                problems.append(f"cargo exited {rc}; the log ends:\n      " + "\n      ".join(tail))
-            made = [c for c in calls.read_text().splitlines() if c]
-            if made:
-                problems.append("called a program a build with no network and no history must not: " + "; ".join(made))
-            if rc == 0:
-                products = target / decl["cargo"]["product_dir"]
-                for product in b["products"]:
-                    if not (products / product).is_file():
-                        problems.append(f"declared product {product} is not in {products}")
-                holds_reader = any(meta.get(k) and meta[k].dir.resolve() == reader_dir.resolve()
-                                   for k in graph.packages[b["id"]])
-                if holds_reader:
-                    staged_reader = src / reader_dir.resolve().relative_to(ROOT.resolve())
-                    given = script_env(messages.read_text(errors="replace"), staged_reader,
-                                       decl["commit_input"]["rustc_env"])
-                    if given != [expected]:
-                        problems.append(f"the build script of {staged_reader} handed rustc "
-                                        f"{decl['commit_input']['rustc_env']}={given}, where a checkout build "
-                                        f"of this tree composes [{expected!r}]")
-            if problems:
-                failed.append(b["id"])
-                print(f"  offline-build FAIL {b['id']}:\n    " + "\n    ".join(problems), file=sys.stderr)
-            else:
-                print(f"  offline-build: {b['id']} built with no network, no .git and only the declared inputs")
-        if failed:
-            raise Finding(f"{len(failed)} of {len(bundles)} bundles failed the offline build: {', '.join(failed)}")
+    # Imported here: the build alone names its stage by the tree, through git, and every other mode
+    # reads the entry file alone, as a caller with no .git reads it.
+    import tree_root
 
+    try:
+        with tree_root.held(stage_base(), ROOT) as stage:
+            src = stage / "src"
+            stage_source(decl, src)
+            crates_dir = vendor(decl, src, stage)
+            bindir = toolchain_bin(decl["toolchain"]["channel"])
+            path = [tool_dir(decl, stage, bundles), stub_dir(stage), bindir]
+            target = stage / "target"
+            calls = stage / "calls.log"
+            env = {"HOME": str(stage / "home"), "CARGO_HOME": str(cargo_home(stage, crates_dir)),
+                   "CARGO_TARGET_DIR": str(target), "TMPDIR": "/tmp", "OFFLINE_BUILD_CALLS": str(calls),
+                   decl["commit_input"]["variable"]: commit}
+            for key in CARRIED:
+                if os.environ.get(key):
+                    env[key] = os.environ[key]
+            (stage / "home").mkdir(exist_ok=True)
+            logs = stage / "logs"
+            logs.mkdir(exist_ok=True)
+            workspace = src / Path(decl["cargo"]["manifest"]).parent
+            failed: list[str] = []
+            for b in bundles:
+                calls.write_text("")
+                argv = [str(bindir / "cargo"), *bundle_argv(decl, b)[1:]]
+                log = logs / f"{b['id']}.log"
+                messages = logs / f"{b['id']}.messages.jsonl"
+                print(f"  offline-build: {b['id']}: {' '.join(argv[1:])} (log {log})", flush=True)
+                with log.open("w") as err, messages.open("w") as out:
+                    rc = subprocess.run(sandbox_argv(stage, bindir, path, env, workspace) + argv,
+                                        stdout=out, stderr=err, check=False).returncode
+                problems: list[str] = []
+                if rc != 0:
+                    tail = log.read_text(errors="replace").splitlines()[-40:]
+                    problems.append(f"cargo exited {rc}; the log ends:\n      " + "\n      ".join(tail))
+                made = [c for c in calls.read_text().splitlines() if c]
+                if made:
+                    problems.append("called a program a build with no network and no history must not: " + "; ".join(made))
+                if rc == 0:
+                    products = target / decl["cargo"]["product_dir"]
+                    for product in b["products"]:
+                        if not (products / product).is_file():
+                            problems.append(f"declared product {product} is not in {products}")
+                    holds_reader = any(meta.get(k) and meta[k].dir.resolve() == reader_dir.resolve()
+                                       for k in graph.packages[b["id"]])
+                    if holds_reader:
+                        staged_reader = src / reader_dir.resolve().relative_to(ROOT.resolve())
+                        given = script_env(messages.read_text(errors="replace"), staged_reader,
+                                           decl["commit_input"]["rustc_env"])
+                        if given != [expected]:
+                            problems.append(f"the build script of {staged_reader} handed rustc "
+                                            f"{decl['commit_input']['rustc_env']}={given}, where a checkout build "
+                                            f"of this tree composes [{expected!r}]")
+                if problems:
+                    failed.append(b["id"])
+                    print(f"  offline-build FAIL {b['id']}:\n    " + "\n    ".join(problems), file=sys.stderr)
+                else:
+                    print(f"  offline-build: {b['id']} built with no network, no .git and only the declared inputs")
+            if failed:
+                raise Finding(f"{len(failed)} of {len(bundles)} bundles failed the offline build: {', '.join(failed)}")
+
+    except tree_root.Unusable as e:
+        raise Unusable(str(e)) from e
 
 # ---------------------------------------------------------------------------------------------
 # Self-test
@@ -1677,7 +1682,7 @@ def main(argv: list[str] | None = None) -> int:
     except Finding as e:
         print(f"offline_build FAIL: {e}", file=sys.stderr)
         return 1
-    except (Unusable, tree_root.Unusable) as e:
+    except Unusable as e:
         print(f"offline_build: cannot run: {e}", file=sys.stderr)
         return 2
 
