@@ -178,6 +178,13 @@ def parse(text: str) -> dict[str, Fixture]:
                 raise FixtureError(f"fixture {fx.name!r} requires {needed!r}, which is not declared")
     for fx in out.values():
         _requirement_order(fx.name, out, ())
+    for fx in out.values():
+        for needed in fx.requires:
+            if fx.store not in SELF_KEPT and out[needed].store in SELF_KEPT:
+                raise FixtureError(
+                    f"fixture {fx.name!r} is keyed by its requirements' keys, and {needed!r} is "
+                    f"kept in the {out[needed].store} store, which gives it none"
+                )
     return out
 
 
@@ -238,8 +245,9 @@ def file_digest(path: Path) -> str:
         raise FixtureError(f"input {path} cannot be read: {e}") from e
 
 
-def manifest_of(fx: Fixture, checkout: Path, environ: dict[str, str]) -> dict:
-    return {
+def manifest_of(fx: Fixture, checkout: Path, environ: dict[str, str],
+                fixtures: dict[str, Fixture] | None = None) -> dict:
+    manifest = {
         "format": KEY_FORMAT,
         "fixture": fx.name,
         "recipe": list(fx.recipe),
@@ -250,6 +258,15 @@ def manifest_of(fx: Fixture, checkout: Path, environ: dict[str, str]) -> dict:
         "machine": platform.machine(),
         "system": platform.system(),
     }
+    # A product built from another fixture's products is keyed by that fixture's key, as an
+    # action is by its inputs' digests: a change that moves the requirement moves this one too.
+    if fx.requires:
+        if fixtures is None:
+            raise FixtureError(f"{fx.name} requires {list(fx.requires)}, whose declarations were not given")
+        manifest["requires"] = {
+            r: key_of(manifest_of(fixtures[r], checkout, environ, fixtures)) for r in fx.requires
+        }
+    return manifest
 
 
 def key_of(manifest: dict) -> str:
@@ -305,8 +322,27 @@ def locked(path: Path, log):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+def stage_requirements(fx: Fixture, fixtures: dict[str, Fixture], manifest: dict, entry: Path,
+                       environ: dict[str, str]) -> list[Path]:
+    """Link each requirement's products into `entry` at the paths the recipe reads them by (its
+    artifact root is the entry), from the requirement entries its key names; returns the links.
+    The requirements are made before this one (`ensure`), so an incomplete one is refused."""
+    staged = []
+    for needed, needed_key in manifest.get("requires", {}).items():
+        source = store_root(environ) / needed / needed_key
+        if _read(source / COMPLETE) != needed_key:
+            raise FixtureError(f"{fx.name} requires {needed} (key {needed_key}), and {source} is "
+                               "not a complete entry")
+        for rel in fixtures[needed].products:
+            link = entry / rel
+            link.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(source / rel, link)
+            staged.append(link)
+    return staged
+
+
 def build(fx: Fixture, checkout: Path, environ: dict[str, str], entry: Path, manifest: dict,
-          key: str, log, out) -> None:
+          key: str, log, out, fixtures: dict[str, Fixture] | None = None) -> None:
     if entry.exists():
         log(f"fixtures: {entry} was left unfinished by an earlier build; starting it over")
         _rmtree(entry)
@@ -314,11 +350,18 @@ def build(fx: Fixture, checkout: Path, environ: dict[str, str], entry: Path, man
     _write(entry / MANIFEST, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     log(f"fixtures: building {fx.name} (key {key}) into {entry}")
     started = time.monotonic()
+    staged = stage_requirements(fx, fixtures or {}, manifest, entry, environ)
     try:
         rc = subprocess.run(list(fx.recipe), cwd=checkout, env=recipe_env(fx, environ, entry),
                             stdin=subprocess.DEVNULL, stdout=out, stderr=out).returncode
     except OSError as e:
         raise FixtureError(f"the recipe of {fx.name} ({' '.join(fx.recipe)}) did not start: {e}") from e
+    finally:
+        # The entry keeps its own products only: a link into another entry would outlive a prune
+        # of that one.
+        for link in staged:
+            if link.is_symlink():
+                link.unlink()
     if rc != 0:
         raise FixtureError(
             f"the recipe of {fx.name} ({' '.join(fx.recipe)}) exited {rc}; its output is above. "
@@ -449,14 +492,15 @@ def ensure(name: str, checkout: Path = CHECKOUT, environ: dict[str, str] | None 
         raise FixtureError(f"no fixture is named {name!r}; {decl} declares {sorted(fixtures)}")
     fx = fixtures[name]
     for needed in _requirement_order(name, fixtures, ()):
-        _ensure_one(fixtures[needed], checkout, environ, log, out)
-    return _ensure_one(fx, checkout, environ, log, out)
+        _ensure_one(fixtures[needed], checkout, environ, log, out, fixtures)
+    return _ensure_one(fx, checkout, environ, log, out, fixtures)
 
 
-def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out) -> Path:
+def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out,
+                fixtures: dict[str, Fixture]) -> Path:
     if fx.store in SELF_KEPT:
         return ensure_in_tree(fx, checkout, environ, log, sys.stderr if out is None else out)
-    manifest = manifest_of(fx, checkout, environ)
+    manifest = manifest_of(fx, checkout, environ, fixtures)
     key = key_of(manifest)
     base = store_root(environ) / fx.name
     entry = base / key
@@ -464,7 +508,8 @@ def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out) 
         if _read(entry / COMPLETE) == key:
             log(f"fixtures: {fx.name} (key {key}) is in the store at {entry}")
         else:
-            build(fx, checkout, environ, entry, manifest, key, log, sys.stderr if out is None else out)
+            build(fx, checkout, environ, entry, manifest, key, log, sys.stderr if out is None else out,
+                  fixtures)
         linked = materialize(fx, entry, checkout, environ)
         if linked:
             log(f"fixtures: linked {len(linked)} product(s) of {fx.name} into the tree")
@@ -729,6 +774,46 @@ def selftest() -> int:
             except FixtureError as e:
                 expect("absent" in str(e) or "->" in str(e), f"{what} is not named: {e}")
 
+        # A store fixture built from another's products: the recipe reads them at their own paths
+        # under its entry, the entry keeps none of them afterwards, and the requirement's key is in
+        # its key, so an input of the requirement moves both.
+        (tree / "derive.sh").write_text(
+            'echo run >>"$FX_RUNS"\nmkdir -p "$WZ_ARTIFACT_ROOT/target/dv"\n'
+            'cat "$WZ_ARTIFACT_ROOT/target/fx-made" >"$WZ_ARTIFACT_ROOT/target/dv/from"\n'
+        )
+        ddecl = tree / "derive.toml"
+        ddecl.write_text(_DECL + '\n[[fixture]]\nname = "dv"\nrequires = ["fx"]\n'
+                         'recipe = ["bash", "derive.sh"]\ninputs = ["derive.sh"]\n'
+                         'products = ["target/dv"]\n')
+        try:
+            dv = ensure("dv", tree, env, ddecl, log=messages.append, out=quiet)
+        except FixtureError as e:
+            dv = base / "unbuilt"
+            expect(False, f"a fixture built from another's products was not made: {e}")
+        expect(_read(dv / "target" / "dv" / "from") == _read(tree / "recipe-input.txt"),
+               "a requiring recipe did not read its requirement's product at its path")
+        expect(not (dv / "target" / "fx-made").is_symlink() and not (dv / "target" / "fx-out").exists(),
+               "a requiring entry kept a link into its requirement's entry")
+        fx_key = key_of(manifest_of(load(ddecl)["fx"], tree, env))
+        expect(json.loads(_read(dv / MANIFEST) or "{}").get("requires") == {"fx": fx_key},
+               "a requiring fixture's key does not carry its requirement's key")
+        (tree / "recipe-input.txt").write_text("three\n")
+        try:
+            dv2 = ensure("dv", tree, env, ddecl, log=messages.append, out=quiet)
+        except FixtureError as e:
+            dv2 = dv
+            expect(False, f"a fixture built from another's products was not made again: {e}")
+        expect(dv2 != dv and _read(dv2 / "target" / "dv" / "from") == "three",
+               "an input of the requirement did not move the key of what requires it")
+        try:
+            parse(ddecl.read_text() + '\n[[fixture]]\nname = "cg"\nstore = "cargo"\n'
+                  'recipe = ["bash", "derive.sh"]\ninputs = ["derive.sh"]\nproducts = ["target/cg"]\n'
+                  '\n[[fixture]]\nname = "kx"\nrequires = ["cg"]\nrecipe = ["bash", "derive.sh"]\n'
+                  'inputs = ["derive.sh"]\nproducts = ["target/kx"]\n')
+            expect(False, "a store fixture requiring a fixture its store does not key was accepted")
+        except FixtureError as e:
+            expect("gives it none" in str(e), f"the unkeyable requirement is not named: {e}")
+
         # A directory at a product's path that another worktree of the repository reads at its own
         # path (both trees' `target` link one build directory) is that tree's too: refused, and
         # nothing in it or beside it is touched. Once no other tree reads it, it is replaced.
@@ -810,7 +895,7 @@ def main() -> int:
                 raise FixtureError(f"no fixture is named {args.name!r}")
             if fx.store in SELF_KEPT:
                 raise FixtureError(f"{fx.name} is kept in the {fx.store} store, which keys it itself")
-            manifest = manifest_of(fx, args.checkout, dict(os.environ))
+            manifest = manifest_of(fx, args.checkout, dict(os.environ), load(args.decl))
             print(key_of(manifest))
             print(json.dumps(manifest, indent=2, sort_keys=True))
             return 0
