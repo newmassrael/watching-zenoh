@@ -393,7 +393,9 @@ for codec in "${CODEC_FEATURES[@]}"; do
         <(named_symbols "$TARGET_DIR_BASE/.minus-$codec.syms"))
     count=$(printf '%s' "$gone" | grep -c . || true)
     if (( count > 0 )); then
-        printf "  %-26s %5d symbol(s), e.g. %s\n" "$codec:" "$count" "$(printf '%s\n' "$gone" | head -n 1)"
+        # The first name is cut from the list in the shell: a pipe into `head` closes on a
+        # list longer than the pipe holds, and the writer fails on the broken pipe.
+        printf "  %-26s %5d symbol(s), e.g. %s\n" "$codec:" "$count" "${gone%%$'\n'*}"
     else
         printf "  %-26s     0 symbol(s)\n" "$codec:"
         # Read by the gate below only as a report; whether a witness exists is
