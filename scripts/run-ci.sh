@@ -25895,9 +25895,13 @@ layer_e7c_router_adminspace_linkstate() {
     # asserts them. A build without it compiles those legs OUT, so that test
     # would find no `subscriber/**` reply and red; there is no arrangement in
     # which it passes vacuously, which is the property that matters.
-    (cd crates && cargo build -p wz-ap-demo \
+    _e7c_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E7c || return 1
+    _runci_leg demo -- _e7c_cargo build -p wz-ap-demo \
         --features router-hat-router,adminspace-router-linkstate,adminspace-introspection-handlers \
-        --quiet) || return 1
+        --quiet
     # `--test-threads=1`: the file now holds TWO tests, each federating two
     # routers and spawning client sessions, and each gating on time-bounded
     # barrier waits. Serialising is the same choice Layer E7u already makes for
@@ -25905,9 +25909,10 @@ layer_e7c_router_adminspace_linkstate() {
     # concurrent failure has been observed — this is a precaution taken before
     # the second test existed on a loaded runner, not a diagnosed flake.
     wz_test_args wz-integration-tests wz_router_hat_adminspace_linkstate_interop
-    (cd crates && cargo test -p wz-integration-tests \
+    _runci_leg linkstate-interop --after demo -- _e7c_cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" \
-        -- --ignored --test-threads=1 --quiet) || return 1
+        -- --ignored --test-threads=1 --quiet
+    _runci_legs_close
 }
 
 # ─── Layer E7g — adminspace-read GET gate on the ROUTER tier (vs zenoh-pico) ────
