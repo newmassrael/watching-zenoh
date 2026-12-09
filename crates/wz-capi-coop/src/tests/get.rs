@@ -1560,6 +1560,48 @@ fn a_get_refused_after_the_groups_walk_is_told_refused_whatever_runs_between() {
     });
 }
 
+/// A get whose ended gets are handed out between the holds of its issue, as another thread's step
+/// may (`Takes::hands_out_mid_issue`), stands through them while its leg is owed: the call
+/// answers one leg, the get is open at its return, and the stand-in's reply and Final end it
+/// later. The CONTROL is the hand-out itself, which runs inside the issue. Turned red by an issue
+/// that ends its row in a hold where a leg is still owed (`Session::ask_legs`, the row's end read
+/// before the plan's legs are owed): the hand-out retires the get before its answer comes.
+#[cfg(feature = "std")]
+#[test]
+fn a_get_handed_out_between_its_issues_holds_stands_while_its_leg_is_owed() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let handed = Arc::new(AtomicUsize::new(0));
+        let counts = Arc::clone(&handed);
+        *engine.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
+            counts.fetch_add(1, Ordering::SeqCst);
+        }));
+        engine
+            .takes
+            .hands_out_mid_issue
+            .store(true, Ordering::SeqCst);
+        let (issued, seen) = ask(&engine, "demo/g/a", &remote_get(), None);
+        engine
+            .takes
+            .hands_out_mid_issue
+            .store(false, Ordering::SeqCst);
+        assert_eq!(
+            handed.load(Ordering::SeqCst),
+            1,
+            "CONTROL: the hand-out ran inside the issue"
+        );
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        assert!(!ended(&seen), "the get stands while its leg is owed");
+        sim.reads_until(&engine, "the get to end", || ended(&seen));
+        assert_eq!(
+            seen.lock().unwrap().replies,
+            vec![(ReplyKind::Put, "demo/g/a".to_owned(), b"r".to_vec())]
+        );
+        assert_eq!(router.seen(|s| s.queries), 1);
+    });
+}
+
 /// A get under a token, whose one leg its link refused, is refused and told so in the hold that
 /// ends that leg, as a get of no token is: its callback is told it was refused and handed nothing.
 /// The CONTROL is the first get, issued and open. Turned red by a refusal not marked in the hold
