@@ -178,22 +178,36 @@ mod tests {
 
     /// The write settles the entry the face's place was noted under, whatever order the faces
     /// were noted in, and a place noted past the report's room settles nothing. Turned red by an
-    /// entry kept by the order of the notes rather than by the place.
+    /// entry kept by the order of the notes rather than by the place, or by a place noted past the
+    /// room settling the entry another note took.
     #[cfg(wz_plans)]
     #[test]
     fn the_write_settles_the_entry_its_face_was_noted_under() {
+        // A build that writes plans holds two places at least: the dial role's and another.
+        let last = super::super::registry::LEG_FACES - 1;
         let two = Two::default();
         let mut reported = ReportedLegs::new(&two);
-        reported.note_face(3, FaceLink::UNNAMED, None, LinkOutcome::Sent);
-        reported.note_face(1, FaceLink::UNNAMED, None, LinkOutcome::Sent);
-        reported.note_face(2, FaceLink::UNNAMED, None, LinkOutcome::Sent);
-        assert_eq!(two.past(), 1, "the third face had no room");
-        reported.settle(1, LinkOutcome::Refused);
-        reported.settle(2, LinkOutcome::Refused);
+        reported.note_face(last, FaceLink::UNNAMED, None, LinkOutcome::Sent);
+        reported.note_face(0, FaceLink::UNNAMED, None, LinkOutcome::Sent);
+        reported.settle(0, LinkOutcome::Refused);
         assert_eq!(two.entry(0).map(|entry| entry.2), Some(LinkOutcome::Sent));
         assert_eq!(
             two.entry(1).map(|entry| entry.2),
             Some(LinkOutcome::Refused)
+        );
+        // The report is full: a place noted now is past its room.
+        let mut later = ReportedLegs::new(&two);
+        later.note_face(0, FaceLink::UNNAMED, None, LinkOutcome::Sent);
+        assert_eq!(
+            two.past(),
+            1,
+            "the note past the room is the report's to count"
+        );
+        later.settle(0, LinkOutcome::Dropped);
+        assert_eq!(
+            two.entry(1).map(|entry| entry.2),
+            Some(LinkOutcome::Refused),
+            "a place noted past the room settles nothing"
         );
     }
 }
