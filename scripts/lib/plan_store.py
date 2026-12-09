@@ -31,7 +31,7 @@ import re
 import sys
 import tempfile
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import CHECKOUT, artifact  # noqa: E402
@@ -64,6 +64,11 @@ STALE_TMP = 86400
 #: The files of a store that are not records: its trim lock and the size its last trim counted.
 LOCK = ".lock"
 USAGE = ".usage"
+
+#: The wall clock a store's bound is read on (the freshness of a count, the age of a temporary
+#: file): a fact of the host, which a write and a trim take as an argument so that a selftest
+#: hands them one it sets (docs/deterministic-tests.md, section 10).
+Clock = Callable[[], float]
 
 #: The limit of each store this process named, by its directory.
 _LIMITS: dict[pathlib.Path, int] = {}
@@ -136,25 +141,27 @@ def store(rel: str, env: dict[str, str] | None = None, checkout: pathlib.Path = 
 # A record is a cache entry: reading it back saves the work of making it, and a record that is
 # not there is made again, to the same value. So a store keeps what was used last up to its limit
 # and lets go of the rest, the least recently used first. A record's modification time is when it
-# was last used: a write sets it and a read moves it (`read_text`); the access time is not read,
-# as a filesystem mounted noatime or relatime does not keep it.
+# was last used, on the store's clock: a write sets it and a read moves it (`read_text`); the
+# access time is not read, as a filesystem mounted noatime or relatime does not keep it.
 
 
-def read_text(path: pathlib.Path) -> str:
-    """The record at `path`, marked used now; raises as `Path.read_text` does, FileNotFoundError
-    where the store has none or let it go."""
+def read_text(path: pathlib.Path, clock: Clock = time.time) -> str:
+    """The record at `path`, marked used now on `clock`; raises as `Path.read_text` does,
+    FileNotFoundError where the store has none or let it go."""
     text = path.read_text(encoding="utf-8")
     _USED.add(path)
     try:
-        os.utime(path)
+        used = clock()
+        os.utime(path, (used, used))
     except OSError:
         pass  # a record another process let go after this one read it
     return text
 
 
-def write_text(path: pathlib.Path, text: str) -> None:
-    """Keeps `text` at `path` whole or not at all (a rename), then trims its store past its limit.
-    Raises OSError where it cannot keep it; a trim's own failures are not this write's."""
+def write_text(path: pathlib.Path, text: str, clock: Clock = time.time) -> None:
+    """Keeps `text` at `path` whole or not at all (a rename), then trims its store past its limit
+    (on `clock`). Raises OSError where it cannot keep it; a trim's own failures are not this
+    write's."""
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
         for again in (False, True):
@@ -166,6 +173,9 @@ def write_text(path: pathlib.Path, text: str) -> None:
                 # A trim removed the directory it had emptied between the two calls.
                 if again:
                     raise
+        # Its use is on the clock a trim reads ages on, not the file system's.
+        written = clock()
+        os.utime(tmp, (written, written))
         os.replace(tmp, path)
     except OSError:
         try:
@@ -177,17 +187,17 @@ def write_text(path: pathlib.Path, text: str) -> None:
     root = next((p for p in path.parents if p in _LIMITS), None)
     if root is not None:
         try:
-            _wrote(root, _bytes(os.stat(path)))
+            _wrote(root, _bytes(os.stat(path)), clock)
         except OSError:
             pass  # let go by another process's trim already
 
 
-def _wrote(root: pathlib.Path, size: int) -> None:
-    sizes = _SIZES.setdefault(root, [_counted(root), 0])
+def _wrote(root: pathlib.Path, size: int, clock: Clock) -> None:
+    sizes = _SIZES.setdefault(root, [_counted(root, clock), 0])
     sizes[1] += size
     limit = _LIMITS[root]
     if sizes[0] is None or sizes[0] + sizes[1] > limit:
-        got = trim(root, limit)
+        got = trim(root, limit, clock=clock)
         # Another process trimming leaves the store at its low water.
         sizes[:] = [int(limit * LOW_WATER) if got is None else got, 0]
 
@@ -199,11 +209,11 @@ def _bytes(st: os.stat_result) -> int:
     return st.st_size if blocks is None else blocks * 512
 
 
-def _counted(root: pathlib.Path) -> int | None:
-    """The size the store's last trim counted, while it is fresh (`COUNT_FRESH`)."""
+def _counted(root: pathlib.Path, clock: Clock) -> int | None:
+    """The size the store's last trim counted, while it is fresh on `clock` (`COUNT_FRESH`)."""
     try:
         usage = root / USAGE
-        if time.time() - usage.stat().st_mtime > COUNT_FRESH:
+        if clock() - usage.stat().st_mtime > COUNT_FRESH:
             return None
         got = int(usage.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -211,11 +221,12 @@ def _counted(root: pathlib.Path) -> int | None:
     return got if got >= 0 else None
 
 
-def trim(root: pathlib.Path, limit: int, spare: Iterable[pathlib.Path] | None = None) -> int | None:
+def trim(root: pathlib.Path, limit: int, spare: Iterable[pathlib.Path] | None = None,
+         clock: Clock = time.time) -> int | None:
     """Lets go of the least recently used records of store `root` while it holds more than
     `limit` bytes, down to `LOW_WATER` of it, sparing `spare` (this process's records when None),
     a temporary file a writer may still rename, and a record used since it was listed; removes the
-    directories it empties and a temporary file older than `STALE_TMP`. The bytes left, or None
+    directories it empties and a temporary file older than `STALE_TMP` on `clock`. The bytes left, or None
     when another process is trimming the store (its lock is held) or the store cannot be locked."""
     spared = {os.path.abspath(p) for p in (_USED if spare is None else spare)}
     try:
@@ -229,7 +240,7 @@ def trim(root: pathlib.Path, limit: int, spare: Iterable[pathlib.Path] | None = 
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 return None
-        now = time.time()
+        now = clock()
         records: list[tuple[int, int, str]] = []
         dirs: list[str] = []
         total = 0
@@ -301,7 +312,13 @@ def _bounded_selftest(base: pathlib.Path, expect) -> None:
             expect(False, f"a limit {bad!r} was accepted")
         except ValueError:
             pass
-    old = time.time() - 3600
+    # The clock the store is read on in this selftest: an hour after the records were last used.
+    now = 1_900_000_000.0
+
+    def clock() -> float:
+        return now
+
+    old = now - 3600
     # Files another process kept, used an hour ago and older, oldest first.
     others = []
     for i in range(6):
@@ -315,6 +332,7 @@ def _bounded_selftest(base: pathlib.Path, expect) -> None:
     os.utime(stale_tmp, (old - STALE_TMP, old - STALE_TMP))
     live_tmp = root / "v" / "o8.json.2.tmp"
     live_tmp.write_text("x", encoding="utf-8")
+    os.utime(live_tmp, (now, now))
     def back(path: pathlib.Path) -> str | None:
         try:
             return read_text(path)
@@ -322,12 +340,12 @@ def _bounded_selftest(base: pathlib.Path, expect) -> None:
             return None
 
     # A read makes the oldest the latest used.
-    read_back = read_text(others[0])
+    read_back = read_text(others[0], clock)
     used = _USED.copy()
     _USED.clear()
     try:
         mine = root / "w" / "mine.json"
-        write_text(mine, _json.dumps({"pad": "y" * 40000}))
+        write_text(mine, _json.dumps({"pad": "y" * 40000}), clock)
         total = sum(_bytes(p.stat()) for p in root.rglob("*") if p.is_file() and not p.name.startswith("."))
         # Red if a write past the limit leaves the store past it. Seven records of 40K and two
         # small temporary files over 200K: the three least used go, to under 180K.
@@ -352,16 +370,18 @@ def _bounded_selftest(base: pathlib.Path, expect) -> None:
             if fcntl is not None:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 before = sorted(p.name for p in root.rglob("*.json"))
-                expect(trim(root, 0, spare=()) is None and sorted(p.name for p in root.rglob("*.json")) == before,
+                expect(trim(root, 0, spare=(), clock=clock) is None
+                       and sorted(p.name for p in root.rglob("*.json")) == before,
                        "a trim ran while another held the store")
         finally:
             lock.close()
         # Red if a trim lets go of a record this process wrote or read, whatever its age.
         os.utime(mine, (old - 60, old - 60))
-        expect(trim(root, 0) is not None and mine.is_file() and others[0].is_file() and not others[4].exists(),
+        expect(trim(root, 0, clock=clock) is not None and mine.is_file() and others[0].is_file()
+               and not others[4].exists(),
                "a trim let go of a record its own process used")
         # Red if a trim to nothing leaves a file not spared, or the directories it emptied.
-        expect(trim(root, 0, spare=()) == _bytes(live_tmp.stat()) and not any(root.rglob("*.json"))
+        expect(trim(root, 0, spare=(), clock=clock) == _bytes(live_tmp.stat()) and not any(root.rglob("*.json"))
                and not (root / "w").exists(),
                "a trim to nothing left files or directories")
     finally:
