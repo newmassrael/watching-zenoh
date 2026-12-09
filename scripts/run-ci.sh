@@ -5865,9 +5865,10 @@ _cmut_surroundings() {
 # not about a commit; `--watch` judges it on a schedule in
 # `.github/workflows/upstream-watch.yml` and fails there.
 layer_u_upstream_release_distance() {
-    python3 scripts/lib/upstream_release_distance.py --selftest || return 1
-    python3 scripts/lib/upstream_release_distance.py || return 1
-    return 0
+    _runci_legs_open U || return 1
+    _runci_leg upstream_release_distance.selftest -- python3 scripts/lib/upstream_release_distance.py --selftest
+    _runci_leg upstream_release_distance --after upstream_release_distance.selftest -- python3 scripts/lib/upstream_release_distance.py
+    _runci_legs_close
 }
 
 # ─── Layer C0i — the impact-ref gate discriminates BOTH ways ────────
