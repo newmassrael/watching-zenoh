@@ -21874,11 +21874,8 @@ PY
     #
     # PLACED BEFORE THE PICO GUARD, deliberately: this leg needs zenohd and NOT
     # the pico CLI, so a `--layer M` on a box with zenohd but no pico CLI still
-    # runs it instead of returning at the guard below. Its own prereq is checked
-    # the same way Layer Z checks its externals — SKIP on a developer box that
-    # has not built zenohd, FATAL under WZ_M_REQUIRE, since the hosted interop
-    # job builds zenohd for Layer Z and a SKIP there would be a provisioning
-    # regression wearing a green badge.
+    # runs it instead of returning at the guard below. zenohd is the lane's
+    # fixture, asked for at its head, so one still absent here fails the leg.
     #
     # The demo build is SEPARATE from the router-multicast-faces one further
     # down rather than merged into a single `--features a,b` build. The cost is
@@ -21889,15 +21886,7 @@ PY
     # that it works alongside router-multicast-faces.
     local m_zenohd="${WZ_ZENOHD_BIN:-$WZ_ARTIFACTS/target/zenohd/zenohd}"
     if [[ ! -x "$m_zenohd" ]]; then
-        if (( m_required )); then
-            _runci_leg zenohd.scout-interop -- _m_absent \
-                "  Layer M FAIL: zenohd absent ($m_zenohd) but WZ_M_REQUIRE=1 — the" \
-                "    hosted job builds it for Layer Z, so its absence here is a" \
-                "    provisioning regression, not a reason to skip the only cross-impl" \
-                "    witness scouting-active and scouting-multicast have."
-        else
-            _runci_leg zenohd.scout-interop -- _zenohd_fixture_lacks "zenohd ($m_zenohd)"
-        fi
+        _runci_leg zenohd.scout-interop -- _zenohd_fixture_lacks "zenohd ($m_zenohd)"
     else
         _runci_leg demo.scouting-active -- _m_in_crates cargo build -p wz-ap-demo --features scouting-active --quiet
         wz_test_args wz-integration-tests wz_scout_zenohd_interop
@@ -21952,23 +21941,13 @@ PY
     # decoded by an external zenoh-pico `z_sub -m peer` over a real UDP
     # group. Binary-dep (needs the pico CLI built) AND environment-
     # dependent (multicast routing), so it lives here in the opt-in Layer
-    # M, never the default Layer E sweep. Graceful SKIP when the pico CLI
-    # is absent mirrors Layer E's prereq discipline so `--layer M` without
-    # pico-CLI prep does not hard-fail.
-    # R311y421 — under WZ_M_REQUIRE this is FATAL, not a skip. The pico
-    # interop tests below are the ONLY witnesses router-multicast-faces and
-    # transport-multicast have; a hosted job that provisions the pico CLI and
-    # then skips them would restore, silently, exactly the state this round is
-    # closing. Same shape as the WZ_QZ_REQUIRE / WZ_A3_REQUIRE arming.
+    # M, never the default Layer E sweep. The pico CLI is the lane's fixture,
+    # asked for at its head, so one still absent here fails: the pico interop
+    # tests below are the ONLY witnesses router-multicast-faces and
+    # transport-multicast have, and a skip of them is a green that proved
+    # nothing.
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub ]]; then
-        if (( m_required )); then
-            _runci_leg pico-cli.provisioned -- _m_absent \
-                "  Layer M FAIL: zenoh-pico CLI absent but WZ_M_REQUIRE=1 — this job" \
-                "    provisions it, so its absence is a provisioning regression, not a" \
-                "    reason to skip the only witnesses two atoms have."
-        else
-            _runci_leg pico-cli.provisioned -- _pico_fixture_lacks "Layer M (zenoh-pico z_sub)"
-        fi
+        _runci_leg pico-cli.provisioned -- _pico_fixture_lacks "Layer M (zenoh-pico z_sub)"
         _runci_legs_close
         return
     fi
@@ -22234,11 +22213,6 @@ PY
         _runci_leg router-group-put-stays-out-of-its-peer-region --after demo.router-group -- _runci_guarded_test "M router group put stays out of its peer region" \
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
-    elif (( m_required )); then
-        _runci_leg zenohd.region-witness -- _m_absent \
-            "  Layer M FAIL: zenohd absent ($m_zenohd) but WZ_M_REQUIRE=1 — the router" \
-            "    group region witness adjudicates against it, so its absence is a" \
-            "    provisioning regression, not a reason to skip."
     else
         _runci_leg zenohd.region-witness -- _zenohd_fixture_lacks "zenohd ($m_zenohd)"
     fi
