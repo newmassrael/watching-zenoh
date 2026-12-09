@@ -18,7 +18,10 @@
 //! `.selftest` leg when one is declared above it, since a gate that fails its own fixtures grades
 //! nothing. A leg a loop declares is named by the loop's variable, and its name is the ledger's to
 //! judge when the leg runs (`_runci_leg` refuses a malformed or a repeated name), so a name with a
-//! `$` in it is not held to the alphabet or to being declared once here. A ledger lane holds no
+//! `$` in it is not held to the alphabet or to being declared once here. A dependency is judged the
+//! same way: one with a `$` in it is the ledger's when the leg runs (`_runci_leg` refuses a
+//! dependency not declared before it), and one a loop's leg name can take, its expansions read as
+//! any name of the alphabet, is a leg that loop may declare. A ledger lane holds no
 //! stop-at-first gate (`... || return 1`), which would hide the legs after it. A gate is run either
 //! as `python3 scripts/lib/<module>.py` or as `bash scripts/wz-verify.sh <module>`, and both
 //! spellings of one module are one gate. An empty dispatch table, or no lane on the ledger, is a
@@ -274,6 +277,54 @@ fn stop_gate_modules(code: &[(usize, String)]) -> Vec<(usize, String)> {
 
 fn first_chars(text: &str, n: usize) -> String {
     text.chars().take(n).collect()
+}
+
+/// Whether a leg name a loop writes (`build-$p`, `"${kind}.x"`) can be `name`: its literal parts
+/// as they are, each expansion any run of the alphabet's characters.
+fn loop_name_takes(pattern: &str, name: &str) -> bool {
+    let pattern: String = pattern
+        .chars()
+        .filter(|c| *c != '"' && *c != '\'')
+        .collect();
+    let mut re = String::from("^");
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '$' {
+            if !c.is_ascii_alphanumeric() {
+                re.push('\\');
+            }
+            re.push(c);
+            continue;
+        }
+        if chars.peek() == Some(&'{') {
+            for c in chars.by_ref() {
+                if c == '}' {
+                    break;
+                }
+            }
+        } else {
+            while chars
+                .peek()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
+            {
+                chars.next();
+            }
+        }
+        re.push_str("[a-z0-9._-]+");
+    }
+    re.push('$');
+    Re::new(&re, pyre::NONE).match_(name).is_some()
+}
+
+/// Whether `dep` is a leg declared before the leg that leans on it, as far as the script's text
+/// can say: declared by that name, a name the ledger judges when the leg runs, or one a loop's
+/// leg name above it can take.
+fn declared_before(dep: &str, declared: &[String]) -> bool {
+    declared.iter().any(|d| d == dep)
+        || dep.contains('$')
+        || declared
+            .iter()
+            .any(|d| d.contains('$') && loop_name_takes(d, dep))
 }
 
 /// Whether `target` is among `deps` or what they lean on.
@@ -613,7 +664,7 @@ fn check_ledger(lane: &str, code: &[(usize, String)]) -> (Vec<String>, usize) {
             }
         }
         for dep in &leg.deps {
-            if !declared.contains(dep) {
+            if !declared_before(dep, &declared) {
                 out.push(format!(
                     "{at}: depends on `{dep}`, which is not a leg declared before it"
                 ));
@@ -957,6 +1008,27 @@ fn arms() -> Vec<Arm> {
                 1,
             ),
             None,
+        ),
+        arm(
+            "a leg that leans on a leg a loop names, by the name or by the loop's variable",
+            clean.replacen(
+                "    _runci_legs_close\n",
+                "    for p in x y; do\n        _runci_leg \"build-$p\" -- _a_build \"$p\"\n        \
+                 _runci_leg \"check-$p\" --after \"build-$p\" -- _a_build \"$p\"\n    done\n    \
+                 _runci_leg after-x --after build-x -- _a_build x\n    _runci_legs_close\n",
+                1,
+            ),
+            None,
+        ),
+        arm(
+            "a dependency no loop's leg name can take",
+            clean.replacen(
+                "    _runci_legs_close\n",
+                "    for p in x y; do\n        _runci_leg \"build-$p\" -- _a_build \"$p\"\n    \
+                 done\n    _runci_leg after-x --after bild-x -- _a_build x\n    _runci_legs_close\n",
+                1,
+            ),
+            Some("depends on `bild-x`"),
         ),
         arm(
             "a leg a loop names by its variable, before the open",
@@ -1328,7 +1400,7 @@ mod tests {
     #[test]
     fn every_selftest_arm_behaves_as_claimed() {
         let all = arms();
-        assert_eq!(all.len(), 51);
+        assert_eq!(all.len(), 53);
         for arm in &all {
             let (ok, findings) = behaves(arm);
             assert!(ok, "{}: {findings:?}", arm.label);
@@ -1337,7 +1409,7 @@ mod tests {
         assert_eq!(report.code, 0);
         assert!(report
             .stdout
-            .ends_with("runci-leg-ledger selftest: 51/51 arm(s) behaved as claimed\n"));
+            .ends_with("runci-leg-ledger selftest: 53/53 arm(s) behaved as claimed\n"));
         assert!(report.stdout.starts_with(
             "  ok   a clean ledger lane and a one-gate stopper pass\n  ok   the open names"
         ));
