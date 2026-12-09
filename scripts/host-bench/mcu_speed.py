@@ -797,7 +797,8 @@ def held_values(figures: list[dict], metric: str) -> list[float]:
 def readings(cells: list[dict], machine: str) -> dict[str, pm.Reading]:
     """Every row of W over P that a run's cells have, read. Any lost repetition of wz fails its rows: no
     other work shares the emulated core, so what wz could not do once is a defect. A reference that lost
-    every repetition leaves its rows without a ratio."""
+    every repetition leaves its rows without a ratio, once wz has the repetitions a ratio needs; with
+    fewer the row is not measured."""
     groups: dict[tuple, dict[str, dict]] = {}
     for cell in cells:
         key = (cell["threads"], cell["workload"], cell["size"])
@@ -818,11 +819,13 @@ def readings(cells: list[dict], machine: str) -> dict[str, pm.Reading]:
             if wz["lost"]:
                 out[key] = pm.Reading("wz-lost", f"wz lost {len(wz['lost'])} repetition(s) ({wz['lost'][0]})")
                 continue
-            if not ref["figures"] and ref["lost"]:
+            ws, rs = held_values(wz["figures"], metric), held_values(ref["figures"], metric)
+            # A reference that lost every repetition speaks for the row only beside a wz that was
+            # measured: a row the table says the reference loses would otherwise pass with no wz figure.
+            if not ref["figures"] and ref["lost"] and len(ws) >= pm.MIN_REPS:
                 out[key] = pm.Reading("reference-lost",
                                       f"the reference lost every repetition ({ref['lost'][0]})")
                 continue
-            ws, rs = held_values(wz["figures"], metric), held_values(ref["figures"], metric)
             if len(ws) < pm.MIN_REPS or len(rs) < pm.MIN_REPS:
                 invalid = wz["invalid"] + ref["invalid"]
                 said = f"; {len(invalid)} repetition(s) the emulator did not carry ({invalid[0]})" if invalid else ""
@@ -1149,6 +1152,24 @@ def cmd_selftest() -> int:
            found["m/st/put/64/instr_per_put"].state == "too-few")
     expect("a cell the emulator did not carry is a kind of lost cell to its caller",
            issubclass(Invalid, Lost))
+    found = readings(_cells([1.0, 1.0, 1.0], [2.0, 2.0, 2.0], lost="P", invalid="W"), "m")
+    row = found["m/st/put/64/instr_per_put"]
+    expect("a reference that lost every repetition does not stand for a wz the emulator never carried",
+           row.state == "too-few" and "did not carry" in row.why)
+    reference_lost = {"reference_lost": "the reference rejoins no message this size"}
+    judged = pm.judge(readings(_cells([1.0, 1.0, 1.0], [2.0, 2.0, 2.0], lost="P", invalid="W"), "m"),
+                      {"m/st/put/64/instr_per_put": reference_lost}, 0.05)
+    expect("a row the reference loses is not passed while wz was not measured",
+           [j.outcome for j in judged if j.key == "m/st/put/64/instr_per_put"] == ["NOT-MEASURED"])
+    for frag in FRAG_WORKLOADS:
+        cells = [dict(c, size=FRAG_SIZE) for c in _cells([1.0, 1.0, 1.0], [2.0, 2.0, 2.0], workload=frag)]
+        for cell in cells:
+            cell.pop("figures")
+            cell.update(status="lost", why="the image failed: no_sample_arrived")
+        key = f"m/st/{frag}/{FRAG_SIZE}/instr_per_sample"
+        judged = pm.judge(readings(cells, "m"), {key: reference_lost}, 0.05)
+        expect(f"a {frag} cell no arm received a sample in fails, whatever its row says",
+               [j.outcome for j in judged if j.key == key] == ["FAIL"])
     found = readings(_cells([1.0, 1.0, 1.0], [2.0, 2.0, 2.0], workload="rtt"), "m")
     expect("a round-trip cell gives its five held rows", len(found) == len(GATED["rtt"]))
 

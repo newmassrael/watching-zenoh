@@ -213,7 +213,8 @@ Every rule is the host matrix's (docs/pico-perf-matrix.md section 5), from the s
   is below 1, LOSS when above, TIE otherwise. An instruction count repeats, so its interval is narrow and
   its verdict clean; a time carries the host side's real time and its interval is as wide as that varied.
 - **Any lost repetition of wz fails its rows.** A reference that lost every repetition leaves its rows with
-  no ratio, and a row that says so passes while it still does. An invalid repetition is neither arm's: a
+  no ratio, and a row that says so passes while it still does, but only beside three measured repetitions
+  of wz: a wz the emulator did not carry leaves the row NOT-MEASURED, whatever the reference did. An invalid repetition is neither arm's: a
   row left with fewer than three measured repetitions of either arm is NOT-MEASURED, and the reason names
   the repetitions the emulator did not carry.
 - **The table**, deploy/pico_perf_ceiling_mcu.json: schema `wz-pico-perf-ceiling-mcu/1`, pair W/P, the
