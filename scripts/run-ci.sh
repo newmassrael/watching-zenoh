@@ -16789,128 +16789,146 @@ layer_c1st_abi_stamp() {
             return 1
         }
     done
-    python3 scripts/lib/abi_stamp_gate.py --selftest >/dev/null || return 1
-    local crate host nostd_args
+    local host nostd_args debug_args work
     host="$(rust_host_triple)" || return 1
     nostd_args="$(pico_nostd_args)" || return 1
+    debug_args="$(pico_nostd_debug_args)" || return 1
+    work="$(_runci_lane_mktemp -d)" || return 1
+    local declared="$PWD/deploy/nodes/generated/slot-answerer.rs"
+    local t="$WZ_ARTIFACTS/crates/target" n="$WZ_ARTIFACTS/deploy/host-slot-node/target"
+    local pkg=(python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc
+        --artifact capi-pico --artifact capi-c --artifact ap-demo)
+    local doors=(python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc
+        --artifact capi-pico --artifact capi-c --artifact ap-demo
+        --capability device-requires --capability config-verdict)
+    local declared_node_cmd=(python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc
+        --artifact declared-node --node slot-answerer)
+    local prof=(python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc
+        --artifact capi-pico --artifact capi-c --profile host-client-tcp-query)
+    local raw=(python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc
+        --artifact capi-pico --profile host-peer-raweth)
+    _c1st_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _c1st_node_build() {
+        (cd deploy/host-slot-node && WZ_DECLARED_RS="$declared" \
+            cargo build --bin declared-node --features declared "$@" --quiet)
+    }
+    _c1st_debug_build() {
+        # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+        (cd crates && CARGO_PROFILE_DEV_PANIC=abort cargo build -p wz-capi-pico-lib $debug_args --quiet)
+    }
+    # Packages one input a second time into `$2` and requires the manifest to be the bytes the
+    # first packaging (`$1`) wrote; `$3` says what the input was. The command is the rest.
+    _c1st_same_bytes() {
+        local first="$1" second="$2" what="$3"
+        shift 3
+        "$@" --out "$work/$second" || return 1
+        cmp "$work/$first/wz-target-manifest.json" "$work/$second/wz-target-manifest.json" \
+            || { echo "  C1st FAIL: $what"; return 1; }
+    }
+    _c1st_node_file() {
+        mkdir -p "$work/decl" && cp deploy/nodes/slot-answerer.toml "$work/decl/" || return 1
+        python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc \
+            --artifact declared-node --node-file "$work/decl/slot-answerer.toml" --out "$work/nf" || return 1
+        cmp "$work/na/wz-target-manifest.json" "$work/nf/wz-target-manifest.json" \
+            || { echo "  C1st FAIL: a registered node and the same declaration given as a file differ"; return 1; }
+    }
+    _runci_legs_open C1st || return 1
+    _runci_leg abi-stamp-gate.selftest -- python3 scripts/lib/abi_stamp_gate.py --selftest >/dev/null
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-pico-lib $nostd_args --quiet) || return 1
-    for crate in wz-capi-c wz-ap-demo; do
-        (cd crates && cargo build -p "$crate" --quiet) || return 1
-        (cd crates && cargo build -p "$crate" --release --quiet) || return 1
-    done
+    _runci_leg build-capi-pico-lib-nostd -- _c1st_cargo build -p wz-capi-pico-lib $nostd_args --quiet
+    _runci_leg build-wz-capi-c -- _c1st_cargo build -p wz-capi-c --quiet
+    _runci_leg build-wz-capi-c.release -- _c1st_cargo build -p wz-capi-c --release --quiet
+    _runci_leg build-wz-ap-demo -- _c1st_cargo build -p wz-ap-demo --quiet
+    _runci_leg build-wz-ap-demo.release -- _c1st_cargo build -p wz-ap-demo --release --quiet
     # The node of a declaration is a package outside the workspace (`deploy/host-slot-node`): built
     # from the tracked generated constants, in its own directory, where its cargo config states the
     # budgets it holds.
-    local declared="$PWD/deploy/nodes/generated/slot-answerer.rs"
-    (cd deploy/host-slot-node && WZ_DECLARED_RS="$declared" \
-        cargo build --bin declared-node --features declared --quiet) || return 1
-    (cd deploy/host-slot-node && WZ_DECLARED_RS="$declared" \
-        cargo build --bin declared-node --features declared --release --quiet) || return 1
-    local t="$WZ_ARTIFACTS/crates/target" n="$WZ_ARTIFACTS/deploy/host-slot-node/target"
-    python3 scripts/lib/abi_stamp_gate.py --call-doors \
+    _runci_leg build-declared-node -- _c1st_node_build
+    _runci_leg build-declared-node.release -- _c1st_node_build --release
+    _runci_leg call-doors --after abi-stamp-gate.selftest,build-capi-pico-lib-nostd,build-wz-capi-c,build-wz-capi-c.release,build-wz-ap-demo,build-wz-ap-demo.release,build-declared-node,build-declared-node.release -- \
+        python3 scripts/lib/abi_stamp_gate.py --call-doors \
         "capi-pico=$t/$host/capi-nostd/libwz_capi_pico.so" \
         "capi-c=$t/debug/libwz_capi_c.so" "capi-c=$t/release/libwz_capi_c.so" \
         "ap-demo-surface=$t/debug/wz-ap-demo" "ap-demo-surface=$t/release/wz-ap-demo" \
-        "declared-node=$n/debug/declared-node" "declared-node=$n/release/declared-node" || return 1
+        "declared-node=$n/debug/declared-node" "declared-node=$n/release/declared-node"
     # Every object of the release build, none dropped, as the Windows link loads them: with the
     # profile's fat LTO the library's Rust code is one object, the code the DLL is linked from. A math
     # function it calls is resolved here by libm, and refused by the Windows link unless the DLL's C
     # runtime defines it.
-    python3 scripts/lib/pico_windows_package.py --runtime-needs "$t/$host/capi-nostd/libwz_capi_pico.a" \
-        || return 1
+    _runci_leg runtime-needs --after build-capi-pico-lib-nostd -- \
+        python3 scripts/lib/pico_windows_package.py --runtime-needs "$t/$host/capi-nostd/libwz_capi_pico.a"
     # A debug image keeps, wherever its code declares a value of a type that has none made, the
     # compiler's message naming that type by its crate's path, and no type that has no value (a
     # datagram socket, stream or link a build has none of) may reach such code in any image. No
     # package ships a debug build (owner, 2026-12-08), so the library's debug build is read here
     # alone, held to that rule alone (`shipped_names.py --uninhabited`); a release image is held to
     # it by the package's check.
-    local debug_args
-    debug_args="$(pico_nostd_debug_args)" || return 1
-    python3 scripts/lib/shipped_names.py --selftest >/dev/null || return 1
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && CARGO_PROFILE_DEV_PANIC=abort cargo build -p wz-capi-pico-lib $debug_args --quiet) \
-        || return 1
-    python3 scripts/lib/shipped_names.py --uninhabited "$t/$host/debug/libwz_capi_pico.so" || return 1
+    _runci_leg shipped-names.selftest -- python3 scripts/lib/shipped_names.py --selftest >/dev/null
+    _runci_leg build-capi-pico-lib-debug -- _c1st_debug_build
+    _runci_leg shipped-names-uninhabited --after shipped-names.selftest,build-capi-pico-lib-debug -- \
+        python3 scripts/lib/shipped_names.py --uninhabited "$t/$host/debug/libwz_capi_pico.so"
     # The entry of the same note (T1, T7, T10): package the host platform twice and require the two
     # manifests to be the SAME BYTES (a manifest that differs between runs of one input is not a
     # description), then re-measure every file the first one names. Both selftests first: each
     # drives its refusals and findings through files whose defect is known, with a clean control.
     # The release profile is the one the loop above just built, so the package costs a copy.
-    python3 scripts/lib/elf_facts.py --selftest >/dev/null || return 1
-    python3 scripts/lib/wz_package.py --selftest >/dev/null || return 1
-    local work rc=0
-    work="$(mktemp -d)" || return 1
-    local pkg=(python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc
-        --artifact capi-pico --artifact capi-c --artifact ap-demo)
-    "${pkg[@]}" --out "$work/a" || rc=1
-    [ "$rc" -eq 0 ] && { "${pkg[@]}" --out "$work/b" || rc=1; }
-    [ "$rc" -eq 0 ] && { cmp "$work/a/wz-target-manifest.json" "$work/b/wz-target-manifest.json" \
-        || { echo "  C1st FAIL: two packagings of one input wrote different manifests"; rc=1; }; }
-    [ "$rc" -eq 0 ] && { python3 scripts/lib/wz_package.py --verify "$work/a" || rc=1; }
+    _runci_leg elf-facts.selftest -- python3 scripts/lib/elf_facts.py --selftest >/dev/null
+    _runci_leg wz-package.selftest -- python3 scripts/lib/wz_package.py --selftest >/dev/null
+    _runci_leg package-host --after elf-facts.selftest,wz-package.selftest,build-capi-pico-lib-nostd,build-wz-capi-c.release,build-wz-ap-demo.release -- \
+        "${pkg[@]}" --out "$work/a"
+    _runci_leg package-host-same-bytes --after package-host -- \
+        _c1st_same_bytes a b "two packagings of one input wrote different manifests" "${pkg[@]}"
+    _runci_leg package-host-verify --after package-host -- python3 scripts/lib/wz_package.py --verify "$work/a"
     # The facility oracle (T9): run each packaged artifact that has scenarios under strace and hold
     # what the runs asked of the operating system to the manifest's own `requires` (every run asks
     # for it) and `may_require` (no run asks outside it), with nothing unclassified.
-    [ "$rc" -eq 0 ] && { python3 scripts/lib/facility_trace.py --selftest || rc=1; }
+    _runci_leg facility-trace.selftest -- python3 scripts/lib/facility_trace.py --selftest
     # The package above is the defconfigs', whose libraries leave off the doors the drivers state a
     # configuration's requirement through, so its runs are held to the build's bound alone. The
     # same libraries built with those doors (`device-requires`, `config-verdict`) are packaged
     # beside it and every run of a driver is judged there too, against its configuration's
     # requirement, the denied runs among them. Each judgement is a verdict on its own runs, so a
     # finding of one does not keep the other's runs from being read.
-    local judged=0
-    [ "$rc" -eq 0 ] && { python3 scripts/lib/facility_trace.py --judge "$work/a" || judged=1; }
-    local doors=(python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc
-        --artifact capi-pico --artifact capi-c --artifact ap-demo
-        --capability device-requires --capability config-verdict)
-    [ "$rc" -eq 0 ] && { "${doors[@]}" --out "$work/d" || rc=1; }
-    [ "$rc" -eq 0 ] && { python3 scripts/lib/wz_package.py --verify "$work/d" || rc=1; }
-    [ "$rc" -eq 0 ] && { python3 scripts/lib/facility_trace.py --judge-doors "$work/d" || judged=1; }
-    [ "$judged" -eq 0 ] || rc=1
+    _runci_leg facility-judge-host --after package-host,facility-trace.selftest -- \
+        python3 scripts/lib/facility_trace.py --judge "$work/a"
+    _runci_leg package-doors --after elf-facts.selftest,wz-package.selftest -- "${doors[@]}" --out "$work/d"
+    _runci_leg package-doors-verify --after package-doors -- python3 scripts/lib/wz_package.py --verify "$work/d"
+    _runci_leg facility-judge-doors --after package-doors,facility-trace.selftest -- \
+        python3 scripts/lib/facility_trace.py --judge-doors "$work/d"
     # A registered node declaration as the input (5b): the node's file says which declaration it was
     # built from, the manifest repeats it, and verifying resolves the declaration again.
-    local declared_node_cmd=(python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc
-        --artifact declared-node --node slot-answerer)
-    [ "$rc" -eq 0 ] && { "${declared_node_cmd[@]}" --out "$work/na" || rc=1; }
-    [ "$rc" -eq 0 ] && { "${declared_node_cmd[@]}" --out "$work/nb" || rc=1; }
-    [ "$rc" -eq 0 ] && { cmp "$work/na/wz-target-manifest.json" "$work/nb/wz-target-manifest.json" \
-        || { echo "  C1st FAIL: two packagings of one node wrote different manifests"; rc=1; }; }
-    [ "$rc" -eq 0 ] && { python3 scripts/lib/wz_package.py --verify "$work/na" || rc=1; }
-    [ "$rc" -eq 0 ] && { python3 scripts/lib/facility_trace.py --judge "$work/na" || rc=1; }
+    _runci_leg package-node --after elf-facts.selftest,wz-package.selftest,build-declared-node.release -- \
+        "${declared_node_cmd[@]}" --out "$work/na"
+    _runci_leg package-node-same-bytes --after package-node -- \
+        _c1st_same_bytes na nb "two packagings of one node wrote different manifests" "${declared_node_cmd[@]}"
+    _runci_leg package-node-verify --after package-node -- python3 scripts/lib/wz_package.py --verify "$work/na"
+    _runci_leg facility-judge-node --after package-node,facility-trace.selftest -- \
+        python3 scripts/lib/facility_trace.py --judge "$work/na"
     # The same declaration given as a file from outside the registry (a consumer's way in) is the same
     # node: the package carries the same declaration bytes, so the two manifests are the same bytes.
-    if [ "$rc" -eq 0 ]; then
-        mkdir -p "$work/decl" && cp deploy/nodes/slot-answerer.toml "$work/decl/" || rc=1
-    fi
-    [ "$rc" -eq 0 ] && { python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc \
-        --artifact declared-node --node-file "$work/decl/slot-answerer.toml" --out "$work/nf" || rc=1; }
-    [ "$rc" -eq 0 ] && { cmp "$work/na/wz-target-manifest.json" "$work/nf/wz-target-manifest.json" \
-        || { echo "  C1st FAIL: a registered node and the same declaration given as a file differ"; rc=1; }; }
+    _runci_leg package-node-file --after package-node -- _c1st_node_file
     # A registered profile as the input (T13): the two libraries built from a profile's capabilities,
     # twice, the same manifest bytes, then verified, which resolves the profile again and holds each
     # library to what it turns on and leaves off. The interpreter is provisioned here (the script is
     # idempotent and hash-pinned) rather than skipped for: a leg that declined without it would be a
     # verdict nobody could reach.
-    if [ "$rc" -eq 0 ]; then
-        bash scripts/provision-kconfiglib.sh >/dev/null || rc=1
-    fi
-    local prof=(python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc
-        --artifact capi-pico --artifact capi-c --profile host-client-tcp-query)
-    [ "$rc" -eq 0 ] && { "${prof[@]}" --out "$work/pa" || rc=1; }
-    [ "$rc" -eq 0 ] && { "${prof[@]}" --out "$work/pb" || rc=1; }
-    [ "$rc" -eq 0 ] && { cmp "$work/pa/wz-target-manifest.json" "$work/pb/wz-target-manifest.json" \
-        || { echo "  C1st FAIL: two packagings of one profile wrote different manifests"; rc=1; }; }
-    [ "$rc" -eq 0 ] && { python3 scripts/lib/wz_package.py --verify "$work/pa" || rc=1; }
+    _runci_leg provision-kconfiglib -- bash scripts/provision-kconfiglib.sh >/dev/null
+    _runci_leg package-profile --after elf-facts.selftest,wz-package.selftest,provision-kconfiglib -- \
+        "${prof[@]}" --out "$work/pa"
+    _runci_leg package-profile-same-bytes --after package-profile -- \
+        _c1st_same_bytes pa pb "two packagings of one profile wrote different manifests" "${prof[@]}"
+    _runci_leg package-profile-verify --after package-profile -- python3 scripts/lib/wz_package.py --verify "$work/pa"
     # The build a raw Ethernet group runs in (T9): no other package has pico's raweth transport, so
     # the requirement a raw link states is held to runs of this one, each on a network of its own
     # (bubblewrap), given CAP_NET_RAW over it or, for the run that must fail without it, not.
-    local raw=(python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc
-        --artifact capi-pico --profile host-peer-raweth)
-    [ "$rc" -eq 0 ] && { "${raw[@]}" --out "$work/ra" || rc=1; }
-    [ "$rc" -eq 0 ] && { python3 scripts/lib/wz_package.py --verify "$work/ra" || rc=1; }
-    [ "$rc" -eq 0 ] && { python3 scripts/lib/facility_trace.py --judge "$work/ra" || rc=1; }
-    rm -rf "$work"
-    return "$rc"
+    _runci_leg package-raweth --after elf-facts.selftest,wz-package.selftest,provision-kconfiglib -- \
+        "${raw[@]}" --out "$work/ra"
+    _runci_leg package-raweth-verify --after package-raweth -- python3 scripts/lib/wz_package.py --verify "$work/ra"
+    _runci_leg facility-judge-raweth --after package-raweth,facility-trace.selftest -- \
+        python3 scripts/lib/facility_trace.py --judge "$work/ra"
+    _runci_legs_close
 }
 
 # ─── Layer C1sp — every cross platform this machine has a toolchain for packages and verifies ──
