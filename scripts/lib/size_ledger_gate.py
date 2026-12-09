@@ -199,6 +199,25 @@ the area each wz owner rule of it held before, and the zenoh-pico owner rules co
 (`boundary_before`); the rows grade the new boundary only, under which no area but `heap` gains a
 byte on either side.
 
+## A boundary that moves
+
+The areas are compared so that one work is counted in one area on both sides; where a side counts a
+work in another area than the other, its owner rules move (docs/design/work-census-sessions-driver.md
+section 4). The ledger's `transition` then names, per side, each owner rule it moves with the area
+that rule held, and the boundary before is read as above. A row's bound is a ratio of its area's
+bytes, so a move that gives an area another work's bytes leaves its bound measuring nothing it was
+set on. Each case's rows are restated on the new boundary by one build read on both
+(`rebase_record`, printed by `--measure` and `--check` on `REBASE_LINE`): the transition's
+`rebased` record states, per case, the tip of that build and every declared area's bytes before
+and after as `[wz, pico]`, and for an area whose bytes moved and whose row has a reading, the
+reading the row held (`was`); the row's reading is that reading moved by those bytes, and its bound
+that reading's ratio rounded up, as every bound is. The check reads the record's arithmetic and that
+the areas sum alike on both boundaries, so the whole image's bytes and ratio do not move
+(`rebased_findings`), and `--ceilings` takes a ratchet that rises only as such a move from the
+reading it held at the change's base, and only where the base's rules placed each moved rule in the
+area the transition says (`moved_rows`). A red row stays red by the bytes it was over; a ratchet
+moves down, or with its boundary.
+
 ## The jobs
 
 An area's ratio holds the area's bytes, not where in it they are: a change that removes a body of
@@ -409,8 +428,8 @@ import pdb_facts  # noqa: E402  (the one reader of a PDB's streams)
 import pico_windows_package  # noqa: E402  (the one PE reader, and the Windows cases)
 import wz_config  # noqa: E402  (the declaration a reference is derived from)
 from pico_host_ceiling import (  # noqa: E402  (the one rule of a ratio row)
-    ceiling_reading, ceiling_row, ceiling_rows, format_row, grade_ceiling, load_ceiling,
-    row_findings,
+    ceil_ratio, ceiling_reading, ceiling_row, ceiling_rows, format_row, grade_ceiling,
+    load_ceiling, row_findings,
 )
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -487,7 +506,12 @@ ALLOCATOR_BUILD = "allocator"
 ALLOCATOR_ADDRESS_BASE = 1 << 48
 ALLOCATOR_KEYS = frozenset(("about", "tree", "upstream", "tag", "commit", "api", "sources",
                             "files"))
-TRANSITION_KEYS = frozenset(("about", "area", "wz", "pico"))
+TRANSITION_KEYS = frozenset(("about", "area", "wz", "pico", "rebased"))
+# The keys of one case's record of a boundary that moves, and of one area's entry in it; the line
+# `--measure` prints a case's record and its restated rows on (module doc, "A boundary that moves").
+REBASED_KEYS = frozenset(("tip", "areas"))
+REBASED_AREA_KEYS = frozenset(("before", "after", "was"))
+REBASE_LINE = "size-ledger-rebase: "
 C_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 COMMIT_ID = re.compile(r"[0-9a-f]{40}")
@@ -2935,10 +2959,13 @@ def allocator_findings(spec: object, root: pathlib.Path = ROOT) -> list[str]:
 
 
 def transition_findings(table: dict, ids: list[str]) -> list[str]:
-    """What keeps the ledger's `transition`, when it has one, from saying where each byte of the
-    area it adds was before (module doc, "The heap boundary"): the area, and per side each owner
-    rule of that area with the area it held, or null where it was counted nowhere. A name rule of
-    that area is refused, as a name places no file whose earlier area a rule could say."""
+    """What keeps the ledger's `transition`, when it has one, from saying where each byte it moves
+    was before (module doc, "The heap boundary" and "A boundary that moves"): per side each owner
+    rule it moves with the area it held, or null where it was counted nowhere, an area other than
+    the one the rule places it in now. A transition that adds an area (`area`) names every owner
+    rule of that area and no name rule places bytes in it, as a name places no file whose earlier
+    area a rule could say; one that moves rules between declared areas restates the cases' rows
+    (`rebased`, `rebased_findings`)."""
     transition = table.get("transition")
     if transition is None:
         return []
@@ -2948,13 +2975,14 @@ def transition_findings(table: dict, ids: list[str]) -> list[str]:
     out = [f"{where} has the unknown key {key!r}"
            for key in sorted(set(transition) - TRANSITION_KEYS)]
     area = transition.get("area")
-    if not isinstance(area, str) or area not in ids:
+    if "area" in transition and (not isinstance(area, str) or area not in ids):
         return out + [f"{where}: area {area!r} is no declared area"]
+    of_area = f" of {area!r}" if area is not None else ""
     rules = table.get("rules")
     for side in SIDES:
         before = transition.get(side)
         if not isinstance(before, dict):
-            out.append(f"{where}: {side} is no object of the {side} owner rules of {area!r}, each "
+            out.append(f"{where}: {side} is no object of the {side} owner rules it moves, each "
                        f"with the area it held before (null: counted nowhere)")
             continue
         spec = rules.get(side) if isinstance(rules, dict) else None
@@ -2963,18 +2991,119 @@ def transition_findings(table: dict, ids: list[str]) -> list[str]:
             continue
         owners = spec["owners"]
         for key, was in before.items():
-            if owners.get(key) != area:
-                out.append(f"{where}: {side} names {key!r}, which is no {side} owner rule of "
-                           f"{area!r}")
-            if was is not None and (not isinstance(was, str) or was not in ids or was == area):
+            now = owners.get(key)
+            if now is None or (area is not None and now != area):
+                out.append(f"{where}: {side} names {key!r}, which is no {side} owner rule{of_area}")
+                continue
+            if was is not None and (not isinstance(was, str) or was not in ids or was == now):
                 out.append(f"{where}: {side} says {key!r} held {was!r} before, which is no "
-                           f"declared area other than {area!r}")
+                           f"declared area other than {now!r}")
+        if area is None:
+            continue
         out += [f"{where}: the {side} owner rule {key!r} places bytes in {area!r}, and {side} does "
                 f"not say where they were before" for key, placed in owners.items()
                 if placed == area and key not in before]
         out += [f"{where}: the {side} name rule {key!r} places bytes in {area!r}, which the "
                 f"boundary before cannot give an area; place them by an owner rule"
                 for key, placed in spec["names"].items() if placed == area]
+    return out + rebased_findings(table, ids)
+
+
+def _byte_pair(value: object) -> tuple[int, int] | None:
+    """`value` as a pair of byte counts `[wz, pico]`, or None where it is no such pair."""
+    if (isinstance(value, list) and len(value) == 2
+            and all(type(v) is int and v >= 0 for v in value)):
+        return value[0], value[1]
+    return None
+
+
+def rebased_findings(table: dict, ids: list[str]) -> list[str]:
+    """What keeps the transition's `rebased` record from restating each case's rows on the
+    boundary it moves to by the bytes one build read on both (module doc, "A boundary that
+    moves"): per case the tip that build was of and, for every declared area, its bytes on the
+    boundary before and on the new one (`[wz, pico]`), whose sums are the same on each side, so
+    the whole image's bytes and ratio stay; and, for an area whose bytes moved and whose row has a
+    reading, the reading that row held (`was`), which the row's reading now is moved by those
+    bytes and by nothing else. A row's bound is its reading's ratio rounded up (`row_findings`),
+    so it moves with them. A transition that counts code counted nowhere before moves a total, and
+    restates no row."""
+    transition = table.get("transition")
+    rebased = transition.get("rebased") if isinstance(transition, dict) else None
+    if rebased is None:
+        return []
+    where = f"{LEDGER.relative_to(ROOT)}: transition: rebased"
+    if not isinstance(rebased, dict):
+        return [f"{where} is no object"]
+    out: list[str] = []
+    if transition.get("area") is not None or any(
+            was is None for side in SIDES
+            for was in (transition.get(side) or {}).values()):
+        out.append(f"{where}: the transition adds an area or counts code counted nowhere before, "
+                   f"which moves a total; it restates no row")
+    cases = ledger_cases(table)
+    for case_id, record in rebased.items():
+        at = f"{where}: {case_id}"
+        rows = cases.get(case_id)
+        if not isinstance(rows, dict):
+            out.append(f"{at}: no case of the ledger")
+            continue
+        if not isinstance(record, dict):
+            out.append(f"{at} is no object")
+            continue
+        out += [f"{at} has the unknown key {key!r}" for key in sorted(set(record) - REBASED_KEYS)]
+        tip = record.get("tip")
+        if not isinstance(tip, str) or not COMMIT_ID.fullmatch(tip):
+            out.append(f"{at}: its tip is no commit id: the commit whose build was read on both "
+                       f"boundaries")
+        areas = record.get("areas")
+        if not isinstance(areas, dict) or set(areas) != set(ids):
+            out.append(f"{at}: its areas are not every declared area, each read on both "
+                       f"boundaries ({', '.join(ids)})")
+            continue
+        sums = {"before": [0, 0], "after": [0, 0]}
+        whole = True
+        for aid in ids:
+            entry = areas[aid]
+            if not isinstance(entry, dict):
+                out.append(f"{at}: {aid} is no object")
+                whole = False
+                continue
+            out += [f"{at}: {aid} has the unknown key {key!r}"
+                    for key in sorted(set(entry) - REBASED_AREA_KEYS)]
+            pairs = {when: _byte_pair(entry.get(when)) for when in ("before", "after")}
+            if None in pairs.values():
+                out.append(f"{at}: {aid} states its bytes before and after as [wz, pico] each")
+                whole = False
+                continue
+            for when, pair in pairs.items():
+                sums[when][0] += pair[0]
+                sums[when][1] += pair[1]
+            moved = (pairs["after"][0] - pairs["before"][0],
+                     pairs["after"][1] - pairs["before"][1])
+            row = rows.get(aid)
+            reading = row.get("reading") if isinstance(row, dict) else None
+            if moved == (0, 0) or not isinstance(reading, dict):
+                if "was" in entry:
+                    out.append(f"{at}: {aid} reads the same bytes on both boundaries or has no "
+                               f"reading, so its row is not restated and names no reading it was")
+                continue
+            was = _byte_pair(entry.get("was"))
+            if was is None:
+                out.append(f"{at}: {aid}'s row moves with the boundary, and `was` does not state "
+                           f"the reading it held before as [wz_text, pico_text]")
+                continue
+            want = [was[0] + moved[0], was[1] + moved[1]]
+            now = [reading.get("wz_text"), reading.get("pico_text")]
+            if now != want:
+                out.append(f"{at}: {aid}'s reading is {now}, and the reading it held ({list(was)}) "
+                           f"moved by the bytes the boundary moves ({moved[0]:+d}, {moved[1]:+d}) "
+                           f"is {want}: a row moves with its boundary by those bytes and by "
+                           f"nothing else")
+        if whole and sums["before"] != sums["after"]:
+            out.append(f"{at}: its areas sum to {sums['before']} on the boundary before and "
+                       f"{sums['after']} on the new one: a boundary that moves gives bytes to "
+                       f"another area, it neither adds nor drops one, so the whole image's bytes "
+                       f"and ratio stay")
     return out
 
 
@@ -3109,24 +3238,89 @@ def table_lines(table: dict, rows: Mapping[str, object], wz: Tally, pico: Tally)
 def boundary_before(transition: Mapping[str, object], side: str, pieces: Iterable[Piece],
                     rules: Rules, areas: list[str]) -> tuple[dict[str, int], int]:
     """One side's bytes of each area and its total as the boundary before `transition` read them
-    (module doc, "The heap boundary"): a byte of the added area goes back to the area its owner rule
-    held, or is left out where that rule was counted nowhere; every other byte reads as it does."""
-    moved = transition["area"]
+    (module doc, "The heap boundary" and "A boundary that moves"): a byte an owner rule the
+    transition moves places goes back to the area that rule held, or is left out where it was
+    counted nowhere; every other byte reads as it does. An area the transition adds is none of the
+    boundary before's."""
+    added = transition.get("area")
     held = transition[side]
     assert isinstance(held, dict)
-    by_area = {area: 0 for area in areas if area != moved}
+    by_area = {area: 0 for area in areas if area != added}
     total = 0
     for piece in pieces:
         area = piece.area
-        if area == moved:
-            prefix = owner_rule(rules, piece.owner) if piece.owner is not None else None
-            if prefix in held and held[prefix] is None:
+        prefix = owner_rule(rules, piece.owner) if piece.owner is not None else None
+        if prefix in held and area == rules.owners.get(prefix):
+            was = held[prefix]
+            if was is None:
                 continue
-            area = held.get(prefix) if prefix is not None else None
+            area = was
         total += piece.size
         if area in by_area:
             by_area[area] += piece.size
     return by_area, total
+
+
+def rebase_record(table: dict, rows: Mapping[str, object], pieces: Mapping[str, list[Piece]],
+                  tip: str) -> tuple[dict, dict]:
+    """One case's record of the ledger's transition, read from one build of `tip` on both
+    boundaries, and its rows restated on the new one (module doc, "A boundary that moves"): every
+    declared area's bytes before and after as [wz, pico], and for an area whose bytes moved and
+    whose row has a reading, the reading it was and the row moved by those bytes, its bound the
+    moved reading's ratio rounded up."""
+    transition = table["transition"]
+    areas = area_ids(table)
+    before = {side: boundary_before(transition, side, pieces[side], side_rules(table, side),
+                                    areas)[0] for side in SIDES}
+    after = {side: {aid: 0 for aid in areas} for side in SIDES}
+    for side in SIDES:
+        for piece in pieces[side]:
+            if piece.area in after[side]:
+                after[side][piece.area] += piece.size
+    entries: dict[str, dict] = {}
+    restated: dict[str, dict] = {}
+    for aid in areas:
+        entry = {"before": [before["wz"].get(aid, 0), before["pico"].get(aid, 0)],
+                 "after": [after["wz"][aid], after["pico"][aid]]}
+        entries[aid] = entry
+        moved = (entry["after"][0] - entry["before"][0], entry["after"][1] - entry["before"][1])
+        row = rows.get(aid)
+        reading = row.get("reading") if isinstance(row, dict) else None
+        if moved == (0, 0) or not isinstance(reading, dict):
+            continue
+        entry["was"] = [reading["wz_text"], reading["pico_text"]]
+        wz_text, pico_text = reading["wz_text"] + moved[0], reading["pico_text"] + moved[1]
+        again = {**row, "reading": {**reading, "wz_text": wz_text, "pico_text": pico_text}}
+        if row.get("ratio_at_most") is not None:
+            again["ratio_at_most"] = ceil_ratio(wz_text, pico_text)
+        restated[aid] = again
+    return {"tip": tip, "areas": entries}, restated
+
+
+def head_commit() -> str | None:
+    """The commit the tree's HEAD is, which a build of the tree is of; None where git says none."""
+    done = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True,
+                          text=True)
+    head = done.stdout.strip()
+    return head if done.returncode == 0 and COMMIT_ID.fullmatch(head) else None
+
+
+def rebase_lines(table: dict, case_id: str, rows: Mapping[str, object],
+                 pieces: Mapping[str, list[Piece]]) -> list[str]:
+    """The record and the restated rows of one case under a transition that moves owner rules
+    between declared areas, on one line (`REBASE_LINE`) for the change that commits them; none
+    under a transition that adds an area, or none, or once the case's record is committed."""
+    transition = table.get("transition")
+    if not isinstance(transition, dict) or transition.get("area") is not None:
+        return []
+    rebased = transition.get("rebased")
+    if isinstance(rebased, dict) and case_id in rebased:
+        return []
+    tip = head_commit()
+    if tip is None:
+        return ["  size-ledger:   no record of the transition: git names no HEAD commit"]
+    record, restated = rebase_record(table, rows, pieces, tip)
+    return [REBASE_LINE + json.dumps({"case": case_id, "record": record, "rows": restated})]
 
 
 def before_lines(table: dict, pieces: Mapping[str, list[Piece]]) -> list[str]:
@@ -3139,8 +3333,10 @@ def before_lines(table: dict, pieces: Mapping[str, list[Piece]]) -> list[str]:
     read = {side: boundary_before(transition, side, pieces[side], side_rules(table, side), areas)
             for side in SIDES}
     (wz, wz_total), (pico, pico_total) = read["wz"], read["pico"]
-    lines = [f"  size-ledger:   before the {transition['area']} area (printed for one transition; "
-             f"the rows grade the table above):"]
+    moved = (f"the {transition['area']} area" if transition.get("area") is not None
+             else "the owner rules the transition moves")
+    lines = [f"  size-ledger:   before {moved} (printed for one transition; the rows grade the "
+             f"table above):"]
     for aid in wz:
         ratio = f"{wz[aid] / pico[aid]:.4f}" if pico[aid] else "-"
         lines.append(f"  size-ledger:   {aid:<10} {wz[aid]:>9} {pico[aid]:>11} {ratio:>8}")
@@ -3589,7 +3785,70 @@ def range_findings(before: object, table: object, base: str, head: str = "HEAD")
     moved = set(changed)
     profiled = [case_id for case_id in _ceilings_of(table)
                 if moved & set(profile_paths(case_id, at_head))]
-    return raised_ceilings(before, table, size_trailers(messages), profiled)
+    return (raised_ceilings(before, table, size_trailers(messages), profiled)
+            + moved_rows(before, table))
+
+
+def _is_bound(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def moved_rows(before: object, table: object) -> list[str]:
+    """Each area ratchet of `before` (the ledger a change starts from) that `table` raises beyond a
+    boundary that moves (module doc, "A boundary that moves"): a ratchet only moves down, but with
+    its boundary, from the reading it held at the change's base by the bytes one build read moving
+    (`rebased_findings` holds the arithmetic); and of each owner rule the transition moves, the
+    area it says the rule held is the one the base's rules placed it in."""
+    where = LEDGER.relative_to(ROOT)
+    out: list[str] = []
+    transition = table.get("transition") if isinstance(table, dict) else None
+    transition = transition if isinstance(transition, dict) else {}
+    then = before.get("transition") if isinstance(before, dict) else None
+    if transition and transition != then and isinstance(before, dict):
+        for side in SIDES:
+            held = transition.get(side)
+            if not isinstance(held, dict):
+                continue
+            try:
+                base_rules = side_rules(before, side)
+            except (KeyError, TypeError, AttributeError, re.error):
+                out.append(f"transition: the {side} rules at the change's base could not be read")
+                continue
+            for key, was in held.items():
+                if was is None:
+                    continue
+                prefix = owner_rule(base_rules, key)
+                placed = base_rules.owners.get(prefix) if prefix is not None else None
+                if placed != was:
+                    out.append(f"transition: {side} says {key!r} held {was!r} before, and the "
+                               f"rules at the change's base place it in {placed!r}")
+    rebased = transition.get("rebased")
+    rebased = rebased if isinstance(rebased, dict) else {}
+    now_cases = ledger_cases(table)
+    for case_id, then_rows in sorted(ledger_cases(before).items()):
+        now_rows = now_cases.get(case_id)
+        if not isinstance(then_rows, dict) or not isinstance(now_rows, dict):
+            continue
+        record = rebased.get(case_id)
+        areas = record.get("areas") if isinstance(record, dict) else None
+        areas = areas if isinstance(areas, dict) else {}
+        for aid, then_row in sorted(then_rows.items()):
+            now_row = now_rows.get(aid)
+            if not isinstance(then_row, dict) or not isinstance(now_row, dict):
+                continue
+            bound, was_bound = now_row.get("ratio_at_most"), then_row.get("ratio_at_most")
+            if not _is_bound(bound) or not _is_bound(was_bound) or bound <= was_bound:
+                continue
+            reading = then_row.get("reading")
+            held = ([reading.get("wz_text"), reading.get("pico_text")]
+                    if isinstance(reading, dict) else None)
+            entry = areas.get(aid)
+            if not isinstance(entry, dict) or entry.get("was") != held:
+                out.append(f"{case_id}: {aid}: its ratchet moved up from {was_bound} to {bound} in "
+                           f"{where}, and no record of the transition moves it from the reading "
+                           f"it held at the change's base ({held}); a ratchet only moves down, or "
+                           f"with its boundary")
+    return out
 
 
 def ceilings_span(text: str) -> tuple[int, int, str]:
@@ -4737,7 +4996,8 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
           f"table names (inlined language runtime code by its caller's, code of no line by its "
           f"frame's, else by its body's symbols), against zenoh-pico "
           f"{read.pin} as the same build ({read.toolchain}; both linked by {linker})")
-    for line in table_lines(table, rows, wz, pico) + before_lines(table, counted.pieces):
+    for line in (table_lines(table, rows, wz, pico) + before_lines(table, counted.pieces)
+                 + rebase_lines(table, case.id, rows, counted.pieces)):
         print(line)
     notes: list[str] = []
     spec = table.get("allocator")
@@ -4876,7 +5136,8 @@ def cmd_ceilings(base: str, head: str) -> int:
     for finding in found:
         print(f"  size-ledger FAIL: {finding}", file=sys.stderr)
     if not found:
-        print(f"  size-ledger: no job ceiling of {base}..{head} moved up beyond its size trailers")
+        print(f"  size-ledger: no job ceiling of {base}..{head} moved up beyond its size trailers, "
+              f"and no area ratchet beyond its boundary's move")
     return 1 if found else 0
 
 
@@ -7797,22 +8058,135 @@ def cmd_selftest() -> int:
                        "api is no list")
                and refused(lambda t: t["allocator"]["sources"].append("libc/stdlib/x.c"),
                            "sources is no list"))
+        def heap_form(t: dict) -> None:
+            # The transition that added the heap area, whatever transition the ledger holds now.
+            t["transition"] = {
+                "area": "heap",
+                "wz": {k: "driver" for k, v in t["rules"]["wz"]["owners"].items() if v == "heap"},
+                "pico": {k: None for k, v in t["rules"]["pico"]["owners"].items() if v == "heap"}}
+
         expect("a heap owner rule the transition does not give an earlier area is refused",
-               refused(lambda t: t["rules"]["wz"]["owners"].update({"zz": "heap"}),
+               refused(lambda t: (heap_form(t), t["rules"]["wz"]["owners"].update({"zz": "heap"})),
                        "does not say where they were before"))
         expect("a name rule placing bytes in the added area is refused",
-               refused(lambda t: t["rules"]["wz"]["names"].update({"^zz$": "heap"}),
+               refused(lambda t: (heap_form(t),
+                                  t["rules"]["wz"]["names"].update({"^zz$": "heap"})),
                        "the boundary before cannot give an area"))
         expect("a transition naming an earlier area not declared, or a rule not of its area, is "
                "refused",
-               refused(lambda t: t["transition"]["wz"].update({"wz_runtime_coop::kept": "ghost"}),
-                       "no declared area other than")
-               and refused(lambda t: t["transition"]["wz"].update({"wz_capi_pico": "doors"}),
+               refused(lambda t: (heap_form(t), t["transition"]["wz"].update(
+                   {"wz_runtime_coop::kept": "ghost"})), "no declared area other than")
+               and refused(lambda t: (heap_form(t),
+                                      t["transition"]["wz"].update({"wz_capi_pico": "doors"})),
                            "which is no wz owner rule of 'heap'"))
-        expect("the committed ledger moves the cells to heap and counts the allocator there",
-               committed["rules"]["pico"]["owners"].get(ALLOCATOR_OWNER) == "heap"
-               and all(committed["rules"]["wz"]["owners"].get(owner) == "heap"
-                       for owner in committed["transition"]["wz"]))
+        held_before = committed.get("transition") or {}
+        expect("each owner rule the committed transition names places its bytes away from the "
+               "area it held",
+               all(committed["rules"][side]["owners"].get(key) not in (None, was)
+                   for side in SIDES for key, was in (held_before.get(side) or {}).items()))
+
+    # A boundary that moves (module doc, "A boundary that moves"): owner rules moved between
+    # declared areas, and each row of a case restated on the new boundary by the bytes one build
+    # read on both.
+    move_areas = ["driver", "language", "sessions", "transport"]
+    move_rules = {"wz": {"names": {}, "owners": {"a": "driver", "a::faces": "transport",
+                                                 "b": "sessions", "b::slots": "language"}},
+                  "pico": {"names": {}, "owners": {"src/link": "driver",
+                                                   "src/transport": "transport",
+                                                   "src/session": "sessions",
+                                                   "src/collections": "language"}}}
+    move_body = wz_bodies[0]
+    move_pieces = {
+        "wz": [Piece(move_body, size, None, owner, area) for owner, area, size in (
+            ("a", "driver", 100), ("a::faces", "transport", 40), ("b", "sessions", 200),
+            ("b::slots", "language", 30))],
+        "pico": [Piece(move_body, size, None, owner, area) for owner, area, size in (
+            ("src/link", "driver", 50), ("src/transport", "transport", 60),
+            ("src/session", "sessions", 100), ("src/collections", "language", 90))]}
+
+    def move_row(wz_text: int, pico_text: int, locked: bool = False) -> dict:
+        reading = ceiling_reading(wz_text, pico_text, "6a881c21dad1", "cc 13", "2026-11-30")
+        if locked:
+            return {"verdict": "win", "reading": reading}
+        return {"ratio_at_most": ceil_ratio(wz_text, pico_text), "debt": "debt-x",
+                "reading": reading}
+
+    move_rows = {"driver": move_row(120, 50), "transport": move_row(70, 60),
+                 "sessions": move_row(210, 100), "language": move_row(5, 90, locked=True)}
+    move_base = {"areas": [{"id": aid, "title": aid} for aid in move_areas],
+                 "rules": {"wz": {"names": {}, "owners": {"a": "driver", "b": "sessions"}},
+                           "pico": move_rules["pico"]},
+                 "cases": {"c": move_rows}}
+    move_head = {**move_base, "rules": move_rules, "transition": {
+        "about": "a", "wz": {"a::faces": "driver", "b::slots": "sessions"}, "pico": {}}}
+    move_side_rules = {side: side_rules(move_head, side) for side in SIDES}
+    expect("the boundary before gives a moved rule's bytes back to the area it held, every "
+           "declared area read on both boundaries",
+           boundary_before(move_head["transition"], "wz", move_pieces["wz"],
+                           move_side_rules["wz"], move_areas)
+           == ({"driver": 140, "language": 0, "sessions": 230, "transport": 0}, 370)
+           and boundary_before(move_head["transition"], "pico", move_pieces["pico"],
+                               move_side_rules["pico"], move_areas)
+           == ({"driver": 50, "language": 90, "sessions": 100, "transport": 60}, 300))
+    move_record, moved_rows_ = rebase_record(move_head, move_rows, move_pieces, "a" * 40)
+    expect("a case read on both boundaries restates each row the move reaches by the bytes it "
+           "moves, and keeps the whole image's bytes, so its ratio",
+           move_record["tip"] == "a" * 40
+           and move_record["areas"]["transport"] == {"before": [0, 60], "after": [40, 60],
+                                                     "was": [70, 60]}
+           and move_record["areas"]["driver"] == {"before": [140, 50], "after": [100, 50],
+                                                  "was": [120, 50]}
+           and moved_rows_["transport"]["reading"]["wz_text"] == 110
+           and moved_rows_["transport"]["ratio_at_most"] == ceil_ratio(110, 60)
+           and moved_rows_["driver"]["ratio_at_most"] == ceil_ratio(80, 50)
+           and moved_rows_["language"] == move_row(35, 90, locked=True)
+           and all(sum(entry[when][at] for entry in move_record["areas"].values())
+                   == sum(entry["after" if when == "before" else "before"][at]
+                          for entry in move_record["areas"].values())
+                   for when in ("before", "after") for at in (0, 1)))
+    move_after = json.loads(json.dumps({**move_head, "cases": {"c": {**move_rows,
+                                                                     **moved_rows_}}}))
+    move_after["transition"]["rebased"] = {"c": move_record}
+
+    def move_refused(change: Callable[[dict], object], said: str) -> bool:
+        table = json.loads(json.dumps(move_after))
+        change(table)
+        return any(said in finding for finding in rebased_findings(table, move_areas))
+
+    def moved_reading(t: dict, wz_text: int) -> None:
+        t["cases"]["c"]["transport"] = move_row(wz_text, 60)
+
+    expect("the restated rows and their record pass, and a row moved by other bytes, a record "
+           "whose totals differ, an area left out, a move of code counted nowhere and a reading "
+           "it was for an area that did not move are each refused",
+           rebased_findings(move_after, move_areas) == []
+           and move_refused(lambda t: moved_reading(t, 111), "moved by the bytes the boundary")
+           and move_refused(lambda t: t["transition"]["rebased"]["c"]["areas"]["driver"].update(
+               {"after": [101, 50]}), "neither adds nor drops")
+           and move_refused(lambda t: t["transition"]["rebased"]["c"]["areas"].pop("language"),
+                            "every declared area")
+           and move_refused(lambda t: t["transition"]["wz"].update({"a::faces": None}),
+                            "counted nowhere")
+           and move_refused(lambda t: t["transition"]["rebased"]["c"]["areas"]["sessions"].update(
+               {"before": [200, 100], "after": [200, 100]}), "the same bytes on both"))
+
+    def ceilings_moved(change: Callable[[dict], object]) -> list[str]:
+        table = json.loads(json.dumps(move_after))
+        change(table)
+        return moved_rows(move_base, table)
+
+    expect("at landing a ratchet that rises is taken only as its boundary's move, from the "
+           "reading it held at the change's base and the area the base's rules placed each moved "
+           "rule in",
+           ceilings_moved(lambda t: None) == []
+           and any("only moves down" in f for f in ceilings_moved(
+               lambda t: t["transition"].pop("rebased")))
+           and any("only moves down" in f for f in ceilings_moved(
+               lambda t: t["transition"]["rebased"]["c"]["areas"]["transport"].update(
+                   {"was": [69, 60]})))
+           and any("the rules at the change's base place it in 'driver'" in f
+                   for f in ceilings_moved(
+                       lambda t: t["transition"]["wz"].update({"a::faces": "sessions"}))))
 
     # The jobs (module doc, "The jobs").
     jobs_table = {"jobs": {
