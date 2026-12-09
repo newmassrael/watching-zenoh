@@ -3,6 +3,7 @@
 //! The cargo calls of an executed shell text (`lane_digest`'s `cargo_calls`, with the variable
 //! reading it rests on: `_constant_words` and `_expand`).
 
+use crate::lane_graph::Ask;
 use indexmap::IndexMap;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
@@ -20,6 +21,20 @@ pub struct Call {
     pub cwd: Option<String>,
     /// why it cannot be read ("" when it can)
     pub unresolved: String,
+    /// the features it asks (`--features`, `-F`), None for every one (`--all-features`, or a
+    /// value this reader cannot read), and whether the default set too
+    pub features: Option<Vec<String>>,
+    pub default: bool,
+}
+
+impl Call {
+    /// What the call asks of each package it names.
+    pub fn ask(&self) -> Ask {
+        Ask {
+            features: self.features.as_ref().map(|f| f.iter().cloned().collect()),
+            default: self.default,
+        }
+    }
 }
 
 fn re(cell: &'static OnceLock<Re>, pattern: &str) -> &'static Re {
@@ -152,6 +167,110 @@ pub fn constant_words(body: &str) -> IndexMap<String, Vec<String>> {
     out
 }
 
+/// `_shell_words`: the words of a shell text as the shell splits them, quotes taken off; None for
+/// a quote left open (a value that runs past what the call's pattern holds).
+fn shell_words(text: &str) -> Option<Vec<String>> {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let mut words = vec![];
+    let mut cur = String::new();
+    let mut started = false;
+    let mut i = 0;
+    while i < n {
+        let c = chars[i];
+        if c == ' ' || c == '\t' || c == '\n' {
+            if started {
+                words.push(std::mem::take(&mut cur));
+                started = false;
+            }
+            i += 1;
+            continue;
+        }
+        started = true;
+        if c == '\'' {
+            let end = (i + 1..n).find(|&j| chars[j] == '\'')?;
+            cur.extend(&chars[i + 1..end]);
+            i = end + 1;
+        } else if c == '"' {
+            i += 1;
+            loop {
+                if i >= n {
+                    return None;
+                }
+                if chars[i] == '"' {
+                    i += 1;
+                    break;
+                }
+                if chars[i] == '\\' && i + 1 < n && "\"\\$\x60".contains(chars[i + 1]) {
+                    cur.push(chars[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                cur.push(chars[i]);
+                i += 1;
+            }
+        } else if c == '\\' && i + 1 < n {
+            cur.push(chars[i + 1]);
+            i += 2;
+        } else {
+            cur.push(c);
+            i += 1;
+        }
+    }
+    if started {
+        words.push(cur);
+    }
+    Some(words)
+}
+
+/// `_features_of`: (the features a cargo call's words ask, None for every one or for a value this
+/// reader cannot read; whether with the default set). Words after `--` are the program's.
+fn features_of(args: &str, assigned: &IndexMap<String, String>) -> (Option<Vec<String>>, bool) {
+    let Some(words) = shell_words(args) else {
+        return (None, true);
+    };
+    let mut values: Vec<String> = vec![];
+    let mut every = false;
+    let mut default = true;
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i].as_str();
+        if w == "--" {
+            break;
+        }
+        if w == "--all-features" {
+            every = true;
+        } else if w == "--no-default-features" {
+            default = false;
+        } else if w == "--features" || w == "-F" {
+            if i + 1 >= words.len() {
+                every = true;
+            } else {
+                values.push(words[i + 1].clone());
+                i += 1;
+            }
+        } else if let Some(v) = w.strip_prefix("--features=") {
+            values.push(v.to_string());
+        } else if let Some(v) = w.strip_prefix("-F").filter(|v| !v.is_empty()) {
+            values.push(v.to_string());
+        }
+        i += 1;
+    }
+    let mut out = vec![];
+    for v in values {
+        let v = expand(&v, assigned);
+        if v.contains('$') || v.contains('\x60') {
+            return (None, default);
+        }
+        out.extend(
+            v.split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|x| !x.is_empty())
+                .map(str::to_string),
+        );
+    }
+    ((!every).then_some(out), default)
+}
+
 /// `cargo_calls`: every cargo call of an executed shell text.
 pub fn cargo_calls(text: &str) -> Vec<Call> {
     let mut out = Vec::new();
@@ -260,6 +379,7 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
             if quoted && packages.is_empty() && manifest.is_none() {
                 continue;
             }
+            let (features, default) = features_of(m.g(2), &assigned);
             out.push(Call {
                 sub: m.g(1).to_string(),
                 packages,
@@ -267,6 +387,8 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                 whole,
                 cwd,
                 unresolved: bad,
+                features,
+                default,
             });
         }
     }
@@ -286,6 +408,40 @@ mod tests {
 
     fn strs(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn calls_read_their_features() {
+        let calls = cargo_calls(concat!(
+            "car",
+            "go test -p a --features \"x y\" -F z,w --no-default-features -- --features q\ncar",
+            "go build -p b --all-features\ncar",
+            "go build -p c --features \"$F\"\ncar",
+            "go build -p d\nF2=m\ncar",
+            "go test -p e --features=$F2\n"
+        ));
+        let got: Vec<(Option<Vec<String>>, bool)> = calls
+            .iter()
+            .map(|c| (c.features.clone(), c.default))
+            .collect();
+        // Red if a computed or an all-features value narrows a build, or words after `--` are read.
+        assert_eq!(
+            got,
+            vec![
+                (Some(strs(&["x", "y", "z", "w"])), false),
+                (None, true),
+                (None, true),
+                (Some(vec![]), true),
+                (Some(strs(&["m"])), true)
+            ]
+        );
+        assert_eq!(
+            calls[0].ask(),
+            Ask {
+                features: Some(["w", "x", "y", "z"].iter().map(|s| s.to_string()).collect()),
+                default: false
+            }
+        );
     }
 
     /// A call as a test shows it: its subcommand, packages, manifest and directory.

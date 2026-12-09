@@ -20,13 +20,14 @@ use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::{OutsideLimitDomain, Quota};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
+use wz_session_core::session_tables::EntityKind;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::client_config;
 use super::sim::{each_seed, Sim, SimEngine};
 use super::CatchAll;
-use crate::arena::{ArenaPlan, EntityKind};
+use crate::arena::ArenaPlan;
 use crate::CoopConfig;
 use crate::EngineHold;
 

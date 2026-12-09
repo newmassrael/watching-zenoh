@@ -18,9 +18,10 @@ A digest is asked of trees that are not checked out (a base, a speculative candi
 cargo's own resolve written down: it holds every package of the workspace and its dependencies,
 resolved over every feature and every target, so it is a SUPERSET of what any one call builds.
 Reading it over-approximates a lane's closure (a selection costs more, a pass is never reused for
-a change it could not see) and never under-approximates it. Feature-set precision, the one thing
-`cargo tree -p <p> --features <f>` would add, is left to a later unit; nothing here re-implements
-cargo's feature resolution.
+a change it could not see) and never under-approximates it. Feature-set precision, what
+`cargo tree -p <p> --features <f>` would add, is read from the manifests (`feature_closure`): the
+features a build asks turn on the optional edges cargo would build and no other, read to stay
+wider than cargo wherever a manifest or a feature is not one this reader follows.
 
 The lock does not say an edge's kind. A local package's manifest does, and it is read
 conservatively: an edge is dev-only only when the dependency is a key of a `dev-dependencies`
@@ -47,7 +48,9 @@ directory is the tracked manifest of that name the workspace's members, its path
                                                    file of its local packages, the submodule pins
                                                    of those in submodules, the lock entry of each
                                                    package, and the workspace's own files
-                                                   (`workspace_files`)
+                                                   (`workspace_files`); with each key's
+                                                   features asked (`Ask`), of the closure
+                                                   those features build (`feature_closure`)
     manifest_inputs(tree) -> (paths, gitlinks)     what a call that reads the graph and builds
                                                    nothing (`cargo metadata`) reads: every
                                                    manifest, lock, pin and cargo config, and the
@@ -82,7 +85,6 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
-import os
 import posixpath
 import re
 import sys
@@ -385,7 +387,7 @@ def _stored_spaces(content: tuple) -> tuple[dict[str, Workspace], dict[str, str]
     if path is None:
         return None
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(plan_store.read_text(path))
         spaces = {
             root: Workspace(w["root"],
                             {k: Package(p[0], p[1], p[2], p[3], p[4], tuple(p[5]), tuple(p[6]), p[7])
@@ -410,10 +412,7 @@ def _store_spaces(content: tuple, spaces: dict[str, Workspace], broken: dict[str
                       for root, w in spaces.items()},
            "broken": broken}
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(doc), encoding="utf-8")
-        os.replace(tmp, path)
+        plan_store.write_text(path, json.dumps(doc))
     except OSError:
         # The store saves work; a run that cannot write it reads the graph itself next time.
         pass
@@ -520,12 +519,442 @@ def reverse_closure(ws: Workspace, keys) -> set[str]:
     return out
 
 
+# -- features: what of the closure a build with its features compiles ---------------------------------
+#
+# The lock is resolved over every feature, so an optional dependency is an edge of the lock whether
+# a build turns it on or not. A cargo call that names its features (or none, which is the default
+# set) builds only the optional dependencies those features reach, as cargo's feature resolution
+# does: each package's `[features]` read from its manifest, a dependency's own `features` and
+# `default-features`, an optional dependency's implicit feature, `dep:x`, `x/f` and `x?/f`, and
+# the features of one package unified over every way the build reaches it. It is read to stay
+# wider than cargo, never narrower: features unify across the whole build (cargo's resolver 2
+# keeps build and dev dependencies apart), every target's dependencies count, a manifest this
+# reader cannot read, a feature it does not find, a lock edge no dependency of the manifest names
+# and a package that is not a local one with a manifest are built with every feature and every
+# edge, and the result is held inside `closure`.
+
+
+class TomlError(ValueError):
+    """A manifest shape the reader below does not read; the package is then built with everything."""
+
+
+_TOML_BARE = re.compile(r"[A-Za-z0-9_-]+")
+_TOML_ATOM = re.compile(r"[A-Za-z0-9_.:+-]+")
+_TOML_ESC = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
+
+
+def read_toml(text: str) -> dict:
+    """A cargo manifest as nested dicts, lists and scalars (numbers, dates and the like as their
+    text). It reads the TOML a manifest is written in: `[table]` and `[[array]]` headers, dotted
+    and quoted keys, basic, literal and multi-line strings, arrays over lines with comments and a
+    trailing comma, inline tables and booleans. Anything else raises `TomlError`."""
+    root: dict = {}
+    cur = root
+    i, n = 0, len(text)
+
+    def fail(what: str):
+        raise TomlError(f"{what} at offset {i}")
+
+    def skip(newlines: bool) -> None:
+        nonlocal i
+        while i < n:
+            c = text[i]
+            if c in " \t\r" or (newlines and c == "\n"):
+                i += 1
+            elif c == "#":
+                while i < n and text[i] != "\n":
+                    i += 1
+            else:
+                break
+
+    def string() -> str:
+        nonlocal i
+        if text.startswith('"""', i) or text.startswith("'''", i):
+            quote = text[i:i + 3]
+            i += 3
+            if text.startswith("\r\n", i):
+                i += 2
+            elif text.startswith("\n", i):
+                i += 1
+            end = text.find(quote, i)
+            if end < 0:
+                fail("an unclosed multi-line string")
+            while text.startswith(quote[0], end + 3):
+                end += 1
+            body = text[i:end]
+            i = end + 3
+            if quote == "'''":
+                return body
+            if "\\" in body:
+                fail("an escape in a multi-line string")
+            return body
+        quote = text[i]
+        i += 1
+        out: list[str] = []
+        while True:
+            if i >= n or text[i] == "\n":
+                fail("an unclosed string")
+            c = text[i]
+            if c == quote:
+                i += 1
+                return "".join(out)
+            if c == "\\" and quote == '"':
+                e = text[i + 1:i + 2]
+                if e not in _TOML_ESC:
+                    fail("an escape this reader does not read")
+                out.append(_TOML_ESC[e])
+                i += 2
+                continue
+            out.append(c)
+            i += 1
+
+    def key() -> list[str]:
+        nonlocal i
+        parts: list[str] = []
+        while True:
+            skip(False)
+            if i < n and text[i] in "\"'":
+                parts.append(string())
+            else:
+                m = _TOML_BARE.match(text, i)
+                if m is None:
+                    fail("no key")
+                parts.append(m.group(0))
+                i = m.end()
+            skip(False)
+            if i < n and text[i] == ".":
+                i += 1
+                continue
+            return parts
+
+    def put(table: dict, parts: list[str], value) -> None:
+        for p in parts[:-1]:
+            nxt = table.setdefault(p, {})
+            if not isinstance(nxt, dict):
+                fail(f"key {p!r} is not a table")
+            table = nxt
+        if parts[-1] in table:
+            fail(f"key {parts[-1]!r} given twice")
+        table[parts[-1]] = value
+
+    def value():
+        nonlocal i
+        skip(False)
+        if i >= n:
+            fail("no value")
+        c = text[i]
+        if c in "\"'":
+            return string()
+        if c == "[":
+            i += 1
+            items = []
+            while True:
+                skip(True)
+                if i < n and text[i] == "]":
+                    i += 1
+                    return items
+                items.append(value())
+                skip(True)
+                if i < n and text[i] == ",":
+                    i += 1
+                elif i < n and text[i] == "]":
+                    i += 1
+                    return items
+                else:
+                    fail("an array item not followed by , or ]")
+        if c == "{":
+            i += 1
+            table: dict = {}
+            skip(False)
+            if i < n and text[i] == "}":
+                i += 1
+                return table
+            while True:
+                parts = key()
+                if i >= n or text[i] != "=":
+                    fail("an inline key without =")
+                i += 1
+                put(table, parts, value())
+                skip(False)
+                if i < n and text[i] == ",":
+                    i += 1
+                elif i < n and text[i] == "}":
+                    i += 1
+                    return table
+                else:
+                    fail("an inline item not followed by , or }")
+        m = _TOML_ATOM.match(text, i)
+        if m is None:
+            fail("a value this reader does not read")
+        i = m.end()
+        word = m.group(0)
+        return {"true": True, "false": False}.get(word, word)
+
+    while True:
+        skip(True)
+        if i >= n:
+            return root
+        if text[i] == "[":
+            array = text.startswith("[[", i)
+            i += 2 if array else 1
+            parts = key()
+            if not text.startswith("]]" if array else "]", i):
+                fail("an unclosed header")
+            i += 2 if array else 1
+            table = root
+            for p in parts[:-1]:
+                nxt = table.setdefault(p, {})
+                if isinstance(nxt, list):
+                    nxt = nxt[-1]
+                if not isinstance(nxt, dict):
+                    fail(f"header part {p!r} is not a table")
+                table = nxt
+            if array:
+                seq = table.setdefault(parts[-1], [])
+                if not isinstance(seq, list):
+                    fail(f"{parts[-1]!r} is not an array of tables")
+                seq.append({})
+                cur = seq[-1]
+            else:
+                nxt = table.setdefault(parts[-1], {})
+                if not isinstance(nxt, dict):
+                    fail(f"header {parts[-1]!r} is not a table")
+                cur = nxt
+        else:
+            parts = key()
+            if i >= n or text[i] != "=":
+                fail("a key without =")
+            i += 1
+            put(cur, parts, value())
+        skip(False)
+        if i < n and text[i] != "\n":
+            fail("more after a line's item")
+
+
+class Dep(NamedTuple):
+    #: the name the manifest and its features call it by
+    name: str
+    #: the package it is
+    package: str
+    kind: str
+    optional: bool
+    default: bool
+    features: tuple[str, ...]
+
+
+class FeatureModel(NamedTuple):
+    features: dict[str, tuple[str, ...]]
+    deps: tuple[Dep, ...]
+
+
+_DEP_TABLES = (("normal", "dependencies"), ("dev", "dev-dependencies"), ("dev", "dev_dependencies"),
+               ("build", "build-dependencies"), ("build", "build_dependencies"))
+
+
+def _strings(value) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise TomlError("not an array of strings")
+    return tuple(value)
+
+
+def _flag(value, default: bool) -> bool:
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise TomlError("not a boolean")
+    return value
+
+
+def feature_model(text: str, workspace_text: str) -> FeatureModel | None:
+    """The features and dependencies of a package's manifest, the workspace's `[workspace.
+    dependencies]` filled in; None for a manifest this reader does not read."""
+    try:
+        doc = read_toml(text)
+        inherited = (read_toml(workspace_text).get("workspace") or {}).get("dependencies") or {}
+        raw = doc.get("features") or {}
+        if not isinstance(raw, dict):
+            return None
+        features = {str(k): _strings(v) for k, v in raw.items()}
+        tables = [(kind, doc.get(name)) for kind, name in _DEP_TABLES]
+        targets = doc.get("target") or {}
+        if not isinstance(targets, dict):
+            return None
+        for spec in targets.values():
+            if not isinstance(spec, dict):
+                return None
+            tables += [(kind, spec.get(name)) for kind, name in _DEP_TABLES]
+        deps: list[Dep] = []
+        for kind, table in tables:
+            if table is None:
+                continue
+            if not isinstance(table, dict):
+                return None
+            for name, spec in table.items():
+                if isinstance(spec, str):
+                    deps.append(Dep(name, name, kind, False, True, ()))
+                    continue
+                if not isinstance(spec, dict):
+                    return None
+                own = spec
+                if spec.get("workspace") is True:
+                    base = inherited.get(name)
+                    if base is None:
+                        return None
+                    base = {"version": base} if isinstance(base, str) else base
+                    if not isinstance(base, dict):
+                        return None
+                    own = dict(base, **{k: v for k, v in spec.items() if k not in ("features", "workspace")})
+                    own["features"] = list(_strings(base.get("features", []))) + list(_strings(spec.get("features", [])))
+                default = _flag(own.get("default-features", own.get("default_features")), True)
+                package = own.get("package", name)
+                if not isinstance(package, str):
+                    return None
+                deps.append(Dep(name, package, kind, _flag(own.get("optional"), False), default,
+                                _strings(own.get("features", []))))
+        return FeatureModel(features, tuple(deps))
+    except TomlError:
+        return None
+
+
+class Ask(NamedTuple):
+    """What a build asks of a package it names: its features (None for every one) and whether
+    with the default set."""
+    features: frozenset[str] | None
+    default: bool
+
+
+#: A package built with every feature: what a call this reader does not read the features of asks.
+EVERY_FEATURE = Ask(None, True)
+
+
+def merge_asks(a: Ask, b: Ask) -> Ask:
+    """One ask for a package two builds name: their union, which builds no less than either."""
+    feats = None if a.features is None or b.features is None else a.features | b.features
+    return Ask(feats, a.default or b.default)
+
+
+def _enabled(m: FeatureModel, asked: set[str], default: bool, every: bool) -> dict[str, set[str]] | None:
+    """{dependency name: the features asked of it} of every dependency a package's features turn
+    on, the optional ones among them; None where a feature is not one this reader finds."""
+    names = {d.name for d in m.deps}
+    optional = {d.name for d in m.deps if d.optional}
+    explicit = {item[4:] for items in m.features.values() for item in items if item.startswith("dep:")}
+    implicit = optional - explicit
+    out: dict[str, set[str]] = {d.name: set() for d in m.deps if not d.optional}
+    stack = list(asked)
+    if default and "default" in m.features:
+        stack.append("default")
+    if every:
+        stack.extend(m.features)
+        stack.extend(f"dep:{d}" for d in optional)
+    seen: set[str] = set()
+    weak: list[tuple[str, str]] = []
+    while stack:
+        f = stack.pop()
+        if f in seen:
+            continue
+        seen.add(f)
+        if f.startswith("dep:"):
+            if f[4:] not in names:
+                return None
+            out.setdefault(f[4:], set())
+        elif "/" in f:
+            dep, feat = f.split("/", 1)
+            if dep.endswith("?"):
+                if dep[:-1] not in names:
+                    return None
+                weak.append((dep[:-1], feat))
+            elif dep in names:
+                out.setdefault(dep, set()).add(feat)
+            else:
+                return None
+        elif f in m.features:
+            stack.extend(m.features[f])
+        elif f in implicit:
+            out.setdefault(f, set())
+        elif f != "default":
+            return None
+    for dep, feat in weak:
+        if dep in out:
+            out[dep].add(feat)
+    return out
+
+
+def feature_closure(tree, ws: Workspace, asks: dict[str, Ask]) -> set[str]:
+    """The packages a build of `asks` (key -> what is asked of it) compiles (see the section above),
+    never more than `closure` of its keys."""
+    root_manifest = f"{ws.root}/Cargo.toml" if ws.root else "Cargo.toml"
+    workspace_text = tree.text(root_manifest) or ""
+    models: dict[str, FeatureModel | None] = {}
+
+    def model(key: str) -> FeatureModel | None:
+        if key not in models:
+            p = ws.packages[key]
+            text = tree.text(f"{p.dirs[0]}/Cargo.toml" if p.dirs[0] else "Cargo.toml") \
+                if not p.source and len(p.dirs) == 1 and not p.gitlinks else None
+            models[key] = feature_model(text, workspace_text) if text is not None else None
+        return models[key]
+
+    roots = set(asks)
+    feats: dict[str, set[str]] = {}
+    default: dict[str, bool] = {}
+    every: set[str] = set()
+    work: list[str] = []
+
+    def ask(key: str, features, with_default: bool, all_: bool) -> None:
+        changed = key not in feats
+        if changed:
+            feats[key], default[key] = set(), False
+        if all_ and key not in every:
+            every.add(key)
+            changed = True
+        if not set(features) <= feats[key]:
+            feats[key] |= set(features)
+            changed = True
+        if with_default and not default[key]:
+            default[key] = True
+            changed = True
+        if changed:
+            work.append(key)
+
+    for key, a in sorted(asks.items()):
+        ask(key, a.features or (), a.default, a.features is None)
+    while work:
+        key = work.pop()
+        followed = ws.edges[key] if key in roots else ws.edges[key] - ws.dev_only[key]
+        m = model(key)
+        on = _enabled(m, feats[key], default[key], key in every) if m is not None else None
+        if on is None:
+            for t in sorted(followed):
+                ask(t, (), True, True)
+            continue
+        by_name: dict[str, list[str]] = {}
+        for t in ws.edges[key]:
+            by_name.setdefault(ws.packages[t].name, []).append(t)
+        named: set[str] = set()
+        for d in m.deps:
+            targets = by_name.get(d.package, [])
+            named.update(targets)
+            if (d.kind == "dev" and key not in roots) or d.name not in on:
+                continue
+            for t in sorted(targets):
+                ask(t, set(d.features) | on[d.name], d.default, False)
+        # A lock edge no dependency of the manifest names is read as built, whole.
+        for t in sorted(followed - named):
+            ask(t, (), True, True)
+    return set(feats) & closure(ws, asks)
+
+
 def workspace_files(tree, ws: Workspace) -> list[str]:
-    """What every cargo call of the workspace reads besides packages: the manifest of the root and
-    of every member (cargo loads the whole workspace, and one manifest it cannot read fails every
-    call), the toolchain pin, and the cargo configuration of the root and of each directory above
-    it."""
-    out = set(p for p in ws.manifests if p in tree.entries)
+    """What every cargo call of the workspace reads besides packages: the manifest of the root (its
+    members, `[workspace.dependencies]`, `[patch]` and profiles), the toolchain pin, and the cargo
+    configuration of the root and of each directory above it. A member's manifest outside a build's
+    closure is not read for it: it moves the build only through the lock, whose entries for the
+    closure are keyed, or by not parsing, which fails every call of the workspace and which a plan
+    checks once for the whole workspace (`cargo metadata --no-deps`) and answers by running
+    every lane."""
+    root_manifest = f"{ws.root}/Cargo.toml" if ws.root else "Cargo.toml"
+    out = {root_manifest} if root_manifest in tree.entries else set()
     for name in ("rust-toolchain.toml", "rust-toolchain"):
         for base in {"", ws.root}:
             path = f"{base}/{name}" if base else name
@@ -577,14 +1006,17 @@ def manifest_inputs(tree) -> tuple[set[str], dict[str, str]]:
     return paths, dict(links)
 
 
-def inputs(tree, ws: Workspace, keys) -> tuple[set[str], dict[str, str], list[str]]:
+def inputs(tree, ws: Workspace, keys, asks: dict[str, Ask] | None = None
+           ) -> tuple[set[str], dict[str, str], list[str]]:
     """What the closure of `keys` reads (see the module docstring): (tracked paths, {gitlink:
-    commit}, lock entries as `name version source checksum` lines)."""
+    commit}, lock entries as `name version source checksum` lines). With `asks` (each key's
+    features), the closure a build of those features compiles (`feature_closure`)."""
     paths: set[str] = set(workspace_files(tree, ws))
     links: dict[str, str] = {}
     lock_entries: list[str] = []
     all_links = tree.gitlinks()
-    for k in sorted(closure(ws, keys)):
+    reached = closure(ws, keys) if asks is None else feature_closure(tree, ws, asks)
+    for k in sorted(reached):
         p = ws.packages[k]
         lock_entries.append(f"{p.name} {p.version} {p.source} {p.checksum}".rstrip())
         for d in p.dirs:
@@ -1008,7 +1440,7 @@ def _stored_scan(oid: str) -> RustScan | None:
     if SCAN_STORE is None:
         return None
     try:
-        doc = json.loads((SCAN_STORE / _scanner_version() / oid[:2] / f"{oid}.json").read_text(encoding="utf-8"))
+        doc = json.loads(plan_store.read_text(SCAN_STORE / _scanner_version() / oid[:2] / f"{oid}.json"))
         return RustScan(doc["free"], tuple((n, p) for n, p in doc["test_mods"]), tuple(doc["mods"]),
                         tuple(doc["kept_strings"]), tuple(doc["strings"]))
     except (OSError, ValueError, KeyError, TypeError):
@@ -1020,10 +1452,7 @@ def _store_scan(oid: str, scan: RustScan) -> None:
         return
     path = SCAN_STORE / _scanner_version() / oid[:2] / f"{oid}.json"
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(scan._asdict()), encoding="utf-8")
-        os.replace(tmp, path)
+        plan_store.write_text(path, json.dumps(scan._asdict()))
     except OSError:
         # The store saves work; a run that cannot write it scans the blob itself next time.
         pass
@@ -1277,6 +1706,36 @@ FIXTURE: dict[str, str] = {
 }
 FIXTURE_LINKS = {"vendor/sub": "1" * 40}
 
+#: A workspace whose packages are reached through features (`feature_closure`).
+FEATURE_FIXTURE: dict[str, str] = {
+    "feat/Cargo.toml": '[workspace]\nmembers = ["top", "mid", "deep", "never", "weak", "imp"]\n\n'
+                       '[workspace.dependencies]\ndeep = { path = "deep", default-features = false }\n',
+    "feat/top/Cargo.toml": ('[package]\nname = "top"\nversion = "0.1.0"\ndescription = """\nA top.\n"""\n\n'
+                            '[dependencies]\nmid = { path = "../mid", features = ["x"] }\n'
+                            "opt = { path = '../never', optional = true, package = \"never\" }\n\n"
+                            '[features]\ndefault = []\nextra = ["dep:opt"]\n'),
+    "feat/mid/Cargo.toml": ('[package]\nname = "mid"\nversion = "0.1.0"\n\n'
+                            '[dependencies]\ndeep = { workspace = true, optional = true }\n'
+                            'weak = { path = "../weak", optional = true }\n'
+                            'imp = { path = "../imp", optional = true }\n\n'
+                            '[dev-dependencies.never]\npath = "../never"\n\n'
+                            '[features]\nx = ["dep:deep", "deep/d"]\nw = ["weak?/z", "dep:weak2"]\n'
+                            'v = ["weak?/z"]\n'),
+    "feat/deep/Cargo.toml": '[package]\nname = "deep"\nversion = "0.1.0"\n\n[features]\nd = []\n',
+    "feat/never/Cargo.toml": '[package]\nname = "never"\nversion = "0.1.0"\n',
+    "feat/weak/Cargo.toml": '[package]\nname = "weak"\nversion = "0.1.0"\n\n[features]\nz = []\n',
+    "feat/imp/Cargo.toml": '[package]\nname = "imp"\nversion = "0.1.0"\n',
+    "feat/Cargo.lock": (
+        "version = 3\n\n"
+        '[[package]]\nname = "deep"\nversion = "0.1.0"\n\n'
+        '[[package]]\nname = "imp"\nversion = "0.1.0"\n\n'
+        '[[package]]\nname = "mid"\nversion = "0.1.0"\ndependencies = [\n "deep",\n "imp",\n "never",\n "weak",\n]\n\n'
+        '[[package]]\nname = "never"\nversion = "0.1.0"\n\n'
+        '[[package]]\nname = "top"\nversion = "0.1.0"\ndependencies = [\n "mid",\n "never",\n]\n\n'
+        '[[package]]\nname = "weak"\nversion = "0.1.0"\n'
+    ),
+}
+
 
 def selftest() -> int:
     global SCAN_STORE, SPACES_STORE
@@ -1341,7 +1800,10 @@ def selftest() -> int:
         paths, links, lock = inputs(tree, ws, app)
         expect("the closure's files are inputs", "crates/core/src/lib.rs" in paths and "crates/support/src/lib.rs" in paths, sorted(paths))
         expect("a file outside the closure is not", "crates/leaf/src/lib.rs" not in paths and "README.md" not in paths)
-        expect("the workspace's own files are inputs", {"crates/Cargo.toml", "crates/leaf/Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml"} <= paths)
+        expect("the workspace's own files are inputs", {"crates/Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml"} <= paths)
+        # Red if a member's manifest outside the closure is read again (`workspace_files` holding
+        # every member's): its edit would move every lane of the workspace.
+        expect("a member's manifest outside the closure is not", "crates/leaf/Cargo.toml" not in paths, sorted(paths))
         expect("the submodule pin is an input", links == {"vendor/sub": "1" * 40}, links)
         # Red if the lock is hashed whole instead of projected onto the closure.
         expect("the lock is projected onto the closure", any(e.startswith("regdep 1.0.0") for e in lock) and not any(e.startswith("other ") for e in lock), lock)
@@ -1364,6 +1826,61 @@ def selftest() -> int:
         expect("a lock whose dependency names no package of it breaks its own workspace only",
                sorted(workspaces(bad_tree)) == ["crates"] and "tool" in broken(bad_tree), broken(bad_tree))
         expect("an unknown package resolves to nothing", resolve(spaces, "nope") == [] and resolve(spaces, "nows:app") == [])
+
+    with Fixture() as fx:
+        ftree = GitTree(fx.root, fx.commit(FEATURE_FIXTURE))
+        fws = workspaces(ftree)["feat"]
+        top = fws.find("top")[0]
+
+        def built(features, default=True) -> list[str]:
+            return sorted(fws.packages[k].name for k in feature_closure(ftree, fws, {top: Ask(features, default)}))
+        # Red if an optional dependency no feature turns on is built (the lock's closure), or one a
+        # dependency's own features turn on is not.
+        expect("the default set builds what a dependency's features turn on and no other optional one",
+               built(frozenset()) == ["deep", "mid", "top"], built(frozenset()))
+        expect("a feature that turns on a renamed optional dependency builds it",
+               built(frozenset({"extra"})) == ["deep", "mid", "never", "top"], built(frozenset({"extra"})))
+        expect("every feature builds every optional dependency of the package asked",
+               built(None) == ["deep", "mid", "never", "top"], built(None))
+        # Red if `x?/f` turns on x.
+        expect("a weak feature of a dependency no one turns on builds nothing",
+               built(frozenset({"mid/v"})) == ["deep", "mid", "top"], built(frozenset({"mid/v"})))
+        expect("an optional dependency's implicit feature builds it",
+               built(frozenset({"mid/imp"})) == ["deep", "imp", "mid", "top"], built(frozenset({"mid/imp"})))
+        # Red if a feature this reader does not find narrows anything: `w` names a dependency
+        # mid does not have, so mid is built whole.
+        expect("a feature that names no dependency builds the package with everything but its dev edges",
+               built(frozenset({"mid/w"})) == ["deep", "imp", "mid", "top", "weak"], built(frozenset({"mid/w"})))
+        expect("a feature the package does not have builds it with everything",
+               "never" in built(frozenset({"nope"})), built(frozenset({"nope"})))
+        model = feature_model(FEATURE_FIXTURE["feat/mid/Cargo.toml"], FEATURE_FIXTURE["feat/Cargo.toml"])
+        deep_dep = next(d for d in model.deps if d.name == "deep")
+        expect("a dependency the workspace declares takes its default-features from there",
+               deep_dep.optional and not deep_dep.default, deep_dep)
+        expect("a dependency table of its own is read", any(d.name == "never" and d.kind == "dev" for d in model.deps),
+               model.deps)
+        paths, _, lock = inputs(ftree, fws, [top], {top: Ask(frozenset(), True)})
+        expect("a build's inputs leave out the optional dependency it does not turn on",
+               "feat/never/Cargo.toml" not in paths and "feat/deep/Cargo.toml" in paths
+               and not any(e.startswith("never ") for e in lock), (sorted(paths), lock))
+        broken_top = FEATURE_FIXTURE["feat/top/Cargo.toml"] + "bad = { path = \n"
+        btree = GitTree(fx.root, fx.commit({"feat/top/Cargo.toml": broken_top}))
+        bws = workspaces(btree)["feat"]
+        got = sorted(bws.packages[k].name for k in feature_closure(btree, bws, {top: Ask(frozenset(), True)}))
+        expect("a manifest this reader cannot read builds its package with everything",
+               got == sorted(bws.packages[k].name for k in closure(bws, [top])), got)
+    for text, want in (('a = "x"\nb.c = [\n  "1", # c\n  "2",\n]\n[t]\nd = { e = true, f = [\'g\'] }\n',
+                        {"a": "x", "b": {"c": ["1", "2"]}, "t": {"d": {"e": True, "f": ["g"]}}}),
+                       ("[[bin]]\nname = 'a'\n[[bin]]\nname = 'b'\n", {"bin": [{"name": "a"}, {"name": "b"}]}),
+                       ('s = """\nl1\nl2"""\nn = 1979-05-27\n', {"s": "l1\nl2", "n": "1979-05-27"})):
+        expect(f"read_toml reads {text!r}", read_toml(text) == want, read_toml(text))
+    for text in ('a = { b = 1\n', 'a = "x\n', "a = 1 2\n", 'a = "\\q"\n', "a = 1\na = 2\n"):
+        try:
+            read_toml(text)
+        except TomlError:
+            cases += 1
+        else:
+            raise AssertionError(f"lane_graph selftest: read_toml read {text!r}")
     for text, what in (
         ('[[package]]\nname = "a"\nversion = "1"\ndependencies = [\n  bad\n]\n', "a dependency line that is no string"),
         ('[[package]]\nname = "a"\n', "a package without a version"),

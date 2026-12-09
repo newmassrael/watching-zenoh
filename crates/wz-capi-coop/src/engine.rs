@@ -51,10 +51,11 @@ use crate::arena::HandedTable;
 #[cfg(feature = "runtime-plan")]
 use crate::arena::OpenPlan;
 use crate::arena::{
-    ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, DroppedOn, EntityKind, EntityPlace,
-    EntityPlaces, HandlePlace, HeldPlaces, OpenRegion, OpenRegions, OpenStorage, PlanFrom,
-    PlanShape, RegionSet, ShapeRegion, TransportTables,
+    ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, DroppedOn, EntityPlace, EntityPlaces,
+    HandlePlace, HeldPlaces, OpenRegion, OpenRegions, OpenStorage, PlanFrom, PlanShape, RegionSet,
+    ShapeRegion, TransportTables,
 };
+use wz_session_core::session_tables::EntityKind;
 // The arena an open reserves and the tables its lender lends the state: none where the tables
 // take their memory on use.
 #[cfg(not(wz_on_use))]
@@ -14044,6 +14045,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     place.row.life.rest_when_lost();
                 }
             }
+            // A peer or a router goes on without the node it dialled once that link was up and is
+            // lost with nothing dialled again: zenoh-pico's peer drops that peer alone and keeps
+            // its session (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+            // `// Peer will be dropped thanks to the error`), a send to no peer answered as sent
+            // (`vendor/zenoh-pico/src/transport/common/tx.c` @
+            // `} else if (!_z_transport_peer_unicast_slist_is_empty(zn->_tp._transport._unicast._peers)) {`).
+            // A client's session ends with its link, as zenoh-pico's client transport does.
+            if config.whatami != WhatAmI::Client {
+                if let Some(place) = (*addr_of_mut!((*at).faces)).get_mut(0) {
+                    place.row.life.rest_when_lost();
+                }
+            }
             // The supervisor of the links, whose faces are the session's table's; the room
             // reserved above is the reader's seat's, where every read gathers its waits.
             LinkSupervisor::init_at(addr_of_mut!((*transport).links), links);
@@ -15594,6 +15607,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn read_tables<U>(&self, read: impl FnOnce(&CoopTables<Abi>) -> U) -> U {
         read(tables(&self.lock().0.app))
+    }
+
+    /// Mark the session closing as [`Self::close_if_settled`] marks it under its hold, and close
+    /// nothing: what a test of a get asked between that mark and the close reads.
+    #[cfg(all(test, feature = "std", feature = "query"))]
+    pub(crate) fn mark_closing(&self) {
+        self.closing.store(true, Ordering::Release);
     }
 
     /// Whether the program keeps the query `held` names, and how many queries hold a row of the
@@ -19934,11 +19954,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
-        // As a declaration: a close that has begun asks nothing more, the callback let go of with
-        // the refusal.
-        if self.is_closing() {
-            return Err(Declined::Closed);
-        }
         let asked_for = match ask.of {
             wz_capi_port::GetOf::Query(opts) => GetAsked {
                 filtered,
@@ -20029,6 +20044,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // any leg asked: the tables hold no more queries, or the session's own queryables no more
         // Finals.
         let mut refused = false;
+        // Whether the session's close had begun when the get came to be held: refused whole, its
+        // callback let go of with the refusal, as a declaration is.
+        let mut closing = false;
         // What every link is asked by a query, read from the options once: the sink of each leg
         // consolidates as the Request states. A snapshot states none: its tokens are handed as they
         // come, under the key gate of the session's dialect alone
@@ -20073,11 +20091,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None => true,
         };
         // Whether groups are asked after the links: a query's, in a build that joins groups, unless
-        // it is limited to a set that names no group's slot. One that names some is asked of the
-        // groups whose slots it names alone (`Reach::groups`).
+        // it is limited to a set that names no group's slot, or addressed to one node with no
+        // fallback to the groups that hold it. One that names some is asked of the groups whose
+        // slots it names alone (`Reach::groups`).
         let asks_groups = cfg!(feature = "group")
             && asked_for.opts.is_some()
-            && !reach.addresses_a_node()
+            && (!reach.addresses_a_node() || reach.fallback_node().is_some())
             && link_sets::may_reach_a_group(asked_for.links);
         let mut issued: usize = 0;
         // The legs refused for want of a row in their face's table of pending gets: a get that
@@ -20124,6 +20143,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // `_z_pending_query_t *pq = _z_unsafe_register_pending_query(zn);`, and
             // `vendor/zenoh-pico/src/net/liveliness.c` @
             // `_z_liveliness_pending_query_t *pq = _z_unsafe_liveliness_register_pending_query(zn);`).
+            // Read under the hold a close that waits for the session's gets reads them under
+            // (`Self::close_if_settled`): a get begun after that close found none would be ended
+            // by it.
+            if self.is_closing() {
+                closing = true;
+                return;
+            }
             if !tables(&core.app).has_room_for_get(ask.kind) {
                 refused = true;
                 return;
@@ -20378,6 +20404,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
         #[cfg(test)]
         self.hand_out_mid_issue();
+        if closing {
+            return Err(Declined::Closed);
+        }
         if refused {
             return Err(Declined::TableFull);
         }
@@ -20477,9 +20506,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // no group.
         #[cfg(feature = "group")]
         if let (Some(opts), Some(request)) = (asked_for.opts.filter(|_| asks_groups), request) {
+            // A get addressed to one node falls back to the groups that hold it only where no link
+            // took it: a link that reaches the node is its one leg.
+            let fallback = reach.fallback_node();
+            let linked = issued > 0;
             for (at, row) in self.direct.group_rows() {
                 // A get the tables refused to begin is asked of no group either.
-                if unbegun.is_some() {
+                if unbegun.is_some() || (fallback.is_some() && linked) {
                     break;
                 }
                 // A row whose place holds no send part is a group no join was seated in yet.
@@ -20509,7 +20542,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .find(|(placed, _)| *placed == group_place)
                     .map(|(_, group)| group)
                     .filter(|group| remote && group.declarations().asks_queries())
-                    .map(|group| (group.id(), opts.remote_finals(group.member_count())))
+                    .filter(|group| fallback.is_none_or(|node| group.holds_member(&node)))
+                    .map(|group| {
+                        // A fallback's leg is owed its node's Final alone.
+                        let finals = match fallback {
+                            Some(_) => 1,
+                            None => opts.remote_finals(group.member_count()),
+                        };
+                        (group.id(), finals)
+                    })
                 else {
                     continue;
                 };
@@ -20559,6 +20600,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         break;
                     }
                 };
+                // Narrowed to its node's answers before the query is written, so no other
+                // member's reply or Final is taken.
+                #[cfg(feature = "get-to-peer")]
+                if let Some(node) = fallback {
+                    if !tables_mut(&mut core.app).admit_answers_only_of(get, node) {
+                        let _ = tables_mut(&mut core.app).unsent_leg(get, at);
+                        continue;
+                    }
+                }
                 let group = core
                     .engine
                     .groups
@@ -23082,6 +23132,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.join_owed();
     }
 
+    /// The session's close where it owes the program nothing it asked for
+    /// ([`Self::is_settled`]): read under the session's lock, where every get begins, and the
+    /// session marked closing under that same hold, so a get asked after the reading is refused
+    /// as on a closed session and the close ends none. `Err` with nothing done, the session as
+    /// it was, while something is owed; a session closed already is closed again, as
+    /// [`Self::close`] is idempotent.
+    pub fn close_if_settled(&self) -> Result<(), CloseUnsettled> {
+        {
+            let guard = self.lock_called();
+            if !guard.0.engine.released && self.owes_the_program(&guard.0) {
+                return Err(CloseUnsettled);
+            }
+            self.closing.store(true, Ordering::Release);
+        }
+        self.close();
+        Ok(())
+    }
+
+    /// Whether the session owes the program nothing it asked for: none of its gets stands or
+    /// has ended without its end handed out, and none of the queries it answers holds a row (a
+    /// query a callback is answering, one the program keeps, a Final not yet sent). `true` for
+    /// a closed session.
+    pub fn is_settled(&self) -> bool {
+        let guard = self.lock_called();
+        guard.0.engine.released || !self.owes_the_program(&guard.0)
+    }
+
+    /// What [`Self::is_settled`] reads, under the session's lock. The queries' rows are read
+    /// under their plane's hold, taken inside the session's as a query's answer takes it; a
+    /// Request that arrives from a peer after the reading is ended by the close as every query
+    /// is, since no call of the program's can hold it back.
+    fn owes_the_program(&self, core: &EngineState<L, C, Abi>) -> bool {
+        if tables(&core.app).next_get_of(&mut 0, |_| true).is_some() {
+            return true;
+        }
+        #[cfg(feature = "queryable")]
+        if !self.plane.with_holds(|holds| holds.is_empty()) {
+            return true;
+        }
+        false
+    }
+
     /// The session's [`SessionDrive::start_read_task`]: each thread of the task runs in the tracing
     /// span current where the task is started, as the session's work does wherever it crosses.
     #[cfg(feature = "threads")]
@@ -24938,6 +25030,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
+/// Why [`Session::close_if_settled`] closed nothing: the session still owes the program a get's
+/// end or a query's Final ([`Session::is_settled`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloseUnsettled;
+
 /// The C handle's hold on a session of this engine, kept by value in the handle: the engine is
 /// shared with the entities declared on it and with its read task, so the handle holds one of its
 /// holders ([`EngineHold`]). Its operations are the port's [`SessionDrive`] of this engine, called by name, so an
@@ -24990,6 +25087,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`SessionDrive::is_closed`].
     pub fn is_closed(&self) -> bool {
         Session::is_closed(self.engine_ref())
+    }
+
+    /// [`Session::close_if_settled`].
+    pub fn close_if_settled(&self) -> Result<(), CloseUnsettled> {
+        self.engine_ref().close_if_settled()
+    }
+
+    /// [`Session::is_settled`].
+    pub fn is_settled(&self) -> bool {
+        self.engine_ref().is_settled()
     }
 
     /// [`SessionDrive::start_read_task`].
