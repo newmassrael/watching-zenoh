@@ -1169,6 +1169,32 @@ pub mod common {
     }
 
     impl PicoHeaderArm {
+        /// Every arm, in the order a refusal names them.
+        pub const ALL: [Self; 7] = [
+            Self::MultiThreaded,
+            Self::SingleThreaded,
+            Self::UpstreamDefault,
+            Self::Local,
+            Self::McastDeclarations,
+            Self::RawEth,
+            Self::Integration,
+        ];
+
+        /// The test fixture (`scripts/lib/fixtures.toml`) that builds wz's library of this arm
+        /// into [`Self::wz_target_dir`] (`pico_build_arm` in scripts/lib/wz-builds.sh); the
+        /// reference arm's is the form of the library its lane states ([`PicoLibraryForm::fixture`]).
+        pub fn wz_fixture(self) -> &'static str {
+            match self {
+                Self::MultiThreaded => PicoLibraryForm::stated().fixture(),
+                Self::SingleThreaded => "wz-capi-pico-arm-st",
+                Self::UpstreamDefault => "wz-capi-pico-arm-default",
+                Self::Local => "wz-capi-pico-arm-local",
+                Self::McastDeclarations => "wz-capi-pico-arm-mcdecl",
+                Self::RawEth => "wz-capi-pico-arm-reth",
+                Self::Integration => "wz-capi-pico-arm-integration",
+            }
+        }
+
         /// The suffix `build-zenoh-pico-cli.sh` gives this arm's CMake directory.
         fn cmake_suffix(self) -> &'static str {
             match self {
@@ -1237,16 +1263,13 @@ pub mod common {
             if self == Self::MultiThreaded {
                 return wz_capi_pico_cdylib();
             }
+            let fixture = self.wz_fixture();
+            wz_codegen_build::ensure_fixture(fixture);
             let target = artifact("crates").join(self.wz_target_dir());
             find_pico_cdylib(&target, || {
                 format!(
-                    "this is wz's {self:?} build: from crates/, run `{}`, each feature of \
-                     `python3 ../scripts/lib/wz_config.py --features pico --engine coop {}` \
-                     named through the C library's dependency on the ABI crate (`abi/<feature>`)",
-                    pico_cdylib_build_words("<those features>", &target),
-                    zenoh_pico_generated_include_dir(self.cmake_suffix())
-                        .join("zenoh-pico/config.h")
-                        .display(),
+                    "this is wz's {self:?} build, which the test fixture `{fixture}` \
+                     (scripts/lib/fixtures.toml) made and which put no library there"
                 )
             })
         }
@@ -8573,6 +8596,34 @@ pub mod common {
 mod tests {
     use super::bounded::{BoundedChild as _, BoundedStatus as _};
     use super::common::capture_tail;
+
+    /// Each header arm's library is a fixture the declaration builds where the arm reads it, so a
+    /// program of the arm run by itself finds the library its own arm states.
+    #[test]
+    fn each_header_arm_s_library_is_a_fixture_built_where_the_arm_reads_it() {
+        use super::common::{project_root, PicoHeaderArm};
+        let declared = std::fs::read_to_string(project_root().join("scripts/lib/fixtures.toml"))
+            .expect("scripts/lib/fixtures.toml is read");
+        for arm in PicoHeaderArm::ALL {
+            if arm == PicoHeaderArm::MultiThreaded {
+                continue;
+            }
+            let name = format!("name = \"{}\"\n", arm.wz_fixture());
+            let entry = declared
+                .split("[[fixture]]")
+                .find(|entry| entry.contains(&name))
+                .unwrap_or_else(|| panic!("{arm:?}: no fixture declares {name:?}"));
+            let product = format!("\"crates/{}\"", arm.wz_target_dir());
+            assert!(
+                entry.contains(&product),
+                "{arm:?}: its fixture builds no {product}, where the arm reads its library"
+            );
+            assert!(
+                entry.contains("requires = [\"zenoh-pico\"]"),
+                "{arm:?}: its fixture reads the arm's config.h without requiring zenoh-pico"
+            );
+        }
+    }
 
     #[test]
     fn the_oracle_forms_feature_record_sits_beside_its_profiles() {
