@@ -19019,6 +19019,27 @@ _runci_fixture() {
     echo "  fixture $1: $entry"
 }
 
+# A zenohd fixture (zenohd, zenohd-stats, ...) for a lane, unless the caller names its own router in
+# the variable given second (WZ_ZENOHD_BIN, WZ_ZENOHD_STATS_BIN, ...): then that one is read.
+_runci_zenohd_fixture() {
+    [[ -n "${!2:-}" ]] && return 0
+    _runci_fixture "$1"
+}
+
+# A zenohd product a lane reads is absent although the lane asked for its fixture. Only a router
+# built from crates.io (ZENOHD_FORCE_CRATES_IO=1, a choice of the caller's) lacks the plugins and
+# examples by design, so there the absence is a decline with that reason; anywhere else the
+# declaration and the recipe disagree, which fails the lane.
+_zenohd_fixture_lacks() {
+    if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" == 1 ]]; then
+        _z_unavailable "$1 (ZENOHD_FORCE_CRATES_IO=1: a crates.io zenohd carries no plugin and no example)"
+        return
+    fi
+    echo "  FAIL — $1 is absent although its zenohd fixture was asked for" \
+         "(scripts/lib/fixtures.toml and scripts/build-zenohd.sh disagree, or a variable names it)" >&2
+    return 1
+}
+
 # A zenoh-pico program or library the lane looks for is absent although the lane asked for the
 # zenoh-pico fixture first (`_runci_fixture`): the declaration and its recipe disagree, which is a
 # failure of the tree. Until 2026-12-09 this was a decline ("SKIP (zenoh-pico CLI not built)"),
@@ -19333,6 +19354,7 @@ layer_c1ob_offline_build_entry() {
 EWIREZ_WITNESS_BUDGET="${EWIREZ_WITNESS_BUDGET:-180}"
 
 layer_ewirez_zenohd_wire_dissection() {
+    _runci_zenohd_fixture zenohd WZ_ZENOHD_BIN || return 1
     local zenohd="${WZ_ZENOHD_BIN:-$WZ_ARTIFACTS/target/zenohd/zenohd}"
     _ewirez_cargo() {
         (cd crates && cargo "$@")
@@ -19362,7 +19384,7 @@ layer_ewirez_zenohd_wire_dissection() {
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
  --quiet
     if [[ ! -x "$zenohd" ]]; then
-        _runci_leg zenohd -- _z_unavailable "zenohd not built ($zenohd; run: bash scripts/build-zenohd.sh)"
+        _runci_leg zenohd -- _zenohd_fixture_lacks "zenohd ($zenohd)"
     else
         # Round 2020 (item 271) — THREE, not two. The third is
         # `the_interest_plane_reads_a_real_zenohd_session`: the interop lanes
@@ -19406,8 +19428,7 @@ layer_ewirez_zenohd_wire_dissection() {
             [[ -x "$core_examples_dir/$ex" ]] || missing_core_example="$ex"
         done
         if [[ -n "$missing_core_example" ]]; then
-            _runci_leg zenoh-core-examples -- _z_unavailable "zenoh core example oracle not built \
-($core_examples_dir/$missing_core_example; run: bash scripts/build-zenohd.sh)"
+            _runci_leg zenoh-core-examples -- _zenohd_fixture_lacks "the zenoh core example $core_examples_dir/$missing_core_example"
         else
             wz_test_args wz-integration-tests zenoh_ext_body_foreign_witness
             _runci_leg stock-zenoh-ext-bodies --after demo -- _ewirez_then_say \
@@ -21671,6 +21692,7 @@ print(found[0])')" || [[ -z "$bin" ]]; then
 # with transport-fragmentation for the oversize-put e2e (publisher
 # fragments at the group batch budget, subscriber reassembles).
 layer_m_scouting_multicast() {
+    _runci_zenohd_fixture zenohd WZ_ZENOHD_BIN || return 1
     _runci_fixture zenoh-pico || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=reference
@@ -21987,8 +22009,7 @@ PY
                 "    provisioning regression, not a reason to skip the only cross-impl" \
                 "    witness scouting-active and scouting-multicast have."
         else
-            _runci_skip "Layer M SKIP wz scout->zenohd interop (zenohd not built; \
-run: bash scripts/build-zenohd.sh)"
+            _runci_leg zenohd.scout-interop -- _zenohd_fixture_lacks "zenohd ($m_zenohd)"
         fi
     else
         _runci_leg demo.scouting-active -- _m_in_crates cargo build -p wz-ap-demo --features scouting-active --quiet
@@ -22337,7 +22358,7 @@ run: bash scripts/build-zenohd.sh)"
             "    group region witness adjudicates against it, so its absence is a" \
             "    provisioning regression, not a reason to skip."
     else
-        _runci_skip "Layer M SKIP router group region witness (zenohd not built; run: bash scripts/build-zenohd.sh)"
+        _runci_leg zenohd.region-witness -- _zenohd_fixture_lacks "zenohd ($m_zenohd)"
     fi
 
     # R311y200 sub plane (S3) — cross-impl REACHABILITY: a stock pico `z_sub -m peer`
@@ -22607,6 +22628,7 @@ _z_unavailable() {
 }
 
 layer_z_zenohd_interop() {
+    _runci_zenohd_fixture zenohd WZ_ZENOHD_BIN || return 1
     _runci_fixture zenoh-pico || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=reference
@@ -22618,8 +22640,8 @@ layer_z_zenohd_interop() {
     # deterministic (R311ou --test-threads=1 removed the starvation race).
     local zenohd="${WZ_ZENOHD_BIN:-$WZ_ARTIFACTS/target/zenohd/zenohd}"
     if [[ ! -x "$zenohd" ]]; then
-        _z_unavailable "zenohd not built ($zenohd; run: bash scripts/build-zenohd.sh)" || return 1
-        return 0
+        _zenohd_fixture_lacks "zenohd ($zenohd)"
+        return 1
     fi
     _z_in_crates() {
         (cd crates && "$@")
@@ -23533,6 +23555,7 @@ layer_z_zenohd_interop() {
     # Absent oracle: a SKIP on a machine that did not build it, a FAIL under
     # WZ_Z_REQUIRE, which the hosted job that provisions it sets.
     local zenohd_stats="${WZ_ZENOHD_STATS_BIN:-$WZ_ARTIFACTS/target/zenohd-stats/zenohd}"
+    _runci_leg zenohd-stats.fixture -- _runci_zenohd_fixture zenohd-stats WZ_ZENOHD_STATS_BIN
     if [[ -x "$zenohd_stats" ]]; then
         _runci_leg demo.stats -- _z_in_crates cargo build -p wz-ap-demo --features adminspace-router-linkstate,adminspace-metrics,wz/transport-stats,zenoh-config --quiet
         _runci_leg admin-probe -- _z_in_crates cargo build -p wz-e2e-admin-probe --quiet
@@ -23541,8 +23564,7 @@ layer_z_zenohd_interop() {
             env WZ_ZENOHD_STATS_BIN="$zenohd_stats" cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     else
-        _runci_leg zenohd-stats.present -- _z_unavailable "stats zenohd absent ($zenohd_stats; build it with \
-ZENOHD_STATS=1 scripts/build-zenohd.sh)"
+        _runci_leg zenohd-stats.present -- _zenohd_fixture_lacks "the stats zenohd ($zenohd_stats)"
     fi
     # Restore the lane's OWN demo build: the `session-extshm` build above wrote over
     # the same `--bin` path (R311y269 — cargo uplifts every feature variant of one
@@ -23709,8 +23731,8 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)"
     local zpub_examples_dir="${WZ_ZENOH_CORE_EXAMPLES_DIR:-$WZ_ARTIFACTS/target/zenohd}"
     [[ -x "$zpub_examples_dir/zenoh_z_pub" ]] || missing_zpub_example="zenoh_z_pub"
     if [[ -n "$missing_zpub_example" ]]; then
-        _runci_leg zenoh-core-publisher.present -- _z_unavailable "zenoh core publisher oracle not built \
-($zpub_examples_dir/$missing_zpub_example; run: bash scripts/build-zenohd.sh)"
+        _runci_leg zenoh-core-publisher.present -- _zenohd_fixture_lacks \
+            "the zenoh core publisher $zpub_examples_dir/$missing_zpub_example"
     else
         wz_test_args wz-integration-tests wz_channel_reassembly_zenohd_interop
         _z_channel_reassembly() {
@@ -24189,8 +24211,8 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)"
         [[ -x "$ext_examples_dir/$ex" ]] || missing_ext_example="$ex"
     done
     if [[ -n "$missing_ext_example" ]]; then
-        _runci_leg zenoh-ext-examples.present -- _z_unavailable "zenoh-ext example oracle not built \
-($ext_examples_dir/$missing_ext_example; run: bash scripts/build-zenohd.sh)"
+        _runci_leg zenoh-ext-examples.present -- _zenohd_fixture_lacks \
+            "the zenoh-ext example $ext_examples_dir/$missing_ext_example"
     else
         wz_test_args wz-integration-tests wz_advanced_pubsub_zenoh_ext_interop
         _runci_leg wz-advanced-pubsub-zenoh-ext-interop --after demo.full-rebuilt -- _runci_guarded_test "Z wz_advanced_pubsub_zenoh_ext_interop" env WZ_ZENOHD_BIN="$zenohd" \
@@ -24554,8 +24576,8 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)"
         [[ -x "$reply_qos_examples_dir/$ex" ]] || missing_reply_qos_example="$ex"
     done
     if [[ -n "$missing_reply_qos_example" ]]; then
-        _runci_leg zenoh-core-examples.present -- _z_unavailable "zenoh core example oracle not built \
-($reply_qos_examples_dir/$missing_reply_qos_example; run: bash scripts/build-zenohd.sh)"
+        _runci_leg zenoh-core-examples.present -- _zenohd_fixture_lacks \
+            "the zenoh core example $reply_qos_examples_dir/$missing_reply_qos_example"
     else
         wz_test_args wz-integration-tests reply_qos_zenohd_differential
         _runci_leg reply-qos-zenohd-differential --after demo.full-rebuilt -- _runci_guarded_test "Z reply_qos_zenohd_differential" env WZ_ZENOHD_BIN="$zenohd" \
@@ -24831,6 +24853,7 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)"
     # isolation. MUST precede the storage-replication leg below (whose plugin-absent
     # skip returns from the lane early).
     local zenohd_uxp="${WZ_ZENOHD_UNIXPIPE_BIN:-$WZ_ARTIFACTS/target/zenohd-unixpipe/zenohd}"
+    _runci_leg zenohd-unixpipe.fixture -- _runci_zenohd_fixture zenohd-unixpipe WZ_ZENOHD_UNIXPIPE_BIN
     if [[ -x "$zenohd_uxp" ]]; then
         wz_test_args wz-integration-tests wz_unixpipe_zenohd_interop
         _runci_leg unixpipe-interop --after demo.full-rebuilt -- _runci_guarded_test "Z unixpipe interop" \
@@ -24857,10 +24880,8 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)"
         _runci_leg unixpipe-file-mask --after demo.full-rebuilt -- _runci_guarded_test "Z unixpipe file mask" \
             env WZ_ZENOHD_UNIXPIPE_BIN="$zenohd_uxp" cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
-    elif [[ -n "${WZ_Z_REQUIRE:-}" ]]; then
-        _runci_leg zenohd-unixpipe.present -- _z_fail \
-            "  Layer Z FAIL — required (WZ_Z_REQUIRE set) but unixpipe zenohd absent" \
-            "  ($zenohd_uxp; run: ZENOHD_UNIXPIPE=1 scripts/build-zenohd.sh)"
+    else
+        _runci_leg zenohd-unixpipe.present -- _zenohd_fixture_lacks "the unixpipe zenohd ($zenohd_uxp)"
     fi
     # R311y400 — wz VSOCK ACCEPTOR cross-impl (transport-link-vsock zenohd->wz): the
     # AF_VSOCK sibling of the ws/tls/unixsock/udp acceptor legs, closing the LAST
@@ -24883,7 +24904,18 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)"
     # per-zenohd isolation. MUST precede the storage-replication leg below (whose
     # plugin-absent skip returns from the lane early).
     local zenohd_vsock="${WZ_ZENOHD_VSOCK_BIN:-$WZ_ARTIFACTS/target/zenohd-vsock/zenohd}"
-    if [[ -x "$zenohd_vsock" ]]; then
+    # What can keep this leg from running is the host: AF_VSOCK loopback needs the vsock_loopback
+    # module, which the tree cannot provide. That is the decline, by its name; the router is a
+    # fixture like the others, made on a host that can run the leg.
+    if [[ ! -d /sys/module/vsock_loopback ]]; then
+        _runci_leg vsock-loopback.present -- _z_unavailable \
+            "this host has no vsock_loopback module (modprobe vsock_loopback), so no AF_VSOCK loopback"
+    else
+        _runci_leg zenohd-vsock.fixture -- _runci_zenohd_fixture zenohd-vsock WZ_ZENOHD_VSOCK_BIN
+    fi
+    if [[ ! -d /sys/module/vsock_loopback ]]; then
+        :
+    elif [[ -x "$zenohd_vsock" ]]; then
         wz_test_args wz-integration-tests wz_vsock_acceptor_zenohd_interop
         _runci_leg vsock-acceptor --after demo.full-rebuilt -- _runci_guarded_test "Z vsock acceptor" \
             env WZ_ZENOHD_VSOCK_BIN="$zenohd_vsock" cargo test -p wz-integration-tests \
@@ -24898,8 +24930,7 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)"
         # builds the oracle, so on the hosted job an absent oracle is a provisioning
         # regression — the same rule every other leg here follows, and the reason
         # transport-link-vsock could sit in `proven` with no hosted witness at all.
-        _runci_leg zenohd-vsock.present -- _z_unavailable "vsock zenohd absent ($zenohd_vsock; build it with \
-ZENOHD_VSOCK=1 scripts/build-zenohd.sh)"
+        _runci_leg zenohd-vsock.present -- _zenohd_fixture_lacks "the vsock zenohd ($zenohd_vsock)"
     fi
     # R311y501 (§5.26) — wz's REST bridge vs the REAL zenoh-plugin-rest. Needs
     # the REST plugin cdylib, which only a SOURCE build produces (as for the
@@ -24936,15 +24967,14 @@ ZENOHD_VSOCK=1 scripts/build-zenohd.sh)"
             "${WZ_TEST_ARGS[@]}" \
             -- --ignored --quiet --test-threads=1
     else
-        _runci_leg rest-plugin.present -- _z_unavailable "REST plugin not built ($rest_plugin; build it with \
-scripts/build-zenohd.sh from a source checkout)"
+        _runci_leg rest-plugin.present -- _zenohd_fixture_lacks "the REST plugin ($rest_plugin)"
     fi
     # R311wo (A10) — wz<->zenohd storage-manager REPLICATION interop. Needs the
     # storage-manager plugin cdylib (built + installed by build-zenohd.sh from a
     # checkout); SKIP if absent (a crates.io-only zenohd has no plugin .so).
     local plugin="${WZ_STORAGE_MANAGER_SO:-$WZ_ARTIFACTS/target/zenohd/libzenoh_plugin_storage_manager.so}"
     if [[ ! -f "$plugin" ]]; then
-        _runci_leg storage-manager.present -- _z_unavailable "storage-manager plugin not built ($plugin)"
+        _runci_leg storage-manager.present -- _zenohd_fixture_lacks "the storage-manager plugin ($plugin)"
         _runci_legs_close
         return
     fi
@@ -25180,6 +25210,7 @@ layer_e5_router_forward() {
 # and Layer Z's build carries `routing-routes` too, so whichever of the three
 # wrote the path last, the binary holds every key this lane's fixture reads.
 layer_e5z_router_query_target() {
+    _runci_zenohd_fixture zenohd WZ_ZENOHD_BIN || return 1
     _e5z_cargo() {
         (cd crates && cargo "$@")
     }
@@ -25191,8 +25222,7 @@ layer_e5z_router_query_target() {
         [[ -x "$core_examples_dir/$ex" ]] || missing_core_example="$ex"
     done
     if [[ -n "$missing_core_example" ]]; then
-        _runci_leg zenoh-core-examples -- _z_unavailable "zenoh core example oracle not built \
-($core_examples_dir/$missing_core_example; run: bash scripts/build-zenohd.sh)"
+        _runci_leg zenoh-core-examples -- _zenohd_fixture_lacks "the zenoh core example $core_examples_dir/$missing_core_example"
     else
         wz_test_args wz-integration-tests wz_router_query_target_zenoh_interop
         _runci_leg query-target-zenoh-interop --after demo -- _runci_guarded_test E5z env WZ_ZENOH_CORE_EXAMPLES_DIR="$core_examples_dir" \
@@ -28246,6 +28276,7 @@ layer_c1cq_capi_c_on_the_coop_engine() {
 # pico encodes the attachment, zenohd routes it, and only the rendering is wz's.
 layer_c1cd_api_compat_c_attachment() {
     _runci_fixture zenoh-pico || return 1
+    _runci_zenohd_fixture zenohd WZ_ZENOHD_BIN || return 1
     if [[ ! -f "${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include/zenoh.h" \
        || ! -f "${WZ_ZENOH_C_EXAMPLES:-$HOME/zenoh-c-ref/examples}/z_sub.c" \
        || ! -x "$WZ_ARTIFACTS"/target/zenohd/zenohd \
@@ -28903,18 +28934,28 @@ _QA_B_PORT=17448
 _QA_REST_PORT=17800
 
 # _qa_zenohd_prereqs <label>: what the scenario needs besides the firmware.
-# Returns 0 when everything is there, 10 when a prerequisite is absent and the
-# lane SKIPs (green), 1 when it is absent where it is required.
+# Returns 0 when everything is there, 10 when a tool of the host is absent and
+# the lane declines, 1 when it is absent where it is required or when the zenohd
+# fixture could not be made or lacks what it makes.
 _qa_zenohd_prereqs() {
     local label="$1" zenohd="${WZ_ZENOHD_BIN:-$WZ_ARTIFACTS/target/zenohd/zenohd}" tool
     for tool in qemu-system-arm python3; do
         command -v "$tool" >/dev/null 2>&1 \
             || { _qa_unavailable "$label" "$tool not on PATH" && return 10 || return 1; }
     done
-    [[ -x "$zenohd" ]] \
-        || { _qa_unavailable "$label" "zenohd not at $zenohd" && return 10 || return 1; }
-    [[ -f "$(dirname "$zenohd")/libzenoh_plugin_rest.so" ]] \
-        || { _qa_unavailable "$label" "the REST plugin is not beside zenohd" && return 10 || return 1; }
+    _runci_zenohd_fixture zenohd WZ_ZENOHD_BIN || return 1
+    if [[ ! -x "$zenohd" ]]; then
+        echo "  $label FAIL — no zenohd at $zenohd although its fixture was asked for" >&2
+        return 1
+    fi
+    if [[ ! -f "$(dirname "$zenohd")/libzenoh_plugin_rest.so" ]]; then
+        # Only a crates.io router (ZENOHD_FORCE_CRATES_IO=1, the caller's choice) has no plugin.
+        if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" == 1 ]]; then
+            _qa_unavailable "$label" "the REST plugin is not beside a crates.io zenohd" && return 10 || return 1
+        fi
+        echo "  $label FAIL — the REST plugin is not beside $zenohd although its fixture was asked for" >&2
+        return 1
+    fi
     return 0
 }
 
