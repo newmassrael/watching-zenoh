@@ -843,6 +843,8 @@ jobs:
   # their last play inside the step's 130 minutes after the builds.
   pico-upstream-linux:
     name: zenoh-pico's programs on the release profile's Linux library (Layer Zpu)
+    needs: plan
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-linux') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 150
     steps:
@@ -906,7 +908,7 @@ jobs:
           exit 1
 
       - name: Layer Zpu — zenoh-pico's own programs on the library, zenoh-pico as the control
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'pico-upstream-linux/Zpu') }}
         timeout-minutes: 130
         run: bash scripts/run-ci.sh --layer Zpu
 
