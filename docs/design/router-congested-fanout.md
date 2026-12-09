@@ -16,6 +16,7 @@ reverted.
 | a blocking Put to 16 subscribers whose links have room | 1 allocation, 58 bytes a forward | `crates/wz-runtime-tokio/tests/router_hot_path_cost.rs` `BUDGET` | this base |
 | the same Put when every subscriber's queue is full | 71 allocations, 7,882 bytes a forward (11 and 1,067 at one subscriber) | `crates/wz-runtime-tokio/tests/router_congested_fanout_cost.rs` `BUDGET`, run through `bx` on 2026-12-09 | this base |
 | sending what was held, once the queues are read | 1 allocation a Put (the pass's list of destinations), and one encoding of the message for every destination | the same test; the encoding read from `drain_queue` | this base |
+| holding the same Put after S1 | 4 allocations a forward at 1 and at 16 subscribers; 184 and 279 bytes | the same test, run through `bx` on 2026-12-09 | S1 |
 
 R1 is older than the three changes `docs/router-fanout-cost.md` section 5 records (the routing
 thread writes no destination's socket; the carrier is encoded once; a Put's key is lent), so 35.8
@@ -83,7 +84,7 @@ Instruments, each run against the base of its step:
 
 | step | change | judged by | expected |
 |---|---|---|---|
-| S1 | held bytes: `Held` carries either a message or a share of the fan-out's encoding; the carrier keeps the counted buffer; the pass sends a share as spliced bytes | `router_congested_fanout_cost`; the egress tests unchanged; then M1 | per destination past the first, holding from 4 allocations and 454 bytes to none (read, not estimated, once the test runs); release encodes nothing per destination |
+| S1 | held bytes: `Held` carries either a message or a share of the fan-out's encoding; the carrier keeps the counted buffer; the pass sends a share as spliced bytes | `router_congested_fanout_cost`; the egress tests unchanged; then M1 | READ: holding a Put from 11 to 4 allocations at one subscriber and from 71 to 4 at sixteen, none per destination (6 bytes each, from 454); release encodes nothing per destination. M1 not yet read |
 | S2 | the room a destination's writer makes sends what that destination holds, without the loop's pass over every holding destination (`drain_egress` collects every holding face into a list on each notice) | the test's release figure (the list goes), the instruction count, M1 | ESTIMATE: one task hop fewer per release; measured before it is kept |
 | S3 | a gated publishing face waits on the room of the destination it is gated on and is woken by that destination's writer (AP-5's second half) | M1 `router/fanout/r1/16`, the gate tests | ESTIMATE, by M2's profile; not begun before M2 reads the gate's share |
 
