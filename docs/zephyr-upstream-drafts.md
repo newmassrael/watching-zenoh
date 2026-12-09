@@ -52,8 +52,9 @@ over UDP) drops both.
 2,048-byte datagram (two IP fragments) and a 1,110-byte one right after it: on daad7c59 with the two
 smsc911x fixes above, every datagram reached UDP and the subscriber took 0 to 10 samples of the hundreds
 sent in a cell, the few that arrived being those whose datagrams happened to come apart in time; with
-this fix as well, every cell took every sample, about 42 a second, in 23 of 24 repetitions (the 24th
-was one the emulator could not carry, with no drop in the guest).
+this fix as well, 23 of 24 repetitions were measured at about 42 samples a second, each counting all but
+0 to 4 of the samples sent over the cell (the 24th was one the emulator could not carry, with no drop in
+the guest).
 
 **Fix.** Queue a reassembled datagram at the head of its traffic class's RX queue, the place of the
 fragment that completed it (deploy/zephyr-patches/0003). A class processed at once already delivers it
