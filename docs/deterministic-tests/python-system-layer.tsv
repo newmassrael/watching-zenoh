@@ -43,6 +43,7 @@ scripts/lib/lanes_gate.py	pending	process	census 2026-11-28: reached before the 
 scripts/lib/merge_keeps_parents_gate.py	system	process	its subject is git's own re-merge of a merge's parents (merge-tree): the selftest re-merges merges of a fixture repository it makes, and of this clone's history where it holds them; the judge's timing runs on a clock it hands
 scripts/lib/message_catalog_map.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/no_allocator_link_gate.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/no_panic_gate.py	system	process	its subject is a library as the pinned compiler links it: the selftest compiles fixture cdylibs with rustc at each panic strategy and reads their call graph through objdump and nm, so what the toolchain emits is what it judges
 scripts/lib/oracle_pin_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/oracle_store.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/lib/pico_option_field_reader_gate.py	pending	process	census 2026-11-28: reached before the gate
