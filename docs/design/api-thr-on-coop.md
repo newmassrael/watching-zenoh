@@ -38,7 +38,7 @@ batched one 0.6 us (`docs/design/perf-cells-linux-1209.md` 2.1, **L** of that ru
 
 ## 3. The causes, largest first
 
-### A1: on a POSIX host every put of a stream is a write of its own (R, M-A2 confirms)
+### A1: on a POSIX host every put of a stream is a write of its own (R; M-A2 under strace: no)
 
 The engine's rule for a link with no writer of its own is the paced window: a sender leaves its message
 in the link's open batch unless the link was quiet for `SENDER_QUIET_FLOOR_US` and heard something since
@@ -53,6 +53,20 @@ time a message, and the subscriber's wake-ups, follow from it.
 
 The same gap leaves a get's deadline that falls before the next keep-alive turn to that turn on POSIX: the
 driver never gives the session's ledger its waker (`Session::watch_lease`), which the engine's thread does.
+
+M-A2's reading (`apithr-a2`, the base and S1's tip at once on one host, given 1 and 3 cores, so their
+rates are not compared; puts are the printed rates over about 5.5 s, within a third):
+
+| arm | base `sendto` | base puts a call | S1 `sendto` | S1 puts a call |
+|---|---:|---:|---:|---:|
+| W | 26,716 | about 130 | 16,954 | about 100 |
+| U | 17,101 | about 300 | 26,762 | about 600 |
+
+Under strace W's publisher does not make a call a put on the base: what a put leaves is written by a
+later turn with what followed it, and a traced call is slow enough to let a hundred puts gather. So
+the reading does not confirm A1, and it cannot refute it either: how many puts gather when a call costs
+what it costs untraced is not read. Its calls hold about 2% of the run's 6 s, far from the 3,500 ns a
+message W spends, so where that goes is M-A1's to read, and S1 stays only if M-A3 reads it lower.
 
 ### A2: a reactor registration a wait (R, cost M)
 
@@ -135,6 +149,6 @@ From the repository root, through `bx` on the host of section 1; M-A1 and M-A3 h
 
 ## 7. What this note does not claim
 
-- No figure here is this lane's; A1 is read from the code and M-A2 decides it.
+- No figure here is this lane's; A1 is read from the code, and M-A2 under strace did not confirm it.
 - No step is claimed to make a cell WIN: S1 removes a write a put, and what is left (A2 to A4 and the
   op-cost lane's send body) is read by M-A1 on its tip before the next step is chosen.
