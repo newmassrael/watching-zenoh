@@ -3449,6 +3449,17 @@
 "wz-capi-pico:placed_channel:ccaf5a50 unstable-api" = ""
 "wz-capi-pico:process_pool:::a031b592" = "wz-capi-pico|hook|process_pool::|"
 "wz-capi-pico:process_pool:::a031b592 object-pool" = ""
+
+# The write doors with every statement beside their options (`publication::`), a retry among
+# them, over a session whose config reads its policy and its limits: the form that sends a
+# retried put to a session whose transport is its group, which no other leg builds.
+"wz-capi-pico:publication:::aec5aad3" = "wz-capi-pico|hook|publication::|"
+"wz-capi-pico:publication:::aec5aad3 config-limits" = ""
+"wz-capi-pico:publication:::aec5aad3 config-policy" = ""
+"wz-capi-pico:publication:::aec5aad3 publication-options" = ""
+"wz-capi-pico:publication:::aec5aad3 publish-retry" = ""
+"wz-capi-pico:publication:::aec5aad3 switch-doors" = ""
+"wz-capi-pico:publication:::aec5aad3 unstable-api" = ""
 "wz-capi-pico:publication:::d590d835" = "wz-capi-pico|hook|publication::|"
 "wz-capi-pico:publication:::d590d835 publication-options" = ""
 "wz-capi-pico:publish_retry:::3fa26c23" = "wz-capi-pico|hook|publish_retry::|"
