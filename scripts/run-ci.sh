@@ -18404,7 +18404,18 @@ EWIREZ_WITNESS_BUDGET="${EWIREZ_WITNESS_BUDGET:-180}"
 
 layer_ewirez_zenohd_wire_dissection() {
     local zenohd="${WZ_ZENOHD_BIN:-$WZ_ARTIFACTS/target/zenohd/zenohd}"
-    (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
+    _ewirez_cargo() {
+        (cd crates && cargo "$@")
+    }
+    # A test leg that says, once it passed, what its pass established.
+    _ewirez_then_say() {
+        local said="$1"
+        shift
+        "$@" || return 1
+        echo "$said"
+    }
+    _runci_legs_open Ewirez || return 1
+    _runci_leg demo -- _ewirez_cargo build -p wz-ap-demo --quiet
     # R2277 (open-debt item 613) — THE VOCABULARY PARTITION, and it runs BEFORE
     # the zenohd guard because it needs no zenohd. The three witnesses below pin
     # the exact set of message names each leg puts on the wire; this one asserts
@@ -18417,181 +18428,181 @@ layer_ewirez_zenohd_wire_dissection() {
     # developer's box without zenohd the whole lane declines, taking the one
     # check that did not need it.
     wz_test_args wz-integration-tests zenohd_wire_dissection the_names_this_witness_reports_are_the_declared_vocabulary
-    _runci_guarded_test "Ewirez vocabulary partition" \
+    _runci_leg vocabulary-partition -- _runci_guarded_test "Ewirez vocabulary partition" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
- --quiet \
-        || return 1
+ --quiet
     if [[ ! -x "$zenohd" ]]; then
-        _z_unavailable "zenohd not built ($zenohd; run: bash scripts/build-zenohd.sh)" || return 1
-        return 0
+        _runci_leg zenohd -- _z_unavailable "zenohd not built ($zenohd; run: bash scripts/build-zenohd.sh)"
+    else
+        # Round 2020 (item 271) — THREE, not two. The third is
+        # `the_interest_plane_reads_a_real_zenohd_session`: the interop lanes
+        # existed and not one of them read a capture with the INTEREST plane, so
+        # every fixture that plane had ever seen was built by this tree's own
+        # encoders.
+        # R2049 — every witness in this lane runs under a WALL CLOCK, and the reason
+        # was paid for locally rather than reasoned about. A libtest binary has no
+        # per-test timeout, and these tests spawn foreign processes and block on
+        # sockets and locks; one of them deadlocked on a non-reentrant port
+        # reservation and printed `running 1 test` followed by NOTHING, forever. A
+        # hang and a slow lane are then the same observation. `_runci_guarded_test`
+        # already judges the exit status, so `timeout`'s 124 becomes a legible FAIL
+        # — the same idiom the QEMU runner beside it has used since R311y14. These
+        # tests complete in under a second, so the ceiling is ~200x headroom and can
+        # only fire on a hang.
+        wz_test_args wz-integration-tests zenohd_wire_dissection
+        _runci_leg stock-zenohd-dissection --after demo -- _ewirez_then_say \
+            "  Ewirez: the analyzer parsed a real zenohd session, idle and routing" \
+            _runci_guarded_test "Ewirez stock-zenohd dissection" \
+            timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+
+        # R311y900 (open-debt item 406) — the EXTENSION BODY leg. The two witnesses
+        # above stop at the message: they establish that every message a real
+        # zenohd wrote PARSES, and say nothing about what any FIELD inside one was
+        # read as. The Z64 extension-body walkers (`qos`, `target`,
+        # `queryable_info`, `node_id`, `patch`, `budget`) had been judged by a
+        # producer in this tree and a person's reading of upstream, which are the
+        # two things that agree with each other when both are wrong.
+        #
+        # SAME LANE, SEPARATE `--test` TARGET AND SEPARATE GUARD, because the
+        # prereq is strictly wider: this leg needs zenohd AND the core zenoh
+        # examples, which the same ci.yml job provisions (Layer E5z above it uses
+        # them) but which a developer's tree may lack independently. Folding the
+        # two counts into one `_runci_guarded_test` would make either binary's
+        # absence report as the other's.
+        local core_examples_dir="${WZ_ZENOH_CORE_EXAMPLES_DIR:-$WZ_ARTIFACTS/target/zenohd}"
+        local missing_core_example=""
+        for ex in zenoh_z_queryable zenoh_z_get; do
+            [[ -x "$core_examples_dir/$ex" ]] || missing_core_example="$ex"
+        done
+        if [[ -n "$missing_core_example" ]]; then
+            _runci_leg zenoh-core-examples -- _z_unavailable "zenoh core example oracle not built \
+($core_examples_dir/$missing_core_example; run: bash scripts/build-zenohd.sh)"
+        else
+            wz_test_args wz-integration-tests zenoh_ext_body_foreign_witness
+            _runci_leg stock-zenoh-ext-bodies --after demo -- _ewirez_then_say \
+                "  Ewirez: the Z64 extension-body walkers read bytes stock zenoh wrote" \
+                _runci_guarded_test "Ewirez stock-zenoh ext bodies" \
+                timeout "$EWIREZ_WITNESS_BUDGET" \
+                env WZ_ZENOH_CORE_EXAMPLES_DIR="$core_examples_dir" \
+                cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+
+            # R311y902 (open-debt item 396) — the AUTH leg. Same prereqs as the leg
+            # above (zenohd + the core zenoh examples), so it sits inside the same
+            # guard block, but its own `--test` target and its own count.
+            #
+            # WHY IT IS A SEPARATE CAPTURE and not a leg of the one above: this
+            # topology needs the client to be a usrpwd INITIATOR, which means both
+            # processes carry auth config the other capture must NOT have — a zenohd
+            # holding a credentials dictionary refuses any client without the
+            # extension, so folding the two would make the ext-body witness depend on
+            # auth succeeding.
+            wz_test_args wz-integration-tests zenoh_auth_body_foreign_witness
+            _runci_leg stock-zenoh-auth-bodies --after demo -- _ewirez_then_say \
+                "  Ewirez: the auth chain walkers read bytes a stock usrpwd handshake wrote" \
+                _runci_guarded_test "Ewirez stock-zenoh auth bodies" \
+                timeout "$EWIREZ_WITNESS_BUDGET" \
+                env WZ_ZENOH_CORE_EXAMPLES_DIR="$core_examples_dir" \
+                cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+
+            # R2048 (open-debt item 416) — the MULTILINK leg, and the third capture in
+            # this family for the same reason the second was separate: both processes
+            # carry `transport/unicast/max_links:2`, which the other two must NOT have
+            # (it puts an extra extension on every Init and Open and would move their
+            # asserted body SETS). It grades `walk_pubkey_challenge_body`, which serves
+            # three carriers off one implementation — so this is also the only foreign
+            # witness the `pubkey` auth method will ever get through stock binaries:
+            # `AuthPubKey::from_config` never populates its lookup set and the acceptor
+            # checks membership without an is-empty guard, so a pubkey-configured
+            # zenohd refuses every client. Multilink is the route that works.
+            wz_test_args wz-integration-tests zenoh_multilink_body_foreign_witness
+            _runci_leg stock-zenoh-multilink-bodies --after demo -- _ewirez_then_say \
+                "  Ewirez: the multilink walker read bytes a stock zenohd handshake wrote" \
+                _runci_guarded_test "Ewirez stock-zenoh multilink bodies" \
+                timeout "$EWIREZ_WITNESS_BUDGET" \
+                env WZ_ZENOH_CORE_EXAMPLES_DIR="$core_examples_dir" \
+                cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+
+            # R2049 (open-debt item 390, the `shm` half) — the SHM ESTABLISHMENT leg, and
+            # the only witness in this family with NO wz process and no `z_get` either.
+            # `shared-memory` is absent from zenoh's `default` set, so the stock oracle
+            # has no `Shm` ext compiled in at all; the variant that does installs
+            # `zenohd` ALONE, so the dialer is a SECOND zenohd rather than an example.
+            #
+            # The `interop` job closes that by provisioning the shared-memory zenohd
+            # and setting WZ_ZENOHD_SHM_REQUIRE on this step, which turns the absence
+            # into a panic inside `zenohd_shm_binary`; a machine that has not built
+            # the variant still skips, and says so.
+            wz_test_args wz-integration-tests zenoh_shm_body_foreign_witness
+            _runci_leg stock-zenoh-shm-bodies --after demo -- _ewirez_then_say \
+                "  Ewirez: the SHM establishment walker read bytes two stock zenohd wrote" \
+                _runci_guarded_test "Ewirez stock-zenoh shm bodies" \
+                timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+
+            # R2050 (open-debt item 390, the JOIN half) — the MULTICAST leg, and the
+            # only one in this family with no proxy and no second process: a group needs
+            # no relay, so the test joins it and records. It is also the only
+            # ONE-DIRECTIONAL capture here, correctly so, because a Join is an
+            # announcement rather than an exchange.
+            #
+            # It needs the stock oracle only (no variant), but it needs the HOST to pass
+            # multicast on loopback and it binds a group port with SO_REUSEADDR, so it
+            # is kept last: a machine that cannot do either fails HERE rather than
+            # anywhere ambiguous.
+            wz_test_args wz-integration-tests zenoh_join_qos_foreign_witness
+            _runci_leg stock-zenoh-join-qos --after demo -- _ewirez_then_say \
+                "  Ewirez: the Join qos table read bytes a stock zenohd broadcast" \
+                _runci_guarded_test "Ewirez stock-zenoh join qos" \
+                timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+
+            # `transport/multicast/compression/enabled` — the group's batches against a stock zenohd
+            # at the pin (1.10.2 is the first release that reads the key): what it beacons is read,
+            # what a compressing wz member beacons is listed, a member that disagrees about the wrap
+            # is not, and a control that a plain member of a plain group is listed.
+            wz_test_args wz-integration-tests zenoh_multicast_compression_foreign_witness
+            _runci_leg stock-zenoh-multicast-compression --after demo -- _ewirez_then_say \
+                "  Ewirez: a stock zenohd and wz read each other's compressed group batches" \
+                _runci_guarded_test "Ewirez stock-zenoh multicast compression" \
+                timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+
+            # Open-debt item 175 -- the CLOSE SCOPE of an established session. Layer Z's
+            # close scope witness reads the establishment reject; this reads the Close a
+            # stock zenoh client writes when it drops a session it established with
+            # zenohd. Needs zenohd and the core examples only.
+            wz_test_args wz-integration-tests zenoh_close_scope_foreign_witness
+            _runci_leg stock-zenoh-close-scope --after demo -- _ewirez_then_say \
+                "  Ewirez: a stock zenoh session's Close of an established session was read" \
+                _runci_guarded_test "Ewirez stock-zenoh close scope" \
+                timeout "$EWIREZ_WITNESS_BUDGET" \
+                env WZ_ZENOH_CORE_EXAMPLES_DIR="$core_examples_dir" \
+                cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+
+            # R2051 (open-debt item 378) — the TIMESTAMP leg, and the only one in this
+            # family with THREE processes and TWO implementations on the wire: pico
+            # publishes, zenohd stamps while routing, pico subscribes. It therefore
+            # needs the pico CLI as well as zenohd, which is why it sits after the legs
+            # that need only the latter.
+            #
+            # The stamp is a Put body's INLINE field, not the network `timestamp`
+            # extension: zenoh reads that extension and never writes it (every
+            # `ext_tstamp = Some` upstream is in a decoder), so the extension form has
+            # no reachable foreign producer at all. The test asserts its ABSENCE too.
+            wz_test_args wz-integration-tests zenoh_timestamp_ext_foreign_witness
+            _runci_leg stock-zenoh-timestamp --after demo -- _ewirez_then_say \
+                "  Ewirez: the timestamp walker read the stamp a stock zenohd added" \
+                _runci_guarded_test "Ewirez stock-zenoh timestamp" \
+                timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+        fi
     fi
-    # Round 2020 (item 271) — THREE, not two. The third is
-    # `the_interest_plane_reads_a_real_zenohd_session`: the interop lanes
-    # existed and not one of them read a capture with the INTEREST plane, so
-    # every fixture that plane had ever seen was built by this tree's own
-    # encoders.
-    # R2049 — every witness in this lane runs under a WALL CLOCK, and the reason
-    # was paid for locally rather than reasoned about. A libtest binary has no
-    # per-test timeout, and these tests spawn foreign processes and block on
-    # sockets and locks; one of them deadlocked on a non-reentrant port
-    # reservation and printed `running 1 test` followed by NOTHING, forever. A
-    # hang and a slow lane are then the same observation. `_runci_guarded_test`
-    # already judges the exit status, so `timeout`'s 124 becomes a legible FAIL
-    # — the same idiom the QEMU runner beside it has used since R311y14. These
-    # tests complete in under a second, so the ceiling is ~200x headroom and can
-    # only fire on a hang.
-    wz_test_args wz-integration-tests zenohd_wire_dissection
-    _runci_guarded_test "Ewirez stock-zenohd dissection" \
-        timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        || return 1
-    echo "  Ewirez: the analyzer parsed a real zenohd session, idle and routing"
-
-    # R311y900 (open-debt item 406) — the EXTENSION BODY leg. The two witnesses
-    # above stop at the message: they establish that every message a real
-    # zenohd wrote PARSES, and say nothing about what any FIELD inside one was
-    # read as. The Z64 extension-body walkers (`qos`, `target`,
-    # `queryable_info`, `node_id`, `patch`, `budget`) had been judged by a
-    # producer in this tree and a person's reading of upstream, which are the
-    # two things that agree with each other when both are wrong.
-    #
-    # SAME LANE, SEPARATE `--test` TARGET AND SEPARATE GUARD, because the
-    # prereq is strictly wider: this leg needs zenohd AND the core zenoh
-    # examples, which the same ci.yml job provisions (Layer E5z above it uses
-    # them) but which a developer's tree may lack independently. Folding the
-    # two counts into one `_runci_guarded_test` would make either binary's
-    # absence report as the other's.
-    local core_examples_dir="${WZ_ZENOH_CORE_EXAMPLES_DIR:-$WZ_ARTIFACTS/target/zenohd}"
-    local missing_core_example=""
-    for ex in zenoh_z_queryable zenoh_z_get; do
-        [[ -x "$core_examples_dir/$ex" ]] || missing_core_example="$ex"
-    done
-    if [[ -n "$missing_core_example" ]]; then
-        _z_unavailable "zenoh core example oracle not built \
-($core_examples_dir/$missing_core_example; run: bash scripts/build-zenohd.sh)" || return 1
-        return 0
-    fi
-    wz_test_args wz-integration-tests zenoh_ext_body_foreign_witness
-    _runci_guarded_test "Ewirez stock-zenoh ext bodies" \
-        timeout "$EWIREZ_WITNESS_BUDGET" \
-        env WZ_ZENOH_CORE_EXAMPLES_DIR="$core_examples_dir" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        || return 1
-    echo "  Ewirez: the Z64 extension-body walkers read bytes stock zenoh wrote"
-
-    # R311y902 (open-debt item 396) — the AUTH leg. Same prereqs as the leg
-    # above (zenohd + the core zenoh examples), so it sits inside the same
-    # guard block, but its own `--test` target and its own count.
-    #
-    # WHY IT IS A SEPARATE CAPTURE and not a leg of the one above: this
-    # topology needs the client to be a usrpwd INITIATOR, which means both
-    # processes carry auth config the other capture must NOT have — a zenohd
-    # holding a credentials dictionary refuses any client without the
-    # extension, so folding the two would make the ext-body witness depend on
-    # auth succeeding.
-    wz_test_args wz-integration-tests zenoh_auth_body_foreign_witness
-    _runci_guarded_test "Ewirez stock-zenoh auth bodies" \
-        timeout "$EWIREZ_WITNESS_BUDGET" \
-        env WZ_ZENOH_CORE_EXAMPLES_DIR="$core_examples_dir" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        || return 1
-    echo "  Ewirez: the auth chain walkers read bytes a stock usrpwd handshake wrote"
-
-    # R2048 (open-debt item 416) — the MULTILINK leg, and the third capture in
-    # this family for the same reason the second was separate: both processes
-    # carry `transport/unicast/max_links:2`, which the other two must NOT have
-    # (it puts an extra extension on every Init and Open and would move their
-    # asserted body SETS). It grades `walk_pubkey_challenge_body`, which serves
-    # three carriers off one implementation — so this is also the only foreign
-    # witness the `pubkey` auth method will ever get through stock binaries:
-    # `AuthPubKey::from_config` never populates its lookup set and the acceptor
-    # checks membership without an is-empty guard, so a pubkey-configured
-    # zenohd refuses every client. Multilink is the route that works.
-    wz_test_args wz-integration-tests zenoh_multilink_body_foreign_witness
-    _runci_guarded_test "Ewirez stock-zenoh multilink bodies" \
-        timeout "$EWIREZ_WITNESS_BUDGET" \
-        env WZ_ZENOH_CORE_EXAMPLES_DIR="$core_examples_dir" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        || return 1
-    echo "  Ewirez: the multilink walker read bytes a stock zenohd handshake wrote"
-
-    # R2049 (open-debt item 390, the `shm` half) — the SHM ESTABLISHMENT leg, and
-    # the only witness in this family with NO wz process and no `z_get` either.
-    # `shared-memory` is absent from zenoh's `default` set, so the stock oracle
-    # has no `Shm` ext compiled in at all; the variant that does installs
-    # `zenohd` ALONE, so the dialer is a SECOND zenohd rather than an example.
-    #
-    # The `interop` job closes that by provisioning the shared-memory zenohd
-    # and setting WZ_ZENOHD_SHM_REQUIRE on this step, which turns the absence
-    # into a panic inside `zenohd_shm_binary`; a machine that has not built
-    # the variant still skips, and says so.
-    wz_test_args wz-integration-tests zenoh_shm_body_foreign_witness
-    _runci_guarded_test "Ewirez stock-zenoh shm bodies" \
-        timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        || return 1
-    echo "  Ewirez: the SHM establishment walker read bytes two stock zenohd wrote"
-
-    # R2050 (open-debt item 390, the JOIN half) — the MULTICAST leg, and the
-    # only one in this family with no proxy and no second process: a group needs
-    # no relay, so the test joins it and records. It is also the only
-    # ONE-DIRECTIONAL capture here, correctly so, because a Join is an
-    # announcement rather than an exchange.
-    #
-    # It needs the stock oracle only (no variant), but it needs the HOST to pass
-    # multicast on loopback and it binds a group port with SO_REUSEADDR, so it
-    # is kept last: a machine that cannot do either fails HERE rather than
-    # anywhere ambiguous.
-    wz_test_args wz-integration-tests zenoh_join_qos_foreign_witness
-    _runci_guarded_test "Ewirez stock-zenoh join qos" \
-        timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        || return 1
-    echo "  Ewirez: the Join qos table read bytes a stock zenohd broadcast"
-
-    # `transport/multicast/compression/enabled` — the group's batches against a stock zenohd
-    # at the pin (1.10.2 is the first release that reads the key): what it beacons is read,
-    # what a compressing wz member beacons is listed, a member that disagrees about the wrap
-    # is not, and a control that a plain member of a plain group is listed.
-    wz_test_args wz-integration-tests zenoh_multicast_compression_foreign_witness
-    _runci_guarded_test "Ewirez stock-zenoh multicast compression" \
-        timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        || return 1
-    echo "  Ewirez: a stock zenohd and wz read each other's compressed group batches"
-
-    # Open-debt item 175 -- the CLOSE SCOPE of an established session. Layer Z's
-    # close scope witness reads the establishment reject; this reads the Close a
-    # stock zenoh client writes when it drops a session it established with
-    # zenohd. Needs zenohd and the core examples only.
-    wz_test_args wz-integration-tests zenoh_close_scope_foreign_witness
-    _runci_guarded_test "Ewirez stock-zenoh close scope" \
-        timeout "$EWIREZ_WITNESS_BUDGET" \
-        env WZ_ZENOH_CORE_EXAMPLES_DIR="$core_examples_dir" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        || return 1
-    echo "  Ewirez: a stock zenoh session's Close of an established session was read"
-
-    # R2051 (open-debt item 378) — the TIMESTAMP leg, and the only one in this
-    # family with THREE processes and TWO implementations on the wire: pico
-    # publishes, zenohd stamps while routing, pico subscribes. It therefore
-    # needs the pico CLI as well as zenohd, which is why it sits after the legs
-    # that need only the latter.
-    #
-    # The stamp is a Put body's INLINE field, not the network `timestamp`
-    # extension: zenoh reads that extension and never writes it (every
-    # `ext_tstamp = Some` upstream is in a decoder), so the extension form has
-    # no reachable foreign producer at all. The test asserts its ABSENCE too.
-    wz_test_args wz-integration-tests zenoh_timestamp_ext_foreign_witness
-    _runci_guarded_test "Ewirez stock-zenoh timestamp" \
-        timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        || return 1
-    echo "  Ewirez: the timestamp walker read the stamp a stock zenohd added"
+    _runci_legs_close
 }
 
 layer_e_ap_demo_round_trip() {
