@@ -11809,11 +11809,13 @@ layer_c1sb_switchboard_crates() {
 # why that test feeds fixed buffers and is the reason this arm caught the
 # first draft of it.
 layer_c1ca_cargo_test_derived_initial_sn() {
-    _runci_guarded_test "C1ca initial_sn" \
+    _runci_legs_open C1ca || return 1
+    _runci_leg initial-sn -- _runci_guarded_test "C1ca initial_sn" \
         cargo test -p wz-session-core --no-default-features --features codec-open-body \
-        --lib initial_sn --quiet || return 1
-    _runci_guarded_test "C1ca derived_initial_sn" \
-        cargo test -p wz-runtime-tokio --lib derived_initial_sn --quiet || return 1
+        --lib initial_sn --quiet
+    _runci_leg derived-initial-sn -- _runci_guarded_test "C1ca derived_initial_sn" \
+        cargo test -p wz-runtime-tokio --lib derived_initial_sn --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1cb — the INITIATOR's InitAck admission rules (R311y817) ──
@@ -12828,8 +12830,9 @@ layer_c1i_cargo_test_scouting() {
     # leg — its `wz-session-core` row is `hook`-scoped and already carries both
     # codecs, so pre-push runs them. That was ASKED of the census rather than
     # worked out by hand, which is the point of having it.
-    _runci_guarded_test C1i \
-        cargo test -p wz-runtime-tokio --features scouting-active --lib scouting_glue --quiet || return 1
+    _runci_legs_open C1i || return 1
+    _runci_leg scouting-glue -- _runci_guarded_test C1i \
+        cargo test -p wz-runtime-tokio --features scouting-active --lib scouting_glue --quiet
     # R2611 — the ASK-side fan-out: one socket per multicast interface, which is
     # what both references do and wz did not.
     #
@@ -12838,9 +12841,10 @@ layer_c1i_cargo_test_scouting() {
     # that assert the egress pin assert a rule the build does not have — the
     # selector warns and leaves the socket unpinned, so N "fan-out" sockets all
     # leave by the default route. Those two arms are `#[cfg]`-gated on it.
-    _runci_guarded_test "C1i scout fan-out" \
+    _runci_leg scout-fan-out -- _runci_guarded_test "C1i scout fan-out" \
         cargo test -p wz-runtime-tokio --features scouting-active,locator-iface \
         --lib scouting_fanout --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1k — cargo test ... --features scouting-static ──────────
@@ -26991,34 +26995,39 @@ layer_c1bv_dynamic_volume_loading() {
     # `dynamic_volume::` tests against them, so their absence is its failure and
     # not a skip. Same door, same scoping, as Layer C1bp's; see the note there.
     local -x WZ_EXAMPLE_CDYLIB_REQUIRE=1
+    _c1bv_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1bv || return 1
     # The two cdylibs. wz-volume-example is what the host loads; wz-plugin-example
     # is the honest NEGATIVE — a real loadable shared object that exports
     # `wz_plugin_entry` and no `wz_volume_entry`, which is the leg that justifies
     # the two ABIs having distinct entry symbols.
-    (cd crates && cargo build -p wz-volume-example -p wz-plugin-example --quiet) || return 1
+    _runci_leg example-cdylibs -- _c1bv_cargo build -p wz-volume-example -p wz-plugin-example --quiet
     # The ABI contract's own gate: the compatibility check is a pure function, so
     # it is unit-testable exhaustively in a way the e2e cannot be — a mismatched
     # ABI needs a volume built against a different contract. It checks TWO layout
     # fingerprints (vtable AND StoredEntry), unlike the plugin ABI, because this
     # one passes a struct BY POINTER.
-    (cd crates && cargo test -p wz-volume-abi --quiet) || return 1
+    _runci_leg volume-abi-tests -- _c1bv_cargo test -p wz-volume-abi --quiet
     # The host: dlopen, the gate, the mirror rebuild, put/delete/entries across the
     # boundary, and the out-of-band counters that establish the host really called
     # THROUGH the vtable. Drives the REAL `.so` built above.
-    _runci_guarded_test "C1bv host" \
+    _runci_leg host --after example-cdylibs -- _runci_guarded_test "C1bv host" \
         cargo test -p wz-storage-volumes \
-        --features storage-mgr-dynamic-volume-loading --lib --quiet dynamic_volume:: || return 1
+        --features storage-mgr-dynamic-volume-loading --lib --quiet dynamic_volume::
     # The WIRE half: the storage-add payload's volume selection, which is what
     # makes a loaded volume reachable from a foreign client at all.
-    _runci_guarded_test "C1bv wire" \
+    _runci_leg wire -- _runci_guarded_test "C1bv wire" \
         cargo test -p wz-admin --features adminspace-config-hotreload \
-        --lib --quiet adminspace::tests::config_hotreload:: || return 1
-    (cd crates && cargo clippy -p wz-storage-volumes \
-        --features storage-mgr-dynamic-volume-loading --all-targets -- -D warnings) || return 1
-    (cd crates && cargo clippy -p wz-runtime-tokio --no-default-features \
-        --features storage-mgr-dynamic-volume-loading --all-targets -- -D warnings) || return 1
-    (cd crates && cargo clippy -p wz-volume-abi -p wz-volume-example --all-targets \
-        -- -D warnings) || return 1
+        --lib --quiet adminspace::tests::config_hotreload::
+    _runci_leg storage-volumes-clippy -- _c1bv_cargo clippy -p wz-storage-volumes \
+        --features storage-mgr-dynamic-volume-loading --all-targets -- -D warnings
+    _runci_leg runtime-tokio-clippy -- _c1bv_cargo clippy -p wz-runtime-tokio --no-default-features \
+        --features storage-mgr-dynamic-volume-loading --all-targets -- -D warnings
+    _runci_leg volume-abi-clippy -- _c1bv_cargo clippy -p wz-volume-abi -p wz-volume-example --all-targets \
+        -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer E14 — §5.24 dynamic storage volume against a real zenoh-pico ───
