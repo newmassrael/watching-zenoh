@@ -58,9 +58,9 @@ impl SendWait {
     }
 
     /// The wait of a message that may not be dropped and stands in no line of the faces it waits
-    /// on: a write of the changes kept under a take (`Session::write_kept`), which no send that
-    /// waits in a line is passed over for, nor is it passed over for one
-    /// (`Session::passes_over_kept`), and which waits for its links' room whoever is ahead.
+    /// on: a write of the changes kept under a take (`Session::write_kept`), whose operation stood
+    /// behind the sends waiting before its take, and which is passed over for none of them after
+    /// it (`Session::passes_over_kept`).
     #[cfg(wz_send_lock)]
     pub(super) const fn outside_lines() -> Self {
         Self {
@@ -392,13 +392,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether a write of the changes an operation kept under its take (`Self::write_kept_on`)
     /// passes over the face at place `at`, as one with no room: only for what the session's reader
     /// owes the face's link (`Self::owed_first`), which no send that waits for room goes before. It
-    /// stands in no line of the sends that wait for room: a declaration is not queued behind the
-    /// data a session sends, as zenoh sends it at the priority of control
-    /// (`commons/zenoh-protocol/src/network/mod.rs` @
-    /// `Self::new(Priority::Control, CongestionControl::DEFAULT_DECLARE, false);`),
-    /// and the changes kept are written in the order they were kept by whichever operation writes
-    /// them. Nor is it passed over for a chain its own name keeps (`keeps_chain`), as
-    /// [`Self::passes_over`] is not.
+    /// stands in no line: its operation stood behind the sends that waited before its take
+    /// (`Self::behind_waiting_sends`), and the changes kept are written in the order they were
+    /// kept by whichever operation writes them, so a line of writers would hold one behind the
+    /// changes another writes for it. Nor is it passed over for a chain its own name keeps
+    /// (`keeps_chain`), as [`Self::passes_over`] is not.
     #[cfg(wz_send_lock)]
     pub(super) fn passes_over_kept(&self, at: usize, keeps_chain: impl FnOnce() -> bool) -> bool {
         #[cfg(wz_behind_waiters)]

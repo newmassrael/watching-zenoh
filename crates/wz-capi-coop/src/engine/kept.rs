@@ -375,7 +375,7 @@ impl KeptChanges {
             if entry.from > text_to {
                 self.text
                     .copy_within(entry.from..entry.from.saturating_add(entry.len), text_to);
-                let by = u32::try_from(entry.from - text_to).unwrap_or(u32::MAX);
+                let by = u32::try_from(entry.from.saturating_sub(text_to)).unwrap_or(u32::MAX);
                 moved.change = entry
                     .change
                     .in_form(&mut Moving(by))

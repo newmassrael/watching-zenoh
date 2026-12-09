@@ -16112,7 +16112,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The decision of [`Self::planned`], its changes kept, then their write
-    /// (`Self::write_kept`): what `decide` answered, and whether the operation fails whole, by a
+    /// (`Self::write_kept`), the operation first standing behind the sends that wait for room on
+    /// the session's faces (`Self::behind_waiting_sends`) as every operation of this form does
+    /// before its take: what `decide` answered, and whether the operation fails whole, by a
     /// change the keep had no room for where `fails_short`, or by its declaration refused at the
     /// write.
     #[cfg(wz_send_lock)]
@@ -16122,6 +16124,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         fails_short: bool,
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
     ) -> Option<(U, bool)> {
+        #[cfg(wz_behind_waiters)]
+        self.behind_waiting_sends();
         let sender = self.chain_sender();
         let (decided, made) = self.live_on_link_kept(|core, tx, keep, links| {
             let mut legs = Legs::kept(tx, kept::Keeping::new(keep, links, sender, fails_short));
