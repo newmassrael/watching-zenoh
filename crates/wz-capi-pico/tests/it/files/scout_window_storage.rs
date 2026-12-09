@@ -5,7 +5,8 @@
 //! at once, on two threads or one asked from inside another's callback, each run a window of their
 //! own and find the node that answers, where one table the library kept made the second wait for
 //! the first or refused it. The Hellos are the test's own, sent from a socket of the scouting
-//! group (`super::scout_group`).
+//! group (`super::scout_group`). With `scout-storage` the window lies in storage the test lends
+//! through `zext_scout_in`, and the same holds of it.
 #![cfg(all(feature = "scout", target_os = "linux"))]
 
 use std::ffi::{c_void, CString};
@@ -17,6 +18,10 @@ use wz_capi_pico::scout::{
     z_closure_hello, z_closure_hello_move, z_hello_zid, z_loaned_hello_t, z_owned_closure_hello_t,
     z_scout, Z_CONFIG_MULTICAST_LOCATOR_KEY, Z_CONFIG_SCOUTING_TIMEOUT_KEY,
 };
+#[cfg(feature = "scout-storage")]
+use wz_capi_pico::scout::{zext_scout_in, zext_scout_storage_size};
+#[cfg(feature = "scout-storage")]
+use wz_capi_pico::z_config_loan;
 use wz_capi_pico::{
     z_config_default, z_config_loan_mut, z_config_move, z_owned_config_t, zp_config_insert, Z_OK,
 };
@@ -183,4 +188,154 @@ fn a_scout_on_another_thread_does_not_wait_for_one_that_runs() {
     assert!(took < Duration::from_millis(2_500), "{took:?}");
     assert_eq!(long.join().expect("the long scout"), Z_OK);
     assert!(answering.scouts() >= 1);
+}
+
+/// Storage a test lends a scout's window, aligned as the window asks.
+#[cfg(feature = "scout-storage")]
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+struct Aligned([u8; 16]);
+
+/// The bytes of `storage`, in order.
+#[cfg(feature = "scout-storage")]
+fn bytes_of(storage: &mut [Aligned]) -> &mut [u8] {
+    let len = std::mem::size_of_val(storage);
+    // SAFETY: `Aligned` is sixteen bytes and nothing else, so the chunks are `len` bytes in order.
+    unsafe { std::slice::from_raw_parts_mut(storage.as_mut_ptr().cast::<u8>(), len) }
+}
+
+/// The bytes `zext_scout_storage_size` answers for a scout of `config`.
+#[cfg(feature = "scout-storage")]
+unsafe fn storage_size(config: &z_owned_config_t) -> usize {
+    let mut need = 0usize;
+    assert_eq!(
+        zext_scout_storage_size(z_config_loan(config), &mut need),
+        Z_OK
+    );
+    need
+}
+
+/// Scout with `config` through `zext_scout_in` over the first `len` bytes of `storage`, each
+/// Hello's zid kept: what the door answered, and the zids.
+#[cfg(feature = "scout-storage")]
+unsafe fn scout_in(
+    mut config: z_owned_config_t,
+    storage: &mut [Aligned],
+    len: usize,
+) -> (i8, Vec<[u8; 16]>) {
+    assert!(len <= std::mem::size_of_val(storage));
+    let seen = Mutex::new(Vec::new());
+    let mut closure: z_owned_closure_hello_t = std::mem::zeroed();
+    assert_eq!(
+        z_closure_hello(
+            &mut closure,
+            Some(keep_zid),
+            None,
+            &seen as *const Mutex<Vec<[u8; 16]>> as *mut c_void,
+        ),
+        Z_OK
+    );
+    let answered = zext_scout_in(
+        z_config_move(&mut config),
+        z_closure_hello_move(&mut closure),
+        std::ptr::null(),
+        storage.as_mut_ptr().cast(),
+        len,
+    );
+    (answered, seen.into_inner().expect("the zids"))
+}
+
+/// A scout through `zext_scout_in` finds the node `z_scout` finds (the CONTROL), writes nothing
+/// past the bytes `zext_scout_storage_size` answered, and holds nothing once it returns: the same
+/// storage zeroed and scouted again finds the same node. Turned red by a window laid past the size
+/// the door answers, or one that keeps what it needs anywhere but the storage it is lent.
+#[cfg(feature = "scout-storage")]
+#[test]
+fn a_scout_in_lent_storage_finds_what_z_scout_finds_and_holds_nothing_after() {
+    let _program = crate::programs::admit();
+    let port = free_port();
+    let answering = Answering::on(GROUP, port);
+    answering.answer_with(hello(&NODE, LOCATOR));
+    let group = group_at(GROUP, port);
+    let seen = Mutex::new(Vec::new());
+    // SAFETY: the zids outlive the scout, which consumes the config and the closure.
+    let control = unsafe {
+        scout_with(
+            scouting(&group, 500),
+            keep_zid,
+            &seen as *const Mutex<Vec<[u8; 16]>> as *mut c_void,
+        )
+    };
+    assert_eq!(
+        (control, seen.into_inner().expect("the zids")),
+        (Z_OK, vec![NODE_ID]),
+        "CONTROL: z_scout found the node"
+    );
+    // SAFETY: the config is the test's, let go of by the scout below.
+    let (config, need) = unsafe {
+        let config = scouting(&group, 500);
+        let need = storage_size(&config);
+        (config, need)
+    };
+    assert!(need > 0);
+    let mut storage = vec![Aligned([0xA5; 16]); need.div_ceil(16).saturating_add(1)];
+    let mut config = Some(config);
+    for round in 0..2 {
+        // SAFETY: the config is handed over and consumed; the storage is the test's for the call.
+        let scouted = unsafe {
+            let config = config.take().unwrap_or_else(|| scouting(&group, 500));
+            scout_in(config, &mut storage, need)
+        };
+        assert_eq!(scouted, (Z_OK, vec![NODE_ID]), "round {round}");
+        assert!(
+            bytes_of(&mut storage)
+                .get(need..)
+                .is_some_and(|past| past.iter().all(|byte| *byte == 0xA5)),
+            "round {round}: nothing past the size answered is written"
+        );
+        if let Some(lent) = bytes_of(&mut storage).get_mut(..need) {
+            lent.fill(0);
+        }
+    }
+    assert!(
+        answering.scouts() >= 3,
+        "each scout sent a Scout of its own"
+    );
+}
+
+/// A scout through `zext_scout_in` on one thread runs its window while another thread's runs a
+/// longer one over storage of its own, and finds the node that answers it well before the longer
+/// one ends. Turned red by a window that waits for memory another thread's window holds.
+#[cfg(feature = "scout-storage")]
+#[test]
+fn a_scout_in_its_own_storage_does_not_wait_for_another_threads() {
+    let _program = crate::programs::admit();
+    let quiet = group_at(GROUP, free_port());
+    let port = free_port();
+    let answering = Answering::on(GROUP, port);
+    answering.answer_with(hello(&NODE, LOCATOR));
+    // SAFETY: the config is consumed by the scout, over storage the thread holds for the call.
+    let long = std::thread::spawn(move || unsafe {
+        let config = scouting(&quiet, 3_000);
+        let need = storage_size(&config);
+        let mut storage = vec![Aligned([0; 16]); need.div_ceil(16)];
+        scout_in(config, &mut storage, need).0
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let started = Instant::now();
+    // SAFETY: as the thread's.
+    let scouted = unsafe {
+        let config = scouting(&group_at(GROUP, port), 500);
+        let need = storage_size(&config);
+        let mut storage = vec![Aligned([0; 16]); need.div_ceil(16)];
+        scout_in(config, &mut storage, need)
+    };
+    let took = started.elapsed();
+    assert_eq!(
+        scouted,
+        (Z_OK, vec![NODE_ID]),
+        "the scout ran its window while the other ran"
+    );
+    assert!(took < Duration::from_millis(2_500), "{took:?}");
+    assert_eq!(long.join().expect("the long scout"), Z_OK);
 }

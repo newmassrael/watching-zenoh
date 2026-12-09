@@ -4,8 +4,8 @@
  *
  * zext/memory.h -- where the library's memory lies: fixed pools for its
  * objects, channels in the program's memory, the TLS library's memory, the
- * most memory a session holds, an advanced publisher's history and a session's
- * region.
+ * most memory a session holds, an advanced publisher's history, a session's
+ * region and a scout's window.
  *
  * Part of zext.h, whose opening comment states the rules every declaration
  * here follows; a program includes zext.h after zenoh-pico.h.
@@ -869,6 +869,45 @@ ZEXT_API z_result_t ZEXT_CALL zext_session_region_get_state(
     const void *base, zext_session_region_state_t *out);
 #endif
 
+/* ================================================ a scout's window in the program's memory
+ *
+ * A scout's window, its table of the Hellos it is answered with and the
+ * buffer it reads each datagram into, lies in memory lent for the call alone:
+ * z_scout lays it in its own frame, and zext_scout_in in storage the program
+ * lends. The library keeps no window of its own, so no image carries a
+ * scout's memory past a scout, and two scouts, on two threads or one asked
+ * from inside another's callback, each over memory of its own, wait for
+ * nothing. Present only in a build with the scout-storage capability and
+ * Z_FEATURE_SCOUTING.
+ *
+ * zext_scout_storage_size answers, in out, the bytes a scout of config takes
+ * under the limits its policies resolve to, as z_open resolves them: Z_OK;
+ * ZEXT_ERR_NULL for a NULL config or out; the code z_open answers for a
+ * config whose policies or limits the build refuses. out is 0 on each error.
+ * The config is read, not consumed. Ask the size at run time: the window is
+ * the library's, and a later library may lay it out otherwise.
+ *
+ * zext_scout_in is z_scout with the window laid in the len bytes at storage,
+ * aligned to 16, that the program lends for the call: when it returns,
+ * nothing of the scout is held and the storage is the program's again. It
+ * answers as z_scout does, and ZEXT_ERR_NULL for a NULL storage, Z_EINVAL
+ * for storage not aligned to 16 and ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a len
+ * under what zext_scout_storage_size answers for config, each before
+ * anything is sent or written at storage; config and callback are consumed
+ * as z_scout consumes them.
+ *
+ * Requires: the scout-storage capability and Z_FEATURE_SCOUTING. Since
+ * revision @abi-revision. */
+#if defined(ZEXT_FEATURE_SCOUT_STORAGE) && ZEXT_FEATURE_SCOUT_STORAGE == 1 && \
+    defined(Z_FEATURE_SCOUTING) && Z_FEATURE_SCOUTING == 1
+ZEXT_API z_result_t ZEXT_CALL zext_scout_storage_size(
+    const z_loaned_config_t *config, size_t *out);
+ZEXT_API z_result_t ZEXT_CALL zext_scout_in(z_moved_config_t *config,
+                                            z_moved_closure_hello_t *callback,
+                                            const z_scout_options_t *options,
+                                            void *storage, size_t len);
+#endif /* ZEXT_FEATURE_SCOUT_STORAGE */
+
 /* ================================================ pointer types of the functions */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_object_pool_storage_size_t)(
@@ -980,6 +1019,16 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_session_region_t)(
     z_loaned_config_t *config, void *base, size_t len);
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_region_get_state_t)(
     const void *base, zext_session_region_state_t *out);
+
+typedef z_result_t (ZEXT_CALL *zext_pfn_scout_storage_size_t)(
+    const z_loaned_config_t *config, size_t *out);
+
+/* The functions that name zenoh-pico's scouting types. */
+#if defined(Z_FEATURE_SCOUTING) && Z_FEATURE_SCOUTING == 1
+typedef z_result_t (ZEXT_CALL *zext_pfn_scout_in_t)(
+    z_moved_config_t *config, z_moved_closure_hello_t *callback,
+    const z_scout_options_t *options, void *storage, size_t len);
+#endif
 
 /* The functions that name zenoh-pico's advanced publication types. */
 #if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \

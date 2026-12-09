@@ -1020,6 +1020,66 @@ struct Lent {
     len: usize,
 }
 
+/// The bytes `zext_scout_in` takes for a scout of `config`, in `out`: its window's table of
+/// Hellos and the buffer it reads each datagram into, under the limits `config`'s policies
+/// resolve to, as `z_open` resolves them. `Z_OK`; `Z_ERR_NULL` for a null `out` or `config`;
+/// the open's code for a config whose policies or limits the build refuses. `out` is 0 on each
+/// error. The config is read, not consumed.
+///
+/// # Safety
+/// `config` is null or a live loaned config; `out` is null or writable.
+#[cfg(feature = "scout-storage")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_scout_storage_size(
+    config: *const crate::abi::z_loaned_config_t,
+    out: *mut usize,
+) -> ZResult {
+    crate::ffi::guarded(|| {
+        if out.is_null() {
+            return crate::result::Z_ERR_NULL;
+        }
+        // SAFETY: the caller's: `out` is writable and `config` null or live.
+        unsafe {
+            out.write(0);
+            let Some(cfg) =
+                crate::abi::handle_ref::<crate::abi::z_loaned_config_t, ConfigState>(config)
+            else {
+                return crate::result::Z_ERR_NULL;
+            };
+            match crate::session::resolve_snapshots(&cfg.policies) {
+                Ok((_, limits)) => {
+                    out.write(window::storage::bytes(&limits));
+                    crate::result::Z_OK
+                }
+                Err(code) => code,
+            }
+        }
+    })
+}
+
+/// `z_scout` with its window laid in `len` bytes at `storage` that the program lends for the
+/// call, in place of `z_scout`'s own frame: when it returns, nothing of the scout is held and the
+/// storage is the program's again. It answers as `z_scout` does, and `Z_ERR_NULL` for a null
+/// `storage`, `Z_EINVAL` for storage not aligned to 16 and `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a
+/// `len` under what `zext_scout_storage_size` answers for the config, each before anything is
+/// sent or written at `storage`; the config and the closure are consumed on every answer but
+/// `Z_EINVAL` for either null, as `z_scout` consumes them.
+///
+/// # Safety
+/// As `z_scout`'s; `storage` is null or `len` writable bytes nothing else reaches during the call.
+#[cfg(feature = "scout-storage")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_scout_in(
+    config: *mut crate::abi::z_moved_config_t,
+    callback: *mut z_moved_closure_hello_t,
+    options: *const z_scout_options_t,
+    storage: *mut c_void,
+    len: usize,
+) -> ZResult {
+    // SAFETY: the caller's.
+    unsafe { scout_lent(config, callback, options, Lent { at: storage, len }) }
+}
+
 /// The body of `z_scout` and `zext_scout_in`: the scout over the window laid in `storage`,
 /// `config` and `callback` consumed on every answer but `Z_EINVAL` for either null.
 ///
@@ -1918,6 +1978,134 @@ mod tests {
                 .all(|(at, byte)| lent.contains(&at) || *byte == 0xA5),
             "nothing is written outside the storage"
         );
+    }
+
+    /// A config loaned as a program loans one, over `cfg`, which outlives it.
+    #[cfg(feature = "scout-storage")]
+    fn loaned(cfg: &ConfigState) -> crate::abi::z_loaned_config_t {
+        crate::abi::z_loaned_config_t {
+            handle: core::ptr::from_ref(cfg).cast_mut().cast(),
+            _pad: [core::ptr::null_mut(); 3],
+        }
+    }
+
+    /// `zext_scout_storage_size` answers the bytes a window of the config's limits takes, at most
+    /// what `z_scout`'s frame holds, and `Z_ERR_NULL` with 0 in `out` for no config or a null
+    /// one, and for no `out`. Turned red by an answer that is not the window's bytes, or an error
+    /// that leaves `out` as it was.
+    #[cfg(feature = "scout-storage")]
+    #[test]
+    fn the_storage_size_is_what_a_window_of_the_configs_limits_takes() {
+        let cfg = ConfigState::default();
+        let config = loaned(&cfg);
+        let mut out = 7usize;
+        // SAFETY: the loaned config and `out` are live locals.
+        let answered = unsafe { zext_scout_storage_size(&config, &mut out) };
+        assert_eq!(answered, crate::result::Z_OK);
+        assert_eq!(out, default_window_bytes());
+        assert!(
+            out <= window::storage::MOST,
+            "the frame of z_scout holds it"
+        );
+        // SAFETY: as above; a null `out` is refused before anything is read.
+        let answered = unsafe { zext_scout_storage_size(&config, core::ptr::null_mut()) };
+        assert_eq!(answered, crate::result::Z_ERR_NULL);
+        let unset = crate::abi::z_loaned_config_t {
+            handle: core::ptr::null_mut(),
+            _pad: [core::ptr::null_mut(); 3],
+        };
+        for config in [core::ptr::null(), core::ptr::from_ref(&unset)] {
+            let mut out = 7usize;
+            // SAFETY: `config` is null or a live local, `out` a live local.
+            let answered = unsafe { zext_scout_storage_size(config, &mut out) };
+            assert_eq!(answered, crate::result::Z_ERR_NULL, "{config:?}");
+            assert_eq!(out, 0, "an error writes 0 in out");
+        }
+    }
+
+    /// `zext_scout_storage_size` of a config whose policies the build refuses answers the open's
+    /// `Z_ERR_CONFIG_INVALID_VALUE` with 0 in `out`, as `z_scout` refuses that config. Only a
+    /// build with the policy doors holds a statement to refuse. Turned red by a size answered for
+    /// a config no scout runs.
+    #[cfg(all(feature = "scout-storage", feature = "config-policy"))]
+    #[test]
+    fn the_storage_size_of_a_config_the_open_refuses_is_refused() {
+        use crate::config_policy::Against;
+        let policies = match PolicyStatements::against_the_resolution() {
+            Against::Refused(refused) => refused,
+            // A build whose every value the resolution admits refuses no statement to a scout.
+            Against::Admitted(admitted) => {
+                assert!(crate::session::resolve_policy(&admitted).is_ok());
+                return;
+            }
+        };
+        let cfg = ConfigState {
+            policies,
+            ..ConfigState::default()
+        };
+        let config = loaned(&cfg);
+        let mut out = 7usize;
+        // SAFETY: the loaned config and `out` are live locals.
+        let answered = unsafe { zext_scout_storage_size(&config, &mut out) };
+        assert_eq!(answered, crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+        assert_eq!(out, 0);
+    }
+
+    /// `zext_scout_in` over exactly the bytes `zext_scout_storage_size` answers runs its window
+    /// to its end and writes nothing past them; a byte short is refused with
+    /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` before anything is written, and both consume the config and
+    /// drop the closure once. Over the host's sockets, on a group nobody answers. Turned red by a
+    /// door that lays the window past the size it answers, or one that refuses the size it answers.
+    #[cfg(all(feature = "scout-storage", feature = "os-host"))]
+    #[test]
+    fn a_scout_in_the_answered_size_runs_and_a_byte_short_is_refused() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        let cfg = ConfigState::default();
+        let mut need = 0usize;
+        // SAFETY: the loaned config and `need` are live locals.
+        let sized = unsafe { zext_scout_storage_size(&loaned(&cfg), &mut need) };
+        assert_eq!(sized, crate::result::Z_OK);
+        for (len, expected) in [
+            (need, crate::result::Z_OK),
+            (
+                need.saturating_sub(1),
+                crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+            ),
+        ] {
+            let mut held = vec![Aligned([0xA5; 16]); need.div_ceil(16).saturating_add(1)];
+            let drops = AtomicUsize::new(0);
+            let mut config = quiet_config("50");
+            let mut closure = counted_closure(&drops);
+            // SAFETY: both values are live locals the door consumes; the storage is the test's,
+            // `len` bytes from its start.
+            let answered = unsafe {
+                zext_scout_in(
+                    &mut config,
+                    &mut closure,
+                    core::ptr::null(),
+                    held.as_mut_ptr().cast(),
+                    len,
+                )
+            };
+            assert_eq!(answered, expected, "{len} bytes of {need}");
+            assert_eq!(
+                drops.load(Ordering::SeqCst),
+                1,
+                "the closure's drop ran once"
+            );
+            assert!(config._this.handle.is_null(), "the config was consumed");
+            let bytes: Vec<u8> = held.iter().flat_map(|chunk| chunk.0).collect();
+            let written = if answered == crate::result::Z_OK {
+                len
+            } else {
+                0
+            };
+            assert!(
+                bytes.iter().skip(written).all(|byte| *byte == 0xA5),
+                "nothing is written past what the window was lent"
+            );
+        }
     }
 
     /// Two threads that scout at once both complete, each over a window of its own, and neither is
