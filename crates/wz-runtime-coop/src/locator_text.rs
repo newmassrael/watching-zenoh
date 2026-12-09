@@ -424,7 +424,12 @@ fn parts_view(view: EndpointView<'_>, link: NamedLink) -> Result<EndpointView<'_
         return Ok(view);
     }
     if metadata {
-        metadata_part(view.metadata, matches!(link, NamedLink::Ip(LinkProto::Udp)))?;
+        let reader = if matches!(link, NamedLink::Ip(LinkProto::Udp)) {
+            MetadataReader::Udp
+        } else {
+            MetadataReader::Link
+        };
+        metadata_part(view.metadata, reader)?;
     }
     #[cfg(feature = "stream-socket-buffers")]
     if config {
@@ -455,21 +460,52 @@ fn reads_config(config: &str, link: NamedLink) -> bool {
     }
 }
 
+/// How the link an endpoint names reads its `?metadata` span beside the keys every link here reads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MetadataReader {
+    /// A link that reads none of the span's keys itself: what it offers is the QoS band and
+    /// class alone, read by the transport whatever the protocol.
+    Link,
+    /// A `udp/` link, which carries no reliable class (upstream's reliable UDP link).
+    Udp,
+    /// A `quic/` link, which reads the class (`rel`) and how it carries its frames
+    /// (`multistream`, `mixed_rel`) itself (`quic_carriage`).
+    #[cfg(feature = "quic")]
+    Quic,
+}
+
+impl MetadataReader {
+    /// Whether some reader here takes `key`: the QoS band and class on every link, and the keys
+    /// a link of this kind reads itself.
+    fn knows(self, key: &str) -> bool {
+        match key {
+            "prio" | "rel" => true,
+            #[cfg(feature = "quic")]
+            "multistream" | "mixed_rel" => self == Self::Quic,
+            _ => false,
+        }
+    }
+}
+
 /// An endpoint's `?metadata` span read as every link here reads it, whatever its scheme. Upstream's
 /// endpoint carries a span of any keys and each of its links and its transport read the keys they
 /// know of it (`commons/zenoh-protocol/src/core/endpoint.rs` @ `pub fn metadata(&self) -> Metadata<'_> {`),
-/// so a key no reader here knows is passed over, as upstream passes it over, and a span upstream
-/// does not read as `key=value` pairs, no pair or a pair with no key, names no endpoint
-/// ([`DialRefused::BadAddress`]). The keys known are the QoS band and class, `prio` and `rel`,
-/// which upstream's transport reads into the link's `QoSLink` state whatever the protocol
-/// (`io/zenoh-transport/src/unicast/establishment/ext/qos.rs` @ `let metadata = endpoint.metadata();`).
-/// A build with the QoS metadata of a link (`session-extqos`) reads them as the session core reads
-/// them (`wz_session_core::extqos::qos_link_from_metadata`): a value upstream refuses is
-/// [`DialRefused::BadAddress`]; `rel=1` on `udp/` (`udp`), which names upstream's reliable UDP
-/// link, which this engine does not carry, is [`DialRefused::Unsupported`]. A build without it
-/// refuses a span that states either as [`DialRefused::Unsupported`]: its link would offer
-/// another band or class than the one the text asked for.
-fn metadata_part(metadata: &str, udp: bool) -> Result<(), DialRefused> {
+/// so a key no reader here knows is passed over, as upstream passes it over, and told once to the
+/// process's diagnostics (`tell_passed_over`); a span upstream does not read as `key=value`
+/// pairs, no pair or a pair with no key, names no endpoint ([`DialRefused::BadAddress`]). The
+/// keys known are the QoS band and class, `prio` and `rel`, which upstream's transport reads into
+/// the link's `QoSLink` state whatever the protocol
+/// (`io/zenoh-transport/src/unicast/establishment/ext/qos.rs` @ `let metadata = endpoint.metadata();`),
+/// and the keys the link itself reads (`MetadataReader`). A build with the QoS metadata of a
+/// link (`session-extqos`) reads the band and the class as the session core reads them
+/// (`wz_session_core::extqos::qos_link_from_metadata`): a value upstream refuses is
+/// [`DialRefused::BadAddress`]; `rel=1` on `udp/`, which names upstream's reliable UDP link,
+/// which this engine does not carry, is [`DialRefused::Unsupported`]. A build without it refuses a
+/// span that states a band, or a class a link does not read itself, as
+/// [`DialRefused::Unsupported`]: its link would offer another band or class than the one the text
+/// asked for.
+fn metadata_part(metadata: &str, reader: MetadataReader) -> Result<(), DialRefused> {
+    use wz_session_core::locator::config_span_keys;
     if !pairs_well_formed(metadata) {
         return Err(DialRefused::BadAddress);
     }
@@ -478,21 +514,45 @@ fn metadata_part(metadata: &str, udp: bool) -> Result<(), DialRefused> {
         use wz_session_core::reliability::Reliability;
         let stated = wz_session_core::extqos::qos_link_from_metadata(metadata)
             .map_err(|_| DialRefused::BadAddress)?;
-        if udp && stated.and_then(|stated| stated.reliability) == Some(Reliability::Reliable) {
-            return Err(DialRefused::Unsupported);
-        }
-        Ok(())
-    }
-    #[cfg(not(feature = "session-extqos"))]
-    {
-        let _ = udp;
-        if wz_session_core::locator::config_span_keys(metadata)
-            .any(|key| matches!(key, "prio" | "rel"))
+        if reader == MetadataReader::Udp
+            && stated.and_then(|stated| stated.reliability) == Some(Reliability::Reliable)
         {
             return Err(DialRefused::Unsupported);
         }
-        Ok(())
     }
+    #[cfg(not(feature = "session-extqos"))]
+    {
+        #[cfg(feature = "quic")]
+        let link_reads_class = reader == MetadataReader::Quic;
+        #[cfg(not(feature = "quic"))]
+        let link_reads_class = false;
+        if config_span_keys(metadata)
+            .any(|key| key == "prio" || (key == "rel" && !link_reads_class))
+        {
+            return Err(DialRefused::Unsupported);
+        }
+    }
+    if let Some(key) = config_span_keys(metadata).find(|key| !reader.knows(key)) {
+        tell_passed_over(key);
+    }
+    Ok(())
+}
+
+/// Whether a key passed over has been told: the first one is, once for the process, as a dial
+/// reads its endpoint again at each attempt and a reader is called more than once for one text.
+static PASSED_OVER_TOLD: crate::atomic::AtomicBool = crate::atomic::AtomicBool::new(false);
+
+/// Tell the process's diagnostics that a `?metadata` key no link here reads was passed over, the
+/// first time one is: whether this call told it.
+fn tell_passed_over(key: &str) -> bool {
+    if PASSED_OVER_TOLD.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    wz_session_core::diag_warn!(
+        "endpoint metadata key `{key}` is read by no link here and is passed over, as upstream's \
+         links pass over a key they do not read; later such keys are passed over untold"
+    );
+    true
 }
 
 /// Whether a `key=value;...` span is one upstream reads: some pair, and a key before the `=` of
@@ -511,7 +571,7 @@ fn tail_past_metadata(view: &EndpointView<'_>) -> Result<bool, DialRefused> {
     if view.metadata.is_empty() {
         return Ok(view.tail);
     }
-    metadata_part(view.metadata, false)?;
+    metadata_part(view.metadata, MetadataReader::Link)?;
     Ok(!view.config.is_empty())
 }
 
@@ -596,17 +656,12 @@ fn socket_addr<const IPV6: bool>(
 /// upstream refuses is [`DialRefused::BadAddress`], the text naming no link either reads.
 #[cfg(feature = "quic")]
 fn quic_carriage(view: &EndpointView<'_>, datagrams: bool) -> Result<QuicCarriage, DialRefused> {
-    use wz_session_core::locator::{config_span_keys, config_span_value};
+    use wz_session_core::locator::config_span_value;
     if !view.config.is_empty() {
         return Err(DialRefused::Unsupported);
     }
-    if !view.metadata.is_empty() && !pairs_well_formed(view.metadata) {
-        return Err(DialRefused::BadAddress);
-    }
-    // The link reads `rel` itself; the band is the QoS reader's alone.
-    if !cfg!(feature = "session-extqos") && config_span_keys(view.metadata).any(|key| key == "prio")
-    {
-        return Err(DialRefused::Unsupported);
+    if !view.metadata.is_empty() {
+        metadata_part(view.metadata, MetadataReader::Quic)?;
     }
     // Upstream parses `rel` as a `u8` and compares it with its two classes
     // (`commons/zenoh-protocol/src/core/mod.rs` @ `impl FromStr for Reliability {`).
@@ -615,9 +670,6 @@ fn quic_carriage(view: &EndpointView<'_>, datagrams: bool) -> Result<QuicCarriag
         Some(Ok(0)) => true,
         Some(_) => return Err(DialRefused::BadAddress),
     };
-    #[cfg(feature = "session-extqos")]
-    wz_session_core::extqos::qos_link_from_metadata(view.metadata)
-        .map_err(|_| DialRefused::BadAddress)?;
     if best_effort || datagrams {
         return quic_datagrams();
     }
@@ -650,7 +702,7 @@ fn serial_endpoint(endpoint: &str) -> Result<Locator, DialRefused> {
         SerialTextError::EmptyAddress | SerialTextError::BadNumber(_) => DialRefused::BadAddress,
     })?;
     if !read.metadata.is_empty() {
-        metadata_part(read.metadata, false)?;
+        metadata_part(read.metadata, MetadataReader::Link)?;
     }
     let line = match read.address {
         SerialAddress::Device(path) => {
@@ -678,7 +730,7 @@ fn unixpipe_endpoint(endpoint: &str) -> Result<Locator, DialRefused> {
         UnixpipeTextError::EmptyPath | UnixpipeTextError::BadFileMask(_) => DialRefused::BadAddress,
     })?;
     if !read.metadata.is_empty() {
-        metadata_part(read.metadata, false)?;
+        metadata_part(read.metadata, MetadataReader::Link)?;
     }
     let path = UnixpipePath::new(read.path).ok_or(DialRefused::BadAddress)?;
     Ok(Locator::Unixpipe(UnixpipeLocator {
@@ -2065,5 +2117,37 @@ mod tests {
                 parse_locator("serial//dev/ttyUSB0#baudrate=9600")
             );
         }
+    }
+
+    /// The keys a reader takes: the QoS band and class on every link, and how a QUIC link carries
+    /// its frames on that link alone, so the same key beside another scheme is passed over. Turned
+    /// red by a reader that tells a key some link reads as passed over, or takes a QUIC key on
+    /// another link.
+    #[test]
+    fn a_key_a_link_reads_itself_is_known_to_its_kind_alone() {
+        for reader in [MetadataReader::Link, MetadataReader::Udp] {
+            std::assert!(reader.knows("prio") && reader.knows("rel"), "{reader:?}");
+            std::assert!(!reader.knows("meta"), "{reader:?}");
+            std::assert!(!reader.knows("multistream"), "{reader:?}");
+        }
+        #[cfg(feature = "quic")]
+        for key in ["prio", "rel", "multistream", "mixed_rel"] {
+            std::assert!(MetadataReader::Quic.knows(key), "{key}");
+        }
+    }
+
+    /// A key passed over is told once for the process: once any reading has told one, a later one
+    /// is passed over untold, however many dials read their text again. Turned red by a reader
+    /// that tells each key it passes over, which a redial would repeat at each attempt.
+    #[test]
+    fn a_passed_over_key_is_told_once_for_the_process() {
+        let _ = tell_passed_over("meta");
+        std::assert!(!tell_passed_over("meta"));
+        std::assert!(!tell_passed_over("another"));
+        std::assert_eq!(
+            parse_locator("tcp/127.0.0.1:7447?meta=x"),
+            parse_locator("tcp/127.0.0.1:7447"),
+            "a key told before is passed over all the same"
+        );
     }
 }
