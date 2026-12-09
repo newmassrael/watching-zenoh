@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/local-ci-gates", "watching-zenoh/build-and-verify"]
+decision = '''
+C4 and C4b build each preset and each subset as its own ledger leg.
+A preset that fails to build no longer stops the presets after it.
+'''
+changes = '''
+legs-push-b-1209: C4 runs one leg per preset, C4b one per consumer subset.
+legs-push-b-1209: runci_leg_ledger_gate leaves a loop leg's name to run time.
+legs-push-b-1209: two selftest arms added for loop legs, 30 to 32.
+'''
+verification = '''
+legs-push-b-1209: wz-verify runci_leg_ledger tests 6 passed.
+legs-push-b-1209: the gate run over this repository passed, 1 test.
+legs-push-b-1209: clippy of wz-verify, shellcheck and fifteen static gates pass.
+Static gates and merge_keeps_parents_gate run on the merged tree.
+The pre-push hook of the queue integrator judges the batch.
+'''
+carry = '''
+P2c and P3 follow: fixture legs, then the no-fail-fast census with its 88 calls.
+'''
