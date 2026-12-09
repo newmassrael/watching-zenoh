@@ -566,8 +566,11 @@ export CARGO_TERM_PROGRESS_WHEN="${CARGO_TERM_PROGRESS_WHEN:-never}"
 # the final verdict — is flushed before we exit: zero omission. The tee also
 # writes to the original stdout, so console + hook output is unchanged, and the
 # real exit code is preserved. Opt out with RUNCI_NO_SELF_LOG=1.
+# The directory is named whether or not the run logs itself: a failing lane keeps its files under
+# it (`run_layer`), and the test harness a lane runs reads it from the environment.
+RUNCI_LOG_DIR="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/crates/target/run-ci-logs}"
+export RUNCI_LOG_DIR
 if [[ "${RUNCI_NO_SELF_LOG:-0}" != "1" ]]; then
-    RUNCI_LOG_DIR="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/crates/target/run-ci-logs}"
     mkdir -p "$RUNCI_LOG_DIR"
     RUNCI_LOG_FILE="${RUNCI_LOG_FILE:-$RUNCI_LOG_DIR/run-ci-$(date +%Y%m%d-%H%M%S)-$$.log}"
     exec > >(tee "$RUNCI_LOG_FILE") 2>&1
@@ -1600,6 +1603,43 @@ _runci_lane_mktemp() {
     mktemp "$@" "$_RUNCI_LANE_TMP/f.XXXXXX"
 }
 
+# What a failing lane leaves for the one who reads it, so a red is read from its own run and not
+# from a rerun that may not fail. Each lane gets `RUNCI_FAILED_DIR` (`$RUNCI_LOG_DIR/failed/<lane>`):
+# a test harness that fails writes its children's captures there (`ChildGuard` in
+# crates/wz-integration-tests), and the lane's own files are moved there before they are removed.
+# A lane that passes keeps nothing, and the hosted jobs upload the log directory when they fail
+# (.github/actions/keep-run-ci-logs). Panics carry their backtrace, and a wz demo a test spawns
+# logs at `debug` into the capture the test already takes (`demo_log_filter` keeps the witness
+# modules at `info` whatever is asked). Not on Windows, where a capture is read in one call of at
+# most a megabyte (`CAPTURE_READ_CHUNK`), which a demo's `debug` output can outgrow.
+_runci_lane_evidence_open() {
+    export RUST_BACKTRACE="${RUST_BACKTRACE:-1}"
+    case "${OSTYPE:-}" in
+        msys* | cygwin* | win*) ;;
+        *) export WZ_TEST_DEMO_LOG="${WZ_TEST_DEMO_LOG:-debug}" ;;
+    esac
+    export RUNCI_FAILED_DIR="$RUNCI_LOG_DIR/failed/$1"
+    _runci_lane_evidence_drop
+}
+
+_runci_lane_evidence_drop() {
+    if [[ -e "$RUNCI_FAILED_DIR" ]]; then
+        chmod -R u+rwX "$RUNCI_FAILED_DIR" 2>/dev/null
+        rm -rf "$RUNCI_FAILED_DIR"
+    fi
+}
+
+_runci_lane_evidence_keep() {
+    if [[ -n "$_RUNCI_LANE_TMP" && -d "$_RUNCI_LANE_TMP" ]] \
+        && mkdir -p "$RUNCI_FAILED_DIR" \
+        && mv "$_RUNCI_LANE_TMP" "$RUNCI_FAILED_DIR/lane-files"; then
+        _RUNCI_LANE_TMP=""
+    fi
+    if [[ -d "$RUNCI_FAILED_DIR" ]]; then
+        echo "[$(_runci_ts)] INFO  what the failing lane left is kept in $RUNCI_FAILED_DIR" >&2
+    fi
+}
+
 _runci_lane_tmp_end() {
     if [[ -n "$_RUNCI_LANE_TMP" ]]; then
         # A fixture may leave a directory closed to its owner (C0g's hand-back leg makes one on
@@ -1632,6 +1672,7 @@ run_layer() {
     fi
     echo "[$(_runci_ts)] INFO  ──── Layer $name ────"
     local start=$SECONDS
+    _runci_lane_evidence_open "$name"
     _RUNCI_TEST_LAYER="$name"
     if ! _RUNCI_TEST_SETS="$(mktemp -d)"; then
         echo "[$(_runci_ts)] ERROR Layer $name FAIL (no temporary directory for its test names)" >&2
@@ -1677,6 +1718,7 @@ run_layer() {
             FAILED_LAYERS+=("$name (test record)")
             return 1
         fi
+        _runci_lane_evidence_drop
         echo "[$(_runci_ts)] INFO  Layer $name pass ($((SECONDS - start))s)"
         # R2275 — the reading can REFUSE the pass it just read (a lane that
         # printed nothing at all). It has already named the lane in
@@ -1689,6 +1731,7 @@ run_layer() {
         local rc=$?
         trap - DEBUG
         set +T
+        _runci_lane_evidence_keep
         _runci_lane_tmp_end
         echo "[$(_runci_ts)] ERROR Layer $name FAIL (rc=$rc, $((SECONDS - start))s)" >&2
         _runci_test_sets_end
@@ -3006,6 +3049,11 @@ layer_c0_test_discipline() {
     # checkout is in Layer Z, which provisions one.
     _runci_leg family_notice_gate.selftest -- python3 scripts/lib/family_notice_gate.py --selftest
     _runci_leg family_notice_gate --after family_notice_gate.selftest -- python3 scripts/lib/family_notice_gate.py --check
+    # A lane that fails keeps what its run said and its hosted job uploads it: the directory
+    # run_layer gives each lane, the harness's guard that writes into it, and the keep step that
+    # ends every lane job are held to each other.
+    _runci_leg failed_lane_evidence_gate.selftest -- python3 scripts/lib/failed_lane_evidence_gate.py --selftest
+    _runci_leg failed_lane_evidence_gate --after failed_lane_evidence_gate.selftest -- python3 scripts/lib/failed_lane_evidence_gate.py --check
     # The logic census's COVERAGE gate. `docs/zenoh-logic-as-sce-kinds.md` classifies the
     # hand-written protocol logic slice by slice, and its first six slices were scoped by hand:
     # the cooperative engine's C ABI, the MCU network stacks and more were outside it with

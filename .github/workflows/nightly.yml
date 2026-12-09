@@ -361,6 +361,12 @@ jobs:
         # every exit path; a hosted runner's checkout is discarded either way.
         run: bash scripts/run-ci.sh --layer C0mut
 
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
   # ─────────────────────────────────────────────────────────────────
   # R2163 — the NON-DEFAULT job. Layer C1cn peeled off `ci`.
   #
@@ -596,6 +602,12 @@ jobs:
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
 
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
   # ─────────────────────────────────────────────────────────────────
   # The VERDICT of the census, joined from its shards. A shard lists units (a
   # member's population, a set of its legs) and judges nothing, because one
@@ -655,6 +667,12 @@ jobs:
       - name: Budget margin — this job's own clock
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 600 90 20 '${{ job.status }}'
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   # ─────────────────────────────────────────────────────────────────
   # The BUILDS of Layer C1cn, peeled off its last census shard. On run 40429162789
@@ -764,6 +782,12 @@ jobs:
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
 
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
   # Layer C1pl, in a job of its own: a repository that pins wz builds the pico C library under its
   # own name by reference to wz's build (examples/pinned-library, docs/design/capi-library-shipping.md
   # section 5.6). Three release builds of the library (wz's own, the fixture's from a path pin and from
@@ -821,6 +845,12 @@ jobs:
       - name: Layer C1pl — a pinning repository's C library, built by reference
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'pinned-library/C1pl') }}
         run: bash scripts/run-ci.sh --layer C1pl
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   # Layer Zpu, in a job of its own: zenoh-pico's own programs on the release profile's POSIX library
   # without std (release-proof row L23), each scenario with zenoh-pico in the library's place first
@@ -912,6 +942,12 @@ jobs:
         timeout-minutes: 130
         run: bash scripts/run-ci.sh --layer Zpu
 
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
   # Layers C1pw and C1pd, in a job of their own: each release profile's library (the two arms of
   # configs/profiles/host-peer-ext-admin*.conf) compiled for x64 Windows, its debug and its release
   # build (C1pw), then linked as the packager links its DLL and read as the packager reads it
@@ -973,6 +1009,12 @@ jobs:
         # leave the other's link unjudged.
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'pico-windows-release/C1pd') }}
         run: bash scripts/run-ci.sh --layer C1pd
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   # Layer Z8, in a job of its own: upstream's integration tests (`zenoh/tests`, at the pin) run
   # against the patched family, a file at a time, and the report is held to `docs/z8-expected.tsv`
@@ -1100,6 +1142,12 @@ jobs:
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 2400 90 20 '${{ job.status }}'
 
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
   # The examples bridge of Layer Z8: upstream's example programs of the pinned tag, built over the
   # patched family and run as the scenarios of `docs/z8-examples-expected.tsv` say (the part
   # `examples` of `z8_upstream_suite.py parts`). It is the matrix's other half: the shards run the
@@ -1168,6 +1216,12 @@ jobs:
       - name: Budget margin — this job's own clock
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 2400 90 20 '${{ job.status }}'
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   # ─────────────────────────────────────────────────────────────────
   # R2165 — the PASSIVE-DISSECTION job, peeled off `feature-gates` when that
@@ -1333,6 +1387,12 @@ jobs:
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
 
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
   # The measured verification of the cooperative engine's crates (docs/verification.md), a lane a
   # job: line and branch coverage held to deploy/coverage_floor.json, ThreadSanitizer,
   # AddressSanitizer and the Miri interpreter, each over the tests of the crates in the feature sets
@@ -1386,6 +1446,12 @@ jobs:
             target/verify/coverage/uncovered.txt
           if-no-files-found: ignore
 
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
   verify-tsan:
     name: ThreadSanitizer over the tests and the C programs (Layer Vtsan)
     needs: plan
@@ -1427,6 +1493,12 @@ jobs:
         continue-on-error: true
         run: bash scripts/run-ci.sh --layer Vtsan
 
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
   verify-asan:
     name: AddressSanitizer over the tests and the C programs (Layer Vasan)
     needs: plan
@@ -1457,6 +1529,12 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'verify-asan/Vasan') }}
         run: bash scripts/run-ci.sh --layer Vasan
 
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
   verify-miri:
     name: the arena and lock units under Miri (Layer Vmiri)
     needs: plan
@@ -1486,6 +1564,12 @@ jobs:
       - name: Layer Vmiri — the units under the interpreter
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'verify-miri/Vmiri') }}
         run: bash scripts/run-ci.sh --layer Vmiri
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   # The consumer bundles' offline build entry (deploy/offline-build.json),
   # measured: every bundle is built in a bwrap sandbox with no network, no .git
@@ -1567,6 +1651,12 @@ jobs:
         # floor guessed before the first run would fail a job for being fast.
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 2700 90
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   # ─────────────────────────────────────────────────────────────────
   # R3464 — the NON-DEFAULT TEST LEGS job, peeled off the `dissect` job above.
@@ -1759,6 +1849,12 @@ jobs:
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
 
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
   # ─────────────────────────────────────────────────────────────────
   # Layer C1bzr — the docs resolve in the REDUCED configurations, C1bz's other direction.
   #
@@ -1924,6 +2020,12 @@ jobs:
         # fifth of its budget should hand the budget back (fewer shards).
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   reduced-docs-settle:
     name: reduced-configuration docs, every shard together (Layer C1bzr settle)
@@ -2108,6 +2210,12 @@ jobs:
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1200 90 20 '${{ job.status }}'
 
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
   # Layer C0det, every Python selftest run twice; scripts/run-ci.sh says why it is a lane of its
   # own. Its two legs ran in `gate-provenance` (ci.yml), about 480 s there on hosted run
   # 47750295603, and the selftests run here on what that job gave them for it: the whole history
@@ -2157,6 +2265,12 @@ jobs:
       - name: Budget margin — this job's own clock
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   # Layer FM -- every model of docs/formal judged by the judge of the SCE revision wz pins,
   # `sce-codegen formal models --manifest` for each manifest (docs/formal/README.md, section 6). The
@@ -2232,3 +2346,9 @@ jobs:
       - name: Budget margin — this job's own clock
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 3600 90 20 '${{ job.status }}'
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
