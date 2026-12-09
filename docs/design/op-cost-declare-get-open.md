@@ -621,6 +621,54 @@ Each step is one commit, measured against the tip before it with `put`, `get` an
 where it is every operation's and with its own operation otherwise, and reverted where it does not
 reduce. The expected figures are of the readings above, not measurements.
 
+### 16.4 Held back for their size: steps 8 and 11
+
+Both are held back, not dropped: each saves instructions by a body of its own beside the general one,
+and the bytes it adds meet the size ratchets, which are not raised.
+
+- **Step 8.** The shipped library's `dispatch_network_message_in` is 1,174 bytes, 311 instructions,
+  of which a frame runs about 150 (its own 177 to 189 an operation): the statistics, the barrier and
+  the deferral are not compiled in that form, and what is left is the gate, the limits, the lock and
+  the arguments laid out for `TxRoute::write`. The four bodies are apart on purpose: one copy of the
+  dispatch for each kind of message cost 7 KB on a host build (the comment above `as_encoder`'s
+  use). The put's send layer is 165 over zenoh-pico's in all (section 16.1), its encode the cheaper.
+  Joining the bodies or adding a path that skips them adds bytes for at most that.
+- **Step 11.** A body for the plain `z_get` beside `get_on` (582 of its own a get) is a second copy
+  of the issue, every reach of it (groups, the router, the session's own queryables) decided again
+  for one shape.
+
+Each is taken up again where the size lane leaves room, or where a structure is found that removes the
+work from the one body instead of adding a second.
+
+### 16.5 Step 9 as built: one memo of the let-go's inputs
+
+Read on the get at `56ef247d45`: each of a get's five let-goes ran both memos' fast path
+(`ports_again_us`, which only a due read anew calls, 0 a get), `left_dues` 49 and
+`publish_verdicts` 37 of their own each, two calls with their prologues, two `Option` records of
+inputs loaded, compared and kept apart, and the count of the faces' writes and the links' read twice.
+A prepared put takes no hold since `2d6d5e90b9`, so the put does not gain by this step.
+
+The design first named a word every writer of an input moves with its own count. Its writers are
+the faces' table (`Supervisor`, `wz-runtime-coop`: every `face_mut`, `place_mut` and
+`faces_mut`, 155 callers), the session's tables (`wz-session-core`), the ledger, the periodic
+jobs and the lost tokens' retractions: to reach one word, each would be handed it at every call,
+or keep a pointer into the state that holds it, which a `&mut` of that state forbids, and the
+session keeps no heap to share it from. What is built instead reads the inputs where they lie,
+all fields of the one state, once:
+
+- `LetGoInputs` is the verdicts' inputs and the due's, one record, kept in `EngineHalf::let_go_at`
+  by the let-go that wrote, and compared inline in `CoreGuard::letting_go`; equal, the let-go writes
+  nothing, as zenoh-pico's unlock writes nothing.
+- Moved, the one out-of-line body publishes at the inputs read (`publish_verdicts_at`, which reads
+  nothing again) and writes the due, each behind its own memo as before.
+- A write that asks the next let-go to publish clears both memos (`EngineHalf::republish`), and a
+  publish under a hold clears the let-go's, so a let-go never skips a publish it was asked for.
+- In the tests, a let-go that skips checks that the verdicts stand at its inputs and that the due's
+  word holds what a let-go would write now (`check_let_go_skipped`), and a test forgets the
+  verdicts' memo alone to show the check fails (`tests::let_go`).
+
+Expected: about 60 a let-go, about 300 a get; the declarations and the open by their holds.
+
 ## 17. A declaration the session is told
 
 ### 17.1 The cell
