@@ -1399,8 +1399,10 @@ SCRIPTS_NOT_PLAYED = {
 # FAILs. A run without it (ci.yml's push) does not play them, since its failure there would read as
 # the library's.
 _PERF_END = ("zenoh-pico's z_perf_rx mostly does not print that its test ended: the samples stop reaching it "
-             "before the sender's last packet, with zenoh-pico on both sides (11 of 12 control plays of "
-             "Platform runs 47994178989, 48069704321 and 48121151063)")
+             "before the sender's last packet, with zenoh-pico on both sides and the stock router between them, "
+             "on either host (11 of 12 control plays of Platform runs 47994178989, 48069704321 and 48121151063 "
+             "on Windows; 2 of 2 of Nightly run 48298372495 on Linux, whose receiver counted the 262144 and "
+             "131072 byte runs and heard nothing once the 65536 byte run began)")
 # The scenarios above are judged on samples, at the error rates and on at most the pairs of the
 # classification of a failing lane (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md,
 # section 8.2, step 3; `sequential_rates`).
@@ -1426,6 +1428,8 @@ def _msvc_c_init(path: str) -> str:
             f"which C does not take as a constant and MSVC's cl refuses (C2099), whatever header it is "
             f"compiled against")
 HOST_CANNOT_CARRY = {
+    ("linux", "tests/z_perf_tx"): _PERF_END,
+    ("linux", "tests/z_perf_rx"): _PERF_END,
     ("windows", "tests/z_perf_tx"): _PERF_END,
     ("windows", "tests/z_perf_rx"): _PERF_END,
     ("windows", "tests/z_test_peer_multicast"): "zenoh-pico's four multicast peers end in a fail-fast abort "
