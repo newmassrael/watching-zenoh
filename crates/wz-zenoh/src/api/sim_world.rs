@@ -710,9 +710,9 @@ mod tests {
             world.pass();
         }
         assert_eq!(
-            (peers(), world.now_ns()),
+            (world.streams().1, world.now_ns()),
             (1, still),
-            "CONTROL: passes with the world's time standing still keep the peer"
+            "CONTROL: passes with the world's time standing still keep the stream"
         );
         // Read off the world: a question to a session is work of its turn, which would keep it
         // from resting and the world's time from moving on.
