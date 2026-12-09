@@ -1024,7 +1024,7 @@ impl<const RX: usize> GroupTransport for ZephyrGroupTransport<RX> {
         let Some(socket) = &self.socket else {
             return false;
         };
-        let group = self.group;
+        let group = joined_group(self.group, socket.local());
         loop {
             match socket.try_recv(&mut self.rx) {
                 // The board's address is asked only of a datagram from the group's port, the one
@@ -1045,6 +1045,18 @@ impl<const RX: usize> GroupTransport for ZephyrGroupTransport<RX> {
             }
         }
     }
+
+    // The group on the port its socket was bound to, while the group holds the socket.
+    fn group_addr(&self) -> Option<SocketAddr> {
+        let socket = self.socket.as_ref()?;
+        Some(joined_group(self.group, socket.local()))
+    }
+
+    // The one socket is bound to the wildcard address, so what a datagram carries as its source is
+    // the board's address of the group's family on that socket's port (`own_source`).
+    fn source_addr(&self) -> Option<SocketAddr> {
+        own_source(board_address(&self.group), self.group_addr()?)
+    }
 }
 
 /// The board's address of `group`'s family now, `None` while it has none or its stack lacks the
@@ -1060,6 +1072,12 @@ fn board_address(group: &SocketAddr) -> Option<IpAddr> {
         #[cfg(not(wz_net_ipv6))]
         SocketAddr::V6(_) => None,
     }
+}
+
+/// `group` as a socket bound at `bound` joined it: on the port the socket was given, which a group
+/// named on port 0 learns only from the bind.
+fn joined_group(group: SocketAddr, bound: SocketAddr) -> SocketAddr {
+    SocketAddr::new(group.ip(), bound.port())
 }
 
 /// The source every datagram this member sends to `group` carries: its one socket is bound to the
@@ -1103,6 +1121,32 @@ mod tests {
         assert_eq!(
             own_source(Some(IpAddr::V6(Ipv6Addr::LOCALHOST)), group),
             None
+        );
+    }
+
+    /// A group named on port 0 is joined on the port its wildcard socket was given, and so is
+    /// the source its member's datagrams carry; a group named on its port keeps it. The CONTROL
+    /// is the group named on its port. Turned red by a group read as named (`joined_group`),
+    /// which labels the group and its source on port 0.
+    #[test]
+    fn a_group_named_on_port_0_is_joined_on_the_port_its_socket_was_given() {
+        let named = SocketAddr::from((Ipv4Addr::new(224, 0, 0, 224), 0));
+        let bound = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 40_123));
+        let joined = joined_group(named, bound);
+        assert_eq!(
+            joined,
+            SocketAddr::from((Ipv4Addr::new(224, 0, 0, 224), 40_123))
+        );
+        let board = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 5));
+        assert_eq!(
+            own_source(Some(board), joined),
+            Some(SocketAddr::new(board, 40_123))
+        );
+        let on_port = SocketAddr::from((Ipv4Addr::new(224, 0, 0, 224), 7446));
+        assert_eq!(
+            joined_group(on_port, SocketAddr::from((Ipv4Addr::UNSPECIFIED, 7446))),
+            on_port,
+            "CONTROL: named on its port"
         );
     }
 
