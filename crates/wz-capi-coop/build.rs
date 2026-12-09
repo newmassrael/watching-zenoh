@@ -12,12 +12,22 @@
 //! for each step of a link and lets it go only while it hands a record out, and every send is made
 //! under it, as zenoh-pico's read task reads under its executor's lock.
 //!
+//! Where such a read task takes faces past the dial role's (`listen`, `group`) under the face's
+//! locks and `face-send-places` is not named, the build takes zenoh-pico's locks, as the cfg
+//! `wz_send_lock` reads it (docs/design/session-pico-preset.md, stage 1): the session's lock
+//! (`_mutex_inner`), one send lock for every face and group (`_mutex_tx`), taken before the
+//! session's lock by each send made under it and before every wait on a send place, and each
+//! face's read slot, which the read steps the face under with neither of the others held. Every
+//! face shares one send place, and no send is planned apart from the session's lock. The dial
+//! role's face alone keeps its own place apart from the session's lock, which is that one
+//! transport's transmit lock already.
+//!
 //! The environment may withhold the face's locks from a build whose target would give them
 //! (`WZ_COOP_VALUE_LOCKS=off`): the one-lock form of a `threads` image is then built on a host,
-//! whose tests have `std` and the lockset check. No feature can say it, since the target is what
-//! gives the locks; a leg of the non-default tests gate builds the crate's tests so. A build whose
-//! faces join a second link to their peer (`transport-multilink` with `listen`, the cfg
-//! `wz_face_joins`) keeps the form its target gives: the rows of a face's links share the face's
+//! whose tests have `std` and the lockset check, whatever the build names; a leg of the
+//! non-default tests gate builds the crate's tests so. A build whose faces join a second link to
+//! their peer (`transport-multilink` with `listen`, the cfg `wz_face_joins`) keeps the form its
+//! target and `face-send-places` give it: the rows of a face's links share the face's
 //! kernel, whose values a joined row's read reaches only as its handshake's, before the join, and a
 //! joined link goes under the send place of the face it joined, which the face's sends on it hold
 //! (the cfg `wz_joins_apart`, where those places are locks other threads wait on;
@@ -26,17 +36,18 @@
 //!
 //! And of how the direct form's sends hold the faces they send on, where the read takes faces
 //! past the dial role's (`listen`, `group`): each face's send place apart, taken before the
-//! session's lock, as the cfg `wz_face_places` reads it, where `face-send-places` is named or a
-//! read task beside the program's calls sends from another thread under the face's locks; else one
-//! place for every face, the session's lock, as the cfg `wz_one_send_place` reads it: the one
-//! thread of a form without `threads`, and the one-lock form, whose places are flags no thread
-//! takes but under the session's lock. A build whose only face is the dial role's has neither.
+//! session's lock, as the cfg `wz_face_places` reads it, where `face-send-places` is named and the
+//! build is not in the one-lock form; else one place for every face, the session's lock, as the
+//! cfg `wz_one_send_place` reads it: the one thread of a form without `threads`, the one-lock
+//! form, whose places are flags no thread takes but under the session's lock, and the send-lock
+//! form, whose places a send tries under the session's send lock. A build whose only face is the
+//! dial role's has neither.
 //! A hold of every face's send place kept across the program's calls (`transmit-hold`) is built,
 //! as the cfg `wz_transmit_hold` reads it, where those places are locks a read task beside the
 //! program's calls waits on: a `threads` build with the face's locks.
-//! Where a read task beside the program's calls steps the faces under the face's locks, an
-//! operation writes its sends to the faces after the session's lock, from a plan decided under it,
-//! as the cfg `wz_plans` reads it (`src/engine/plan.rs`). Where such a build reads from several
+//! Where a read task beside the program's calls steps the faces under the face's locks outside the
+//! send-lock form, an operation writes its sends to the faces after the session's lock, from a
+//! plan decided under it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`). Where such a build reads from several
 //! threads at once (`concurrent-reads`), the reads lead and follow each other on the reader's seat,
 //! as the cfg `wz_leaders` reads it (`src/engine/leader_seat.rs`). Where such a build answers
 //! queries (`queryable`), a Final a link has no room for stays in its query's row and is sent
@@ -120,6 +131,7 @@ fn main() {
         None => {}
     }
     println!("cargo:rustc-check-cfg=cfg(wz_one_lock)");
+    println!("cargo:rustc-check-cfg=cfg(wz_send_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
@@ -182,6 +194,13 @@ fn main() {
     if one_lock {
         println!("cargo:rustc-cfg=wz_one_lock");
     }
+    // zenoh-pico's locks where a read task steps faces past the dial role's under the face's locks
+    // and no face keeps a send place of its own: the session's, one transmit lock for every face
+    // (the session's send lock, taken before the session's), and each face's read slot.
+    let send_lock = threads && !one_lock && takes_faces && !set("CARGO_FEATURE_FACE_SEND_PLACES");
+    if send_lock {
+        println!("cargo:rustc-cfg=wz_send_lock");
+    }
     // A face's sends write on the links that joined it under the face's own place, which another
     // thread's send holds as it waits for nothing of the joined row's: such a link goes under that
     // place. In the one-lock form the session's lock holds both.
@@ -195,8 +214,7 @@ fn main() {
     }
     // A face's place is a lock of its own only where the face's locks are made: in the one-lock
     // form it is a flag the session's lock keeps, so every face shares that one place.
-    let face_places =
-        takes_faces && !one_lock && (threads || set("CARGO_FEATURE_FACE_SEND_PLACES"));
+    let face_places = takes_faces && !one_lock && set("CARGO_FEATURE_FACE_SEND_PLACES");
     if takes_faces {
         if face_places {
             println!("cargo:rustc-cfg=wz_face_places");
@@ -219,7 +237,7 @@ fn main() {
     // one face's place at a time, none held across faces: one thread has no one behind the lock,
     // so a plan buys nothing there and would cost its room in every session of an image without
     // a heap; in the one-lock form the write is made under that lock.
-    if threads && !one_lock {
+    if threads && !one_lock && !send_lock {
         println!("cargo:rustc-cfg=wz_plans");
         if set("CARGO_FEATURE_QUERYABLE") {
             println!("cargo:rustc-cfg=wz_finals_kept");
