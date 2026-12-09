@@ -3183,34 +3183,8 @@ layer_c0_test_discipline() {
     # The ceiling of the kit images under zenoh-pico's (docs/upstream-parity.md D8): the pairs read off
     # the matrix, the stack reader and the rule, over synthetic outputs. The ELF half is Layer Qzk's.
     _runci_leg pico_ceiling_gate.selftest -- python3 scripts/lib/pico_ceiling_gate.py --selftest
-    # The gate of the pico ABI performance matrix is Layer C0pm's, which a landing that moves it runs.
-    # The launcher the parity runs read a program's peak resident set through (fork_rss.c), built with cc
-    # and read from a runner that holds 200 MiB: the figure is the program's own, whether it ended or was
-    # stopped, a launcher killed hard leaves no program, and a program started without it has no figure.
-    _runci_leg parity.selftest -- python3 scripts/host-bench/parity.py --selftest
-    # The MCU speed matrix's gate (docs/mcu-speed-matrix.md): its readers and rules over synthetic consoles
-    # and runs, and the committed table held to the rows of the default matrix on its platform. The runs it
-    # judges are scripts/mcu-speed.sh's, which no lane makes until the table is filled from a first run.
-    _runci_leg mcu_speed.selftest -- python3 scripts/host-bench/mcu_speed.py --selftest
-    _runci_leg mcu_speed.table --after mcu_speed.selftest -- python3 scripts/host-bench/mcu_speed.py --check-table deploy/pico_perf_ceiling_mcu.json
-    # The AP superiority matrix (docs/ap-superiority-matrix.md, upstream-parity D13): its rules over
-    # synthetic readings, and the committed table held to the matrix's rows with a debt on each row that
-    # is not locked; a filled completeness row is held to the figure the tree states. The measuring run
-    # is a quiet host's (`ap_matrix.py run` judges each of its own), never a hosted runner's.
-    _runci_leg ap_matrix.selftest -- python3 scripts/host-bench/ap_matrix.py --selftest
-    _runci_leg ap_matrix.table --after ap_matrix.selftest -- python3 scripts/host-bench/ap_matrix.py --check-table deploy/ap_superiority.json
-    # The unicast batch size on the wire (`scripts/pico-compare.sh batch`): the reader of a stream's batches and
-    # of an InitSyn's advertised size, and the verdict of a cell, over synthetic bytes. The runs are a build
-    # host's, which builds zenoh-pico once per size.
-    _runci_leg batch_control.selftest -- python3 scripts/host-bench/batch_control.py --selftest
-    # The fan-in lane (`scripts/pico-compare.sh fanin`): the reader of the probe's lines and the judgement of
-    # a round (every sample put under block arrives; none corrupt, behind or foreign), over synthetic lines.
-    # The rounds are a build host's, which builds both Rust arms of the probe.
-    _runci_leg fanin.selftest -- python3 scripts/host-bench/fanin.py --selftest
-    # The stages of an operation of `scripts/pico-compare.sh opprofile`: the callgrind reader, the hand-up of a
-    # shared body's cost to its callers and the rules, over synthetic files, and the committed rules table read
-    # whole. The runs are a quiet host's, under callgrind.
-    _runci_leg op_stages.selftest -- python3 scripts/host-bench/op_stages.py --selftest
+    # The host benches' gates (perf matrix, MCU speed, AP superiority, parity, batch, fan-in, stages, heap
+    # sites, readiness) are Layer C0hb's, which a landing that moves them runs.
     # The upstream transport traces (`bx --command upstream-traces`, docs/formal/transport/upstream-traces.md):
     # the reader of wz-analyze's document and each scenario's judgement over synthetic documents, an empty
     # capture and a partial read among them, the loopback capture's pcap bytes and one-copy rule, and the
@@ -3221,13 +3195,6 @@ layer_c0_test_discipline() {
     # toolchain SCE pins read, and the admission by digest and the unpacking over literals. The
     # checker's own selftest needs those tools and runs in Layer FM, after the judge installs them.
     _runci_leg formal_tools.selftest -- python3 scripts/lib/formal_tools.py --selftest
-    # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
-    # every byte of the peak to the code that asked, over synthetic output. The runs (heap_sites.py) are a
-    # quiet host's.
-    _runci_leg massif_sites.selftest -- python3 scripts/host-bench/massif_sites.py --selftest
-    # What the host benches start a client side on: the kernel's table of each kind of socket (a TCP listener, a
-    # bound UDP socket, a listening AF_UNIX stream) read over synthetic tables and this process's own listener.
-    _runci_leg readiness.selftest -- python3 scripts/host-bench/readiness.py --selftest
     # R3449 -- the resource budget (a committed figure per image): each image whose worst chain
     # the stack gate commits has a row of figures the kit measured, the row copies that chain, and a
     # measured peak lies under it. No hardware here; `--measure` is the kit lane's.
@@ -5440,23 +5407,61 @@ layer_c0s_test_lane_discipline() {
     _runci_legs_close
 }
 
-# ─── Layer C0pm — the gate of the pico ABI performance matrix ───────
+# ─── Layer C0hb — the gates of the host benches ─────────────────────
 #
-# The gate of docs/pico-perf-matrix.md section 5 (upstream-parity D10): its reading and its rules over
-# synthetic runs, and the committed tables of W over P (of Linux, of each Windows width) held to the rows
-# of the default matrix, so a cell cannot join or leave either unseen. The runs it judges are a quiet
-# host's (`scripts/pico-compare.sh perf` judges each of its own); no hosted runner pins two sides of four
-# CPUs. A lane of its own rather than legs of C0 because C0 is postsubmit: as legs there, a landing that
-# changed perf_matrix.py was judged by nothing before it landed, and a selftest that could not run (a call
+# The readers and rules of the host benches under scripts/host-bench (the pico ABI performance matrix of
+# docs/pico-perf-matrix.md section 5, the MCU speed and AP superiority matrices, the parity, batch, fan-in,
+# stage and heap readers and the readiness wait they start on), each over synthetic input, and the
+# committed tables of the three matrices held to the rows of their default matrices, so a cell cannot join
+# or leave one unseen. The runs they judge are a quiet host's or a build host's, never a hosted runner's.
+# A lane of its own rather than legs of C0 because C0 is postsubmit: as legs there, a landing that changed
+# one of these modules was judged by nothing before it landed, and a selftest that could not run (a call
 # of its own `expect` with an argument it did not take) reached main. As a presubmit lane it is judged in
-# the fleet for every branch that moves what it reads. It reads the pinned Kconfig interpreter through
-# the build configuration's readers, as C0 does, so its job provisions kconfiglib.
-layer_c0pm_perf_matrix_gate() {
-    _runci_legs_open C0pm || return 1
+# the fleet for every branch that moves what it reads; the matrices' modules import perf_matrix.py, so one
+# lane holds them together. It reads the pinned Kconfig interpreter through the build configuration's
+# readers, as C0 does, and builds the parity launcher with cc, so its job provisions kconfiglib.
+layer_c0hb_host_bench_gates() {
+    _runci_legs_open C0hb || return 1
+    # The pico ABI performance matrix's gate: its reading and rules over synthetic runs, and the committed
+    # tables of W over P (of Linux, of each Windows width).
     _runci_leg perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --selftest
     _runci_leg perf_matrix.table --after perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --check-table deploy/pico_perf_ceiling.json
     _runci_leg perf_matrix.table_windows --after perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --check-table deploy/pico_perf_ceiling_windows.json
     _runci_leg perf_matrix.table_windows_x86 --after perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --check-table deploy/pico_perf_ceiling_windows_x86.json
+    # The launcher the parity runs read a program's peak resident set through (fork_rss.c), built with cc
+    # and read from a runner that holds 200 MiB: the figure is the program's own, whether it ended or was
+    # stopped, a launcher killed hard leaves no program, and a program started without it has no figure.
+    _runci_leg parity.selftest -- python3 scripts/host-bench/parity.py --selftest
+    # The MCU speed matrix's gate (docs/mcu-speed-matrix.md): its readers and rules over synthetic consoles
+    # and runs, and the committed table held to the rows of the default matrix on its platform. The runs it
+    # judges are scripts/mcu-speed.sh's, which no lane makes until the table is filled from a first run.
+    _runci_leg mcu_speed.selftest -- python3 scripts/host-bench/mcu_speed.py --selftest
+    _runci_leg mcu_speed.table --after mcu_speed.selftest -- python3 scripts/host-bench/mcu_speed.py --check-table deploy/pico_perf_ceiling_mcu.json
+    # The AP superiority matrix (docs/ap-superiority-matrix.md, upstream-parity D13): its rules over
+    # synthetic readings, and the committed table held to the matrix's rows with a debt on each row that
+    # is not locked; a filled completeness row is held to the figure the tree states. The measuring run
+    # is a quiet host's (`ap_matrix.py run` judges each of its own), never a hosted runner's.
+    _runci_leg ap_matrix.selftest -- python3 scripts/host-bench/ap_matrix.py --selftest
+    _runci_leg ap_matrix.table --after ap_matrix.selftest -- python3 scripts/host-bench/ap_matrix.py --check-table deploy/ap_superiority.json
+    # The unicast batch size on the wire (`scripts/pico-compare.sh batch`): the reader of a stream's batches and
+    # of an InitSyn's advertised size, and the verdict of a cell, over synthetic bytes. The runs are a build
+    # host's, which builds zenoh-pico once per size.
+    _runci_leg batch_control.selftest -- python3 scripts/host-bench/batch_control.py --selftest
+    # The fan-in lane (`scripts/pico-compare.sh fanin`): the reader of the probe's lines and the judgement of
+    # a round (every sample put under block arrives; none corrupt, behind or foreign), over synthetic lines.
+    # The rounds are a build host's, which builds both Rust arms of the probe.
+    _runci_leg fanin.selftest -- python3 scripts/host-bench/fanin.py --selftest
+    # The stages of an operation of `scripts/pico-compare.sh opprofile`: the callgrind reader, the hand-up of a
+    # shared body's cost to its callers and the rules, over synthetic files, and the committed rules table read
+    # whole. The runs are a quiet host's, under callgrind.
+    _runci_leg op_stages.selftest -- python3 scripts/host-bench/op_stages.py --selftest
+    # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
+    # every byte of the peak to the code that asked, over synthetic output. The runs (heap_sites.py) are a
+    # quiet host's.
+    _runci_leg massif_sites.selftest -- python3 scripts/host-bench/massif_sites.py --selftest
+    # What the host benches start a client side on: the kernel's table of each kind of socket (a TCP listener, a
+    # bound UDP socket, a listening AF_UNIX stream) read over synthetic tables and this process's own listener.
+    _runci_leg readiness.selftest -- python3 scripts/host-bench/readiness.py --selftest
     _runci_legs_close
 }
 
@@ -28645,7 +28650,7 @@ run_layer C0e layer_c0e_inventory_tag_reader || overall=1
 run_layer C0f layer_c0f_lane_demo_feature_restore || overall=1
 run_layer C0g layer_c0g_apt_ceiling || overall=1
 run_layer C0s layer_c0s_test_lane_discipline || overall=1
-run_layer C0pm layer_c0pm_perf_matrix_gate || overall=1
+run_layer C0hb layer_c0hb_host_bench_gates || overall=1
 run_layer C1 layer_c1_cargo_test || overall=1
 run_layer C1cap layer_c1cap_capture_shard || overall=1
 run_layer C1b layer_c1b_cargo_test_alloc || overall=1
