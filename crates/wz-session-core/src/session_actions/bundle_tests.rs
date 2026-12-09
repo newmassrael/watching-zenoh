@@ -9994,25 +9994,75 @@ mod namespace_egress {
 
 /// A liveliness get and a liveliness subscriber ask for the key expressions with the tokens under
 /// `liveliness-interest-keyexprs` = `ask` and for the tokens alone under `omit`, the session's
-/// value read where the Interest is written: the two frames differ in the `K` bit of the body
-/// header and nowhere else. Turned red by a send that asks `K` whatever the session's value.
+/// value read where the Interest is written, from its parts under `tx-lend-only` and from the
+/// owned message otherwise: the two frames differ in the `K` bit of the body header and nowhere
+/// else. Turned red by a send that asks `K` whatever the session's value.
 #[cfg(feature = "declare-interest")]
 #[test]
 fn a_liveliness_interest_asks_for_key_expressions_as_the_sessions_policy_says() {
+    use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot, TxSlotGrant};
     use crate::policy::LivelinessInterestKeyexprs;
+    use crate::qos::Priority;
+    use std::sync::Mutex;
+
+    /// A link that lends one slot and keeps each frame it is handed, as bytes or as a slot.
+    #[derive(Default)]
+    struct KeptFrames {
+        slot: Mutex<alloc::vec::Vec<u8>>,
+        sent: Mutex<alloc::vec::Vec<alloc::vec::Vec<u8>>>,
+    }
+
+    impl BoxedLinkDriver for KeptFrames {
+        fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            self.sent.lock().expect("the sends").push(bytes.to_vec());
+            LinkSendOutcome::Sent
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {}
+
+        fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+            // Wide enough for either Interest, whatever the session asks.
+            self.slot.lock().expect("the slot").resize(512, 0);
+            Some(TxSlotGrant {
+                slot: TxSlot(0),
+                headroom: 0,
+            })
+        }
+
+        fn tx_slot_storage(&self, _slot: TxSlot) -> (*mut u8, usize) {
+            let mut slot = self.slot.lock().expect("the slot");
+            (slot.as_mut_ptr(), slot.len())
+        }
+
+        fn tx_slot_send(
+            &self,
+            _slot: TxSlot,
+            start: usize,
+            len: usize,
+            _reliability: Reliability,
+            _priority: Priority,
+        ) -> LinkSendOutcome {
+            let written = self.slot.lock().expect("the slot")[start..start + len].to_vec();
+            self.sent.lock().expect("the sends").push(written);
+            LinkSendOutcome::Sent
+        }
+
+        fn tx_slot_abort(&self, _slot: TxSlot) {}
+    }
+
     let frames_for = |value: LivelinessInterestKeyexprs| {
-        let link = Arc::new(CountingLink::default());
+        let link = Arc::new(KeptFrames::default());
         let mut params = params();
         params
             .policy
             .select_liveliness_interest_keyexprs(value)
             .expect("the policy's domain holds every value");
-        let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
-            sink_of(&link),
-            params,
-            StillClock,
-        )
-        .expect("the heap has room");
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
         actions.enter_established();
         assert_eq!(
             actions.send_interest_liveliness_get(6, 0, Some("demo/alive")),
@@ -10022,7 +10072,7 @@ fn a_liveliness_interest_asks_for_key_expressions_as_the_sessions_policy_says() 
             actions.send_interest_liveliness_subscriber(7, true, 0, Some("demo/alive")),
             Ok(())
         );
-        let frames = link.frames.lock().expect("no write panicked").clone();
+        let frames = link.sent.lock().expect("the sends").clone();
         assert_eq!(frames.len(), 2, "{value:?}: one frame each");
         frames
     };
