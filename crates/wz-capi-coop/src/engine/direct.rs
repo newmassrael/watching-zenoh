@@ -6007,7 +6007,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How many joined links the faces count standing: each counted down at its link's loss,
     /// which may come before the row lets the link go (`Self::joined_links`).
-    #[cfg(all(wz_joins_apart, debug_assertions))]
+    #[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
     pub(crate) fn links_standing_joined(&self) -> usize {
         self.direct
             .walked()
@@ -6018,13 +6018,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How many rows of the table, walked or not, still hold a link that joined another row's
     /// face: a row whose face went is walked no more (`Self::joined_links`) while it may still
     /// hold the link, until its read lets the link go.
-    #[cfg(all(wz_joins_apart, debug_assertions))]
+    #[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
     pub(crate) fn rows_holding_joined_links(&self) -> usize {
         self.direct.iter().filter(|row| row.joined()).count()
     }
 
     /// The place of the first face a link of another row joined.
-    #[cfg(all(wz_joins_apart, debug_assertions))]
+    #[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
     pub(crate) fn joined_face_at(&self) -> Option<usize> {
         self.direct
             .walked()
