@@ -1601,7 +1601,12 @@ _runci_lane_mktemp() {
 }
 
 _runci_lane_tmp_end() {
-    [[ -z "$_RUNCI_LANE_TMP" ]] || rm -rf "$_RUNCI_LANE_TMP"
+    if [[ -n "$_RUNCI_LANE_TMP" ]]; then
+        # A fixture may leave a directory closed to its owner (C0g's hand-back leg makes one on
+        # purpose), and the removal must not depend on whether the code under test reopened it.
+        chmod -R u+rwX "$_RUNCI_LANE_TMP" 2>/dev/null
+        rm -rf "$_RUNCI_LANE_TMP"
+    fi
     _RUNCI_LANE_TMP=""
 }
 
@@ -3214,34 +3219,8 @@ layer_c0_test_discipline() {
     # The ceiling of the kit images under zenoh-pico's (docs/upstream-parity.md D8): the pairs read off
     # the matrix, the stack reader and the rule, over synthetic outputs. The ELF half is Layer Qzk's.
     _runci_leg pico_ceiling_gate.selftest -- python3 scripts/lib/pico_ceiling_gate.py --selftest
-    # The gate of the pico ABI performance matrix is Layer C0pm's, which a landing that moves it runs.
-    # The launcher the parity runs read a program's peak resident set through (fork_rss.c), built with cc
-    # and read from a runner that holds 200 MiB: the figure is the program's own, whether it ended or was
-    # stopped, a launcher killed hard leaves no program, and a program started without it has no figure.
-    _runci_leg parity.selftest -- python3 scripts/host-bench/parity.py --selftest
-    # The MCU speed matrix's gate (docs/mcu-speed-matrix.md): its readers and rules over synthetic consoles
-    # and runs, and the committed table held to the rows of the default matrix on its platform. The runs it
-    # judges are scripts/mcu-speed.sh's, which no lane makes until the table is filled from a first run.
-    _runci_leg mcu_speed.selftest -- python3 scripts/host-bench/mcu_speed.py --selftest
-    _runci_leg mcu_speed.table --after mcu_speed.selftest -- python3 scripts/host-bench/mcu_speed.py --check-table deploy/pico_perf_ceiling_mcu.json
-    # The AP superiority matrix (docs/ap-superiority-matrix.md, upstream-parity D13): its rules over
-    # synthetic readings, and the committed table held to the matrix's rows with a debt on each row that
-    # is not locked; a filled completeness row is held to the figure the tree states. The measuring run
-    # is a quiet host's (`ap_matrix.py run` judges each of its own), never a hosted runner's.
-    _runci_leg ap_matrix.selftest -- python3 scripts/host-bench/ap_matrix.py --selftest
-    _runci_leg ap_matrix.table --after ap_matrix.selftest -- python3 scripts/host-bench/ap_matrix.py --check-table deploy/ap_superiority.json
-    # The unicast batch size on the wire (`scripts/pico-compare.sh batch`): the reader of a stream's batches and
-    # of an InitSyn's advertised size, and the verdict of a cell, over synthetic bytes. The runs are a build
-    # host's, which builds zenoh-pico once per size.
-    _runci_leg batch_control.selftest -- python3 scripts/host-bench/batch_control.py --selftest
-    # The fan-in lane (`scripts/pico-compare.sh fanin`): the reader of the probe's lines and the judgement of
-    # a round (every sample put under block arrives; none corrupt, behind or foreign), over synthetic lines.
-    # The rounds are a build host's, which builds both Rust arms of the probe.
-    _runci_leg fanin.selftest -- python3 scripts/host-bench/fanin.py --selftest
-    # The stages of an operation of `scripts/pico-compare.sh opprofile`: the callgrind reader, the hand-up of a
-    # shared body's cost to its callers and the rules, over synthetic files, and the committed rules table read
-    # whole. The runs are a quiet host's, under callgrind.
-    _runci_leg op_stages.selftest -- python3 scripts/host-bench/op_stages.py --selftest
+    # The host benches' gates (perf matrix, MCU speed, AP superiority, parity, batch, fan-in, stages, heap
+    # sites, readiness) are Layer C0hb's, which a landing that moves them runs.
     # The upstream transport traces (`bx --command upstream-traces`, docs/formal/transport/upstream-traces.md):
     # the reader of wz-analyze's document and each scenario's judgement over synthetic documents, an empty
     # capture and a partial read among them, the loopback capture's pcap bytes and one-copy rule, and the
@@ -3252,13 +3231,6 @@ layer_c0_test_discipline() {
     # toolchain SCE pins read, and the admission by digest and the unpacking over literals. The
     # checker's own selftest needs those tools and runs in Layer FM, after the judge installs them.
     _runci_leg formal_tools.selftest -- python3 scripts/lib/formal_tools.py --selftest
-    # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
-    # every byte of the peak to the code that asked, over synthetic output. The runs (heap_sites.py) are a
-    # quiet host's.
-    _runci_leg massif_sites.selftest -- python3 scripts/host-bench/massif_sites.py --selftest
-    # What the host benches start a client side on: the kernel's table of each kind of socket (a TCP listener, a
-    # bound UDP socket, a listening AF_UNIX stream) read over synthetic tables and this process's own listener.
-    _runci_leg readiness.selftest -- python3 scripts/host-bench/readiness.py --selftest
     # R3449 -- the resource budget (a committed figure per image): each image whose worst chain
     # the stack gate commits has a row of figures the kit measured, the row copies that chain, and a
     # measured peak lies under it. No hardware here; `--measure` is the kit lane's.
@@ -5471,23 +5443,61 @@ layer_c0s_test_lane_discipline() {
     _runci_legs_close
 }
 
-# ─── Layer C0pm — the gate of the pico ABI performance matrix ───────
+# ─── Layer C0hb — the gates of the host benches ─────────────────────
 #
-# The gate of docs/pico-perf-matrix.md section 5 (upstream-parity D10): its reading and its rules over
-# synthetic runs, and the committed tables of W over P (of Linux, of each Windows width) held to the rows
-# of the default matrix, so a cell cannot join or leave either unseen. The runs it judges are a quiet
-# host's (`scripts/pico-compare.sh perf` judges each of its own); no hosted runner pins two sides of four
-# CPUs. A lane of its own rather than legs of C0 because C0 is postsubmit: as legs there, a landing that
-# changed perf_matrix.py was judged by nothing before it landed, and a selftest that could not run (a call
+# The readers and rules of the host benches under scripts/host-bench (the pico ABI performance matrix of
+# docs/pico-perf-matrix.md section 5, the MCU speed and AP superiority matrices, the parity, batch, fan-in,
+# stage and heap readers and the readiness wait they start on), each over synthetic input, and the
+# committed tables of the three matrices held to the rows of their default matrices, so a cell cannot join
+# or leave one unseen. The runs they judge are a quiet host's or a build host's, never a hosted runner's.
+# A lane of its own rather than legs of C0 because C0 is postsubmit: as legs there, a landing that changed
+# one of these modules was judged by nothing before it landed, and a selftest that could not run (a call
 # of its own `expect` with an argument it did not take) reached main. As a presubmit lane it is judged in
-# the fleet for every branch that moves what it reads. It reads the pinned Kconfig interpreter through
-# the build configuration's readers, as C0 does, so its job provisions kconfiglib.
-layer_c0pm_perf_matrix_gate() {
-    _runci_legs_open C0pm || return 1
+# the fleet for every branch that moves what it reads; the matrices' modules import perf_matrix.py, so one
+# lane holds them together. It reads the pinned Kconfig interpreter through the build configuration's
+# readers, as C0 does, and builds the parity launcher with cc, so its job provisions kconfiglib.
+layer_c0hb_host_bench_gates() {
+    _runci_legs_open C0hb || return 1
+    # The pico ABI performance matrix's gate: its reading and rules over synthetic runs, and the committed
+    # tables of W over P (of Linux, of each Windows width).
     _runci_leg perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --selftest
     _runci_leg perf_matrix.table --after perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --check-table deploy/pico_perf_ceiling.json
     _runci_leg perf_matrix.table_windows --after perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --check-table deploy/pico_perf_ceiling_windows.json
     _runci_leg perf_matrix.table_windows_x86 --after perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --check-table deploy/pico_perf_ceiling_windows_x86.json
+    # The launcher the parity runs read a program's peak resident set through (fork_rss.c), built with cc
+    # and read from a runner that holds 200 MiB: the figure is the program's own, whether it ended or was
+    # stopped, a launcher killed hard leaves no program, and a program started without it has no figure.
+    _runci_leg parity.selftest -- python3 scripts/host-bench/parity.py --selftest
+    # The MCU speed matrix's gate (docs/mcu-speed-matrix.md): its readers and rules over synthetic consoles
+    # and runs, and the committed table held to the rows of the default matrix on its platform. The runs it
+    # judges are scripts/mcu-speed.sh's, which no lane makes until the table is filled from a first run.
+    _runci_leg mcu_speed.selftest -- python3 scripts/host-bench/mcu_speed.py --selftest
+    _runci_leg mcu_speed.table --after mcu_speed.selftest -- python3 scripts/host-bench/mcu_speed.py --check-table deploy/pico_perf_ceiling_mcu.json
+    # The AP superiority matrix (docs/ap-superiority-matrix.md, upstream-parity D13): its rules over
+    # synthetic readings, and the committed table held to the matrix's rows with a debt on each row that
+    # is not locked; a filled completeness row is held to the figure the tree states. The measuring run
+    # is a quiet host's (`ap_matrix.py run` judges each of its own), never a hosted runner's.
+    _runci_leg ap_matrix.selftest -- python3 scripts/host-bench/ap_matrix.py --selftest
+    _runci_leg ap_matrix.table --after ap_matrix.selftest -- python3 scripts/host-bench/ap_matrix.py --check-table deploy/ap_superiority.json
+    # The unicast batch size on the wire (`scripts/pico-compare.sh batch`): the reader of a stream's batches and
+    # of an InitSyn's advertised size, and the verdict of a cell, over synthetic bytes. The runs are a build
+    # host's, which builds zenoh-pico once per size.
+    _runci_leg batch_control.selftest -- python3 scripts/host-bench/batch_control.py --selftest
+    # The fan-in lane (`scripts/pico-compare.sh fanin`): the reader of the probe's lines and the judgement of
+    # a round (every sample put under block arrives; none corrupt, behind or foreign), over synthetic lines.
+    # The rounds are a build host's, which builds both Rust arms of the probe.
+    _runci_leg fanin.selftest -- python3 scripts/host-bench/fanin.py --selftest
+    # The stages of an operation of `scripts/pico-compare.sh opprofile`: the callgrind reader, the hand-up of a
+    # shared body's cost to its callers and the rules, over synthetic files, and the committed rules table read
+    # whole. The runs are a quiet host's, under callgrind.
+    _runci_leg op_stages.selftest -- python3 scripts/host-bench/op_stages.py --selftest
+    # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
+    # every byte of the peak to the code that asked, over synthetic output. The runs (heap_sites.py) are a
+    # quiet host's.
+    _runci_leg massif_sites.selftest -- python3 scripts/host-bench/massif_sites.py --selftest
+    # What the host benches start a client side on: the kernel's table of each kind of socket (a TCP listener, a
+    # bound UDP socket, a listening AF_UNIX stream) read over synthetic tables and this process's own listener.
+    _runci_leg readiness.selftest -- python3 scripts/host-bench/readiness.py --selftest
     _runci_legs_close
 }
 
@@ -6224,159 +6234,182 @@ layer_c0g_apt_ceiling() {
     # archive names one; the runner-default arm sets this back to `true` itself.
     local -x GITHUB_ACTIONS=''
 
-    if [[ ! -r "$script" ]]; then
-        echo "  Layer C0g FAIL: $script is not there, so the ceiling every apt step in" \
-            "ci.yml routes through is absent -- and absent is not green" >&2
-        return 1
-    fi
+    # A stand-in that logs its argv to `$WZ_ARGV_LOG`, one word a line, and succeeds.
+    _c0g_argv_stub() {
+        cat >"$1" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >>"$WZ_ARGV_LOG"
+exit 0
+EOF
+        chmod +x "$1"
+    }
 
-    # POSITIVE — a mirror that answers is not interfered with. `true` accepts and
-    # ignores apt's argv, which is all this arm needs: the script must not refuse
-    # a command that returns promptly.
-    if ! WZ_APT_CMD=true WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
-        echo "  Layer C0g FAIL: a command that returned IMMEDIATELY was refused -- the" \
-            "ceiling now reds every job whose mirror is healthy" >&2
-        return 1
-    fi
+    _c0g_script_present() {
+        if [[ ! -r "$script" ]]; then
+            echo "  Layer C0g FAIL: $script is not there, so the ceiling every apt step in" \
+                "ci.yml routes through is absent -- and absent is not green" >&2
+            return 1
+        fi
+    }
 
-    # NEGATIVE — the shape that actually happened. A command that never returns
-    # must be KILLED by the deadline, and the elapsed time is what says so.
-    #
-    # THE STAND-IN HAS TO IGNORE ITS ARGV, and the first draft of this lane did
-    # not: `WZ_APT_CMD="sleep 30 --"` receives apt's `-o Acquire::...` options,
-    # rejects them and exits NON-ZERO IN ZERO SECONDS. The arm passed, the gate
-    # printed OK, and the ceiling it claims to measure had not run at all. It was
-    # caught only because the elapsed line printed `0s` — which is why the bound
-    # below is now two-sided. A script is used rather than `true`-with-a-sleep
-    # because a stand-in that argv can break is a stand-in that can pass for the
-    # wrong reason again.
-    local hang
-    hang="$(_runci_lane_mktemp)"
-    printf '#!/usr/bin/env bash\nsleep 30\n' >"$hang"
-    chmod +x "$hang"
+    _c0g_prompt() {
+        # POSITIVE — a mirror that answers is not interfered with. `true` accepts and
+        # ignores apt's argv, which is all this arm needs: the script must not refuse
+        # a command that returns promptly.
+        if ! WZ_APT_CMD=true WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
+            echo "  Layer C0g FAIL: a command that returned IMMEDIATELY was refused -- the" \
+                "ceiling now reds every job whose mirror is healthy" >&2
+            return 1
+        fi
+    }
 
-    local began ended elapsed
-    began="$(date +%s)"
-    if WZ_APT_CMD="$hang" WZ_APT_DEADLINE=2 bash "$script" cmake >/dev/null 2>&1; then
-        echo "  Layer C0g FAIL: a command that HUNG was accepted -- this is the run" \
-            "32160845314 shape, where apt retried an unreachable mirror for 29 minutes" \
-            "and three jobs were reported cancelled" >&2
-        return 1
-    fi
-    ended="$(date +%s)"
-    elapsed=$(( ended - began ))
-    # TWO-SIDED, and each side refuses a different lie. Too LONG means the
-    # command was refused but not bounded, which is the outage this file exists
-    # for. Too SHORT means it never hung -- the stand-in broke, or the script
-    # rejected the call before reaching `timeout`, and either way the ceiling was
-    # not exercised. The deadline is 2s and only the first invocation runs (the
-    # function returns on the first failure), so the honest band is [2, 10].
-    if [[ "${elapsed}" -gt 10 ]]; then
-        echo "  Layer C0g FAIL: the hung command was refused only after ${elapsed}s." \
-            "It was REFUSED but it was not BOUNDED, and the bound is the gate" >&2
-        return 1
-    fi
-    if [[ "${elapsed}" -lt 2 ]]; then
-        echo "  Layer C0g FAIL: the hung command came back in ${elapsed}s, faster than" \
-            "the 2s deadline it was supposed to hit. Nothing hung, so nothing was" \
-            "bounded -- the arm passed for the wrong reason" >&2
-        return 1
-    fi
+    _c0g_hang_bounded() {
+        # NEGATIVE — the shape that actually happened. A command that never returns
+        # must be KILLED by the deadline, and the elapsed time is what says so.
+        #
+        # THE STAND-IN HAS TO IGNORE ITS ARGV, and the first draft of this lane did
+        # not: `WZ_APT_CMD="sleep 30 --"` receives apt's `-o Acquire::...` options,
+        # rejects them and exits NON-ZERO IN ZERO SECONDS. The arm passed, the gate
+        # printed OK, and the ceiling it claims to measure had not run at all. It was
+        # caught only because the elapsed line printed `0s` — which is why the bound
+        # below is now two-sided. A script is used rather than `true`-with-a-sleep
+        # because a stand-in that argv can break is a stand-in that can pass for the
+        # wrong reason again.
+        local hang
+        hang="$(_runci_lane_mktemp)"
+        printf '#!/usr/bin/env bash\nsleep 30\n' >"$hang"
+        chmod +x "$hang"
 
-    # R311y872 NEGATIVE — A COMMAND THAT IGNORES TERM MUST STILL DIE.
-    #
-    # The arm above proves the deadline fires; it does NOT prove the deadline
-    # KILLS, because `sleep` accepts the TERM it is sent. apt and dpkg trap TERM
-    # during unpack on purpose — a killed unpack is a broken package database —
-    # so the shape CI actually meets is a command that is asked to stop and does
-    # not. Without `--kill-after` this fixture hangs until `timeout` gives up on
-    # its own, which is the R311y872 defect reproduced without needing root: the
-    # ceiling reports a kill it did not perform.
-    local stubborn
-    stubborn="$(_runci_lane_mktemp)"
-    printf '#!/usr/bin/env bash\ntrap "" TERM\nsleep 60\n' >"$stubborn"
-    chmod +x "$stubborn"
+        local began ended elapsed
+        began="$(date +%s)"
+        if WZ_APT_CMD="$hang" WZ_APT_DEADLINE=2 bash "$script" cmake >/dev/null 2>&1; then
+            echo "  Layer C0g FAIL: a command that HUNG was accepted -- this is the run" \
+                "32160845314 shape, where apt retried an unreachable mirror for 29 minutes" \
+                "and three jobs were reported cancelled" >&2
+            return 1
+        fi
+        ended="$(date +%s)"
+        elapsed=$(( ended - began ))
+        # TWO-SIDED, and each side refuses a different lie. Too LONG means the
+        # command was refused but not bounded, which is the outage this file exists
+        # for. Too SHORT means it never hung -- the stand-in broke, or the script
+        # rejected the call before reaching `timeout`, and either way the ceiling was
+        # not exercised. The deadline is 2s and only the first invocation runs (the
+        # function returns on the first failure), so the honest band is [2, 10].
+        if [[ "${elapsed}" -gt 10 ]]; then
+            echo "  Layer C0g FAIL: the hung command was refused only after ${elapsed}s." \
+                "It was REFUSED but it was not BOUNDED, and the bound is the gate" >&2
+            return 1
+        fi
+        if [[ "${elapsed}" -lt 2 ]]; then
+            echo "  Layer C0g FAIL: the hung command came back in ${elapsed}s, faster than" \
+                "the 2s deadline it was supposed to hit. Nothing hung, so nothing was" \
+                "bounded -- the arm passed for the wrong reason" >&2
+            return 1
+        fi
+        echo "  apt ceiling: a hung command was refused in ${elapsed}s against a 2s deadline"
+    }
 
-    began="$(date +%s)"
-    if WZ_APT_CMD="$stubborn" WZ_APT_DEADLINE=2 WZ_APT_KILL_AFTER=1 \
-        bash "$script" cmake >/dev/null 2>&1; then
-        echo "  Layer C0g FAIL: a command that IGNORED the deadline's TERM was" \
-            "accepted -- the ceiling cannot end what it is pointed at" >&2
-        return 1
-    fi
-    ended="$(date +%s)"
-    elapsed=$(( ended - began ))
-    # Two-sided again, and the UPPER side is the whole point here: the fixture
-    # sleeps 60s, so anything near that means it was waited out rather than
-    # killed. Deadline 2s + grace 1s, so the honest band is [2, 15].
-    if [[ "${elapsed}" -gt 15 ]]; then
-        echo "  Layer C0g FAIL: the TERM-ignoring command was refused only after" \
-            "${elapsed}s against a 2s deadline and a 1s grace. It was WAITED OUT," \
-            "not killed -- the shape that reported nine jobs red on run" \
-            "32207350092 while every apt install had SUCCEEDED" >&2
-        return 1
-    fi
-    if [[ "${elapsed}" -lt 2 ]]; then
-        echo "  Layer C0g FAIL: the TERM-ignoring command came back in ${elapsed}s," \
-            "faster than its own 2s deadline -- the stand-in broke and this arm" \
-            "passed for the wrong reason" >&2
-        return 1
-    fi
+    _c0g_term_ignored() {
+        local began ended elapsed
+        # R311y872 NEGATIVE — A COMMAND THAT IGNORES TERM MUST STILL DIE.
+        #
+        # The arm above proves the deadline fires; it does NOT prove the deadline
+        # KILLS, because `sleep` accepts the TERM it is sent. apt and dpkg trap TERM
+        # during unpack on purpose — a killed unpack is a broken package database —
+        # so the shape CI actually meets is a command that is asked to stop and does
+        # not. Without `--kill-after` this fixture hangs until `timeout` gives up on
+        # its own, which is the R311y872 defect reproduced without needing root: the
+        # ceiling reports a kill it did not perform.
+        local stubborn
+        stubborn="$(_runci_lane_mktemp)"
+        printf '#!/usr/bin/env bash\ntrap "" TERM\nsleep 60\n' >"$stubborn"
+        chmod +x "$stubborn"
 
-    # R311y872 — AND THE CEILING MUST STAND INSIDE THE PRIVILEGE.
-    #
-    # This is the half no runtime arm above can reach: a non-root `timeout`
-    # cannot signal a setuid `sudo`, and reproducing that needs a root password
-    # this lane must not have. So the property is read off the COMPOSITION,
-    # which is why `wz_apt_compose` prints its answer instead of running it.
-    #
-    # Both directions, because either alone is satisfiable by a stuck function:
-    # an elevated command puts `sudo` first and the ceiling second, and an
-    # unelevated one has no privilege boundary and must not grow a `sudo`.
-    local composed
-    # shellcheck disable=SC1090
-    composed="$( source "$script"; WZ_APT_KILL_AFTER=7 \
-        wz_apt_compose 42 sudo apt-get update | tr '\n' ' ' )"
-    if [[ "${composed}" != "sudo timeout --kill-after=7 42 apt-get update " ]]; then
-        echo "  Layer C0g FAIL: an elevated apt composes as '${composed}'." \
-            "The ceiling must be INSIDE the privilege: \`timeout\` outside a setuid" \
-            "\`sudo\` cannot signal it, so it waits the command out and answers 124" \
-            "for an install that finished -- run 32207350092, nine jobs" >&2
-        return 1
-    fi
-    # shellcheck disable=SC1090
-    composed="$( source "$script"; WZ_APT_KILL_AFTER=7 \
-        wz_apt_compose 42 /bin/true update | tr '\n' ' ' )"
-    if [[ "${composed}" != "timeout --kill-after=7 42 /bin/true update " ]]; then
-        echo "  Layer C0g FAIL: an UNELEVATED command composes as '${composed}'," \
-            "which is not the plain ceiling -- the sudo arm above would then pass" \
-            "over a composition that always names sudo" >&2
-        return 1
-    fi
+        began="$(date +%s)"
+        if WZ_APT_CMD="$stubborn" WZ_APT_DEADLINE=2 WZ_APT_KILL_AFTER=1 \
+            bash "$script" cmake >/dev/null 2>&1; then
+            echo "  Layer C0g FAIL: a command that IGNORED the deadline's TERM was" \
+                "accepted -- the ceiling cannot end what it is pointed at" >&2
+            return 1
+        fi
+        ended="$(date +%s)"
+        elapsed=$(( ended - began ))
+        # Two-sided again, and the UPPER side is the whole point here: the fixture
+        # sleeps 60s, so anything near that means it was waited out rather than
+        # killed. Deadline 2s + grace 1s, so the honest band is [2, 15].
+        if [[ "${elapsed}" -gt 15 ]]; then
+            echo "  Layer C0g FAIL: the TERM-ignoring command was refused only after" \
+                "${elapsed}s against a 2s deadline and a 1s grace. It was WAITED OUT," \
+                "not killed -- the shape that reported nine jobs red on run" \
+                "32207350092 while every apt install had SUCCEEDED" >&2
+            return 1
+        fi
+        if [[ "${elapsed}" -lt 2 ]]; then
+            echo "  Layer C0g FAIL: the TERM-ignoring command came back in ${elapsed}s," \
+                "faster than its own 2s deadline -- the stand-in broke and this arm" \
+                "passed for the wrong reason" >&2
+            return 1
+        fi
+    }
 
-    # R311y876 — A FAILED `update` MUST NOT VETO THE INSTALL, and an install
-    # that fails must still fail the step.
-    #
-    # BOTH arms, because either alone is satisfiable by a wrong build. Deleting
-    # the update check entirely passes the first and reds the second; restoring
-    # the `|| return 1` passes the second and reds the first. The stand-in
-    # DISTINGUISHES the two invocations by reading its own argv, which is the
-    # only way one `WZ_APT_CMD` can answer differently to the two calls this
-    # script makes.
-    #
-    # The marker file is the load-bearing half of the first arm: a script that
-    # exits 0 because it decided to skip everything is indistinguishable, from
-    # the exit status alone, from one that ran the install. The marker is what
-    # says the install was ATTEMPTED.
-    local stub marker
-    stub="$(_runci_lane_mktemp)"
-    marker="$(_runci_lane_mktemp -u)"
-    # An UNQUOTED here-doc, so `$marker` expands into the stand-in while the
-    # stand-in's own `$@` and `$a` are escaped through to it. A quoted delimiter
-    # would take the marker path with it; building this with `printf` and single
-    # quotes is what shellcheck reads as an unexpanded expression, and silencing
-    # that with a directive would be a comment standing in for a fix.
-    cat >"$stub" <<EOF
+    _c0g_compose_inside_sudo() {
+        # R311y872 — AND THE CEILING MUST STAND INSIDE THE PRIVILEGE.
+        #
+        # This is the half no runtime arm above can reach: a non-root `timeout`
+        # cannot signal a setuid `sudo`, and reproducing that needs a root password
+        # this lane must not have. So the property is read off the COMPOSITION,
+        # which is why `wz_apt_compose` prints its answer instead of running it.
+        #
+        # Both directions, because either alone is satisfiable by a stuck function:
+        # an elevated command puts `sudo` first and the ceiling second, and an
+        # unelevated one has no privilege boundary and must not grow a `sudo`.
+        local composed
+        # shellcheck disable=SC1090
+        composed="$( source "$script"; WZ_APT_KILL_AFTER=7 \
+            wz_apt_compose 42 sudo apt-get update | tr '\n' ' ' )"
+        if [[ "${composed}" != "sudo timeout --kill-after=7 42 apt-get update " ]]; then
+            echo "  Layer C0g FAIL: an elevated apt composes as '${composed}'." \
+                "The ceiling must be INSIDE the privilege: \`timeout\` outside a setuid" \
+                "\`sudo\` cannot signal it, so it waits the command out and answers 124" \
+                "for an install that finished -- run 32207350092, nine jobs" >&2
+            return 1
+        fi
+        # shellcheck disable=SC1090
+        composed="$( source "$script"; WZ_APT_KILL_AFTER=7 \
+            wz_apt_compose 42 /bin/true update | tr '\n' ' ' )"
+        if [[ "${composed}" != "timeout --kill-after=7 42 /bin/true update " ]]; then
+            echo "  Layer C0g FAIL: an UNELEVATED command composes as '${composed}'," \
+                "which is not the plain ceiling -- the sudo arm above would then pass" \
+                "over a composition that always names sudo" >&2
+            return 1
+        fi
+    }
+
+    _c0g_update_no_veto() {
+        # R311y876 — A FAILED `update` MUST NOT VETO THE INSTALL, and an install
+        # that fails must still fail the step.
+        #
+        # BOTH arms, because either alone is satisfiable by a wrong build. Deleting
+        # the update check entirely passes the first and reds the second; restoring
+        # the `|| return 1` passes the second and reds the first. The stand-in
+        # DISTINGUISHES the two invocations by reading its own argv, which is the
+        # only way one `WZ_APT_CMD` can answer differently to the two calls this
+        # script makes.
+        #
+        # The marker file is the load-bearing half of the first arm: a script that
+        # exits 0 because it decided to skip everything is indistinguishable, from
+        # the exit status alone, from one that ran the install. The marker is what
+        # says the install was ATTEMPTED.
+        local stub marker
+        stub="$(_runci_lane_mktemp)"
+        marker="$(_runci_lane_mktemp -u)"
+        # An UNQUOTED here-doc, so `$marker` expands into the stand-in while the
+        # stand-in's own `$@` and `$a` are escaped through to it. A quoted delimiter
+        # would take the marker path with it; building this with `printf` and single
+        # quotes is what shellcheck reads as an unexpanded expression, and silencing
+        # that with a directive would be a comment standing in for a fix.
+        cat >"$stub" <<EOF
 #!/usr/bin/env bash
 for a in "\$@"; do
   case "\$a" in
@@ -6386,23 +6419,23 @@ for a in "\$@"; do
 done
 exit 0
 EOF
-    chmod +x "$stub"
-    if ! WZ_APT_CMD="$stub" WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
-        echo "  Layer C0g FAIL: an \`update\` that failed took the whole step down." \
-            "\`update\` is a MEANS -- the packages are the end, and the runner image" \
-            "ships an index that usually has them. Run 32218773681 lost nine jobs" \
-            "here with not one wz lane having run" >&2
-        return 1
-    fi
-    if [[ ! -f "$marker" ]]; then
-        echo "  Layer C0g FAIL: the step reported success and the INSTALL never ran." \
-            "An exit status alone cannot tell that apart from a step that did its" \
-            "work, which is why this arm reads a marker the install writes" >&2
-        return 1
-    fi
-    # And the other direction: a failing install is still the step failing.
-    # A QUOTED delimiter here, because this stand-in interpolates nothing.
-    cat >"$stub" <<'EOF'
+        chmod +x "$stub"
+        if ! WZ_APT_CMD="$stub" WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
+            echo "  Layer C0g FAIL: an \`update\` that failed took the whole step down." \
+                "\`update\` is a MEANS -- the packages are the end, and the runner image" \
+                "ships an index that usually has them. Run 32218773681 lost nine jobs" \
+                "here with not one wz lane having run" >&2
+            return 1
+        fi
+        if [[ ! -f "$marker" ]]; then
+            echo "  Layer C0g FAIL: the step reported success and the INSTALL never ran." \
+                "An exit status alone cannot tell that apart from a step that did its" \
+                "work, which is why this arm reads a marker the install writes" >&2
+            return 1
+        fi
+        # And the other direction: a failing install is still the step failing.
+        # A QUOTED delimiter here, because this stand-in interpolates nothing.
+        cat >"$stub" <<'EOF'
 #!/usr/bin/env bash
 for a in "$@"; do
   case "$a" in
@@ -6411,28 +6444,32 @@ for a in "$@"; do
 done
 exit 0
 EOF
-    if WZ_APT_RETRY_PAUSE=0 WZ_APT_CMD="$stub" WZ_APT_DEADLINE=5 \
-        bash "$script" cmake >/dev/null 2>&1; then
-        echo "  Layer C0g FAIL: an \`install\` that FAILED was reported as success." \
-            "Continuing past a failed update must not become continuing past" \
-            "everything -- the install is the one verdict this step owns" >&2
-        return 1
-    fi
+        if WZ_APT_RETRY_PAUSE=0 WZ_APT_CMD="$stub" WZ_APT_DEADLINE=5 \
+            bash "$script" cmake >/dev/null 2>&1; then
+            echo "  Layer C0g FAIL: an \`install\` that FAILED was reported as success." \
+                "Continuing past a failed update must not become continuing past" \
+                "everything -- the install is the one verdict this step owns" >&2
+            return 1
+        fi
+    }
 
-    # AN INSTALL APT REFUSED IS TRIED AGAIN AFTER A FRESH `update`, AND A DEADLINE IS
-    # NOT. Three arms, each a way to be wrong. The stand-ins count their own calls in
-    # a log, because an exit status cannot say how many attempts were made.
-    #
-    #   flaky   -- the first install is refused, the second succeeds: the step passes,
-    #              and the log holds two installs with an update before each (run
-    #              42755847834, a mirror that 404'd a version its index named).
-    #   refused -- every install is refused: the step fails, after exactly the
-    #              attempts it was allowed (two), not after one and not unbounded.
-    #   hung    -- the install never returns: the step fails after ONE install. A
-    #              retry of a silence would double it, which is what the ceiling is for.
-    local calls
-    calls="$(_runci_lane_mktemp)"
-    cat >"$stub" <<'EOF'
+    _c0g_install_retry() {
+        local stub
+        stub="$(_runci_lane_mktemp)" || return 1
+        # AN INSTALL APT REFUSED IS TRIED AGAIN AFTER A FRESH `update`, AND A DEADLINE IS
+        # NOT. Three arms, each a way to be wrong. The stand-ins count their own calls in
+        # a log, because an exit status cannot say how many attempts were made.
+        #
+        #   flaky   -- the first install is refused, the second succeeds: the step passes,
+        #              and the log holds two installs with an update before each (run
+        #              42755847834, a mirror that 404'd a version its index named).
+        #   refused -- every install is refused: the step fails, after exactly the
+        #              attempts it was allowed (two), not after one and not unbounded.
+        #   hung    -- the install never returns: the step fails after ONE install. A
+        #              retry of a silence would double it, which is what the ceiling is for.
+        local calls
+        calls="$(_runci_lane_mktemp)"
+        cat >"$stub" <<'EOF'
 #!/usr/bin/env bash
 for a in "$@"; do
   case "$a" in
@@ -6446,20 +6483,21 @@ for a in "$@"; do
 done
 exit 0
 EOF
-    : >"$calls"
-    if ! WZ_CALLS="$calls" WZ_APT_RETRY_PAUSE=0 WZ_APT_CMD="$stub" WZ_APT_DEADLINE=5 \
-        bash "$script" cmake >/dev/null 2>&1; then
-        echo "  Layer C0g FAIL: an install apt refused once was not tried again. Run" \
-            "42755847834 lost a whole job to a mirror race that a fresh update and" \
-            "one more attempt outwaits" >&2
-        return 1
-    fi
-    if [[ "$(tr '\n' ' ' <"$calls")" != "update install update install " ]]; then
-        echo "  Layer C0g FAIL: the retry did not refresh the index between the two" \
-            "installs; the calls were: $(tr '\n' ' ' <"$calls")" >&2
-        return 1
-    fi
-    cat >"$stub" <<'EOF'
+        chmod +x "$stub"
+        : >"$calls"
+        if ! WZ_CALLS="$calls" WZ_APT_RETRY_PAUSE=0 WZ_APT_CMD="$stub" WZ_APT_DEADLINE=5 \
+            bash "$script" cmake >/dev/null 2>&1; then
+            echo "  Layer C0g FAIL: an install apt refused once was not tried again. Run" \
+                "42755847834 lost a whole job to a mirror race that a fresh update and" \
+                "one more attempt outwaits" >&2
+            return 1
+        fi
+        if [[ "$(tr '\n' ' ' <"$calls")" != "update install update install " ]]; then
+            echo "  Layer C0g FAIL: the retry did not refresh the index between the two" \
+                "installs; the calls were: $(tr '\n' ' ' <"$calls")" >&2
+            return 1
+        fi
+        cat >"$stub" <<'EOF'
 #!/usr/bin/env bash
 for a in "$@"; do
   case "$a" in
@@ -6468,19 +6506,19 @@ for a in "$@"; do
 done
 exit 0
 EOF
-    : >"$calls"
-    if WZ_CALLS="$calls" WZ_APT_RETRY_PAUSE=0 WZ_APT_CMD="$stub" WZ_APT_DEADLINE=5 \
-        bash "$script" cmake >/dev/null 2>&1; then
-        echo "  Layer C0g FAIL: an install refused on every attempt was reported as" \
-            "success" >&2
-        return 1
-    fi
-    if [[ "$(grep -c '^install$' "$calls")" -ne 2 ]]; then
-        echo "  Layer C0g FAIL: an install that is always refused ran" \
-            "$(grep -c '^install$' "$calls") time(s), not the two attempts allowed" >&2
-        return 1
-    fi
-    cat >"$stub" <<'EOF'
+        : >"$calls"
+        if WZ_CALLS="$calls" WZ_APT_RETRY_PAUSE=0 WZ_APT_CMD="$stub" WZ_APT_DEADLINE=5 \
+            bash "$script" cmake >/dev/null 2>&1; then
+            echo "  Layer C0g FAIL: an install refused on every attempt was reported as" \
+                "success" >&2
+            return 1
+        fi
+        if [[ "$(grep -c '^install$' "$calls")" -ne 2 ]]; then
+            echo "  Layer C0g FAIL: an install that is always refused ran" \
+                "$(grep -c '^install$' "$calls") time(s), not the two attempts allowed" >&2
+            return 1
+        fi
+        cat >"$stub" <<'EOF'
 #!/usr/bin/env bash
 for a in "$@"; do
   case "$a" in
@@ -6489,135 +6527,140 @@ for a in "$@"; do
 done
 exit 0
 EOF
-    : >"$calls"
-    if WZ_CALLS="$calls" WZ_APT_RETRY_PAUSE=0 WZ_APT_CMD="$stub" WZ_APT_DEADLINE=2 \
-        WZ_APT_KILL_AFTER=1 bash "$script" cmake >/dev/null 2>&1; then
-        echo "  Layer C0g FAIL: an install that hung was reported as success" >&2
-        return 1
-    fi
-    if [[ "$(grep -c '^install$' "$calls")" -ne 1 ]]; then
-        echo "  Layer C0g FAIL: an install killed by its deadline was tried again" \
-            "($(grep -c '^install$' "$calls") installs). A retry of a silence doubles" \
-            "it, which is what the ceiling exists to prevent" >&2
-        return 1
-    fi
-    rm -f "$calls"
+        : >"$calls"
+        if WZ_CALLS="$calls" WZ_APT_RETRY_PAUSE=0 WZ_APT_CMD="$stub" WZ_APT_DEADLINE=2 \
+            WZ_APT_KILL_AFTER=1 bash "$script" cmake >/dev/null 2>&1; then
+            echo "  Layer C0g FAIL: an install that hung was reported as success" >&2
+            return 1
+        fi
+        if [[ "$(grep -c '^install$' "$calls")" -ne 1 ]]; then
+            echo "  Layer C0g FAIL: an install killed by its deadline was tried again" \
+                "($(grep -c '^install$' "$calls") installs). A retry of a silence doubles" \
+                "it, which is what the ceiling exists to prevent" >&2
+            return 1
+        fi
+    }
 
-    # NEGATIVE — called with no packages is a caller error, not an install of
-    # nothing. Exit 2, distinct from the exit 1 the ceiling answers with.
-    local rc=0
-    bash "$script" >/dev/null 2>&1 || rc=$?
-    if [[ "${rc}" -ne 2 ]]; then
-        echo "  Layer C0g FAIL: an empty package list answered ${rc}, not 2 -- a step" \
-            "that named nothing would install nothing and report success" >&2
-        return 1
-    fi
+    _c0g_empty_list() {
+        # NEGATIVE — called with no packages is a caller error, not an install of
+        # nothing. Exit 2, distinct from the exit 1 the ceiling answers with.
+        local rc=0
+        bash "$script" >/dev/null 2>&1 || rc=$?
+        if [[ "${rc}" -ne 2 ]]; then
+            echo "  Layer C0g FAIL: an empty package list answered ${rc}, not 2 -- a step" \
+                "that named nothing would install nothing and report success" >&2
+            return 1
+        fi
+    }
 
-    # R311y882 — THE CACHEABLE ARCHIVE DIRECTORY, both directions.
-    #
-    # `WZ_APT_ARCHIVES` is what takes the mirror off the critical path: apt
-    # downloads into a HOME-relative directory `actions/cache` can carry to the
-    # next run, instead of root-owned `/var/cache/apt/archives` which nothing
-    # can. The two arms are the two ways that can be wrong — the option never
-    # reaching apt, and the option reaching apt when nobody asked for it.
-    local archives argv_log
-    archives="$(_runci_lane_mktemp -d)"
-    argv_log="$(_runci_lane_mktemp)"
-    cat >"$stub" <<'EOF'
-#!/usr/bin/env bash
-printf '%s\n' "$@" >>"$WZ_ARGV_LOG"
-exit 0
-EOF
-    chmod +x "$stub"
-    rm -rf "$archives"
-    if ! WZ_ARGV_LOG="$argv_log" WZ_APT_ARCHIVES="$archives" \
-        WZ_APT_CMD="$stub" WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
-        echo "  Layer C0g FAIL: the install refused when WZ_APT_ARCHIVES was set." \
-            "A cache is an optimisation and an optimisation that can break the" \
-            "build is a defect" >&2
-        return 1
-    fi
-    if ! grep -qF -- "Dir::Cache::archives=${archives}" "$argv_log"; then
-        echo "  Layer C0g FAIL: WZ_APT_ARCHIVES was set and apt was never told" \
-            "about it. The .debs would land in /var/cache/apt/archives, which" \
-            "actions/cache cannot carry, and every run would pay the mirror again" >&2
-        return 1
-    fi
-    if [[ ! -d "${archives}/partial" ]]; then
-        echo "  Layer C0g FAIL: the archive directory's \`partial/\` was not created." \
-            "apt refuses an archive directory without it, so the option would have" \
-            "turned a slow install into a broken one" >&2
-        return 1
-    fi
-    # THE OTHER DIRECTION. Off a runner, unset means apt's own default,
-    # untouched — the arm that keeps this from becoming a mandatory environment
-    # variable a developer's machine has to know about.
-    #
-    # `GITHUB_ACTIONS` is cleared EXPLICITLY, and that is not defensive noise:
-    # this lane runs on a runner, where it is `true`, so an arm that relied on
-    # the ambient environment would pass on a laptop and red hosted. That
-    # asymmetry is the one this repository keeps paying for.
-    : >"$argv_log"
-    if ! GITHUB_ACTIONS='' WZ_ARGV_LOG="$argv_log" WZ_APT_CMD="$stub" \
-        WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
-        echo "  Layer C0g FAIL: the install refused with WZ_APT_ARCHIVES unset" >&2
-        return 1
-    fi
-    if grep -q 'Dir::Cache::archives' "$argv_log"; then
-        echo "  Layer C0g FAIL: apt was pointed at an archive directory nobody" \
-            "asked for. Off a runner, unset must mean apt's own default" >&2
-        return 1
-    fi
+    _c0g_archive_option() {
+        local stub
+        stub="$(_runci_lane_mktemp)" || return 1
+        # R311y882 — THE CACHEABLE ARCHIVE DIRECTORY, both directions.
+        #
+        # `WZ_APT_ARCHIVES` is what takes the mirror off the critical path: apt
+        # downloads into a HOME-relative directory `actions/cache` can carry to the
+        # next run, instead of root-owned `/var/cache/apt/archives` which nothing
+        # can. The two arms are the two ways that can be wrong — the option never
+        # reaching apt, and the option reaching apt when nobody asked for it.
+        local archives argv_log
+        archives="$(_runci_lane_mktemp -d)"
+        argv_log="$(_runci_lane_mktemp)"
+        _c0g_argv_stub "$stub"
+        rm -rf "$archives"
+        if ! WZ_ARGV_LOG="$argv_log" WZ_APT_ARCHIVES="$archives" \
+            WZ_APT_CMD="$stub" WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
+            echo "  Layer C0g FAIL: the install refused when WZ_APT_ARCHIVES was set." \
+                "A cache is an optimisation and an optimisation that can break the" \
+                "build is a defect" >&2
+            return 1
+        fi
+        if ! grep -qF -- "Dir::Cache::archives=${archives}" "$argv_log"; then
+            echo "  Layer C0g FAIL: WZ_APT_ARCHIVES was set and apt was never told" \
+                "about it. The .debs would land in /var/cache/apt/archives, which" \
+                "actions/cache cannot carry, and every run would pay the mirror again" >&2
+            return 1
+        fi
+        if [[ ! -d "${archives}/partial" ]]; then
+            echo "  Layer C0g FAIL: the archive directory's \`partial/\` was not created." \
+                "apt refuses an archive directory without it, so the option would have" \
+                "turned a slow install into a broken one" >&2
+            return 1
+        fi
+        # THE OTHER DIRECTION. Off a runner, unset means apt's own default,
+        # untouched — the arm that keeps this from becoming a mandatory environment
+        # variable a developer's machine has to know about.
+        #
+        # `GITHUB_ACTIONS` is cleared EXPLICITLY, and that is not defensive noise:
+        # this lane runs on a runner, where it is `true`, so an arm that relied on
+        # the ambient environment would pass on a laptop and red hosted. That
+        # asymmetry is the one this repository keeps paying for.
+        : >"$argv_log"
+        if ! GITHUB_ACTIONS='' WZ_ARGV_LOG="$argv_log" WZ_APT_CMD="$stub" \
+            WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
+            echo "  Layer C0g FAIL: the install refused with WZ_APT_ARCHIVES unset" >&2
+            return 1
+        fi
+        if grep -q 'Dir::Cache::archives' "$argv_log"; then
+            echo "  Layer C0g FAIL: apt was pointed at an archive directory nobody" \
+                "asked for. Off a runner, unset must mean apt's own default" >&2
+            return 1
+        fi
+    }
 
-    # AND THE RUNNER DEFAULT. `WZ_APT_ARCHIVES` unset ON a runner must resolve
-    # to `$HOME/.cache/wz-apt`, because that is the only path ci.yml's cache
-    # steps name — if the script and the workflow disagree about it, the cache
-    # saves an empty directory every run and nothing ever says so.
-    : >"$argv_log"
-    local fake_home
-    fake_home="$(_runci_lane_mktemp -d)"
-    if ! GITHUB_ACTIONS=true HOME="$fake_home" WZ_ARGV_LOG="$argv_log" \
-        WZ_APT_CMD="$stub" WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
-        rm -rf "$fake_home"
-        echo "  Layer C0g FAIL: the install refused on a runner with no explicit" \
-            "WZ_APT_ARCHIVES" >&2
-        return 1
-    fi
-    if ! grep -qF -- "Dir::Cache::archives=${fake_home}/.cache/wz-apt" "$argv_log"; then
-        rm -rf "$fake_home"
-        echo "  Layer C0g FAIL: on a runner the archive directory must default to" \
-            "\$HOME/.cache/wz-apt -- the path ci.yml's \`actions/cache\` steps" \
-            "carry. They disagree, so the cache would be saved empty" >&2
-        return 1
-    fi
-    rm -rf "$fake_home"
+    _c0g_runner_default() {
+        local stub argv_log
+        stub="$(_runci_lane_mktemp)" || return 1
+        argv_log="$(_runci_lane_mktemp)" || return 1
+        _c0g_argv_stub "$stub"
+        # AND THE RUNNER DEFAULT. `WZ_APT_ARCHIVES` unset ON a runner must resolve
+        # to `$HOME/.cache/wz-apt`, because that is the only path ci.yml's cache
+        # steps name — if the script and the workflow disagree about it, the cache
+        # saves an empty directory every run and nothing ever says so.
+        : >"$argv_log"
+        local fake_home
+        fake_home="$(_runci_lane_mktemp -d)"
+        if ! GITHUB_ACTIONS=true HOME="$fake_home" WZ_ARGV_LOG="$argv_log" \
+            WZ_APT_CMD="$stub" WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
+            echo "  Layer C0g FAIL: the install refused on a runner with no explicit" \
+                "WZ_APT_ARCHIVES" >&2
+            return 1
+        fi
+        if ! grep -qF -- "Dir::Cache::archives=${fake_home}/.cache/wz-apt" "$argv_log"; then
+            echo "  Layer C0g FAIL: on a runner the archive directory must default to" \
+                "\$HOME/.cache/wz-apt -- the path ci.yml's \`actions/cache\` steps" \
+                "carry. They disagree, so the cache would be saved empty" >&2
+            return 1
+        fi
+    }
 
-    # AND THE DIRECTORY HANDED BACK. apt runs under `sudo`, so what it leaves in
-    # the archive directory belongs to root: a `lock` nobody else may read and a
-    # `partial/` closed to everyone but its owner. The `tar` inside
-    # `actions/cache/save` is the runner user, cannot open either, exits 2 and
-    # the action refuses to save -- a hosted run read `tar: .../wz-apt/lock:
-    # Cannot open: Permission denied` and a cold cache on the run after it,
-    # for every job in the workflow.
-    #
-    # The stub leaves the SAME class of damage as the current user (mode 000 on
-    # the lock and on `partial/`, with a half-fetched .deb inside), which this
-    # lane can make without root. What it cannot make is root's OWNERSHIP, so
-    # that half of the repair is read hosted, not here. Two things are asserted:
-    # `tar` reads the whole directory afterwards, and the half-fetched .deb made
-    # the archive look changed, because a fingerprint blind to `partial/` threw
-    # a resumable download away.
-    #
-    # The `lock` file ALREADY EXISTS before the run, the way it does in a restored
-    # warm cache. Without that the lock apt creates would change the fingerprint
-    # on its own and the second assertion would pass with or without the repair:
-    # the half-fetched .deb must be the ONLY difference.
-    local handback_dir handback_env handback_stub
-    handback_dir="$(_runci_lane_mktemp -d)"
-    handback_env="$(_runci_lane_mktemp)"
-    handback_stub="$(_runci_lane_mktemp)"
-    : >"${handback_dir}/lock"
-    cat >"$handback_stub" <<'EOF'
+    _c0g_hand_back() {
+        # AND THE DIRECTORY HANDED BACK. apt runs under `sudo`, so what it leaves in
+        # the archive directory belongs to root: a `lock` nobody else may read and a
+        # `partial/` closed to everyone but its owner. The `tar` inside
+        # `actions/cache/save` is the runner user, cannot open either, exits 2 and
+        # the action refuses to save -- a hosted run read `tar: .../wz-apt/lock:
+        # Cannot open: Permission denied` and a cold cache on the run after it,
+        # for every job in the workflow.
+        #
+        # The stub leaves the SAME class of damage as the current user (mode 000 on
+        # the lock and on `partial/`, with a half-fetched .deb inside), which this
+        # lane can make without root. What it cannot make is root's OWNERSHIP, so
+        # that half of the repair is read hosted, not here. Two things are asserted:
+        # `tar` reads the whole directory afterwards, and the half-fetched .deb made
+        # the archive look changed, because a fingerprint blind to `partial/` threw
+        # a resumable download away.
+        #
+        # The `lock` file ALREADY EXISTS before the run, the way it does in a restored
+        # warm cache. Without that the lock apt creates would change the fingerprint
+        # on its own and the second assertion would pass with or without the repair:
+        # the half-fetched .deb must be the ONLY difference.
+        local handback_dir handback_env handback_stub
+        handback_dir="$(_runci_lane_mktemp -d)"
+        handback_env="$(_runci_lane_mktemp)"
+        handback_stub="$(_runci_lane_mktemp)"
+        : >"${handback_dir}/lock"
+        cat >"$handback_stub" <<'EOF'
 #!/usr/bin/env bash
 case " $* " in
     *" install "*)
@@ -6629,80 +6672,81 @@ case " $* " in
 esac
 exit 0
 EOF
-    chmod +x "$handback_stub"
-    if ! WZ_TEST_ARCHIVES="$handback_dir" GITHUB_ENV="$handback_env" \
-        WZ_APT_ARCHIVES="$handback_dir" WZ_APT_CMD="$handback_stub" \
-        WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
-        chmod -R u+rwX "$handback_dir" 2>/dev/null
-        rm -rf "$handback_dir" "$handback_env" "$handback_stub"
-        echo "  Layer C0g FAIL: the install refused when apt left an unreadable" \
-            "archive directory behind" >&2
-        return 1
-    fi
-    if ! tar -cf /dev/null -C "$handback_dir" . 2>/dev/null; then
-        chmod -R u+rwX "$handback_dir" 2>/dev/null
-        rm -rf "$handback_dir" "$handback_env" "$handback_stub"
-        echo "  Layer C0g FAIL: apt left the archive directory unreadable and it" \
-            "was not handed back, so the unprivileged tar inside actions/cache/save" \
-            "exits 2 and the cache is never written" >&2
-        return 1
-    fi
-    if ! grep -qx 'WZ_APT_CACHE_DIRTY=true' "$handback_env"; then
-        rm -rf "$handback_dir" "$handback_env" "$handback_stub"
-        echo "  Layer C0g FAIL: a half-fetched .deb under partial/ did not mark the" \
-            "archive dirty, so a resumable download would be thrown away" >&2
-        return 1
-    fi
-    rm -rf "$handback_dir" "$handback_env" "$handback_stub"
+        chmod +x "$handback_stub"
+        if ! WZ_TEST_ARCHIVES="$handback_dir" GITHUB_ENV="$handback_env" \
+            WZ_APT_ARCHIVES="$handback_dir" WZ_APT_CMD="$handback_stub" \
+            WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
+            echo "  Layer C0g FAIL: the install refused when apt left an unreadable" \
+                "archive directory behind" >&2
+            return 1
+        fi
+        if ! tar -cf /dev/null -C "$handback_dir" . 2>/dev/null; then
+            echo "  Layer C0g FAIL: apt left the archive directory unreadable and it" \
+                "was not handed back, so the unprivileged tar inside actions/cache/save" \
+                "exits 2 and the cache is never written" >&2
+            return 1
+        fi
+        if ! grep -qx 'WZ_APT_CACHE_DIRTY=true' "$handback_env"; then
+            echo "  Layer C0g FAIL: a half-fetched .deb under partial/ did not mark the" \
+                "archive dirty, so a resumable download would be thrown away" >&2
+            return 1
+        fi
+    }
 
-    # AND THE FALLBACK, which is the arm that matters on the bad day. A cache is
-    # an optimisation; an optimisation that can break the build is a defect. An
-    # archive directory that cannot be created must warn and install anyway.
-    #
-    # The fixture points it at a path under a REGULAR FILE, so `mkdir -p` cannot
-    # succeed. The first draft of that branch named `${WZ_APT_ARCHIVES}` in its
-    # warning while the path had been DERIVED from `$HOME` — under `set -u` that
-    # aborts, inside the branch whose whole job is not to.
-    : >"$argv_log"
-    local blocker
-    blocker="$(_runci_lane_mktemp)"
-    if ! WZ_ARGV_LOG="$argv_log" WZ_APT_ARCHIVES="${blocker}/nope" \
-        WZ_APT_CMD="$stub" WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
-        rm -f "$blocker"
-        echo "  Layer C0g FAIL: an archive directory that could not be created" \
-            "took the install down with it. The cache is an optimisation and" \
-            "must degrade, not fail" >&2
-        return 1
-    fi
-    if grep -q 'Dir::Cache::archives' "$argv_log"; then
-        rm -f "$blocker"
-        echo "  Layer C0g FAIL: apt was pointed at an archive directory that does" \
-            "not exist, which apt refuses outright -- the fallback must drop the" \
-            "option, not pass a broken one" >&2
-        return 1
-    fi
-    rm -f "$blocker"
+    _c0g_archive_fallback() {
+        local stub argv_log
+        stub="$(_runci_lane_mktemp)" || return 1
+        argv_log="$(_runci_lane_mktemp)" || return 1
+        _c0g_argv_stub "$stub"
+        # AND THE FALLBACK, which is the arm that matters on the bad day. A cache is
+        # an optimisation; an optimisation that can break the build is a defect. An
+        # archive directory that cannot be created must warn and install anyway.
+        #
+        # The fixture points it at a path under a REGULAR FILE, so `mkdir -p` cannot
+        # succeed. The first draft of that branch named `${WZ_APT_ARCHIVES}` in its
+        # warning while the path had been DERIVED from `$HOME` — under `set -u` that
+        # aborts, inside the branch whose whole job is not to.
+        : >"$argv_log"
+        local blocker
+        blocker="$(_runci_lane_mktemp)"
+        if ! WZ_ARGV_LOG="$argv_log" WZ_APT_ARCHIVES="${blocker}/nope" \
+            WZ_APT_CMD="$stub" WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
+            echo "  Layer C0g FAIL: an archive directory that could not be created" \
+                "took the install down with it. The cache is an optimisation and" \
+                "must degrade, not fail" >&2
+            return 1
+        fi
+        if grep -q 'Dir::Cache::archives' "$argv_log"; then
+            echo "  Layer C0g FAIL: apt was pointed at an archive directory that does" \
+                "not exist, which apt refuses outright -- the fallback must drop the" \
+                "option, not pass a broken one" >&2
+            return 1
+        fi
+    }
 
-    # R311y883 — THE DIRTY FLAG, which is what makes the workflow's `Save apt
-    # archives` step both correct and cheap. Three arms, because it has three
-    # ways to be wrong and each costs something different:
-    #
-    #   not set when the archive grew   -> the download is thrown away and the
-    #                                      cache never warms. This is the one
-    #                                      that makes a cold red permanent.
-    #   set when nothing changed        -> a warm fleet re-uploads ~35 MB per job
-    #                                      per run into a 10 GB repo-wide cap and
-    #                                      evicts the Rust caches.
-    #   not set when the install FAILED -> the same as the first, on exactly the
-    #                                      path a slow mirror takes.
-    local ghenv dirty_dir
-    ghenv="$(_runci_lane_mktemp)"
-    dirty_dir="$(_runci_lane_mktemp -d)"
+    _c0g_dirty_flag() {
+        local stub
+        stub="$(_runci_lane_mktemp)" || return 1
+        # R311y883 — THE DIRTY FLAG, which is what makes the workflow's `Save apt
+        # archives` step both correct and cheap. Three arms, because it has three
+        # ways to be wrong and each costs something different:
+        #
+        #   not set when the archive grew   -> the download is thrown away and the
+        #                                      cache never warms. This is the one
+        #                                      that makes a cold red permanent.
+        #   set when nothing changed        -> a warm fleet re-uploads ~35 MB per job
+        #                                      per run into a 10 GB repo-wide cap and
+        #                                      evicts the Rust caches.
+        #   not set when the install FAILED -> the same as the first, on exactly the
+        #                                      path a slow mirror takes.
+        local ghenv dirty_dir
+        ghenv="$(_runci_lane_mktemp)"
+        dirty_dir="$(_runci_lane_mktemp -d)"
 
-    # A stand-in that DOWNLOADS: it reads its own argv for the archive directory
-    # and drops a file there, which is what apt does and what the fingerprint is
-    # meant to notice.
-    cat >"$stub" <<'EOF'
+        # A stand-in that DOWNLOADS: it reads its own argv for the archive directory
+        # and drops a file there, which is what apt does and what the fingerprint is
+        # meant to notice.
+        cat >"$stub" <<'EOF'
 #!/usr/bin/env bash
 for a in "$@"; do
   case "$a" in
@@ -6712,44 +6756,44 @@ done
 [[ "${WZ_STUB_FAIL:-}" == "1" ]] && for a in "$@"; do [[ "$a" == install ]] && exit 1; done
 exit 0
 EOF
-    chmod +x "$stub"
+        chmod +x "$stub"
 
-    : >"$ghenv"
-    if ! GITHUB_ENV="$ghenv" WZ_APT_ARCHIVES="$dirty_dir" WZ_APT_CMD="$stub" \
-        WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
-        echo "  Layer C0g FAIL: the install refused while the dirty flag was being" \
-            "exercised" >&2
-        return 1
-    fi
-    if ! grep -q '^WZ_APT_CACHE_DIRTY=true$' "$ghenv"; then
-        echo "  Layer C0g FAIL: the archive GREW and nothing told the workflow." \
-            "\`Save apt archives\` is gated on that variable, so the download" \
-            "would be thrown away and a cold red run would stay cold forever" >&2
-        return 1
-    fi
+        : >"$ghenv"
+        if ! GITHUB_ENV="$ghenv" WZ_APT_ARCHIVES="$dirty_dir" WZ_APT_CMD="$stub" \
+            WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
+            echo "  Layer C0g FAIL: the install refused while the dirty flag was being" \
+                "exercised" >&2
+            return 1
+        fi
+        if ! grep -q '^WZ_APT_CACHE_DIRTY=true$' "$ghenv"; then
+            echo "  Layer C0g FAIL: the archive GREW and nothing told the workflow." \
+                "\`Save apt archives\` is gated on that variable, so the download" \
+                "would be thrown away and a cold red run would stay cold forever" >&2
+            return 1
+        fi
 
-    # UNCHANGED must not set it. Run again with nothing new to fetch.
-    : >"$ghenv"
-    cat >"$stub" <<'EOF'
+        # UNCHANGED must not set it. Run again with nothing new to fetch.
+        : >"$ghenv"
+        cat >"$stub" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
-    chmod +x "$stub"
-    if ! GITHUB_ENV="$ghenv" WZ_APT_ARCHIVES="$dirty_dir" WZ_APT_CMD="$stub" \
-        WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
-        echo "  Layer C0g FAIL: the install refused on the unchanged-archive arm" >&2
-        return 1
-    fi
-    if grep -q 'WZ_APT_CACHE_DIRTY' "$ghenv"; then
-        echo "  Layer C0g FAIL: nothing was downloaded and the workflow was told to" \
-            "save anyway. A warm fleet would re-upload every run and evict the" \
-            "caches that make the builds fast" >&2
-        return 1
-    fi
+        chmod +x "$stub"
+        if ! GITHUB_ENV="$ghenv" WZ_APT_ARCHIVES="$dirty_dir" WZ_APT_CMD="$stub" \
+            WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
+            echo "  Layer C0g FAIL: the install refused on the unchanged-archive arm" >&2
+            return 1
+        fi
+        if grep -q 'WZ_APT_CACHE_DIRTY' "$ghenv"; then
+            echo "  Layer C0g FAIL: nothing was downloaded and the workflow was told to" \
+                "save anyway. A warm fleet would re-upload every run and evict the" \
+                "caches that make the builds fast" >&2
+            return 1
+        fi
 
-    # AND THE FAILING INSTALL, which is the path this whole mechanism exists for.
-    : >"$ghenv"
-    cat >"$stub" <<'EOF'
+        # AND THE FAILING INSTALL, which is the path this whole mechanism exists for.
+        : >"$ghenv"
+        cat >"$stub" <<'EOF'
 #!/usr/bin/env bash
 for a in "$@"; do
   case "$a" in
@@ -6759,38 +6803,42 @@ done
 for a in "$@"; do [[ "$a" == install ]] && exit 1; done
 exit 0
 EOF
-    chmod +x "$stub"
-    if GITHUB_ENV="$ghenv" WZ_APT_ARCHIVES="$dirty_dir" WZ_APT_CMD="$stub" \
-        WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
-        echo "  Layer C0g FAIL: a failing install reported success on the dirty arm" >&2
-        return 1
-    fi
-    if ! grep -q '^WZ_APT_CACHE_DIRTY=true$' "$ghenv"; then
-        echo "  Layer C0g FAIL: the install FAILED after downloading part of the" \
-            "archive and the workflow was not told to save it. That is exactly" \
-            "the slow-mirror path, and without the save it never makes progress" >&2
-        return 1
-    fi
+        chmod +x "$stub"
+        if GITHUB_ENV="$ghenv" WZ_APT_ARCHIVES="$dirty_dir" WZ_APT_CMD="$stub" \
+            WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
+            echo "  Layer C0g FAIL: a failing install reported success on the dirty arm" >&2
+            return 1
+        fi
+        if ! grep -q '^WZ_APT_CACHE_DIRTY=true$' "$ghenv"; then
+            echo "  Layer C0g FAIL: the install FAILED after downloading part of the" \
+                "archive and the workflow was not told to save it. That is exactly" \
+                "the slow-mirror path, and without the save it never makes progress" >&2
+            return 1
+        fi
+    }
 
-    # A WARM ARCHIVE IS INSTALLED FROM BEFORE THE MIRROR IS ASKED ANYTHING (run
-    # 43058242762: five jobs lost 4min 40s each to an `update` against a mirror
-    # whose name did not resolve, then fetched 0 B). Four arms, one per answer the
-    # cached attempt can get. The stand-in logs `cached` for an install carrying
-    # `--no-download`, so the log says which road each call took.
-    #
-    #   warm     -- the archive holds a .deb and the cached install succeeds: that
-    #               one call and nothing else, no `update`.
-    #   refused  -- the cached install is refused: the step falls through to the
-    #               ordinary `update` + `install` and passes.
-    #   cold     -- the archive holds no .deb (only a half-fetched one): no cached
-    #               attempt at all, `update` first as before.
-    #   hung     -- the cached install never returns: the step fails after that one
-    #               call. It fetched nothing, so a retry would only double dpkg's
-    #               silence.
-    local warm_dir warm_calls
-    warm_dir="$(_runci_lane_mktemp -d)"
-    warm_calls="$(_runci_lane_mktemp)"
-    cat >"$stub" <<'EOF'
+    _c0g_warm_archive() {
+        local stub
+        stub="$(_runci_lane_mktemp)" || return 1
+        # A WARM ARCHIVE IS INSTALLED FROM BEFORE THE MIRROR IS ASKED ANYTHING (run
+        # 43058242762: five jobs lost 4min 40s each to an `update` against a mirror
+        # whose name did not resolve, then fetched 0 B). Four arms, one per answer the
+        # cached attempt can get. The stand-in logs `cached` for an install carrying
+        # `--no-download`, so the log says which road each call took.
+        #
+        #   warm     -- the archive holds a .deb and the cached install succeeds: that
+        #               one call and nothing else, no `update`.
+        #   refused  -- the cached install is refused: the step falls through to the
+        #               ordinary `update` + `install` and passes.
+        #   cold     -- the archive holds no .deb (only a half-fetched one): no cached
+        #               attempt at all, `update` first as before.
+        #   hung     -- the cached install never returns: the step fails after that one
+        #               call. It fetched nothing, so a retry would only double dpkg's
+        #               silence.
+        local warm_dir warm_calls
+        warm_dir="$(_runci_lane_mktemp -d)"
+        warm_calls="$(_runci_lane_mktemp)"
+        cat >"$stub" <<'EOF'
 #!/usr/bin/env bash
 cached=0
 for a in "$@"; do [[ "$a" == --no-download ]] && cached=1; done
@@ -6811,72 +6859,74 @@ for a in "$@"; do
 done
 exit 0
 EOF
-    chmod +x "$stub"
-    mkdir -p "${warm_dir}/partial"
-    : >"${warm_dir}/cmake.deb"
-    local want got arm
-    for arm in ok refuse; do
+        chmod +x "$stub"
+        mkdir -p "${warm_dir}/partial"
+        : >"${warm_dir}/cmake.deb"
+        local want got arm
+        for arm in ok refuse; do
+            : >"$warm_calls"
+            if ! WZ_STUB_CACHED="$arm" WZ_CALLS="$warm_calls" WZ_APT_ARCHIVES="$warm_dir" \
+                WZ_APT_CMD="$stub" WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
+                echo "  Layer C0g FAIL: the cached-archive arm '${arm}' failed the step." \
+                    "A warm archive must install, and a refused cached install must fall" \
+                    "through to the mirror rather than end the step" >&2
+                return 1
+            fi
+            want="cached "
+            [[ "$arm" == refuse ]] && want="cached update install "
+            got="$(tr '\n' ' ' <"$warm_calls")"
+            if [[ "$got" != "$want" ]]; then
+                echo "  Layer C0g FAIL: the cached-archive arm '${arm}' called '${got}'," \
+                    "not '${want}'. A warm archive that still asks the mirror is the" \
+                    "run 43058242762 shape: 4min 40s of DNS failures to fetch 0 B" >&2
+                return 1
+            fi
+        done
+        rm -f "${warm_dir}/cmake.deb"
+        echo half >"${warm_dir}/partial/cmake.deb"
         : >"$warm_calls"
-        if ! WZ_STUB_CACHED="$arm" WZ_CALLS="$warm_calls" WZ_APT_ARCHIVES="$warm_dir" \
-            WZ_APT_CMD="$stub" WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
-            echo "  Layer C0g FAIL: the cached-archive arm '${arm}' failed the step." \
-                "A warm archive must install, and a refused cached install must fall" \
-                "through to the mirror rather than end the step" >&2
+        if ! WZ_CALLS="$warm_calls" WZ_APT_ARCHIVES="$warm_dir" WZ_APT_CMD="$stub" \
+            WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
+            echo "  Layer C0g FAIL: the cold-archive arm failed the step" >&2
             return 1
         fi
-        want="cached "
-        [[ "$arm" == refuse ]] && want="cached update install "
         got="$(tr '\n' ' ' <"$warm_calls")"
-        if [[ "$got" != "$want" ]]; then
-            echo "  Layer C0g FAIL: the cached-archive arm '${arm}' called '${got}'," \
-                "not '${want}'. A warm archive that still asks the mirror is the" \
-                "run 43058242762 shape: 4min 40s of DNS failures to fetch 0 B" >&2
+        if [[ "$got" != "update install " ]]; then
+            echo "  Layer C0g FAIL: an archive holding only a half-fetched .deb called" \
+                "'${got}', not 'update install '. A half-fetched file cannot be installed" \
+                "from, so the cached attempt there is a wasted call" >&2
             return 1
         fi
-    done
-    rm -f "${warm_dir}/cmake.deb"
-    echo half >"${warm_dir}/partial/cmake.deb"
-    : >"$warm_calls"
-    if ! WZ_CALLS="$warm_calls" WZ_APT_ARCHIVES="$warm_dir" WZ_APT_CMD="$stub" \
-        WZ_APT_DEADLINE=5 bash "$script" cmake >/dev/null 2>&1; then
-        echo "  Layer C0g FAIL: the cold-archive arm failed the step" >&2
-        return 1
-    fi
-    got="$(tr '\n' ' ' <"$warm_calls")"
-    if [[ "$got" != "update install " ]]; then
-        echo "  Layer C0g FAIL: an archive holding only a half-fetched .deb called" \
-            "'${got}', not 'update install '. A half-fetched file cannot be installed" \
-            "from, so the cached attempt there is a wasted call" >&2
-        return 1
-    fi
-    : >"${warm_dir}/cmake.deb"
-    : >"$warm_calls"
-    if WZ_STUB_CACHED=hang WZ_CALLS="$warm_calls" WZ_APT_ARCHIVES="$warm_dir" \
-        WZ_APT_CMD="$stub" WZ_APT_DEADLINE=2 WZ_APT_KILL_AFTER=1 \
-        bash "$script" cmake >/dev/null 2>&1; then
-        echo "  Layer C0g FAIL: a cached install that hung was reported as success" >&2
-        return 1
-    fi
-    got="$(tr '\n' ' ' <"$warm_calls")"
-    if [[ "$got" != "cached " ]]; then
-        echo "  Layer C0g FAIL: a cached install killed by its deadline went on to" \
-            "call '${got}'. It fetched nothing, so the silence is dpkg's and asking" \
-            "the mirror next only adds to it" >&2
-        return 1
-    fi
+        : >"${warm_dir}/cmake.deb"
+        : >"$warm_calls"
+        if WZ_STUB_CACHED=hang WZ_CALLS="$warm_calls" WZ_APT_ARCHIVES="$warm_dir" \
+            WZ_APT_CMD="$stub" WZ_APT_DEADLINE=2 WZ_APT_KILL_AFTER=1 \
+            bash "$script" cmake >/dev/null 2>&1; then
+            echo "  Layer C0g FAIL: a cached install that hung was reported as success" >&2
+            return 1
+        fi
+        got="$(tr '\n' ' ' <"$warm_calls")"
+        if [[ "$got" != "cached " ]]; then
+            echo "  Layer C0g FAIL: a cached install killed by its deadline went on to" \
+                "call '${got}'. It fetched nothing, so the silence is dpkg's and asking" \
+                "the mirror next only adds to it" >&2
+            return 1
+        fi
+    }
 
-    # A KILLED INSTALL SAYS WHETHER BYTES ARRIVED (open-debt items 317 and 354).
-    # Run 32225317455 was killed at 900s while its log showed `Get:` lines still
-    # arriving, and the message called it an outage. Two arms, one stand-in: it
-    # writes 4096 bytes into `partial/` and hangs (a slow mirror), or hangs
-    # having written nothing (one that sends nothing). Each kill must name its
-    # own case, and the step's last line must give the archive's byte total.
-    local slow_dir slow_env slow_err slow_stub
-    slow_dir="$(_runci_lane_mktemp -d)"
-    slow_env="$(_runci_lane_mktemp)"
-    slow_err="$(_runci_lane_mktemp)"
-    slow_stub="$(_runci_lane_mktemp)"
-    cat >"$slow_stub" <<'EOF'
+    _c0g_killed_bytes() {
+        # A KILLED INSTALL SAYS WHETHER BYTES ARRIVED (open-debt items 317 and 354).
+        # Run 32225317455 was killed at 900s while its log showed `Get:` lines still
+        # arriving, and the message called it an outage. Two arms, one stand-in: it
+        # writes 4096 bytes into `partial/` and hangs (a slow mirror), or hangs
+        # having written nothing (one that sends nothing). Each kill must name its
+        # own case, and the step's last line must give the archive's byte total.
+        local slow_dir slow_env slow_err slow_stub
+        slow_dir="$(_runci_lane_mktemp -d)"
+        slow_env="$(_runci_lane_mktemp)"
+        slow_err="$(_runci_lane_mktemp)"
+        slow_stub="$(_runci_lane_mktemp)"
+        cat >"$slow_stub" <<'EOF'
 #!/usr/bin/env bash
 for a in "$@"; do
   case "$a" in
@@ -6890,160 +6940,173 @@ for a in "$@"; do
 done
 exit 0
 EOF
-    chmod +x "$slow_stub"
-    local bytes want_kill
-    for bytes in 4096 ""; do
-        rm -rf "${slow_dir:?}"/*
-        : >"$slow_env"
-        if WZ_STUB_BYTES="$bytes" WZ_TEST_ARCHIVES="$slow_dir" GITHUB_ENV="$slow_env" \
-            WZ_APT_ARCHIVES="$slow_dir" WZ_APT_CMD="$slow_stub" WZ_APT_DEADLINE=2 \
-            WZ_APT_KILL_AFTER=1 bash "$script" cmake >/dev/null 2>"$slow_err"; then
-            echo "  Layer C0g FAIL: an install killed by its deadline was reported as" \
-                "success on the byte-count arm" >&2
-            return 1
-        fi
-        want_kill="NO BYTES ARRIVED"
-        [[ -n "$bytes" ]] && want_kill="SLOW, NOT AN OUTAGE: ${bytes} bytes arrived"
-        if ! grep -q "$want_kill" "$slow_err"; then
-            echo "  Layer C0g FAIL: a kill after ${bytes:-no} bytes did not say" \
-                "'${want_kill}'. A slow mirror read as an outage sends the reader to" \
-                "the mirror instead of the ceiling (run 32225317455)" >&2
-            return 1
-        fi
-        if ! grep -q "the archive holds ${bytes:-0} bytes (${bytes:-0} of them in partial/)" \
-            "$slow_err"; then
-            echo "  Layer C0g FAIL: the step did not print the archive's byte total" \
-                "(${bytes:-0}), so no run says whether a cold archive is converging" >&2
-            return 1
-        fi
-    done
+        chmod +x "$slow_stub"
+        local bytes want_kill
+        for bytes in 4096 ""; do
+            rm -rf "${slow_dir:?}"/*
+            : >"$slow_env"
+            if WZ_STUB_BYTES="$bytes" WZ_TEST_ARCHIVES="$slow_dir" GITHUB_ENV="$slow_env" \
+                WZ_APT_ARCHIVES="$slow_dir" WZ_APT_CMD="$slow_stub" WZ_APT_DEADLINE=2 \
+                WZ_APT_KILL_AFTER=1 bash "$script" cmake >/dev/null 2>"$slow_err"; then
+                echo "  Layer C0g FAIL: an install killed by its deadline was reported as" \
+                    "success on the byte-count arm" >&2
+                return 1
+            fi
+            want_kill="NO BYTES ARRIVED"
+            [[ -n "$bytes" ]] && want_kill="SLOW, NOT AN OUTAGE: ${bytes} bytes arrived"
+            if ! grep -q "$want_kill" "$slow_err"; then
+                echo "  Layer C0g FAIL: a kill after ${bytes:-no} bytes did not say" \
+                    "'${want_kill}'. A slow mirror read as an outage sends the reader to" \
+                    "the mirror instead of the ceiling (run 32225317455)" >&2
+                return 1
+            fi
+            if ! grep -q "the archive holds ${bytes:-0} bytes (${bytes:-0} of them in partial/)" \
+                "$slow_err"; then
+                echo "  Layer C0g FAIL: the step did not print the archive's byte total" \
+                    "(${bytes:-0}), so no run says whether a cold archive is converging" >&2
+                return 1
+            fi
+        done
+    }
 
-    # AND THE CEILING MUST BE THE ONLY ROAD. A bounded script that half the
-    # workflow routes around bounds half the workflow, and the next apt step
-    # anyone adds will be written the way the thirteen that were here already
-    # were. This is the arm that keeps the file from becoming a convention.
-    #
-    # COMMENTS ARE NOT CALLS, and this arm learned that from its own first
-    # hosted run (32198505957). The `ci` job's budget note lists per-step times
-    # and one of the rows reads "apt-get update  88s"; a bare `grep apt-get`
-    # reported that PROSE as an unbounded call and redded the gate. A filter
-    # that does not use the string it actually means is the R311y827 class, and
-    # the string this means is a COMMAND — so a line whose first non-space
-    # character is `#` is skipped, in YAML and in the shell inside `run:` blocks
-    # alike, since `#` opens a comment in both.
-    #
-    # ⚠ R2189 (open-debt item 529) — THE POPULATION IS DERIVED, NOT NAMED. This
-    # scan read `.github/workflows/ci.yml` and the banner said "0 calling
-    # apt-get directly", which was true of the file it named and false of the
-    # repository: `release.yml` called `sudo apt-get update` + `sudo apt-get
-    # install` raw for as long as it had existed, so the ceiling, the bounded
-    # update and the cacheable archive reached none of the release path. A gate
-    # whose subject is "every apt step in this repository" cannot take its
-    # population from one filename, and the file it was missing is the only
-    # other workflow there is.
-    local -a workflows
-    mapfile -t workflows < <(find .github/workflows -maxdepth 1 -name '*.yml' | sort)
-    if [[ "${#workflows[@]}" -lt 1 ]]; then
-        echo "  Layer C0g FAIL: no workflow file under .github/workflows, so the" \
-            "two arms below would pass over an empty population" >&2
-        return 1
-    fi
-    local raw
-    raw="$(grep -n 'apt-get' "${workflows[@]}" | grep -v ':[[:space:]]*#' || true)"
-    if [[ -n "${raw}" ]]; then
-        echo "  Layer C0g FAIL: a workflow calls apt-get directly, so these steps" \
-            "are OUTSIDE the ceiling and a mirror outage still spends their job's" \
-            "whole budget:" >&2
-        echo "${raw}" >&2
-        echo "  Route them through scripts/lib/apt-install.sh." >&2
-        return 1
-    fi
-    # Comments skipped here too, and for the same reason as above: this number
-    # is meant to be CALLS. Counting mentions made it read 17 against 14 real
-    # ones the moment the split's notes started naming the script.
-    local routed
-    routed="$(grep -h 'apt-install.sh' "${workflows[@]}" | grep -vc ':\?[[:space:]]*#' || true)"
-    if [[ "${routed}" -lt 1 ]]; then
-        echo "  Layer C0g FAIL: no workflow step routes through the ceiling at all." \
-            "The arm above passes trivially when the population is zero, which is" \
-            "the green this workspace has been burned by" >&2
-        return 1
-    fi
-    # R2189 — AND THE BANNER NAMES EACH FILE WITH ITS COUNT, because a total is
-    # what hid item 529 for as long as it was hidden: `ci.yml` routed fourteen
-    # times and `release.yml` zero, and one number said fourteen.
-    #
-    # A PER-FILE FLOOR was written here first and removed: a workflow that
-    # installs no packages at all must not be required to route, and the first
-    # arm already bans the only other spelling there is, so "neither" is the
-    # correct state for such a file. An arm whose own message has to say "if it
-    # installs nothing that is fine" is prose wearing a gate's clothes.
-    local scope="" n
-    for wf in "${workflows[@]}"; do
-        n="$(grep -c 'apt-install.sh' "${wf}" || true)"
-        scope+="$(basename "${wf}")=${n} "
-    done
+    _c0g_only_road() {
+        # AND THE CEILING MUST BE THE ONLY ROAD. A bounded script that half the
+        # workflow routes around bounds half the workflow, and the next apt step
+        # anyone adds will be written the way the thirteen that were here already
+        # were. This is the arm that keeps the file from becoming a convention.
+        #
+        # COMMENTS ARE NOT CALLS, and this arm learned that from its own first
+        # hosted run (32198505957). The `ci` job's budget note lists per-step times
+        # and one of the rows reads "apt-get update  88s"; a bare `grep apt-get`
+        # reported that PROSE as an unbounded call and redded the gate. A filter
+        # that does not use the string it actually means is the R311y827 class, and
+        # the string this means is a COMMAND — so a line whose first non-space
+        # character is `#` is skipped, in YAML and in the shell inside `run:` blocks
+        # alike, since `#` opens a comment in both.
+        #
+        # ⚠ R2189 (open-debt item 529) — THE POPULATION IS DERIVED, NOT NAMED. This
+        # scan read `.github/workflows/ci.yml` and the banner said "0 calling
+        # apt-get directly", which was true of the file it named and false of the
+        # repository: `release.yml` called `sudo apt-get update` + `sudo apt-get
+        # install` raw for as long as it had existed, so the ceiling, the bounded
+        # update and the cacheable archive reached none of the release path. A gate
+        # whose subject is "every apt step in this repository" cannot take its
+        # population from one filename, and the file it was missing is the only
+        # other workflow there is.
+        local -a workflows
+        mapfile -t workflows < <(find .github/workflows -maxdepth 1 -name '*.yml' | sort)
+        if [[ "${#workflows[@]}" -lt 1 ]]; then
+            echo "  Layer C0g FAIL: no workflow file under .github/workflows, so the" \
+                "two arms below would pass over an empty population" >&2
+            return 1
+        fi
+        local raw
+        raw="$(grep -n 'apt-get' "${workflows[@]}" | grep -v ':[[:space:]]*#' || true)"
+        if [[ -n "${raw}" ]]; then
+            echo "  Layer C0g FAIL: a workflow calls apt-get directly, so these steps" \
+                "are OUTSIDE the ceiling and a mirror outage still spends their job's" \
+                "whole budget:" >&2
+            echo "${raw}" >&2
+            echo "  Route them through scripts/lib/apt-install.sh." >&2
+            return 1
+        fi
+        # Comments skipped here too, and for the same reason as above: this number
+        # is meant to be CALLS. Counting mentions made it read 17 against 14 real
+        # ones the moment the split's notes started naming the script.
+        local routed
+        routed="$(grep -h 'apt-install.sh' "${workflows[@]}" | grep -vc ':\?[[:space:]]*#' || true)"
+        if [[ "${routed}" -lt 1 ]]; then
+            echo "  Layer C0g FAIL: no workflow step routes through the ceiling at all." \
+                "The arm above passes trivially when the population is zero, which is" \
+                "the green this workspace has been burned by" >&2
+            return 1
+        fi
+        # R2189 — AND THE BANNER NAMES EACH FILE WITH ITS COUNT, because a total is
+        # what hid item 529 for as long as it was hidden: `ci.yml` routed fourteen
+        # times and `release.yml` zero, and one number said fourteen.
+        #
+        # A PER-FILE FLOOR was written here first and removed: a workflow that
+        # installs no packages at all must not be required to route, and the first
+        # arm already bans the only other spelling there is, so "neither" is the
+        # correct state for such a file. An arm whose own message has to say "if it
+        # installs nothing that is fine" is prose wearing a gate's clothes.
+        local scope="" n wf
+        for wf in "${workflows[@]}"; do
+            n="$(grep -c 'apt-install.sh' "${wf}" || true)"
+            scope+="$(basename "${wf}")=${n} "
+        done
+        echo "  apt ceiling: ${routed} step(s) across ${#workflows[@]} workflow(s) route through" \
+            "it with 0 calling apt-get directly: ${scope% }"
+    }
 
-    # Open-debt item 945: a job's packages come from its list file, the file its
-    # archive key hashes. The reader must install what a canonical list names,
-    # and refuse a list two jobs could spell differently for the same packages
-    # (they would hash apart and stop sharing an entry) or one written for
-    # another runner image.
-    local list_dir list_log list_stub
-    list_dir="$(_runci_lane_mktemp -d)"
-    list_log="$(_runci_lane_mktemp)"
-    list_stub="$(_runci_lane_mktemp)"
-    # The stub's own `$*` and `$WZ_LIST_LOG` are expanded when the STUB runs, so they are
-    # written out literally here.
-    # shellcheck disable=SC2016
-    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$WZ_LIST_LOG"\nexit 0\n' >"$list_stub"
-    chmod +x "$list_stub"
-    printf 'image ubuntu22\nclang\ncmake\npkg-config\n' >"${list_dir}/good.list"
-    printf 'image ubuntu22\ncmake\nclang\n' >"${list_dir}/unsorted.list"
-    printf 'image ubuntu22\n# why\nclang\n' >"${list_dir}/comment.list"
-    printf 'clang\ncmake\n' >"${list_dir}/noimage.list"
-    if ! WZ_LIST_LOG="$list_log" ImageOS=ubuntu22 WZ_APT_CMD="$list_stub" WZ_APT_DEADLINE=5 \
-        bash "$script" --list "${list_dir}/good.list" >/dev/null 2>&1 \
-        || ! grep -q 'install .*clang cmake pkg-config$' "$list_log"; then
-        rm -rf "$list_dir" "$list_log" "$list_stub"
-        echo "  Layer C0g FAIL: a canonical list file did not install the packages" \
-            "it names" >&2
-        return 1
-    fi
-    local bad_list
-    for bad_list in unsorted comment noimage; do
+    _c0g_list_file() {
+        # Open-debt item 945: a job's packages come from its list file, the file its
+        # archive key hashes. The reader must install what a canonical list names,
+        # and refuse a list two jobs could spell differently for the same packages
+        # (they would hash apart and stop sharing an entry) or one written for
+        # another runner image.
+        local list_dir list_log list_stub
+        list_dir="$(_runci_lane_mktemp -d)"
+        list_log="$(_runci_lane_mktemp)"
+        list_stub="$(_runci_lane_mktemp)"
+        # The stub's own `$*` and `$WZ_LIST_LOG` are expanded when the STUB runs, so they are
+        # written out literally here.
+        # shellcheck disable=SC2016
+        printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$WZ_LIST_LOG"\nexit 0\n' >"$list_stub"
+        chmod +x "$list_stub"
+        printf 'image ubuntu22\nclang\ncmake\npkg-config\n' >"${list_dir}/good.list"
+        printf 'image ubuntu22\ncmake\nclang\n' >"${list_dir}/unsorted.list"
+        printf 'image ubuntu22\n# why\nclang\n' >"${list_dir}/comment.list"
+        printf 'clang\ncmake\n' >"${list_dir}/noimage.list"
+        if ! WZ_LIST_LOG="$list_log" ImageOS=ubuntu22 WZ_APT_CMD="$list_stub" WZ_APT_DEADLINE=5 \
+            bash "$script" --list "${list_dir}/good.list" >/dev/null 2>&1 \
+            || ! grep -q 'install .*clang cmake pkg-config$' "$list_log"; then
+            echo "  Layer C0g FAIL: a canonical list file did not install the packages" \
+                "it names" >&2
+            return 1
+        fi
+        local bad_list
+        for bad_list in unsorted comment noimage; do
+            : >"$list_log"
+            if WZ_LIST_LOG="$list_log" ImageOS=ubuntu22 WZ_APT_CMD="$list_stub" WZ_APT_DEADLINE=5 \
+                bash "$script" --list "${list_dir}/${bad_list}.list" >/dev/null 2>&1 \
+                || [[ -s "$list_log" ]]; then
+                echo "  Layer C0g FAIL: the ${bad_list} list was accepted or reached apt;" \
+                    "a non-canonical list hashes apart from its equal and loses the" \
+                    "shared archive" >&2
+                return 1
+            fi
+        done
         : >"$list_log"
-        if WZ_LIST_LOG="$list_log" ImageOS=ubuntu22 WZ_APT_CMD="$list_stub" WZ_APT_DEADLINE=5 \
-            bash "$script" --list "${list_dir}/${bad_list}.list" >/dev/null 2>&1 \
+        if WZ_LIST_LOG="$list_log" ImageOS=ubuntu24 WZ_APT_CMD="$list_stub" WZ_APT_DEADLINE=5 \
+            bash "$script" --list "${list_dir}/good.list" >/dev/null 2>&1 \
             || [[ -s "$list_log" ]]; then
-            rm -rf "$list_dir" "$list_log" "$list_stub"
-            echo "  Layer C0g FAIL: the ${bad_list} list was accepted or reached apt;" \
-                "a non-canonical list hashes apart from its equal and loses the" \
-                "shared archive" >&2
+            echo "  Layer C0g FAIL: a list written for ubuntu22 installed on an ubuntu24" \
+                "runner, under a key that names the other image" >&2
             return 1
         fi
-    done
-    : >"$list_log"
-    if WZ_LIST_LOG="$list_log" ImageOS=ubuntu24 WZ_APT_CMD="$list_stub" WZ_APT_DEADLINE=5 \
-        bash "$script" --list "${list_dir}/good.list" >/dev/null 2>&1 \
-        || [[ -s "$list_log" ]]; then
-        rm -rf "$list_dir" "$list_log" "$list_stub"
-        echo "  Layer C0g FAIL: a list written for ubuntu22 installed on an ubuntu24" \
-            "runner, under a key that names the other image" >&2
-        return 1
-    fi
-    rm -rf "$list_dir" "$list_log" "$list_stub"
+    }
 
-    _runci_free_port_gate || return 1
-
-    echo "  apt ceiling gate: OK (passes a prompt command, kills a hung one in" \
-        "${elapsed}s against a 2s deadline -- bounded on BOTH sides, so an arm that" \
-        "never hung fails too -- installs past a failed update and still fails on a" \
-        "failed install, refuses an empty package list, installs a canonical list" \
-        "file and refuses 4 malformed or foreign ones, and ${routed} step(s)" \
-        "across ${#workflows[@]} workflow(s) route through it with 0 calling" \
-        "apt-get directly: ${scope% })"
-    return 0
+    _runci_legs_open C0g || return 1
+    _runci_leg script-present -- _c0g_script_present
+    _runci_leg prompt --after script-present -- _c0g_prompt
+    _runci_leg hang-bounded --after script-present -- _c0g_hang_bounded
+    _runci_leg term-ignored --after script-present -- _c0g_term_ignored
+    _runci_leg compose-inside-sudo --after script-present -- _c0g_compose_inside_sudo
+    _runci_leg update-no-veto --after script-present -- _c0g_update_no_veto
+    _runci_leg install-retry --after script-present -- _c0g_install_retry
+    _runci_leg empty-list --after script-present -- _c0g_empty_list
+    _runci_leg archive-option --after script-present -- _c0g_archive_option
+    _runci_leg runner-default --after script-present -- _c0g_runner_default
+    _runci_leg hand-back --after script-present -- _c0g_hand_back
+    _runci_leg archive-fallback --after script-present -- _c0g_archive_fallback
+    _runci_leg dirty-flag --after script-present -- _c0g_dirty_flag
+    _runci_leg warm-archive --after script-present -- _c0g_warm_archive
+    _runci_leg killed-bytes --after script-present -- _c0g_killed_bytes
+    _runci_leg only-road --after script-present -- _c0g_only_road
+    _runci_leg list-file --after script-present -- _c0g_list_file
+    _runci_leg free-port -- _runci_free_port_gate
+    _runci_legs_close
 }
 
 # ─── Layer C0d — the doc-link dependent expansion discriminates BOTH ways ──
@@ -7064,54 +7127,67 @@ EOF
 # back alone. A widener that always returned the workspace would pass the
 # positive case and make the hook cost the full lane every time.
 layer_c0d_doclink_dependents() {
-    local out
-    out="$(bash scripts/wz-verify.sh doclink_dependents wz-session-core)" || {
-        echo "  Layer C0d FAIL: the expander exited non-zero on a real crate" >&2
+    # The reader's own fixtures first: a gate that fails them grades nothing, so every other leg
+    # leans on them. The reader of macro bodies is itself witnessed there: it once ended a macro
+    # at the first column-0 `}`, so an INDENTED macro swallowed the doc comments after it and the
+    # blind-spot pin below reported links no macro emits.
+    _c0d_selftest() {
+        bash scripts/wz-verify.sh doclink_dependents --selftest && return 0
+        echo "  Layer C0d FAIL: the macro-body reader mis-closes an indented macro" >&2
         return 1
     }
 
-    grep -qx "wz-session-core" <<<"$out" || {
-        echo "  Layer C0d FAIL: the input crate is missing from its own expansion" >&2
-        return 1
-    }
-    # QUALIFIED edge: wz-runtime-tokio writes `[wz_session_core::...]` outright.
-    grep -qx "wz-runtime-tokio" <<<"$out" || {
-        echo "  Layer C0d FAIL: wz-runtime-tokio is absent from wz-session-core's" \
-            "expansion, but its sources carry [wz_session_core::...] doc links --" \
-            "the QUALIFIED half is not expanding" >&2
-        return 1
-    }
-    # R311y794 — UNQUALIFIED edge, and it is a SEPARATE arm because the two
-    # spellings are found by different code and y793 shipped only the first.
-    # wz-statechart-bridge reaches wz-session-core ONLY through `[Ident]` plus a
-    # `use wz_session_core::Ident`, so it is absent from the qualified answer and
-    # present in the right one. Measured: the union is 18 crates where the
-    # qualified spelling alone finds 14.
-    grep -qx "wz-statechart-bridge" <<<"$out" || {
-        echo "  Layer C0d FAIL: wz-statechart-bridge is absent from wz-session-core's" \
-            "expansion. It links in ONLY through an unqualified [Ident] resolved by a" \
-            "\`use wz_session_core::\` -- the spelling that carries more sites than the" \
-            "qualified one" >&2
-        return 1
-    }
-
-    # R311y795 — RE-EXPORT hop. wz-capi-core doc-links an identifier it imported
-    # from a crate that had itself `pub use`d it out of wz-session-core, so the
-    # edge exists only if the walk follows the re-export back to its origin.
-    # Measured: 3 such edges, all into wz-session-core.
-    grep -qx "wz-capi-core" <<<"$out" || {
-        echo "  Layer C0d FAIL: wz-capi-core is absent from wz-session-core's expansion." \
-            "It links in through a RE-EXPORT -- \`use <mid>::Ident\` where <mid> wrote" \
-            "\`pub use wz_session_core::Ident\` -- so the walk is not following the hop" >&2
-        return 1
+    # Every spelling of an edge into wz-session-core, each reported whether or not another is
+    # missing: they are found by different code.
+    _c0d_spellings() {
+        local out rc=0
+        out="$(bash scripts/wz-verify.sh doclink_dependents wz-session-core)" || {
+            echo "  Layer C0d FAIL: the expander exited non-zero on a real crate" >&2
+            return 1
+        }
+        grep -qx "wz-session-core" <<<"$out" || {
+            echo "  Layer C0d FAIL: the input crate is missing from its own expansion" >&2
+            rc=1
+        }
+        # QUALIFIED edge: wz-runtime-tokio writes `[wz_session_core::...]` outright.
+        grep -qx "wz-runtime-tokio" <<<"$out" || {
+            echo "  Layer C0d FAIL: wz-runtime-tokio is absent from wz-session-core's" \
+                "expansion, but its sources carry [wz_session_core::...] doc links --" \
+                "the QUALIFIED half is not expanding" >&2
+            rc=1
+        }
+        # R311y794 — UNQUALIFIED edge, and it is a SEPARATE arm because the two
+        # spellings are found by different code and y793 shipped only the first.
+        # wz-statechart-bridge reaches wz-session-core ONLY through `[Ident]` plus a
+        # `use wz_session_core::Ident`, so it is absent from the qualified answer and
+        # present in the right one.
+        grep -qx "wz-statechart-bridge" <<<"$out" || {
+            echo "  Layer C0d FAIL: wz-statechart-bridge is absent from wz-session-core's" \
+                "expansion. It links in ONLY through an unqualified [Ident] resolved by a" \
+                "\`use wz_session_core::\` -- the spelling that carries more sites than the" \
+                "qualified one" >&2
+            rc=1
+        }
+        # R311y795 — RE-EXPORT hop. wz-capi-core doc-links an identifier it imported
+        # from a crate that had itself `pub use`d it out of wz-session-core, so the
+        # edge exists only if the walk follows the re-export back to its origin.
+        grep -qx "wz-capi-core" <<<"$out" || {
+            echo "  Layer C0d FAIL: wz-capi-core is absent from wz-session-core's expansion." \
+                "It links in through a RE-EXPORT -- \`use <mid>::Ident\` where <mid> wrote" \
+                "\`pub use wz_session_core::Ident\` -- so the walk is not following the hop" >&2
+            rc=1
+        }
+        return "$rc"
     }
 
     # R311y795 — GLOB import. wz-session-core writes \`use wz_session_core_test_support::*\`,
     # which binds names this reader cannot enumerate, so the import ITSELF is the
     # edge. Asserted from the other direction on purpose: it is the test-support
     # crate that must pull wz-session-core in.
-    out="$(bash scripts/wz-verify.sh doclink_dependents wz-session-core-test-support)" || return 1
-    grep -qx "wz-session-core" <<<"$out" || {
+    _c0d_glob() {
+        local out
+        out="$(bash scripts/wz-verify.sh doclink_dependents wz-session-core-test-support)" || return 1
+        grep -qx "wz-session-core" <<<"$out" && return 0
         echo "  Layer C0d FAIL: wz-session-core is absent from" \
             "wz-session-core-test-support's expansion, though it glob-imports it --" \
             "a \`use wz_x::*\` binds names no reader here can enumerate and must count" \
@@ -7119,50 +7195,49 @@ layer_c0d_doclink_dependents() {
         return 1
     }
 
-    out="$(bash scripts/wz-verify.sh doclink_dependents wz-ap-demo)" || return 1
-    if [[ "$out" != "wz-ap-demo" ]]; then
+    _c0d_leaf() {
+        local out
+        out="$(bash scripts/wz-verify.sh doclink_dependents wz-ap-demo)" || return 1
+        [[ "$out" == "wz-ap-demo" ]] && return 0
         echo "  Layer C0d FAIL: wz-ap-demo is a leaf nothing links INTO and must expand" \
             "to itself alone; got: $(tr '\n' ' ' <<<"$out")" >&2
         return 1
-    fi
+    }
 
     # The refusal is read for its usage line: a run that failed to build the gate, or died for any
     # other reason, also exits non-zero and must not read as the refusal.
-    local c0d_empty
-    c0d_empty="$(mktemp)"
-    if bash scripts/wz-verify.sh doclink_dependents >"$c0d_empty" 2>&1 \
-        || ! grep -Fq "doclink_dependents: usage:" "$c0d_empty"; then
-        echo "  Layer C0d FAIL: an EMPTY crate set was not refused with the gate's usage" >&2
-        wz_build_evidence "$c0d_empty" 20 >&2
-        rm -f "$c0d_empty"
-        return 1
-    fi
-    rm -f "$c0d_empty"
+    _c0d_empty_set() {
+        local said
+        said="$(_runci_lane_mktemp)" || return 1
+        if bash scripts/wz-verify.sh doclink_dependents >"$said" 2>&1 \
+            || ! grep -Fq "doclink_dependents: usage:" "$said"; then
+            echo "  Layer C0d FAIL: an EMPTY crate set was not refused with the gate's usage" >&2
+            wz_build_evidence "$said" 20 >&2
+            return 1
+        fi
+    }
 
     # R311y796 — THE BLIND SPOT IS PINNED AT ZERO rather than described. A doc
     # link emitted by a macro, or written into a `#[doc = "..."]` attribute,
     # lands at the EXPANSION site rather than in the file the expander reads, so
-    # the crate edge it creates is missed. Measured empty this round -- 14
-    # macros do emit linked docs and none of those links names a foreign wz
-    # crate -- and the machinery is live, so emptiness is a fact about today
-    # that has to be re-checked rather than a property to assert once.
-    # The reader of macro bodies is itself witnessed: it once ended a macro at
-    # the first column-0 `}`, so an INDENTED macro swallowed the doc comments
-    # after it and the pin above reported links no macro emits.
-    if ! bash scripts/wz-verify.sh doclink_dependents --selftest; then
-        echo "  Layer C0d FAIL: the macro-body reader mis-closes an indented macro" >&2
-        return 1
-    fi
-
-    if ! bash scripts/wz-verify.sh doclink_dependents --check-blind-spots; then
+    # the crate edge it creates is missed. 14 macros do emit linked docs and none
+    # of those links names a foreign wz crate, and the machinery is live, so
+    # emptiness is a fact about today that has to be re-checked rather than a
+    # property to assert once.
+    _c0d_blind_spots() {
+        bash scripts/wz-verify.sh doclink_dependents --check-blind-spots && return 0
         echo "  Layer C0d FAIL: the expander's blind spot is no longer empty (above)" >&2
         return 1
-    fi
+    }
 
-    echo "  doclink-dependents gate: OK (four spellings expand -- qualified" \
-        "wz-runtime-tokio, unqualified wz-statechart-bridge, re-export wz-capi-core," \
-        "glob wz-session-core; wz-ap-demo expands to itself; an empty set is refused)"
-    return 0
+    _runci_legs_open C0d || return 1
+    _runci_leg doclink_dependents.selftest -- _c0d_selftest
+    _runci_leg spellings --after doclink_dependents.selftest -- _c0d_spellings
+    _runci_leg glob --after doclink_dependents.selftest -- _c0d_glob
+    _runci_leg leaf --after doclink_dependents.selftest -- _c0d_leaf
+    _runci_leg empty-set --after doclink_dependents.selftest -- _c0d_empty_set
+    _runci_leg blind-spots --after doclink_dependents.selftest -- _c0d_blind_spots
+    _runci_legs_close
 }
 
 # ─── Layer C0e — the inventory TAG reader tells a tag from a word ───────────
@@ -7223,117 +7298,156 @@ layer_c0f_lane_demo_feature_restore() {
 layer_c0e_inventory_tag_reader() {
     local script="scripts/lib/apfull_membership.py"
 
-    # The held-back table's judgment and its predicate over feature tables the script writes:
-    # what a declaration is refused for, with no manifest and no inventory read.
-    python3 "$script" --selftest || return 1
+    # Whether the script reads `--classify-reason <category> <atom> <reason>` as tagged: the first
+    # argument is the answer the arm wants, yes or no. Any refusal, an error among them, is a no.
+    _c0e_reads() {
+        local want="$1" got=no
+        shift
+        python3 "$script" --classify-reason "$@" >/dev/null 2>&1 && got=yes
+        [[ "$got" == "$want" ]]
+    }
 
-    # POSITIVE — the tag as the store actually spelled it when it had live
-    # users. Read directly off the store at 5a67b235^, not recalled:
-    # runtime-tokio-uring carried "UNBUILT: F=io_uring fixed-buf adapter; ...".
-    if ! python3 "$script" --classify-reason unbuilt runtime-tokio-uring \
-        "UNBUILT: F=io_uring fixed-buf adapter; P=ARCHITECTURE 9.5 row 3" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: a reason whose HEAD TAG is UNBUILT was not read as unbuilt." \
-            "That is the tag's only real spelling, so INERT_MEMBERS can no longer expire" >&2
-        return 1
-    fi
-
-    # NEGATIVE — the shape that actually happened, verbatim from R311y799's
-    # retraction. This is the arm that fires if the substring search returns.
-    if python3 "$script" --classify-reason unbuilt session-matching \
-        "PARTIAL: F=matching status. THE NO-PER-PEER-KEYING CLAUSE IS RETRACTED, and as
+    _c0e_unbuilt() {
+        local rc=0
+        # POSITIVE — the tag as the store actually spelled it when it had live
+        # users. Read directly off the store at 5a67b235^, not recalled:
+        # runtime-tokio-uring carried "UNBUILT: F=io_uring fixed-buf adapter; ...".
+        _c0e_reads yes unbuilt runtime-tokio-uring \
+            "UNBUILT: F=io_uring fixed-buf adapter; P=ARCHITECTURE 9.5 row 3" || {
+            echo "  Layer C0e FAIL: a reason whose HEAD TAG is UNBUILT was not read as unbuilt." \
+                "That is the tag's only real spelling, so INERT_MEMBERS can no longer expire" >&2
+            rc=1
+        }
+        # NEGATIVE — the shape that actually happened, verbatim from R311y799's
+        # retraction. This is the arm that fires if the substring search returns.
+        _c0e_reads no unbuilt session-matching \
+            "PARTIAL: F=matching status. THE NO-PER-PEER-KEYING CLAUSE IS RETRACTED, and as
 mis-mechanised rather than merely unbuilt: the observer resolves every declaration
-through a SINGLE unkeyed mapping_id-to-keyexpr peer alias space." >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: a PARTIAL reason that merely DISCUSSES the word unbuilt was" \
-            "read as tagged UNBUILT. That is run 31762809988 -- a built member declared" \
-            "inert by its own retraction. The tag is the head token, not a word in the body" >&2
-        return 1
-    fi
+through a SINGLE unkeyed mapping_id-to-keyexpr peer alias space." || {
+            echo "  Layer C0e FAIL: a PARTIAL reason that merely DISCUSSES the word unbuilt was" \
+                "read as tagged UNBUILT. That is run 31762809988 -- a built member declared" \
+                "inert by its own retraction. The tag is the head token, not a word in the body" >&2
+            rc=1
+        }
+        # NEGATIVE — an EMPTY reason is not a tag. `session-matching`'s reason was
+        # JSON null for ~347 rounds (crossimpl_audit.py:567 still guards it), and a
+        # reader that answers a tag to an empty string grades an atom on nothing.
+        _c0e_reads no unbuilt some-atom "" || {
+            echo "  Layer C0e FAIL: an EMPTY reason was read as tagged UNBUILT" >&2
+            rc=1
+        }
+        return "$rc"
+    }
 
     # NEGATIVE — the same trap on the sibling predicate. `api-compat-c`'s real
     # UNBUILT-era reason went on to say "genuinely unbuilt work", so a reason
     # naming a tag it does not carry is the NORM here, not a contrived case.
-    if python3 "$script" --classify-reason out-of-scope storage-backend-rocksdb \
-        "PARTIAL: the out-of-scope label is REMOVED by user decision 2026-07-13" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: a PARTIAL reason mentioning out-of-scope was read as tagged" \
-            "OUT-OF-SCOPE -- an atom could then be excluded from preset-ap-full by prose" >&2
-        return 1
-    fi
-    if ! python3 "$script" --classify-reason out-of-scope storage-backend-rocksdb \
-        "OUT-OF-SCOPE third-party system adapter" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: a reason whose HEAD TAG is OUT-OF-SCOPE was refused, so the" \
-            "exclusion table's two ratified entries can no longer be justified" >&2
-        return 1
-    fi
-
-    # NEGATIVE — an EMPTY reason is not a tag. `session-matching`'s reason was
-    # JSON null for ~347 rounds (crossimpl_audit.py:567 still guards it), and a
-    # reader that answers a tag to an empty string grades an atom on nothing.
-    if python3 "$script" --classify-reason unbuilt some-atom "" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: an EMPTY reason was read as tagged UNBUILT" >&2
-        return 1
-    fi
+    _c0e_out_of_scope() {
+        local rc=0
+        _c0e_reads no out-of-scope storage-backend-rocksdb \
+            "PARTIAL: the out-of-scope label is REMOVED by user decision 2026-07-13" || {
+            echo "  Layer C0e FAIL: a PARTIAL reason mentioning out-of-scope was read as tagged" \
+                "OUT-OF-SCOPE -- an atom could then be excluded from preset-ap-full by prose" >&2
+            rc=1
+        }
+        _c0e_reads yes out-of-scope storage-backend-rocksdb \
+            "OUT-OF-SCOPE third-party system adapter" || {
+            echo "  Layer C0e FAIL: a reason whose HEAD TAG is OUT-OF-SCOPE was refused, so the" \
+                "exclusion table's two ratified entries can no longer be justified" >&2
+            rc=1
+        }
+        return "$rc"
+    }
 
     # POSITIVE — the ATOM-NAME predicates still discriminate. They are the other
     # three fifths of the table and nothing drove them either.
-    if ! python3 "$script" --classify-reason alt-platform platform-zephyr "" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: platform-zephyr is not read as an alt-platform" >&2
-        return 1
-    fi
-    if python3 "$script" --classify-reason alt-platform platform-linux "" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: platform-linux was read as an alt-platform -- the preset's" \
-            "OWN platform could then be excluded from it" >&2
-        return 1
-    fi
-    if python3 "$script" --classify-reason alt-runtime runtime-tokio "" >/dev/null 2>&1; then
+    _c0e_alt_platform() {
+        local rc=0
+        _c0e_reads yes alt-platform platform-zephyr "" || {
+            echo "  Layer C0e FAIL: platform-zephyr is not read as an alt-platform" >&2
+            rc=1
+        }
+        _c0e_reads no alt-platform platform-linux "" || {
+            echo "  Layer C0e FAIL: platform-linux was read as an alt-platform -- the preset's" \
+                "OWN platform could then be excluded from it" >&2
+            rc=1
+        }
+        return "$rc"
+    }
+
+    _c0e_alt_runtime() {
+        _c0e_reads no alt-runtime runtime-tokio "" && return 0
         echo "  Layer C0e FAIL: runtime-tokio was read as an alt-runtime" >&2
         return 1
-    fi
-    if python3 "$script" --classify-reason alt-abi api-compat-pico "" >/dev/null 2>&1; then
+    }
+
+    _c0e_alt_abi() {
+        _c0e_reads no alt-abi api-compat-pico "" && return 0
         echo "  Layer C0e FAIL: api-compat-pico was read as an alt-abi -- wz's own C ABI" \
             "could then be excluded as an alternative to itself" >&2
         return 1
-    fi
+    }
+
     # own-engine reads the facade's manifest: the C ABI whose feature names its library's
     # `os-host` qualifies, and the Rust family, a member that names no engine, does not.
-    if ! python3 "$script" --classify-reason own-engine api-compat-pico "" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: api-compat-pico, which builds its C library on its own" \
-            "engine, was not read as own-engine" >&2
-        return 1
-    fi
-    if python3 "$script" --classify-reason own-engine api-compat-rust "" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: api-compat-rust was read as own-engine -- a member of the" \
-            "preset could then be excluded from it" >&2
-        return 1
-    fi
+    _c0e_own_engine() {
+        local rc=0
+        _c0e_reads yes own-engine api-compat-pico "" || {
+            echo "  Layer C0e FAIL: api-compat-pico, which builds its C library on its own" \
+                "engine, was not read as own-engine" >&2
+            rc=1
+        }
+        _c0e_reads no own-engine api-compat-rust "" || {
+            echo "  Layer C0e FAIL: api-compat-rust was read as own-engine -- a member of the" \
+                "preset could then be excluded from it" >&2
+            rc=1
+        }
+        return "$rc"
+    }
 
     # alt-engine reads the demo's, the facade's and the zenoh crate's manifests: the demo key that
     # names the cooperative engine qualifies while the preset names the tokio one, and a key of
     # the demo's preset, which names no engine, does not.
-    if ! python3 "$script" --classify-reason alt-engine engine-coop "" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: the demo's engine-coop, which names the zenoh crate's cooperative" \
-            "engine beside a preset that names its tokio one, was not read as alt-engine" >&2
-        return 1
-    fi
-    if python3 "$script" --classify-reason alt-engine zenoh-config "" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: the demo's zenoh-config was read as alt-engine -- a key of the" \
-            "demo's preset could then be held back from it" >&2
-        return 1
-    fi
+    _c0e_alt_engine() {
+        local rc=0
+        _c0e_reads yes alt-engine engine-coop "" || {
+            echo "  Layer C0e FAIL: the demo's engine-coop, which names the zenoh crate's cooperative" \
+                "engine beside a preset that names its tokio one, was not read as alt-engine" >&2
+            rc=1
+        }
+        _c0e_reads no alt-engine zenoh-config "" || {
+            echo "  Layer C0e FAIL: the demo's zenoh-config was read as alt-engine -- a key of the" \
+                "demo's preset could then be held back from it" >&2
+            rc=1
+        }
+        return "$rc"
+    }
 
     # An unknown category must be a hard error, not a silent False. A typo in
     # EXCLUSIONS is caught by main()'s own check; this pins that the probe seam
     # cannot report OK for a category that does not exist.
-    python3 "$script" --classify-reason no-such-category x "" >/dev/null 2>&1
-    if [[ $? -ne 2 ]]; then
+    _c0e_unknown_category() {
+        local rc=0
+        python3 "$script" --classify-reason no-such-category x "" >/dev/null 2>&1 || rc=$?
+        (( rc == 2 )) && return 0
         echo "  Layer C0e FAIL: an unknown category did not exit 2" >&2
         return 1
-    fi
+    }
 
-    echo "  inventory tag reader: OK (UNBUILT head accepted, R311y799's retraction refused;" \
-        "OUT-OF-SCOPE head accepted, the same word in prose refused; empty refused;" \
-        "alt-platform/runtime/abi each refuse the preset's own member;" \
-        "alt-engine refuses a key of the demo's preset)"
-    return 0
+    # The held-back table's judgment and its predicate over feature tables the script writes:
+    # what a declaration is refused for, with no manifest and no inventory read. Every reading
+    # below leans on it.
+    _runci_legs_open C0e || return 1
+    _runci_leg apfull_membership.selftest -- python3 scripts/lib/apfull_membership.py --selftest
+    _runci_leg unbuilt --after apfull_membership.selftest -- _c0e_unbuilt
+    _runci_leg out-of-scope --after apfull_membership.selftest -- _c0e_out_of_scope
+    _runci_leg alt-platform --after apfull_membership.selftest -- _c0e_alt_platform
+    _runci_leg alt-runtime --after apfull_membership.selftest -- _c0e_alt_runtime
+    _runci_leg alt-abi --after apfull_membership.selftest -- _c0e_alt_abi
+    _runci_leg own-engine --after apfull_membership.selftest -- _c0e_own_engine
+    _runci_leg alt-engine --after apfull_membership.selftest -- _c0e_alt_engine
+    _runci_leg unknown-category --after apfull_membership.selftest -- _c0e_unknown_category
+    _runci_legs_close
 }
 
 # ─── Layer C1 — cargo test --workspace ──────────────────────────────
@@ -28683,7 +28797,7 @@ run_layer C0e layer_c0e_inventory_tag_reader || overall=1
 run_layer C0f layer_c0f_lane_demo_feature_restore || overall=1
 run_layer C0g layer_c0g_apt_ceiling || overall=1
 run_layer C0s layer_c0s_test_lane_discipline || overall=1
-run_layer C0pm layer_c0pm_perf_matrix_gate || overall=1
+run_layer C0hb layer_c0hb_host_bench_gates || overall=1
 run_layer C1 layer_c1_cargo_test || overall=1
 run_layer C1cap layer_c1cap_capture_shard || overall=1
 run_layer C1b layer_c1b_cargo_test_alloc || overall=1
