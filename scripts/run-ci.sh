@@ -5678,64 +5678,72 @@ layer_cmut_code_mutation() {
         echo "  Cmut FAIL: WZ_CMUT_JOBS=$jobs is not a count of at least 1" >&2
         return 1
     fi
-    bash scripts/wz-verify.sh mutation_ratchet_gate --selftest || return 1
-    bash scripts/wz-verify.sh mutation_ratchet_gate --declared || return 1
-    pin="$(bash scripts/wz-verify.sh mutation_ratchet_gate --tool-version)" || return 1
-    have="$(cargo-mutants mutants --version 2>/dev/null)" || have=""
-    if [[ "$have" != "cargo-mutants $pin" ]]; then
-        echo "  Cmut FAIL: the table pins cargo-mutants $pin and this machine runs '${have:-none}';" \
-            "bash scripts/install-cargo-mutants.sh installs the pin" >&2
-        return 1
-    fi
-    parts="$(bash scripts/wz-verify.sh mutation_ratchet_gate --parts)" || return 1
-    if [[ -n "$want" ]] && ! awk -v want="$want" '$1 == want { found = 1 } END { exit !found }' <<< "$parts"; then
-        echo "  Cmut FAIL — WZ_CMUT_PART=$want is none of the table's scopes:" >&2
-        awk '{ print "    " $1 }' <<< "$parts" >&2
-        return 1
-    fi
-    # Read through descriptor 3: the builds and tests inside inherit stdin, and one that read it
-    # would take the scopes still to come.
-    while read -r part _ <&3; do
-        [[ -z "$want" || "$part" == "$want" ]] || continue
-        n=$((n + 1))
-        work="$WZ_ARTIFACTS/target/cmut/$part"
-        rm -rf "$work"
-        if ! _cmut_surroundings "$work/mirror"; then
-            echo "  Cmut $part FAIL — the copy's surroundings could not be laid out in $work/mirror" >&2
-            fail=1
-            continue
+    # The scopes the table lists, each through cargo-mutants in a copy of the workspace: what the
+    # gate reads after it. A scope that measured nothing fails the leg, and the others still run.
+    _cmut_scopes() {
+        pin="$(bash scripts/wz-verify.sh mutation_ratchet_gate --tool-version)" || return 1
+        have="$(cargo-mutants mutants --version 2>/dev/null)" || have=""
+        if [[ "$have" != "cargo-mutants $pin" ]]; then
+            echo "  Cmut FAIL: the table pins cargo-mutants $pin and this machine runs '${have:-none}';" \
+                "bash scripts/install-cargo-mutants.sh installs the pin" >&2
+            return 1
         fi
-        bash scripts/wz-verify.sh mutation_ratchet_gate --argv "$part" --output "$work/out" \
-            --jobs "$jobs" >"$work/argv" || { fail=1; continue; }
-        mapfile -d '' -t argv <"$work/argv"
-        echo "  Cmut $part: cargo-mutants ${argv[*]}"
-        (cd crates && env -u CARGO -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR \
-            TMPDIR="$work/mirror" cargo-mutants "${argv[@]}")
-        rc=$?
-        rm -rf "$work/mirror"
-        # 2 is a missed mutant and 3 a timeout: outcomes the gate reads. Anything else measured
-        # nothing (4: the unmutated tests failed in the copy; 1: the arguments were refused).
-        case "$rc" in
-            0 | 2 | 3)
-                outcomes+=("$work/out/mutants.out/outcomes.json")
-                scopes_run+=("$part")
-                ;;
-            *)
-                echo "  Cmut $part FAIL — cargo-mutants exited $rc and measured nothing" >&2
+        parts="$(bash scripts/wz-verify.sh mutation_ratchet_gate --parts)" || return 1
+        if [[ -n "$want" ]] && ! awk -v want="$want" '$1 == want { found = 1 } END { exit !found }' <<< "$parts"; then
+            echo "  Cmut FAIL — WZ_CMUT_PART=$want is none of the table's scopes:" >&2
+            awk '{ print "    " $1 }' <<< "$parts" >&2
+            return 1
+        fi
+        # Read through descriptor 3: the builds and tests inside inherit stdin, and one that read it
+        # would take the scopes still to come.
+        while read -r part _ <&3; do
+            [[ -z "$want" || "$part" == "$want" ]] || continue
+            n=$((n + 1))
+            work="$WZ_ARTIFACTS/target/cmut/$part"
+            rm -rf "$work"
+            if ! _cmut_surroundings "$work/mirror"; then
+                echo "  Cmut $part FAIL — the copy's surroundings could not be laid out in $work/mirror" >&2
                 fail=1
-                ;;
-        esac
-    done 3<<< "$parts"
-    if (( n == 0 )); then
-        echo "  Cmut FAIL — the table lists no scope to run" >&2
-        return 1
-    fi
+                continue
+            fi
+            bash scripts/wz-verify.sh mutation_ratchet_gate --argv "$part" --output "$work/out" \
+                --jobs "$jobs" >"$work/argv" || { fail=1; continue; }
+            mapfile -d '' -t argv <"$work/argv"
+            echo "  Cmut $part: cargo-mutants ${argv[*]}"
+            (cd crates && env -u CARGO -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR \
+                TMPDIR="$work/mirror" cargo-mutants "${argv[@]}")
+            rc=$?
+            rm -rf "$work/mirror"
+            # 2 is a missed mutant and 3 a timeout: outcomes the gate reads. Anything else measured
+            # nothing (4: the unmutated tests failed in the copy; 1: the arguments were refused).
+            case "$rc" in
+                0 | 2 | 3)
+                    outcomes+=("$work/out/mutants.out/outcomes.json")
+                    scopes_run+=("$part")
+                    ;;
+                *)
+                    echo "  Cmut $part FAIL — cargo-mutants exited $rc and measured nothing" >&2
+                    fail=1
+                    ;;
+            esac
+        done 3<<< "$parts"
+        if (( n == 0 )); then
+            echo "  Cmut FAIL — the table lists no scope to run" >&2
+            return 1
+        fi
+        (( fail == 0 ))
+    }
+    _runci_legs_open Cmut || return 1
+    _runci_leg mutation_ratchet_gate.selftest -- bash scripts/wz-verify.sh mutation_ratchet_gate --selftest
+    _runci_leg mutation_ratchet_gate.declared --after mutation_ratchet_gate.selftest -- \
+        bash scripts/wz-verify.sh mutation_ratchet_gate --declared
+    _runci_leg scopes --after mutation_ratchet_gate.selftest -- _cmut_scopes
     if (( ${#scopes_run[@]} > 0 )); then
-        bash scripts/wz-verify.sh mutation_ratchet_gate --check "${outcomes[@]}" \
-            --expect "$(IFS=,; printf '%s' "${ran[*]}")" || fail=1
+        _runci_leg mutation_ratchet_gate --after mutation_ratchet_gate.selftest -- \
+            bash scripts/wz-verify.sh mutation_ratchet_gate --check "${outcomes[@]}" \
+            --expect "$(IFS=,; printf '%s' "${scopes_run[*]}")"
     fi
-    (( fail == 0 )) || return 1
-    _runci_lane_did Cmut "${#scopes_run[@]}" "scope(s) held to their mutation rows"
+    _runci_legs_close
 }
 
 # _cmut_surroundings <dir>
