@@ -14482,6 +14482,29 @@
         "Read the hosted CI run of the landed commit job by job.",
         "Zephyr IPv6 node form and board targets are not built yet."
       ]
+    },
+    "Round 4989": {
+      "decision_summary": "Two lane branches land as one batch on main.\nLayer C1 runs every test binary and judges it by name.\nA red binary no longer hides the binaries after it.\nThree coop test modules run on the sim clock instead of threads.",
+      "changes_bullets": [
+        "c1-nff-1209: C1 runs cargo test --workspace through a guarded leg.",
+        "c1-nff-1209: --no-fail-fast; a listed name that did not run is red.",
+        "itcoop12-simclock: group_rules, two_groups, south_bound on the world.",
+        "itcoop12-simclock: three system-layer rows removed."
+      ],
+      "verification_bullets": [
+        "c1-nff-1209: shellcheck of run-ci.sh and test_sets --check pass.",
+        "itcoop12-simclock: the three modules ran 15 tests in two forms.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Read the first C1 hosted run's time against the job's 1800 s.",
+        "Fourteen pending tests wait for clock and link injection."
+      ]
     }
   },
   "inventory_entries": {
