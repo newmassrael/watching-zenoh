@@ -3829,6 +3829,12 @@ layer_c0_test_discipline() {
     # A text read.
     _runci_leg red_lanes.selftest -- python3 scripts/lib/red_lanes.py --selftest
     _runci_leg red_lanes --after red_lanes.selftest -- python3 scripts/lib/red_lanes.py --check
+    # Pre-push gate 0w: the router pin moves in two landings, declare then move, and the move waits
+    # for main to save the declared router. The selftest judges fixture landings and declarations;
+    # the check holds the tree's declaration and the action's two cache keys to the module. A text
+    # read.
+    _runci_leg router_pin_warm.selftest -- python3 scripts/lib/router_pin_warm.py --selftest
+    _runci_leg router_pin_warm --after router_pin_warm.selftest -- python3 scripts/lib/router_pin_warm.py --check
     # Where the planner keeps what it read, once for every checkout of a clone: the selftest's
     # clone, worktree and unpacked tree are directories of its own.
     _runci_leg plan_store.selftest -- python3 scripts/lib/plan_store.py --selftest

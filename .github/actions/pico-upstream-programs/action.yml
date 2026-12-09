@@ -124,6 +124,62 @@ runs:
         path: ${{ runner.temp }}/zenohd
         key: ${{ steps.zenohd-cache.outputs.cache-primary-key }}
 
+    # A pin moves in two landings, declare then move (scripts/lib/router_pin_warm.py): while a move
+    # is declared, a run that saves builds the declared router once and saves it under the key the
+    # moved pin reads, so no run after the move builds it inside its deadline. The build is taken
+    # from this run's programs, once per declaration; pre-push gate 0w holds the move back until
+    # the key is saved.
+    - name: Read the release the router pin is declared to move to (a run that saves)
+      if: inputs.save == 'true'
+      shell: bash
+      run: |
+        next="$(python scripts/lib/router_pin_warm.py --next | tr -d '\r')" \
+          || { echo "::error::scripts/lib/router_pin_warm.py does not answer which release the pin moves to"; exit 1; }
+        if [ -z "$next" ]; then
+          echo "router pin: no move declared"
+          exit 0
+        fi
+        channel="$(python scripts/lib/upstream_release_distance.py --toolchain "eclipse-zenoh/zenoh@${next}" | tr -d '\r')" \
+          || { echo "::error::the release record does not answer for zenoh ${next}, which the pin is declared to move to"; exit 1; }
+        [ -n "$channel" ] || { echo "::error::the release record holds no channel for zenoh ${next}"; exit 1; }
+        echo "ZENOHD_NEXT_VERSION=${next}" >> "$GITHUB_ENV"
+        echo "ZENOHD_NEXT_CHANNEL=${channel}" >> "$GITHUB_ENV"
+        echo "router pin: declared to move to zenohd ${next} on channel ${channel}"
+
+    - name: Look for the declared router a run of main saved
+      id: zenohd-next-cache
+      if: inputs.save == 'true' && env.ZENOHD_NEXT_VERSION != ''
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/zenohd-next
+        key: pico-upstream-zenohd-${{ env.ZENOHD_NEXT_VERSION }}-${{ env.ZENOHD_NEXT_CHANNEL }}-${{ runner.os }}-${{ runner.arch }}
+        lookup-only: true
+
+    - name: Build the declared router (no run of main saved it yet)
+      id: zenohd-next-build
+      if: inputs.save == 'true' && env.ZENOHD_NEXT_VERSION != '' && steps.zenohd-next-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        temp="$(cygpath -u "$RUNNER_TEMP")"
+        started=$(date +%s)
+        rustup toolchain install "$ZENOHD_NEXT_CHANNEL" --profile minimal
+        if cargo "+$ZENOHD_NEXT_CHANNEL" install zenohd --version "$ZENOHD_NEXT_VERSION" --locked --root "$temp/zenohd-next"; then
+          echo "built=true" >> "$GITHUB_OUTPUT"
+          line="zenohd $ZENOHD_NEXT_VERSION, which the pin is declared to move to, built in $(( $(date +%s) - started )) s of this run's programs"
+        else
+          line="zenohd $ZENOHD_NEXT_VERSION, which the pin is declared to move to, did not build: the move stays held (pre-push gate 0w)"
+          echo "::warning::$line"
+        fi
+        echo "$line"
+        echo "$line" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Save the declared router for the landing that moves the pin
+      if: inputs.save == 'true' && steps.zenohd-next-build.outputs.built == 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ runner.temp }}/zenohd-next
+        key: pico-upstream-zenohd-${{ env.ZENOHD_NEXT_VERSION }}-${{ env.ZENOHD_NEXT_CHANNEL }}-${{ runner.os }}-${{ runner.arch }}
+
     - name: zenoh-pico's own programs on the package
       shell: bash
       env:
