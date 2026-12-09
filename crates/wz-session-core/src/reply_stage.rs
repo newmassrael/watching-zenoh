@@ -222,14 +222,16 @@ impl<'a> ReplyParts<'a> {
     /// `empty` (an empty `keyexpr`, which every writer of a reply writes as id 0 and no text), and
     /// every other reply, and every reply under `query-key`, is as it is.
     // The key is cleared where the parts lie, so the parts are moved once, not once for each arm.
-    pub fn with_err_key(mut self, key: crate::policy::ReplyErrKey) -> Self {
+    pub fn with_err_key(self, key: crate::policy::ReplyErrKey) -> Self {
         #[cfg(feature = "query-reply-err")]
-        if key == crate::policy::ReplyErrKey::Empty && matches!(self.kind, PartsKind::Err { .. }) {
-            self.keyexpr = "";
+        let mut parts = self;
+        #[cfg(feature = "query-reply-err")]
+        if key == crate::policy::ReplyErrKey::Empty && matches!(parts.kind, PartsKind::Err { .. }) {
+            parts.keyexpr = "";
         }
         #[cfg(not(feature = "query-reply-err"))]
-        let _ = key;
-        self
+        let (parts, _) = (self, key);
+        parts
     }
 
     /// Whether the parts are an Err that names no key ([`Self::with_err_key`]): the one reply a
