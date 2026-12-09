@@ -9192,17 +9192,21 @@ layer_c1ag_cargo_test_transport_compose() {
 # loopback pieces are the ones Layer C1bj's metadata-OFF arm uses, so the
 # stamp's two consumers are compiled with the field dropped.
 layer_c1ah_cargo_test_time_hlc() {
+    _c1ah_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1ah || return 1
     # The two modules live in `wz-node-time` (the tokio crate re-exports them), so
     # their unit tests run THERE: the same filters under `wz-runtime-tokio` select
     # zero tests, which still exits 0. The features are the ones the tests' own
     # `cfg`s name: the forward stamp needs the Push codec and the send-side gate,
     # which `ext-pubsub-advanced-cache` brought into the tokio leg that stood here.
-    _runci_guarded_test "C1ah timestamp_source" \
+    _runci_leg timestamp-source -- _runci_guarded_test "C1ah timestamp_source" \
         cargo test -p wz-node-time --features time-hlc,codec-push,pubsub-timestamp \
-        --lib timestamp_source:: --quiet || return 1
-    _runci_guarded_test "C1ah node_clock" \
+        --lib timestamp_source:: --quiet
+    _runci_leg node-clock -- _runci_guarded_test "C1ah node_clock" \
         cargo test -p wz-node-time --features time-hlc,codec-push,pubsub-timestamp \
-        --lib node_clock:: --quiet || return 1
+        --lib node_clock:: --quiet
     # R311y818 — the PUBLISH-side auto-stamp (zenoh `resolve_put`'s head,
     # api/session.rs:2129). Its OWN leg, because a mechanical sweep of all 222
     # `_runci_guarded_test` invocations found that of the 69 running
@@ -9214,22 +9218,25 @@ layer_c1ah_cargo_test_time_hlc() {
     # `time-hlc` implies. Running it under the bare `time-hlc` features of the
     # legs above would compile the module out and select ZERO tests, which
     # still exits 0.
-    _runci_guarded_test "C1ah publish auto-stamp" \
+    _runci_leg publish-auto-stamp -- _runci_guarded_test "C1ah publish auto-stamp" \
         cargo test -p wz-runtime-tokio \
         --features time-hlc,transport-unicast,codec-push,codec-declare,declare-keyexpr,pubsub-put,pubsub-delete,pubsub-allow-loop,pubsub-timestamp \
-        --lib session::tests::auto_stamp_ --quiet || return 1
-    (cd crates \
-        && cargo clippy -p wz-node-time --all-targets --features time-hlc --quiet -- -D warnings \
-        && cargo clippy -p wz-node-time --all-targets \
-            --features time-hlc,codec-push,pubsub-timestamp --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features time-hlc --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets \
-            --features time-hlc,ext-pubsub-advanced-cache --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets \
-            --features time-hlc,routing-router-hat,routing-peer,routing-accept --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features storage-backend --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features \
-            --features time-hlc,transport-unicast,codec-push,pubsub-put,pubsub-allow-loop --quiet -- -D warnings)
+        --lib session::tests::auto_stamp_ --quiet
+    _runci_leg clippy-node-time-alltargets.time-hlc -- \
+        _c1ah_cargo clippy -p wz-node-time --all-targets --features time-hlc --quiet -- -D warnings
+    _runci_leg clippy-node-time-alltargets.time-hlc.codec-push.pubsub-timestamp -- \
+        _c1ah_cargo clippy -p wz-node-time --all-targets --features time-hlc,codec-push,pubsub-timestamp --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.time-hlc -- \
+        _c1ah_cargo clippy -p wz-runtime-tokio --all-targets --features time-hlc --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.time-hlc.ext-pubsub-advanced-cache -- \
+        _c1ah_cargo clippy -p wz-runtime-tokio --all-targets --features time-hlc,ext-pubsub-advanced-cache --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.time-hlc.routing-router-hat.routing-peer.routing-accept -- \
+        _c1ah_cargo clippy -p wz-runtime-tokio --all-targets --features time-hlc,routing-router-hat,routing-peer,routing-accept --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.storage-backend -- \
+        _c1ah_cargo clippy -p wz-runtime-tokio --all-targets --features storage-backend --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault-alltargets.time-hlc.transport-unicast..pubsub-put.pubsub-allow-loop -- \
+        _c1ah_cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features time-hlc,transport-unicast,codec-push,pubsub-put,pubsub-allow-loop --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1ai — liveliness-history: §5.10 CURRENT-state-replay request gate ─
