@@ -6281,10 +6281,12 @@
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 session-unicast" = ""
 
 # A link that is the whole of an established session closes it link-scoped in the build of
-# zenoh's transport (`close-scope-link`); the bundle's tests compile with `codec-init-body`.
-"wz-session-core:session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says:355b2b46" = "wz-session-core|hook|session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says|"
-"wz-session-core:session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says:355b2b46 close-scope-link" = ""
-"wz-session-core:session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says:355b2b46 codec-init-body" = ""
+# zenoh's transport (`close-scope-link`); the bundle's tests compile with `codec-init-body` and the
+# actions with `session-unicast`.
+"wz-session-core:session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says:b4d063ab" = "wz-session-core|hook|session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says|"
+"wz-session-core:session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says:b4d063ab close-scope-link" = ""
+"wz-session-core:session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says:b4d063ab codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says:b4d063ab session-unicast" = ""
 
 # The query plane's reply hold left out (`query-replies-with-final`, a default of the crate), as
 # the zenoh-pico preset builds the session core: the rows' features above with the batching
