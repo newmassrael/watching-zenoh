@@ -4409,7 +4409,7 @@ jobs:
           # the authenticated path; the pair is completed by hosted evidence on
           # the other side -- run 34599628250 is the unauthenticated call
           # failing, with the API's own 403 in the log.
-          key: zephyr-${{ env.ZEPHYR_REF }}-sdk-${{ env.ZEPHYR_SDK_VERSION }}-py${{ steps.setuppy.outputs.python-version }}-v4
+          key: zephyr-${{ env.ZEPHYR_REF }}-queue-${{ hashFiles('deploy/zephyr-patches/*.patch', 'scripts/lib/zephyr_patch_queue.py') }}-sdk-${{ env.ZEPHYR_SDK_VERSION }}-py${{ steps.setuppy.outputs.python-version }}-v4
 
       - name: Provision Zephyr (west + pinned source + SDK)
         if: steps.zephyr-cache.outputs.cache-hit != 'true'
@@ -4453,6 +4453,9 @@ jobs:
           git clone --filter=blob:none https://github.com/zephyrproject-rtos/zephyr ~/zephyrproject/zephyr
           git -C ~/zephyrproject/zephyr fetch --filter=blob:none origin "$ZEPHYR_REF"
           git -C ~/zephyrproject/zephyr checkout "$ZEPHYR_REF"
+          # The workspace is the pin with the patch queue of deploy/zephyr-patches committed on it
+          # (scripts/lib/zephyr_patch_queue.py), as scripts/provision-zephyr.sh makes it on a host.
+          python3 scripts/lib/zephyr_patch_queue.py --apply ~/zephyrproject/zephyr
           cd ~/zephyrproject
           west init -l zephyr
           west update --narrow -o=--depth=1
@@ -4499,6 +4502,9 @@ jobs:
           ~/zephyrproject/.venv/bin/python --version
           ~/zephyrproject/.venv/bin/west --version
           test -d ~/zephyrproject/zephyr/boards
+          # The pin with the patch queue: a cache saved before the queue moved holds the old tree, and
+          # its key names the queue, so this is the restore of a tree no key promised.
+          python3 scripts/lib/zephyr_patch_queue.py --tree ~/zephyrproject/zephyr
           test -d ~/.cmake/packages/Zephyr-sdk
           find ~/zephyr-sdk-"${ZEPHYR_SDK_VERSION}" -name arm-zephyr-eabi-gcc -type f \
             | grep -q . || { echo "arm-zephyr-eabi toolchain missing in SDK"; exit 1; }
@@ -4522,7 +4528,7 @@ jobs:
           # the authenticated path; the pair is completed by hosted evidence on
           # the other side -- run 34599628250 is the unauthenticated call
           # failing, with the API's own 403 in the log.
-          key: zephyr-${{ env.ZEPHYR_REF }}-sdk-${{ env.ZEPHYR_SDK_VERSION }}-py${{ steps.setuppy.outputs.python-version }}-v4
+          key: zephyr-${{ env.ZEPHYR_REF }}-queue-${{ hashFiles('deploy/zephyr-patches/*.patch', 'scripts/lib/zephyr_patch_queue.py') }}-sdk-${{ env.ZEPHYR_SDK_VERSION }}-py${{ steps.setuppy.outputs.python-version }}-v4
 
       - name: Cache Cargo registry + build artifacts
         # Class `rust-zephyr` (two private entries, 109 and 60 MB).
@@ -4681,7 +4687,7 @@ jobs:
             ~/zephyrproject
             ~/zephyr-sdk-${{ env.ZEPHYR_SDK_VERSION }}
             ~/.cmake/packages/Zephyr-sdk
-          key: zephyr-${{ env.ZEPHYR_REF }}-sdk-${{ env.ZEPHYR_SDK_VERSION }}-py${{ steps.setuppy.outputs.python-version }}-v4
+          key: zephyr-${{ env.ZEPHYR_REF }}-queue-${{ hashFiles('deploy/zephyr-patches/*.patch', 'scripts/lib/zephyr_patch_queue.py') }}-sdk-${{ env.ZEPHYR_SDK_VERSION }}-py${{ steps.setuppy.outputs.python-version }}-v4
 
       - name: Provision Zephyr (west + pinned source + SDK)
         if: steps.zephyr-cache.outputs.cache-hit != 'true'
@@ -4698,6 +4704,9 @@ jobs:
           git clone --filter=blob:none https://github.com/zephyrproject-rtos/zephyr ~/zephyrproject/zephyr
           git -C ~/zephyrproject/zephyr fetch --filter=blob:none origin "$ZEPHYR_REF"
           git -C ~/zephyrproject/zephyr checkout "$ZEPHYR_REF"
+          # The workspace is the pin with the patch queue of deploy/zephyr-patches committed on it
+          # (scripts/lib/zephyr_patch_queue.py), as scripts/provision-zephyr.sh makes it on a host.
+          python3 scripts/lib/zephyr_patch_queue.py --apply ~/zephyrproject/zephyr
           cd ~/zephyrproject
           west init -l zephyr
           west update --narrow -o=--depth=1
@@ -4714,6 +4723,9 @@ jobs:
           ~/zephyrproject/.venv/bin/python --version
           ~/zephyrproject/.venv/bin/west --version
           test -d ~/zephyrproject/zephyr/boards
+          # The pin with the patch queue: a cache saved before the queue moved holds the old tree, and
+          # its key names the queue, so this is the restore of a tree no key promised.
+          python3 scripts/lib/zephyr_patch_queue.py --tree ~/zephyrproject/zephyr
           test -d ~/.cmake/packages/Zephyr-sdk
           find ~/zephyr-sdk-"${ZEPHYR_SDK_VERSION}" -name arm-zephyr-eabi-gcc -type f \
             | grep -q . || { echo "arm-zephyr-eabi toolchain missing in SDK"; exit 1; }
@@ -4727,7 +4739,7 @@ jobs:
             ~/zephyrproject
             ~/zephyr-sdk-${{ env.ZEPHYR_SDK_VERSION }}
             ~/.cmake/packages/Zephyr-sdk
-          key: zephyr-${{ env.ZEPHYR_REF }}-sdk-${{ env.ZEPHYR_SDK_VERSION }}-py${{ steps.setuppy.outputs.python-version }}-v4
+          key: zephyr-${{ env.ZEPHYR_REF }}-queue-${{ hashFiles('deploy/zephyr-patches/*.patch', 'scripts/lib/zephyr_patch_queue.py') }}-sdk-${{ env.ZEPHYR_SDK_VERSION }}-py${{ steps.setuppy.outputs.python-version }}-v4
 
       - name: Cache Cargo registry + build artifacts
         # Class `rust-zephyr`, as in the `zephyr-mcu` job.
