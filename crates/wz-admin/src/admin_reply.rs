@@ -320,13 +320,20 @@ mod tests {
                 return Ok(());
             };
             let encoding = parts.encoding.expect("an admin reply is typed");
+            let schema = encoding
+                .schema
+                .and_then(|schema| String::from_utf8(schema.to_vec()).ok());
+            // A leg the build compresses names its content encoding at the end of its encoding,
+            // and is kept as the document it carries, read back with the one codec of it.
+            #[cfg(feature = "metrics-gzip")]
+            let payload =
+                crate::content_encoding::decoded(schema.as_deref().unwrap_or_default(), payload)
+                    .expect("a reply whose encoding claims gzip carries a gzip stream");
             self.replies.push((
                 String::from(keyexpr),
                 String::from_utf8(payload.to_vec()).expect("an admin reply is text"),
                 encoding.packed_id,
-                encoding
-                    .schema
-                    .and_then(|schema| String::from_utf8(schema.to_vec()).ok()),
+                schema,
             ));
             Ok(())
         }
