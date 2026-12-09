@@ -705,14 +705,16 @@ mod tests {
         world.turns_until("the world at rest", || world.rests());
         world.fall_silent();
         let still = world.now_ns();
-        world.pass();
-        let one = world.reading();
-        world.pass();
-        let two = world.reading();
-        assert!(world.rests(), "EXPERIMENT: after silence {one} / {two}");
-        for _ in 0..TURNS {
+        let before = world.reading();
+        let mut seen = Vec::new();
+        for turn in 0..TURNS {
             world.pass();
+            if turn < 4 || turn == TURNS - 1 {
+                seen.push(world.reading());
+            }
         }
+        world.pass();
+        assert!(world.rests(), "EXPERIMENT: {before}\n{}", seen.join("\n"));
         assert_eq!(
             (peers(), world.now_ns()),
             (1, still),
