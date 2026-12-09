@@ -202,6 +202,11 @@ Usage:
                                grade the libraries the size cases' builds left against the
                                one-body table (deploy/one_body.json): each helper's count of
                                bodies, and the figure of duplicate instantiation bytes
+    capability_cost_gate.py --symbols ID
+                               build one size case as --measure does and print the code bodies
+                               of the very library it measured, largest first, then each generic
+                               body linked more than once: two trees' listings of one case,
+                               built on one machine, diff into what moved its text
     capability_cost_gate.py --parts        the lane's parts, one a line, for the fleet's planner
     capability_cost_gate.py --selftest     grade the grader on synthetic input
 """
@@ -3882,6 +3887,54 @@ def cmd_one_body(only: list[str]) -> int:
     return rc
 
 
+def symbol_lines(text: int, bodies: list[Body]) -> list[str]:
+    """What `--symbols` prints of one library: its text, each code body as its size and its
+    demangled name, largest first, then by name, and each generic body linked more than once
+    (`duplicate_rows`) as the bytes past its largest instance and its count. One line each, with
+    a word that names its kind first, so two listings diff line by line."""
+    lines = [f"text {text}"]
+    lines += [f"body {body.size} {body.name}"
+              for body in sorted(bodies, key=lambda body: (-body.size, body.name))]
+    lines += [f"dup {extra} x{count} {name}" for name, count, extra in duplicate_rows(bodies)]
+    return lines
+
+
+def cmd_symbols(case_id: str) -> int:
+    """Build the size case `case_id` as `--measure` does (`build`, under its ABI's limits) and
+    print the code bodies of the library it measured (`symbol_lines`): the one build the
+    figure is read from, so its listing holds what the figure counts and nothing of another
+    build. No reference is built and nothing is graded."""
+    case = next((case for case in CASES if case.id == case_id), None)
+    if case is None:
+        print(f"  capability-cost: no size case: {case_id}", file=sys.stderr)
+        return 2
+    try:
+        env, prefixes = build_env()
+    except ValueError as e:
+        print(f"  capability-cost: {e}", file=sys.stderr)
+        return 2
+    try:
+        limits = case_limits(case)
+        feature_list(case)
+    except wz_config.PresetError as e:
+        print(f"  capability-cost: the limits or the features of {case_id} did not resolve: {e}",
+              file=sys.stderr)
+        return 2
+    try:
+        gnu_ld_version(env)
+        strip_tool()
+    except RuntimeError as e:
+        print(f"  capability-cost: {e}", file=sys.stderr)
+        return 2
+    got = build(case, env, prefixes, limits)
+    lib = SHIPPED_TARGET / case.id / pathlib.PurePath(case.lib).name
+    listing = subprocess.run(["nm", "-S", "-C", "--defined-only", str(lib)],
+                             capture_output=True, text=True, check=True).stdout
+    for line in symbol_lines(got.text, code_bodies(listing)):
+        print(line)
+    return 0
+
+
 def cmd_selftest() -> int:
     ok = 0
     bad = 0
@@ -5094,6 +5147,15 @@ def cmd_selftest() -> int:
            and generic_stripped("a::b::h0123456789abcdef") == "a::b")
     expect("a generic body linked three times holds the bytes of the two past its largest",
            duplicate_rows(bodies) == [("core::ptr::drop_glue", 3, 0x30)])
+    expect("--symbols prints the text, every body largest first, then each duplicated body",
+           symbol_lines(0x100, bodies) == [
+               "text 256",
+               "body 64 <wz::lock::CoreLock<a::A>>::lock",
+               "body 48 core::ptr::drop_glue::<a::A>",
+               "body 32 core::ptr::drop_glue::<a::B>",
+               "body 16 core::ptr::drop_glue::<a::C>",
+               "dup 48 x3 core::ptr::drop_glue",
+           ])
     green = {"duplicate_instantiation_bytes": 0x30,
              "bodies": [{"helper": "<wz::lock::CoreLock>::lock", "count": 1, "why": "w"}]}
     expect("a helper in the one body its row states, at the committed figure, keeps a case green",
@@ -5150,9 +5212,9 @@ def cmd_selftest() -> int:
 
 def main(argv: list[str]) -> int:
     if len(argv) < 2 or argv[1] not in ("--check", "--measure", "--selftest", "--parts",
-                                        "--one-body") or (
+                                        "--one-body", "--symbols") or (
         argv[1] in ("--selftest", "--parts") and len(argv) != 2
-    ):
+    ) or (argv[1] == "--symbols" and len(argv) != 3):
         print(__doc__, file=sys.stderr)
         return 2
     if argv[1] == "--selftest":
@@ -5162,6 +5224,8 @@ def main(argv: list[str]) -> int:
         return 0
     if argv[1] == "--one-body":
         return cmd_one_body(argv[2:])
+    if argv[1] == "--symbols":
+        return cmd_symbols(argv[2])
     parser = argparse.ArgumentParser(prog=f"capability_cost_gate.py {argv[1]}", add_help=False)
     parser.add_argument("--shards", type=int)
     parser.add_argument("--shard", type=int)
