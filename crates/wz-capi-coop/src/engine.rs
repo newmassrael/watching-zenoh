@@ -350,6 +350,12 @@ const KEY_RETRACTION_CHANGES: usize = 1;
 mod copied;
 #[cfg(wz_send_lock)]
 mod kept;
+
+/// A decision of an operation of the send lock's form, made under its take with what it tells
+/// kept (`Session::planned_kept_once`), handed to the one body that makes and writes it.
+#[cfg(wz_send_lock)]
+type Decision<'d, L, C, Abi> =
+    dyn FnMut(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) + 'd;
 #[cfg(wz_plans)]
 mod plan;
 // The delivery of a lent Push such a read makes, one subscriber at a time (`pinned`).
@@ -16196,7 +16202,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn planned_now(
         &self,
         own: &dyn SendTo<C, SinkOf<L>>,
-        decide: &mut dyn FnMut(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>),
+        decide: &mut Decision<'_, L, C, Abi>,
     ) -> Option<()> {
         #[cfg(wz_behind_waiters)]
         self.behind_waiting_sends();
@@ -16258,7 +16264,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn planned_kept_body(
         &self,
         fails_short: bool,
-        decide: &mut dyn FnMut(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>),
+        decide: &mut Decision<'_, L, C, Abi>,
     ) -> Option<bool> {
         let fails = self.planned_kept_once(fails_short, &mut |core, legs| {
             core.repay_retractions(legs);
@@ -16305,7 +16311,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn planned_kept_once(
         &self,
         fails_short: bool,
-        decide: &mut dyn FnMut(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>),
+        decide: &mut Decision<'_, L, C, Abi>,
     ) -> Option<bool> {
         #[cfg(wz_behind_waiters)]
         self.behind_waiting_sends();
