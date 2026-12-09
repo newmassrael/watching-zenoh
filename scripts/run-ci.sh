@@ -5633,8 +5633,8 @@ layer_fm_formal_models() {
     local bin manifest rc failed=0 fm_shard_args=()
     bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
     if [[ "${WZ_FORMAL_INSTALL:-0}" == "1" ]]; then
-        "$bin" formal install --tool tlc || return 1
-        "$bin" formal install --tool apalache || return 1
+        "$bin" formal install --tool tlc || failed=1
+        "$bin" formal install --tool apalache || failed=1
     fi
     if [[ -n "${WZ_FM_SHARDS:-}" ]]; then
         fm_shard_args=(--shard "$(( ${WZ_FM_SHARD:-0} + 1 ))/${WZ_FM_SHARDS}")
