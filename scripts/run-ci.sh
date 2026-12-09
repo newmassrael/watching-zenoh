@@ -10763,23 +10763,32 @@ layer_c1pd_pico_windows_release_dll() {
 # them, so that engine keeps only its clippy forms here until it leaves (T9). Filters are libtest
 # substrings, OR'ed, written out in each command.
 layer_c1x_cargo_test_routing_routes() {
+    _c1x_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1x || return 1
     # The memo's own contract, as a routing peer builds it: the ungated tests of `route_cache.rs`.
-    _runci_guarded_test "C1X route cache peer" \
+    _runci_leg route-cache-peer -- _runci_guarded_test "C1X route cache peer" \
         cargo test -p wz-router-core --features routing-peer,std --lib --quiet -- \
-        route_cache:: || return 1
+        route_cache::
     # The same memo as the router builds it, with the router's features as C1ay runs it, and each
     # leg served until a table it reads changes: data (mesh and client) and query (mesh and client)
     # in `router_forward`, and an alias leg served only with the memo it was read from in
     # `router_forward/held_route.rs` (25 + 5).
-    _runci_guarded_test "C1X route cache router" \
+    _runci_leg route-cache-router -- _runci_guarded_test "C1X route cache router" \
         cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive --lib --quiet -- \
-        route_cache:: _route_is_served _leg_is_served a_router_serves_both_mesh_legs || return 1
-    (cd crates \
-        && cargo clippy -p wz-router-core --all-targets --features routing-peer,std --quiet -- -D warnings \
-        && cargo clippy -p wz-router-core --features routing-peer --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features routing-routes --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features routing-routes,routing-router-hat --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features routing-routes --quiet -- -D warnings)
+        route_cache:: _route_is_served _leg_is_served a_router_serves_both_mesh_legs
+    _runci_leg clippy-router-core-alltargets.routing-peer.std -- \
+        _c1x_cargo clippy -p wz-router-core --all-targets --features routing-peer,std --quiet -- -D warnings
+    _runci_leg clippy-router-core.routing-peer -- \
+        _c1x_cargo clippy -p wz-router-core --features routing-peer --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.routing-routes -- \
+        _c1x_cargo clippy -p wz-runtime-tokio --all-targets --features routing-routes --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.routing-routes.routing-router-hat -- \
+        _c1x_cargo clippy -p wz-runtime-tokio --all-targets --features routing-routes,routing-router-hat --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault.routing-routes -- \
+        _c1x_cargo clippy -p wz-runtime-tokio --no-default-features --features routing-routes --quiet -- -D warnings
+    _runci_legs_close
 }
 
 
