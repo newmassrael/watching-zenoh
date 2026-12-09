@@ -43,7 +43,8 @@ const ATTACHMENT: &[u8] = b"req-att";
 const ENCODING: &std::ffi::CStr = c"application/octet-stream;demo.moved.request";
 
 /// What the queryable read of one query: its payload, its attachment and its encoding rendered as
-/// `z_encoding_to_string` renders it, `None` for a part the query did not carry.
+/// `z_encoding_to_string` renders it, `None` for a part the query did not carry; an encoding the
+/// query did not carry reads as the default.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Read {
     payload: Option<Vec<u8>>,
@@ -300,7 +301,7 @@ fn a_querier_get_sends_what_its_options_move_and_leaves_the_context_to_the_progr
                 Read {
                     payload: None,
                     attachment: None,
-                    encoding: None,
+                    encoding: Some("zenoh/bytes".to_owned()),
                 },
             ],
             "the queryable reads each part as the program moved it, and none of a plain get"
