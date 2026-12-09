@@ -879,6 +879,16 @@ impl NotOpened {
                 not(feature = "zenoh-c-no-unstable-api")
             ))]
             Self::ShmClients => Z_ENETWORK,
+            // What the host refused the session to run on, which zenoh's open fails on and
+            // zenoh-c answers `Z_ENETWORK` for, as it answers every open that failed
+            // (`src/session.rs` @ `result::Z_ENETWORK`): the socket of its scouting group (upstream's
+            // multicast bind), the entropy of its multilink key, its auth segment.
+            #[cfg(feature = "peer")]
+            Self::Engine(OpenError::ScoutAnswer) => Z_ENETWORK,
+            #[cfg(feature = "transport_multilink")]
+            Self::Engine(OpenError::MultiLinkKey) => Z_ENETWORK,
+            #[cfg(feature = "zenoh-c-shared-memory")]
+            Self::Engine(OpenError::ShmSegment) => Z_ENETWORK,
             Self::Engine(OpenError::Arena(ArenaRefused::Limit { .. })) => Z_EINVAL,
             Self::Engine(OpenError::Arena(_)) => Z_ENETWORK,
             Self::Engine(_) => Z_EINVAL,
