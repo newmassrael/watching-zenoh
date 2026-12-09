@@ -2696,7 +2696,7 @@ choice WZ_POLICY_HELD_REPLIES_AT_DEADLINE
 	  Upstream: Hands a get asked for the latest reply of each key the replies it
 	  held back when its deadline passes before its last final, then the timeout
 	  reply (`zenoh/src/api/session.rs` @
-	  `tracing::debug!("Timeout on query {}! Send error and close.", qid);`).
+	  `Timeout on query {}! Send error and close.`).
 
 config WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DELIVER
 	bool "deliver"

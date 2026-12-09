@@ -9,9 +9,9 @@
 //! declaration. [`SessionHost`] is that seam on a [`Session`], as upstream's storage manager
 //! hosts its storages on upstream's session
 //! (`plugins/zenoh-plugin-storage-manager/src/storages_mgt/service.rs` @
-//! `let storage_sub = match self.session.declare_subscriber(&self.key_expr).await {`), so a program
-//! on the Rust API hosts a storage on whichever engine its session runs: [`HostedStorage::declare`]
-//! over `SessionHost::new(&session)`.
+//! `let storage_sub = match self.session.declare_subscriber(storage_key_expr).await {`), so a
+//! program on the Rust API hosts a storage on whichever engine its session runs:
+//! [`HostedStorage::declare`] over `SessionHost::new(&session)`.
 //!
 //! ## Why a crate of its own
 //!

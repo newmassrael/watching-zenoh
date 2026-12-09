@@ -1316,7 +1316,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     /// Write `body`, a network message of the lean transport, as a batch of its own and send it,
     /// within `deadline`: no frame carries it and no message joins it, as upstream's lean link
     /// writes each message as one unit (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @
-    /// `pub(super) async fn send_with_link(`). It waits for room as a frame does, and a batch its
+    /// `pub(crate) async fn send_with_link(`). It waits for room as a frame does, and a batch its
     /// link has no room to begin yet is kept as a frame's is, where the place keeps one.
     /// `reserved` says the sender holds the link's room for it.
     ///

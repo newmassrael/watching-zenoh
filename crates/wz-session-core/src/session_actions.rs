@@ -10655,7 +10655,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // message is not lost behind a frame the link is still writing. Upstream's lean
         // link writes each message under its own lock and waits for the write
         // (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @
-        // `pub(super) async fn send_with_link(`). The gate above lets a data send through
+        // `pub(crate) async fn send_with_link(`). The gate above lets a data send through
         // only once the link is established, by when the capability is final (negotiated
         // at the Init exchange), so reading `is_lowlatency()` here needs no guard of its own.
         #[cfg(feature = "transport-lowlatency")]
