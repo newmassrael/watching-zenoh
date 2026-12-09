@@ -2217,6 +2217,45 @@ fn a_stepped_client_session_declares_receives_and_publishes() {
     });
 }
 
+/// A session whose config advertises a batch shorter than the router's InitAck opens to the router
+/// and publishes what the router receives: its links' buffers hold the handshake's room whatever
+/// the batch, and what it sends after the handshake is framed by the batch the two negotiate. The
+/// router's InitAck carries the cookie it issues, longer than the batch with the message's head;
+/// the CONTROL holds the batch under the room. Turned red by link buffers of the advertised batch
+/// alone, which do not read the InitAck whole, so the open fails.
+#[test]
+fn a_session_whose_batch_is_shorter_than_the_handshake_opens_and_publishes() {
+    const BATCH: u16 = 32;
+    let router = Router::start(CatchAll::Held);
+    let engine = open_with(CoopConfig {
+        batch_size: BATCH,
+        ..config(&router)
+    });
+    assert!(
+        engine.has_router_peer(),
+        "the open read the router's InitAck"
+    );
+    assert!(
+        usize::from(BATCH) < crate::arena::LINK_HANDSHAKE_BYTES,
+        "CONTROL: the batch is shorter than the handshake's room"
+    );
+    engine
+        .publish_on_wire_all(
+            "demo/b",
+            &WireKey::literal(),
+            b"world",
+            &PublishOptions::put().with_locality(Locality::Remote),
+        )
+        .expect("a put the link carries");
+    until(&engine, "the router to receive the put", || {
+        router.seen(|s| {
+            s.samples
+                .iter()
+                .any(|(k, v)| k == "demo/b" && v == b"world")
+        })
+    });
+}
+
 /// A key the program declares once more keeps its id, and its declaration is sent again only
 /// under `redeclared-key-announce` `again`, zenoh-pico's own value: the router hears the key once
 /// under `once`, upstream's, and twice under `again`, each before the subscriber declared after

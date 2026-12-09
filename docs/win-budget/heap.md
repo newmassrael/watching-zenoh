@@ -133,7 +133,8 @@ come from.
 pico's z_sub (about 17 KB) and z_put (about 15 KB) each include the same 4,096 B stdio buffer, so
 wz's own heap must be at most about 12.9 KB in z_sub and 10.9 KB in z_put (measurement cell M3
 reads pico's own split by site). Write B for the batch bytes (`PICO_UNICAST_BATCH_BYTES`, 2,048,
-pico's `BATCH_UNICAST_SIZE`), F for the reassembly bytes (`PICO_FRAG_MAX_BYTES`, 4,096) and h for a
+pico's `BATCH_UNICAST_SIZE`; a link's buffers never go under the room of the widest handshake
+message, `LINK_HANDSHAKE_BYTES`, which 2,048 is past), F for the reassembly bytes (`PICO_FRAG_MAX_BYTES`, 4,096) and h for a
 payload block's head. At the defaults of section 3:
 
     z_sub own = rx(1 x B) + tx(1 x B) + large block(F + h) + S_sub

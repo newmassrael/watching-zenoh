@@ -212,6 +212,25 @@ pub(super) fn dialler(
     client
 }
 
+/// A client reaches a listener when both advertise a batch shorter than the handshake: the
+/// listener's InitAck with its cookie and the client's OpenSyn that echoes it are each sent and
+/// read whole before the batch is negotiated. Turned red by a link of either side that frames or
+/// reads a handshake message at the advertised batch.
+#[cfg(all(feature = "listen", feature = "connectivity"))]
+#[test]
+fn a_client_reaches_a_listener_whose_batch_is_shorter_than_the_handshake() {
+    let small = || CoopConfig {
+        batch_size: 64,
+        ..client_config()
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener(&sim, small());
+        let _client = dialler(&sim, &listener, &endpoint, small());
+        assert_eq!(listener.faces_up(), 1);
+    });
+}
+
 /// Whether each face `engine` stands on runs the QoS transport, in the order it lists them.
 #[cfg(all(feature = "listen", feature = "connectivity"))]
 fn qos_of_faces(engine: &HandedSession) -> Vec<bool> {

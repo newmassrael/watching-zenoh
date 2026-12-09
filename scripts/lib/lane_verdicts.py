@@ -341,7 +341,9 @@ def record(manifest: Manifest, plan: dict, outcomes: dict[tuple[str, str], str |
     return Manifest(entries, frozenset(distrusted)), reds
 
 
-IMAGE_VERSION = re.compile(r"^\S*\s*Version:\s*(\S+)\s*$", re.M)
+#: The runner image's version in the head of a job's log: the `Version:` line under its `Image:`
+#: line. The provisioner's group above it has a `Version:` line of its own, the agent's.
+IMAGE_VERSION = re.compile(r"^\S*\s*Image:\s*\S+\s*\n\S*\s*Version:\s*(\S+)\s*$", re.M)
 
 
 def job_image(log_head: str) -> str | None:
@@ -681,10 +683,18 @@ def selftest() -> int:
     check("a manifest of another schema is read as empty",
           Manifest.read('{"schema": "x", "entries": {"k": {}}}').entries == {})
     check("the manifest reads back what it wrote", Manifest.read(after.text()) == after)
-    log = ("2026-12-09T00:00:01.0Z Current runner version: '2.330.0'\n"
-           "2026-12-09T00:00:01.1Z Runner Image\n2026-12-09T00:00:01.1Z   Image: ubuntu-22.04\n"
-           "2026-12-09T00:00:01.1Z   Version: 20261201.1.0\n")
-    check("a job's image version is read from its log", job_image(log) == "20261201.1.0", job_image(log))
+    # The head of a hosted job's log as it read on 2026-12-09 (run 48213580458).
+    log = ("2026-12-09T02:30:52.6335869Z Current runner version: '2.338.2'\n"
+           "2026-12-09T02:30:52.6353579Z ##[group]Runner Image Provisioner\n"
+           "2026-12-09T02:30:52.6354158Z Hosted Compute Agent\n"
+           "2026-12-09T02:30:52.6354541Z Version: 20261111.635\n"
+           "2026-12-09T02:30:52.6359690Z ##[group]Runner Image\n"
+           "2026-12-09T02:30:52.6360039Z Image: ubuntu-22.04\n"
+           "2026-12-09T02:30:52.6360381Z Version: 20261129.378.1\n")
+    # Red if the agent's version above it is read as the image's.
+    check("a job's image version is read from its log, not the agent's",
+          job_image(log) == "20261129.378.1", job_image(log))
+    check("a log with no image group names no image", job_image(log.split("##[group]Runner Image\n")[0]) is None)
     reader = hosted_reader(image)
     check("the hosted reader names the image and the channel, and is the same on every call",
           reader("1.97.0") == reader("1.97.0") and "20261201.1" in reader("1.97.0")["machine"]

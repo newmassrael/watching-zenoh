@@ -14735,6 +14735,85 @@
         "The handshake buffer change lands next, with its census row.",
         "26 lanes of group 2 and the lanes of groups 1 and 3 remain chained."
       ]
+    },
+    "Round 4999": {
+      "decision_summary": "Five lane branches land as one batch on main.\nMore lanes run every check as a leg and report every red.\nSelftests read no host; a lane's own lines do not hide its verdict.\nCmut lists its parts from its table and builds nothing to do so.\nThe Windows ratio keeps the AVX2 memory tier on its measured speed.",
+      "changes_bullets": [
+        "legs-g1: E18, C1m, M, C1cc and Z become leg ledgers.",
+        "legs-g3: 31 lanes of E, F, S, Qa and Cmut become leg ledgers.",
+        "hold-reds-1209: three selftests read fixtures through a seam.",
+        "hold-reds-1209: lane_decline_read sets the test-sets block aside.",
+        "cmut-parts-1209: the plan reads Cmut's scopes from its table.",
+        "winsize2-1209: one clock body and the CRT reader on Windows."
+      ],
+      "verification_bullets": [
+        "Each leg lane ran a stub harness for green, red, build red and absent.",
+        "runci_leg_ledger_gate passes on each leg branch.",
+        "hold-reds-1209: python_selftest_layer and script_exercise pass.",
+        "cmut-parts-1209: runci_plan selftest 53 cases and check 468 units.",
+        "winsize2-1209: the_c_librarys_reader 2 passed; clippy on Win64 and i686.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "RATCHET is set to the counts of the merged tree.",
+        "18 lanes of group 3 and 26 of group 2 remain chained."
+      ]
+    },
+    "Round 5000": {
+      "decision_summary": "Three lane branches land as one batch on main.\nA link's buffers hold the widest handshake its session can send.\nThe lane verdicts workflow plans only a head that has its reader.\nThe run-text list is made again from the current build.",
+      "changes_bullets": [
+        "hsauth-1209: handshake_bound derives the widest handshake from the codec.",
+        "hsauth-1209: the auth chains a session presents widen that bound.",
+        "hsauth-1209: link capacity is the larger of the batch and that room.",
+        "lane-verdicts-fix-1209: a head without the reader is not planned.",
+        "lane-verdicts-fix-1209: the image version is read under its Image line.",
+        "run-text-list: 562 functions in five windows, from pc5."
+      ],
+      "verification_bullets": [
+        "hsauth-1209: a session with a 64 byte batch and a long user opens.",
+        "hsauth-1209: the four widest messages encode to their bound exactly.",
+        "lane-verdicts-fix-1209: the selftest passes 27 of 27.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Layer E judges fragment 3 on main after this batch.",
+        "A handshake extension the session does not run is to be skipped."
+      ]
+    },
+    "Round 5001": {
+      "decision_summary": "Three branches land as one batch on main.\nLanes run every check as a leg and report every red.\nThe formal tools are supplied from one store the hosts share.\nThe C1cs night reds are repaid at their causes.",
+      "changes_bullets": [
+        "legs-all-1209b: legs g1, g2 and g3 merged; RATCHET falls to 24 and 26.",
+        "legs-g3-keep: the kept-chain cfg is reverted for main's alias.",
+        "tlc-store-1209: bx.toml declares jre and tlc in one store per machine.",
+        "c1cs-night2-1209: the size ledger places three new crates' bytes.",
+        "c1cs-night2-1209: a bound with no value is not handed to the build.",
+        "c1cs-night2-1209: a loaned key's slot is read in one body."
+      ],
+      "verification_bullets": [
+        "legs-all-1209b: merge_keeps_parents_gate passes over eight merges.",
+        "legs-all-1209b: runci_leg_ledger_gate passes with 8 tests.",
+        "tlc-store-1209: formal_tools selftest and check pass.",
+        "c1cs-night2-1209: the size ledger places every byte; other is 6 B.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The four nights are asked of this commit at once.",
+        "The hosts are provisioned with jre and tlc after this landing."
+      ]
     }
   },
   "inventory_entries": {

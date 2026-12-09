@@ -111,7 +111,11 @@ use windows as sys;
 /// The host's wall clock: the seconds and nanoseconds since the Unix epoch, `None` for a clock set
 /// before it. `CLOCK_REALTIME` on a POSIX host, the precise system time on Windows. Set by the
 /// host's administrator, so it may step; a deadline is on [`monotonic_ns`] instead.
+// The two clocks are out of line on every host, the host's read inlined into them: a reader of a
+// clock carries a call, not the read with its checks and its scaling (the performance counter's
+// two divisions on Windows, which a 32-bit build makes calls of their own).
 #[cfg(any(unix, windows))]
+#[inline(never)]
 pub fn wall_clock() -> Option<(u64, u32)> {
     sys::wall_clock()
 }
@@ -119,6 +123,7 @@ pub fn wall_clock() -> Option<(u64, u32)> {
 /// The host's monotonic clock in nanoseconds: `CLOCK_MONOTONIC` on a POSIX host, the performance
 /// counter on Windows. It never steps back, and a date set on the host moves it not at all.
 #[cfg(any(unix, windows))]
+#[inline(never)]
 pub fn monotonic_ns() -> u64 {
     sys::monotonic_ns()
 }

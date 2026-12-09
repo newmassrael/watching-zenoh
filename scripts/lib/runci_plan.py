@@ -153,8 +153,8 @@ alone (`scripts/kit-lane.sh parts`). The lane holds the parts to its images
 before it builds, and run with no part it runs every part in turn, so the units
 together judge what the hosted job judges.
 
-Layer Cmut is the second. Its parts are the scopes of `deploy/mutation_ratchet.json`
-(`mutation_ratchet_gate --parts`), each a crate's files mutated one change at a time
+Layer Cmut is the second. Its parts are the scopes of `deploy/mutation_ratchet.json`, read in
+the table's order from the table itself (`--scope-parts`), each a crate's files mutated one change at a time
 and the crate's tests run against each, which takes hours a scope. A part is a whole
 scope and not a shard of one (cargo-mutants' `--shard k/n`): a shard takes the mutants
 at its positions in the list of all of them, so one mutant added anywhere moves every
@@ -394,6 +394,9 @@ LANE_PACKAGES: dict[str, list[str]] = {
 # whose function runs the Kconfig provisioner asks its tool by `KCONFIG_PROVISIONER`, and the
 # lanes below run it by another way.
 LANE_TOOLS: dict[str, list[str]] = {
+    # C0det: it runs the trace checker's selftest twice, which judges the recorded traces with TLC
+    # on the pinned Java runtime (`scripts/lib/api_trace_check.py`, `[tools.tlc]` of bx.toml).
+    "C0det": ["jre", "tlc"],
     # Vcov, Vtsan, Vasan: the C library's feature set is the profile the pinned Kconfig interpreter
     # resolves (`scripts/lib/verify_plan.py`), which `scripts/verify.sh` provisions for them.
     "Vcov": [KCONFIG_TOOL],
@@ -406,14 +409,28 @@ LANE_TOOLS: dict[str, list[str]] = {
 # the command, run from the repository root, that prints the parts one per line, the name first.
 PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "Qzk": ("WZ_QZK_PART", ["bash", "scripts/kit-lane.sh", "parts"]),
-    "Cmut": (
-        "WZ_CMUT_PART",
-        ["bash", "scripts/wz-verify.sh", "mutation_ratchet_gate", "--parts"],
-    ),
+    "Cmut": ("WZ_CMUT_PART", ["python3", "scripts/lib/runci_plan.py", "--scope-parts", "deploy/mutation_ratchet.json"]),
     "C1cs": ("WZ_C1CS_PART", ["python3", "scripts/lib/capability_cost_gate.py", "--parts"]),
     "C0": ("WZ_C0_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0"]),
     "Z8": ("WZ_Z8_PART", ["python3", "scripts/lib/z8_upstream_suite.py", "parts"]),
 }
+#: What a lister may not run: a plan runs confined, on a tree it cannot write (bx docs/rfc/0066), so a
+#: lister reads its parts and builds nothing, and `scripts/wz-verify.sh` builds its gate on every call.
+#: The lane holds the part it is given to its gate's own list before it runs (`layer_cmut`).
+LISTER_BUILDS = ("scripts/wz-verify.sh",)
+
+
+def scope_parts(text: str) -> list[str]:
+    """The names of the `scopes` object of a JSON table, in its order: the parts of Layer Cmut,
+    read without the gate that judges the table. ValueError when the text is no object with a
+    `scopes` object."""
+    doc = json.loads(text)
+    scopes = doc.get("scopes") if isinstance(doc, dict) else None
+    if not isinstance(scopes, dict):
+        raise ValueError("the table is no JSON object with a scopes object")
+    return list(scopes)
+
+
 #: The parted lanes whose parts are the components of their leg ledger (see "A lane in parts"): a
 #: part runs its legs alone and its digest reads them alone (`leg_slice`).
 LEG_PARTED = ("C0",)
@@ -1091,6 +1108,22 @@ def selftest() -> int:
     assert PARTED_LANES["C1cs"][0] == "WZ_C1CS_PART", PARTED_LANES
     assert PARTED_LANES["Z8"][0] == "WZ_Z8_PART", PARTED_LANES
     cases += 1
+    # Red if a lister runs a build: the confined plan cannot write, and one such lister refuses
+    # the plan of every lane.
+    building = {lane: argv for lane, (_, argv) in PARTED_LANES.items() if any(b in argv for b in LISTER_BUILDS)}
+    assert not building, building
+    cases += 1
+    # Red if the scopes are read out of their order or from the wrong key, or a table with no
+    # scopes object is read as one with none.
+    assert scope_parts('{"cargo_mutants_version": "1", "scopes": {"b-x": {}, "a-y": {}}}') == ["b-x", "a-y"]
+    for bad in ('{"scopes": []}', "[]", '{"cargo_mutants_version": "1"}'):
+        try:
+            scope_parts(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"{bad} was read as a table of scopes")
+    cases += 1
     # A lane of the nightly workflow: wired by it alone, planned from its job there (the
     # tool installer before it, its own workflow's env, the matrix-chosen part dropped),
     # and the lanes of the first workflow are read as they were without it.
@@ -1383,6 +1416,8 @@ def main() -> int:
     ap.add_argument("--leg-parts", metavar="LANE",
                     help="print the parts of a ledger lane, one per line (its lister in PARTED_LANES)")
     ap.add_argument("--members", metavar="PART", help="with --leg-parts: print the legs of this part")
+    ap.add_argument("--scope-parts", metavar="TABLE",
+                    help="print the scope names of a JSON table, one per line (Cmut's lister in PARTED_LANES)")
     args = ap.parse_args()
     if args.part is not None and args.layer is None:
         ap.error("--part runs a part of the lane --layer names, and no --layer was given")
@@ -1394,6 +1429,15 @@ def main() -> int:
         return selftest()
     if args.tree is not None:
         return check_tree(args.tree)
+    if args.scope_parts is not None:
+        try:
+            names = scope_parts(Path(args.scope_parts).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            print(f"runci_plan: {args.scope_parts}: {e}", file=sys.stderr)
+            return 2
+        for name in names:
+            print(name)
+        return 0
     if args.leg_parts is not None:
         body = lane_bodies(RUNCI.read_text(encoding="utf-8")).get(args.leg_parts, "")
         parts = leg_parts(body)

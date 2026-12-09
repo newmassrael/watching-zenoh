@@ -146,9 +146,16 @@ import tempfile
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_legs  # noqa: E402  (a sibling: the block run_layer prints of the tests a lane ran)
+
 # `run_layer`'s own lines: `[2026-09-02T08:18:17+0900] INFO  ...`. Only the
 # runner prints these, so removing them leaves exactly the lane's own output.
 FRAMING = re.compile(r"^\[\d{4}-\d{2}-\d{2}T[\d:+\-]+\]\s+(?:INFO|ERROR|WARN)\b")
+# The block `run_layer` prints after a lane returns and before its verdict: the rows of the tests
+# the lane's legs ran and the line that closes them (`test_legs.py --close`). The runner prints it
+# for every lane that passes, one that ran no test included, so it is no evidence of the lane's.
+TEST_SETS_BLOCK = re.compile(rf"^(?:{re.escape(test_legs.RAN)}|{re.escape(test_legs.CLOSED)}): ")
 
 # The decline vocabulary. One token, because that is what run-ci.sh actually
 # writes -- and `--audit` is what keeps this sentence true rather than a
@@ -177,10 +184,11 @@ class ReadError(RuntimeError):
 
 
 def lane_lines(slice_text: str) -> list[str]:
-    """The lane's own lines: framing removed, blank lines dropped."""
+    """The lane's own lines: the runner's framing and test-sets block removed, blank lines
+    dropped."""
     out = []
     for line in slice_text.splitlines():
-        if FRAMING.match(line):
+        if FRAMING.match(line) or TEST_SETS_BLOCK.match(line):
             continue
         if not line.strip():
             continue
@@ -343,6 +351,8 @@ FIXTURE_REASON = {
     "tests_ran": "a real test run is WORKED even with 0-test targets among it",
     "silent": "a lane that printed nothing left no evidence either",
     "framing_only": "the runner's own lines are not the lane's evidence",
+    "declined_with_test_sets": "the runner's block of a lane's test rows is not the lane's work",
+    "test_sets_only": "a lane with nothing but the runner's test-sets block printed nothing",
 }
 
 CASES = [
@@ -364,6 +374,12 @@ CASES = [
     ),
     ("silent", "\n   \n", "SILENT"),
     ("framing_only", "[2026-09-02T08:18:17+0900] INFO  Layer X pass (0s)\n", "SILENT"),
+    (
+        "declined_with_test_sets",
+        "  Qz SKIP (Zephyr venv absent: /nope)\n" + test_legs.ran_lines("Qz", {}),
+        "DECLINED",
+    ),
+    ("test_sets_only", test_legs.ran_lines("X", {"X a": {"p|src/lib.rs|m::t"}}), "SILENT"),
 ]
 
 

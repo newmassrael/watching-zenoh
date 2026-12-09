@@ -12,7 +12,8 @@
 #
 # WHEN IT RUNS. When a run of CI or Nightly ends on main, from this repository and by a push, the
 # schedule or a dispatch: a fork's pull request never writes a pass main reads. A run that ended
-# `cancelled` was replaced waiting and ran nothing.
+# `cancelled` was replaced waiting and ran nothing. A run whose head predates the record has no
+# lane_verdicts.py to plan it with, and is passed over with a line saying so.
 #
 # WHAT IT HOLDS. `actions: read` (the run's jobs, their steps and the head of each job's log, where
 # the runner image it ran on is named) and `contents: read` (the checkout); the workflow-level token
@@ -71,8 +72,13 @@ jobs:
         shell: bash
         run: |
           mkdir -p lane-verdicts-store
+          if [[ ! -f scripts/lib/lane_verdicts.py ]]; then
+            echo "the run's head has no scripts/lib/lane_verdicts.py: it predates the record, so it is not planned" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           rc=0
-          python3 scripts/lib/lane_verdicts.py --plan --observe --out "$RUNNER_TEMP/plan" \
+          python3 scripts/lib/lane_verdicts.py --plan --observe --out lane-verdicts-plan \
             --manifest lane-verdicts-store/manifest.json --run "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
             > "$RUNNER_TEMP/plan.txt" || rc=$?
           cat "$RUNNER_TEMP/plan.txt" >> "$GITHUB_STEP_SUMMARY"
@@ -81,6 +87,8 @@ jobs:
 
       - name: Record the run's passes
         id: record
+        # hashFiles reads the workspace only, so the plan is written there.
+        if: ${{ hashFiles('lane-verdicts-plan/lane-plan.json') != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
@@ -89,7 +97,7 @@ jobs:
         run: |
           rc=0
           python3 scripts/lib/lane_verdicts.py --record --run "$RUN_ID" --attempt "$RUN_ATTEMPT" \
-            --plan-file "$RUNNER_TEMP/plan/lane-plan.json" --repo "$GITHUB_REPOSITORY" \
+            --plan-file lane-verdicts-plan/lane-plan.json --repo "$GITHUB_REPOSITORY" \
             --manifest lane-verdicts-store/manifest.json --out lane-verdicts-store/manifest.json \
             > "$RUNNER_TEMP/record.txt" || rc=$?
           cat "$RUNNER_TEMP/record.txt" >> "$GITHUB_STEP_SUMMARY"
@@ -105,9 +113,9 @@ jobs:
           key: lane-verdicts-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Keep the plan
-        if: ${{ !cancelled() && hashFiles(format('{0}/plan/lane-plan.json', runner.temp)) != '' }}
+        if: ${{ !cancelled() && hashFiles('lane-verdicts-plan/lane-plan.json') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: lane-plan
-          path: ${{ runner.temp }}/plan/lane-plan.json
+          path: lane-verdicts-plan/lane-plan.json
           retention-days: 30

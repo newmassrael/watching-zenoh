@@ -69,7 +69,8 @@ Inputs, each read by the plan from the session's limits:
 - `batch` = zenoh's `transport/link/tx/batch_size` default, **65,535**
   (`crates/wz-open-plan/src/node_defaults.rs:65`, read at `open_plan.rs:1411-1413`), held under
   `PICO_UNICAST_BATCH_BYTES` = 65,535 in a zenoh build (`caps_generated.rs:237-240`) by
-  `link_batch` (`arena.rs:3033`).
+  `link_capacity` (`arena.rs`), which holds each link's buffers at the larger of it and the
+  handshake's room (`LINK_HANDSHAKE_BYTES`).
 - `RX_POOL_BUFFERS` = 4, `TX_POOL_SLOTS` = 4 (`caps_generated.rs:145-146`), each held to the links
   by `pooled_buffers` (`arena.rs:2998`), since a listening build shares them
   (`LINKS_SHARE_POOLS`, `:2944`).

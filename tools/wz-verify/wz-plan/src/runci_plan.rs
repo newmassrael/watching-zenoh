@@ -115,10 +115,10 @@ pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
         "Cmut",
         "WZ_CMUT_PART",
         &[
-            "bash",
-            "scripts/wz-verify.sh",
-            "mutation_ratchet_gate",
-            "--parts",
+            "python3",
+            "scripts/lib/runci_plan.py",
+            "--scope-parts",
+            "deploy/mutation_ratchet.json",
         ],
     ),
     (
