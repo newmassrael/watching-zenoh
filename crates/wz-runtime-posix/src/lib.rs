@@ -79,8 +79,6 @@ extern crate alloc;
 #[cfg(unix)]
 pub mod control;
 #[cfg(unix)]
-pub mod file;
-#[cfg(unix)]
 pub mod glue;
 // Which refused datagram send loses that datagram alone, over either host's error codes.
 mod datagram_loss;

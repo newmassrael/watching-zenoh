@@ -93,6 +93,7 @@ about = "A hosted OS's services with no runtime: shared memory, network facts, p
 members = [
   "wz-shm-host",
   "wz-host-net",
+  "wz-host-file",
   "wz-packet-socket",
   "wz-storage-filesystem",
   "wz-storage-volumes",

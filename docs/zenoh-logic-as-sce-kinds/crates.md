@@ -62,6 +62,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-fuzz` | excluded: test | Fuzz targets over the C ABI and over the network ingress, with the packages of its own workspace (`coop-engine`, `ingress-common`, `pico-ext`, `session-heap`, `session-slot`): harnesses that drive the doors and the decoders, no logic of their own. |
 | `wz-heap` | S9 | |
 | `wz-host-interop-tests` | excluded: test | Router interop tests for macOS and Windows hosts. |
+| `wz-host-file` | S9 | |
 | `wz-host-net` | S9 | |
 | `wz-host-sync` | S9 | |
 | `wz-host-test-support` | excluded: test | The host's free ports and TLS fixtures for the tests of either engine; names no engine and pulls in no tokio. |

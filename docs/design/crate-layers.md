@@ -78,12 +78,12 @@ neither; they name no symbol, since rustc's names for them are its own.
 ## 4. The findings
 
 On `origin/main` with the identity material split from the channel (`wz-tls-rustls`'s
-`channel` feature), the gate found 33: 1 repaid on this branch, 32 held by `[[accepted]]` rows
+`channel` feature), the gate found 33: 1 repaid (R1), 32 held by `[[accepted]]` rows
 with the item that repays them. A row whose finding is gone fails as STALE, so the list only falls.
 
 | item | rule | findings | what it is | repaid by |
 |---|---|---:|---|---|
-| R1 | UNFILLED | 1 | `wz-capi-c` with `identity-make`, tokio form: the door's file reader (`wz-runtime-posix::file`) links the cooperative runtime, whose section nothing fills | this branch: the reader moves to a runtime-free host crate |
+| R1 | UNFILLED | 1 | `wz-capi-c` with `identity-make`, tokio form: the door's file reader (`wz-runtime-posix::file`) links the cooperative runtime, whose section nothing fills | repaid: the reader is `wz-host-file`, in the host layer, and the door names it |
 | D1 | CHOSEN-BELOW | 3 | `single-context` is a crate feature, turned on by `wz-capi-coop`'s and `wz-capi-pico`'s defaults and by `wz-mesh-client`'s choice of the engine: the statement holds for every runtime of the program, not only the engine's | the section a type of each runtime (`sync.rs`'s `LockKind` gains it, chosen by the runtime's owner), and the feature removed |
 | D2 | UPWARD, RUNTIME | 4 | `wz-shm-host` stands on `zenoh-shm` and `zenoh-core`, which link tokio through `zenoh-runtime`; with shared memory on, `wz-runtime-coop` links tokio | a segment layer below the engines that names no runtime |
 | T | EXCLUSIVE | 8 | `engine-tokio` against `os-host` and the coop-only doors of `wz-capi-c`; `runtime-tokio` against the MCU platforms of `wz` | the tokio exit (its lane owns `wz-runtime-tokio`, `wz-capi-core` and `engine-tokio`) |
