@@ -4,15 +4,17 @@ A program may keep an entity's settings across its declarations: it changes how 
 what metadata its writes carry by default, what a subscriber or a queryable admits, while the
 entity is not declared, and the next declaration takes them. It may also read back what a
 publisher was admitted with, read an encoding written as free text as its MIME type and schema,
-and check a locality value before it declares with it. This note decides, for each of those, what
+check a locality value before it declares with it, and read the id of the request a query came
+under. This note decides, for each of those, what
 wz offers in general and what is left to the program's own adapter layer, by the rule the owner
 set on 2026-12-09: wz carries only a mechanism that generalises the need, in wz's and upstream's
 words; a shape that belongs to one consumer (its function names, its arguments, its lifecycle) is
 built in that consumer's adapter, on wz's general doors; and a gain over another implementation is
 stated only once measured.
 
-**The ruling.** wz adds no door for any of the six. Each need is met by a door wz already exports
-or by an upstream door wz implements; what is left is a record the program keeps and the order in
+**The ruling.** wz adds one door, for the last of the seven (section 7): no door of wz or of
+upstream reads a query's request id. Each of the other six is met by a door wz already exports or
+by an upstream door wz implements; what is left is a record the program keeps and the order in
 which it calls those doors, which is the adapter's. The sections say, for each need, its meaning,
 the wz mechanism, the adapter's share and how a gain would be measured.
 
@@ -139,7 +141,39 @@ message or a new door.
   session-local one (section 1).
 - **Measurement plan.** None.
 
-## 7. Tests
+## 7. A query's request id, read for correlation
+
+- **Meaning.** A queryable reads the id of the request its query was carried under, so the program
+  can tie the query, its replies and its final to one request in its own traces.
+- **wz mechanism.** One new door, `zext_query_get_request_id`, in a build with the
+  `query-request-id` capability. Every query already holds the id: zenoh 1.10.2 keeps it in the
+  query for its replies and its final to echo (`zenoh/src/api/queryable.rs` @
+  `pub(crate) qid: RequestId,`), zenoh-pico in its query (`vendor/zenoh-pico/include/zenoh-pico/net/query.h` @
+  `uint32_t _request_id;`), wz in the query a queryable is handed (`QueryRef::rid`); neither
+  upstream lets a program read it, and no other door of wz does. The id is the protocol's
+  (`commons/zenoh-protocol/src/network/request.rs` @ `pub type RequestId = u32;`), so the door
+  writes a `uint32_t`:
+
+  ```c
+  z_result_t zext_query_get_request_id(const z_loaned_query_t *query, uint32_t *out);
+  ```
+
+  `Z_OK` with the id written; `Z_ERR_NULL` for a NULL query or out, `out` left as it was. A
+  request id is unique per requester, not per session: each link's requester numbers its own
+  requests, and a query of the session's own carries the id of the session's own get. So the key
+  that names one request across a session is the pair of this id and the query's link peer
+  (`zext_query_get_link_peer`, `ZEXT_ERR_NOT_FOUND` for a query of the session's own), which the
+  note states rather than a second door that would have to choose one engine's notion of a link.
+  A copy of the query (`z_query_clone`, `z_query_take_from_loaned`) keeps the id with the rest,
+  and the query's final is sent when the last copy is let go, so no object a program holds can
+  name a request already finished. Nothing is allocated; both engines hand the id.
+- **Adapter's share.** Its own handle and its refusals: a handle of another session, a handle used
+  after its final.
+- **Measurement plan.** Behaviour, not a figure: a kept copy reads the id its callback read, after
+  the callback has returned, until the copy is let go; two queries from one requester read the two
+  ids that requester sent. Nothing is claimed of cost: the read is one field of the query.
+
+## 8. Tests
 
 The wz doors each need already have their tests, in `crates/wz-capi-pico`:
 `a_publisher_is_heard_with_the_settings_it_was_changed_to`, `a_change_lays_only_what_it_states`
@@ -153,4 +187,5 @@ and `a_change_refuses_what_it_cannot_take` (section 1);
 `an_unknown_prefix_becomes_a_schema_on_the_default_id` and
 `an_encoding_reads_as_its_id_its_text_and_its_schema_in_place` (section 5);
 `the_exported_predicates_answer_picos_table` (section 6); `each_id_answers_its_feature` for the
-capability reads. The behaviour of the held record is the adapter's, and so are its tests.
+capability reads. The behaviour of the held record is the adapter's, and so are its tests. Section
+7's door has its own, named with it.
