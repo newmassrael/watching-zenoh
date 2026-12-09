@@ -115,6 +115,30 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// Wait for `count`, which the sessions' read tasks raise, to reach `want`, for at most ten
+/// seconds. One that falls short names how far it came and how long before the deadline it last
+/// moved, so a wait whose count stopped early (a send stalled in the session) is told apart from
+/// one still rising when the deadline came (a slow host).
+#[cfg(feature = "listen")]
+fn arrives(what: &str, want: usize, mut count: impl FnMut() -> usize) {
+    let start = Instant::now();
+    let (mut last, mut moved) = (count(), start);
+    while last < want {
+        let now = Instant::now();
+        assert!(
+            now < start + Duration::from_secs(10),
+            "timed out waiting for {what}: {last} of {want}, none more in the last {} ms",
+            now.duration_since(moved).as_millis()
+        );
+        std::thread::sleep(Duration::from_millis(1));
+        let seen = count();
+        if seen != last {
+            (last, moved) = (seen, Instant::now());
+        }
+    }
+    assert_eq!(last, want, "{what}: no more than were sent");
+}
+
 /// A listener's read and its program's puts in the send-lock form, over loopback.
 #[cfg(feature = "listen")]
 mod listener {
@@ -290,6 +314,156 @@ mod group {
                 SessionDrive::close(&*second);
             });
             SessionDrive::close(&*first);
+        });
+    }
+}
+
+/// A publisher's bare puts sent as the take of its plan prepared them, with the send lock alone held
+/// (`Session::put_prepared`), beside what else takes that lock on other threads.
+#[cfg(feature = "listen")]
+mod prepared {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use wz_capi_port::{BareWrite, FilteredPut, FilteredWrite, SessionDrive, WireKey};
+    use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
+    use wz_session_core::qos::CongestionControl;
+
+    use super::super::plain_put::{another_way, prepared, way_with};
+    use super::super::{open, CatchAll, Router};
+    use super::{arrives, eventually, quiet, within};
+
+    /// How many bare puts each thread makes.
+    const PUTS: usize = 300;
+
+    /// A plain way that waits for room, so no put of a test is dropped for it.
+    fn blocking() -> PlainPutParams {
+        PublishOptions::put()
+            .with_congestion_control(CongestionControl::Block)
+            .plain_put_params()
+            .expect("a plain put")
+    }
+
+    /// A bare write that rides as `params` say.
+    fn bare(params: &PlainPutParams) -> FilteredWrite<'static> {
+        FilteredWrite::Bare(BareWrite::of_plain(params))
+    }
+
+    /// The bare puts of two publishers, each publisher's on a thread of its own, all reach the
+    /// router, and some of them as their take prepared them: a prepared put and a take beside it
+    /// hold the send lock in turn. Turned red, by name within the stall, by a prepared put that
+    /// sends with no hold of the send lock while another send holds it (a push lost or a link's
+    /// frame broken), by one that keeps the lock, or by none sent as prepared.
+    #[test]
+    fn the_bare_puts_of_two_publishers_on_two_threads_each_reach_the_router() {
+        within("two publishers putting on two threads", || {
+            let router = Router::start(CatchAll::None);
+            let engine = open(&router);
+            let params = blocking();
+            let (_first_hold, first) = way_with(&engine, &router, "demo/a", params);
+            let (_second_hold, second) = another_way(&engine, "demo/b", params);
+            SessionDrive::start_read_task(&*engine).expect("a read task");
+            let (before, ready) = (router.seen(|s| s.pushes), prepared(&engine));
+            std::thread::scope(|scope| {
+                for filter in [first, second] {
+                    let engine = &engine;
+                    scope.spawn(move || {
+                        for _ in 0..PUTS {
+                            assert_eq!(
+                                engine.publish_filtered(filter, b"v", bare(&params)),
+                                FilteredPut::Sent(Ok(0))
+                            );
+                        }
+                    });
+                }
+            });
+            arrives("every put to reach the router", before + 2 * PUTS, || {
+                router.seen(|s| s.pushes)
+            });
+            assert!(
+                prepared(&engine) > ready,
+                "puts beside another publisher's are sent as prepared"
+            );
+            SessionDrive::close(&*engine);
+        });
+    }
+
+    /// A publisher's bare puts, while another thread declares and undeclares a subscriber on
+    /// another key, all reach the router: each of those holds moves the session's subscribers a
+    /// plan stands on and forgets what was prepared, under the send lock, so a put is sent as
+    /// prepared before such a hold or by a take after it. The CONTROL is the router seeing the
+    /// declarations. Turned red, by name within the stall, by a prepared put read while such a
+    /// hold writes its slot and sent from words of two takes (a push lost or malformed).
+    #[test]
+    fn the_bare_puts_beside_declarations_that_move_their_plan_each_reach_the_router() {
+        within("puts beside declarations that move their plan", || {
+            let router = Router::start(CatchAll::None);
+            let engine = open(&router);
+            let params = blocking();
+            let (_hold, filter) = way_with(&engine, &router, "demo/x", params);
+            SessionDrive::start_read_task(&*engine).expect("a read task");
+            let (before, declared) = (router.seen(|s| s.pushes), router.seen(|s| s.declares));
+            let stop = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::SeqCst) {
+                        let id = engine
+                            .declare_entity_on_wire("other/y", WireKey::literal(), None, quiet())
+                            .expect("the session declares the subscriber")
+                            .id;
+                        engine.undeclare_entity(id);
+                    }
+                });
+                for _ in 0..PUTS {
+                    assert_eq!(
+                        engine.publish_filtered(filter, b"v", bare(&params)),
+                        FilteredPut::Sent(Ok(0))
+                    );
+                }
+                stop.store(true, Ordering::SeqCst);
+            });
+            arrives("every put to reach the router", before + PUTS, || {
+                router.seen(|s| s.pushes)
+            });
+            eventually("CONTROL: the router to see the declarations", || {
+                router.seen(|s| s.declares) > declared
+            });
+            SessionDrive::close(&*engine);
+        });
+    }
+
+    /// A close made while a publisher's bare puts are sent as prepared ends, and so does the
+    /// thread that puts: a put after it is sent nowhere, answered as on a closed session. Turned
+    /// red, by name within the stall, by a prepared put that holds the send lock across the close
+    /// or sends on a link the close ended, or by a put of a closed session that reports a send.
+    #[test]
+    fn a_close_beside_bare_puts_sent_as_prepared_ends_them() {
+        within("a close beside prepared puts", || {
+            let router = Router::start(CatchAll::None);
+            let engine = open(&router);
+            let params = blocking();
+            let (_hold, filter) = way_with(&engine, &router, "demo/x", params);
+            SessionDrive::start_read_task(&*engine).expect("a read task");
+            let ready = prepared(&engine);
+            let closed = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !closed.load(Ordering::SeqCst) {
+                        let _ = engine.publish_filtered(filter, b"v", bare(&params));
+                    }
+                });
+                eventually("puts to be sent as prepared", || prepared(&engine) > ready);
+                SessionDrive::close(&*engine);
+                closed.store(true, Ordering::SeqCst);
+            });
+            let after = prepared(&engine);
+            assert!(
+                !matches!(
+                    engine.publish_filtered(filter, b"v", bare(&params)),
+                    FilteredPut::Sent(Ok(sent)) if sent > 0
+                ),
+                "a put of a closed session reaches no one"
+            );
+            assert_eq!(prepared(&engine), after, "and is not sent as prepared");
         });
     }
 }
