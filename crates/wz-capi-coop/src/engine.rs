@@ -2520,6 +2520,11 @@ pub struct Session<
     /// replay's first turn, or its life at rest with no link (`direct::LinkTurn::opens`). Written
     /// by the look that came to it, and read by the open after each of its reads.
     dial_opened: AtomicBool,
+    /// Whether the session's links wait for the first run of its read task (`link-activation`
+    /// `at-first-run`): set by the ABI on an engine it made with its links held back, and taken
+    /// by the run that opens them ([`Self::open_held_links`]).
+    #[cfg(feature = "threads")]
+    links_held: AtomicBool,
     /// The ids of what the session holds for the program and never names to a peer: its periodic
     /// jobs. A space of their own, so they are not refused when the entity ids are spent.
     #[cfg(feature = "ticker")]
@@ -15079,6 +15084,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).closed).write(AtomicBool::new(false));
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
             addr_of_mut!((*at).dial_opened).write(AtomicBool::new(false));
+            #[cfg(feature = "threads")]
+            addr_of_mut!((*at).links_held).write(AtomicBool::new(false));
             #[cfg(feature = "ticker")]
             addr_of_mut!((*at).next_local).write(AtomicU64::new(1));
             #[cfg(feature = "threads")]
@@ -15234,6 +15241,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 closed: _,
                 closing: _,
                 dial_opened: _,
+                #[cfg(feature = "threads")]
+                    links_held: _,
                 #[cfg(feature = "ticker")]
                     next_local: _,
                 #[cfg(feature = "threads")]
@@ -23007,6 +23016,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             })
     }
 
+    /// Hold the links of this engine, which [`Self::assemble`] built and which the ABI did not
+    /// open, back until the first run of its read task (`link-activation` `at-first-run`): the
+    /// program's run of the task it armed (`Session::run_program_reader`) or the start of the
+    /// library's ([`CoopDrive::open_held_links`]) opens them as the open would have. A session
+    /// whose task is withdrawn before it runs is closed with no link opened.
+    #[cfg(feature = "threads")]
+    pub fn hold_links_to_first_run(&self) {
+        self.links_held.store(true, Ordering::Release);
+    }
+
+    /// Open the links held back to the first run ([`Self::hold_links_to_first_run`]), once, as
+    /// far as a session its read task drives waits for them ([`OpenUntil::LinkUp`]): `Ok` at
+    /// once where none are held. A refusal closes the session, as a failed open drops it.
+    #[cfg(feature = "threads")]
+    pub(crate) fn open_held_links(&self) -> Result<(), OpenError> {
+        if !self.links_held.swap(false, Ordering::AcqRel) {
+            return Ok(());
+        }
+        self.open_links_until(OpenUntil::LinkUp)
+            .inspect_err(|_| self.close())
+    }
+
+    /// [`Self::open_held_links`] for a start of the library's read task: none while a task of
+    /// the program's is armed or runs, whose own run opens them.
+    #[cfg(feature = "threads")]
+    pub(crate) fn open_held_links_to_start(&self) -> Result<(), OpenError> {
+        if lock(&self.reader).is_some() {
+            return Ok(());
+        }
+        self.open_held_links()
+    }
+
     /// Arm the read task for a thread the program makes ([`Self::run_program_reader`]): from
     /// here a stop and a close wait for the run to return, or for the task to be withdrawn
     /// ([`Self::cancel_program_reader`]). [`ProgramTaskRefused::TaskRuns`] while a read task
@@ -23048,8 +23089,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let ran = match self.hold() {
             Some(engine) if self.reader_run.load(Ordering::Acquire) == run => {
-                ReaderBody { engine, run }.run();
-                Ok(())
+                // Links held back to the first run are opened here, on the run's thread, before
+                // the run reads them: no other reader of the session exists while the task is
+                // the program's. A refusal has closed the session, and the run reads nothing.
+                match self.open_held_links() {
+                    Ok(()) => {
+                        ReaderBody { engine, run }.run();
+                        Ok(())
+                    }
+                    Err(_) => Err(ProgramTaskRefused::Stopped),
+                }
             }
             _ => Err(ProgramTaskRefused::Stopped),
         };
@@ -26397,6 +26446,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// once, on such a drive alone; a refusal leaves the session to be closed.
     pub fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
         self.engine_ref().open_links_until(until)
+    }
+
+    /// Hold the links of a drive made with its links not yet opened back until the first run of
+    /// its read task ([`Session::hold_links_to_first_run`]), in place of [`Self::open_links`].
+    #[cfg(feature = "threads")]
+    pub fn hold_links_to_first_run(&self) {
+        self.engine_ref().hold_links_to_first_run()
+    }
+
+    /// Open the links held back to the first run of the read task, before the library's read task
+    /// is started ([`Self::start_read_task`]), on the starting thread: `Ok` at once where none
+    /// are held, or a task of the program's is armed, whose run opens them. A refusal has closed
+    /// the session.
+    #[cfg(feature = "threads")]
+    pub fn open_held_links(&self) -> Result<(), OpenError> {
+        self.engine_ref().open_held_links_to_start()
     }
 
     /// [`SessionDrive::hold_transmit`].
