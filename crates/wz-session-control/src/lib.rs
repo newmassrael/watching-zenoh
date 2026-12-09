@@ -11,12 +11,14 @@
 //! form of its texts alone: borrowed from the tables that keep them, or kept by a holder that needs
 //! them after the tables are let go of. [`Change::in_form`] carries a change from one form into
 //! another by the one walk over its text fields ([`Texts`]). [`ControlMsg`] is what a link is
-//! written: a change, or one of the messages a link is sent beside the declarations.
+//! written: a change, or one of the messages a link is sent beside the declarations. [`owed`] is
+//! the one writer of what a face is owed of the declarations, read off the tables.
 
 #![no_std]
 
 mod change;
 mod message;
+pub mod owed;
 
 #[cfg(feature = "group")]
 pub use change::{Asked, FilterAsk, GroupGone};
