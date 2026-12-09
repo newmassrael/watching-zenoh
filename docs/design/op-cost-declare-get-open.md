@@ -145,6 +145,12 @@ One pass over the ring per message, each fact found once:
    place's frame bounds and its numbers' ring again (`frame_by`, `on_ring`, `size_next_frame`) and
    asks the dispatch's policy questions again; what a link's establishment settles is set once there.
 
+Measured on `35a7ead3f7` against `e9b9e42b93` (instructions per operation, W against P of the same
+run): declare-sub 17,093 to 16,113 (16,113 / 14,426 = 1.12), declare-pub 12,831 to 12,341 (1.08),
+declare-qbl 17,246 to 16,267 (1.16); put 3,987 against 2,539 (1.57) and get 15,705 against 11,822
+(1.33), not run on the base. A put's message went from 2,341 to 2,096 (`send_as`): the room from
+288 to 234 and the hand-over from 768 to 577. Kept.
+
 A message then takes the ring's hold four times, not ten. Steps 1 and 2 are one commit (they share
 the ring's new operations and the stream link's two holds), measured with `put,declare-sub,get`
 against the tip before it; 3 is designed after.
