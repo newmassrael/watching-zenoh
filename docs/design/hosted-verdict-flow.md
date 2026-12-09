@@ -349,14 +349,23 @@ job of the hosted workflows to it; the search still reports a candidate a run ju
 
 ### 2.7 A hosted run runs only the lanes whose digest moved
 
-Decided (owner, 2026-12-09: no paid runner group and no self-hosted runner; coordinator, the same
-day): the root of the pool's wait is that a hosted run runs every lane whatever moved. A night ran
+The owner decided on 2026-12-09 that this tree uses neither a paid runner group nor a self-hosted
+runner (4.2 stays a recommendation no one will take up). The coordinator decided the rest the same
+day: the root of the pool's wait is that a hosted run runs every lane whatever moved. A night ran
 its 38 jobs each time and a push run its six, while a landing moves a few lanes. A lane whose digest
 did not move since a hosted run passed it is not run again; its verdict is that run's, said so.
-This supersedes the sandbox condition of 2.6, item 7, for hosted reuse: the declaration a lane is
-keyed by is the one `scripts/verify-once.sh` already trusts to skip a lane, and the residue that
-condition guarded against is held instead by an audit (below). Item 7's other rules stay: an opaque
-lane is never reused, an S lane never, a red never.
+
+For hosted reuse, the sandbox condition of 2.6, item 7, is replaced by the audit below. The
+coordinator made this decision under the owner's delegation of 2026-12-05 (the coordinator
+decides). It is not the owner's decision. Its grounds:
+
+- a hosted runner already isolates each job in a fresh VM, so nothing one job leaves on a machine
+  reaches the next;
+- the runner image's version is in the key;
+- an opaque lane (one whose record reads its whole tree) and an S lane are never reused;
+- a declaration that leaves out an input shows up as an audit red, naming the lane.
+
+Item 7's other rules stay: an opaque lane is never reused, an S lane never, a red never.
 
 **The key.** A lane step's verdict is keyed by K = SHA-256 of a canonical JSON of:
 
@@ -410,8 +419,9 @@ cancelled or a timed-out step enters nothing, so a red lane runs again at its ne
 digest.
 
 **The audit.** A key that leaves out an input the lane reads turns a red into a reused pass. Each
-night runs `AUDIT_SHARE` of the lanes it would reuse anyway, chosen by the key so each lane is
-audited within a bounded number of nights, and a run that fails a lane the manifest holds as a pass
+night runs `AUDIT_SHARE` of the lanes it would reuse anyway (one constant, first a quarter, raised
+when an audit red appears), chosen by the key and the night so each lane is audited within a bounded
+number of nights, and a run that fails a lane the manifest holds as a pass
 under the same K is a red of its own: the lane's declaration is incomplete, named with both runs.
 The audited lane's pass is not reused until its declaration is repaired.
 
