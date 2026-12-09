@@ -8345,12 +8345,21 @@ mod tests {
     #[cfg(feature = "adminspace-metrics")]
     fn metrics_reply_text(out: &RecordingReply) -> String {
         let (payload, encoding) = metrics_reply(out);
-        #[cfg(feature = "metrics-gzip")]
-        let payload = crate::content_encoding::decoded(&encoding, payload)
+        document_of(payload, &encoding)
+    }
+
+    /// The document `payload` carries under `encoding`, inflated where the encoding claims gzip.
+    #[cfg(feature = "metrics-gzip")]
+    fn document_of(payload: &[u8], encoding: &str) -> String {
+        let document = crate::content_encoding::decoded(encoding, payload)
             .expect("a compressed metrics reply inflates");
-        #[cfg(not(feature = "metrics-gzip"))]
-        let _ = encoding;
-        String::from_utf8_lossy(&payload[..]).into_owned()
+        String::from_utf8_lossy(&document).into_owned()
+    }
+
+    /// The document `payload` carries: a build without the compressor sends it as written.
+    #[cfg(all(feature = "adminspace-metrics", not(feature = "metrics-gzip")))]
+    fn document_of(payload: &[u8], _encoding: &str) -> String {
+        String::from_utf8_lossy(payload).into_owned()
     }
 
     /// The metrics leg answered for `parameters` against `registry`.
