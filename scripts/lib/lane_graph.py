@@ -2062,57 +2062,56 @@ def selftest() -> int:
         expect("a scan another process made is held", scan_known(tree, "src/lib.rs")
                and scan_of(tree, "src/lib.rs") is other, scan_of(tree, "src/lib.rs"))
         _SCANS.clear()
-    with Fixture() as fx:
-        reach_files = {
-            "w/Cargo.toml": '[workspace]\nmembers = ["gen", "dep", "lone"]\n',
-            "w/lone/Cargo.toml": '[package]\nname = "lone"\nversion = "0.1.0"\n',
-            "w/lone/src/lib.rs": "pub fn l() {}\n",
-            "w/gen/Cargo.toml": '[package]\nname = "gen"\nversion = "0.1.0"\n\n[dependencies]\ndep = { path = "../dep" }\n',
-            "w/gen/src/lib.rs": ('include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../out/gen/", "table.rs"));\n'
-                                 'const S: &str = include_str!("../../../share/data.txt");\n'),
-            "w/dep/Cargo.toml": '[package]\nname = "dep"\nversion = "0.1.0"\nbuild = "../../build/dep.rs"\n',
-            "w/dep/src/lib.rs": ('pub fn f() {}\nconst V: &str = include_str!("../../../vendor/sub/v.txt");\n'
-                                 '#[cfg(test)]\nmod t {\n    const T: &str = include_str!("../../../share/test-only.txt");\n}\n'),
-            "w/Cargo.lock": ('version = 3\n\n[[package]]\nname = "dep"\nversion = "0.1.0"\n\n'
-                             '[[package]]\nname = "lone"\nversion = "0.1.0"\n\n'
-                             '[[package]]\nname = "gen"\nversion = "0.1.0"\ndependencies = [\n "dep",\n]\n'),
-            "out/gen/table.rs": 'include!("more.rs");\n',
-            "out/gen/more.rs": "pub const M: u8 = 1;\n",
-            "out/other/x.rs": "pub const X: u8 = 2;\n",
-            "build/dep.rs": "fn main() {}\n",
-            "share/data.txt": "d\n",
-            "share/test-only.txt": "t\n",
-        }
-        tree = GitTree(fx.root, fx.commit(reach_files, {"vendor/sub": "2" * 40}))
-        spaces = workspaces(tree)
-        ws = spaces["w"]
-        gen, dep = ws.find("gen"), ws.find("dep")
-        paths, _links, _lock = inputs(tree, ws, gen, {gen[0]: Ask(frozenset(), True)})
-        dropped, views = test_free(tree, spaces, {"w": set(gen)}, paths)
-        files, links = named_reach(tree, spaces, paths - dropped, views)
-        # Red if a closure's string literals are not followed out of its packages (the generated
-        # sources an `include!` names), or a file such a file names is not followed in turn.
-        expect("what a closure names outside itself is reached, transitively",
-               {"out/gen/table.rs", "out/gen/more.rs", "share/data.txt"} <= files, sorted(files))
-        # Red if a dependency's manifest strings are not read: its build script lies outside it.
-        expect("a dependency's manifest names its build script outside the package",
-               "build/dep.rs" in files, sorted(files))
-        # Red if a dependency's test-only literal is followed, or a file nothing names is reached.
-        expect("a dependency's test-only literal and an unnamed file are not reached",
-               "share/test-only.txt" not in files and "out/other/x.rs" not in files, sorted(files))
-        # Red if a manifest's member or path dependency is read as a file the build reads: the
-        # workspace manifest names every member, and none of them is in this build.
-        expect("a member a manifest names is no read", not any(p.startswith("w/lone/") for p in files),
-               sorted(files))
-        # Red if a place inside a submodule is dropped for not being in the tree's table.
-        expect("a place inside a submodule is its gitlink", links == {"vendor/sub": "2" * 40}, links)
-        # Red if what the closure holds itself is reported again.
-        expect("the closure's own files are not reported", not (files & paths), sorted(files & paths))
-        dep_paths, _l, _k = inputs(tree, ws, dep, {dep[0]: Ask(frozenset(), True)})
-        dep_files, _dl = named_reach(tree, spaces, dep_paths, {})
-        # Red if a package whose own tests are built is read narrowed: its test-only literal counts.
-        expect("a package built with its tests reaches what its tests name",
-               "share/test-only.txt" in dep_files, sorted(dep_files))
+    reach_files = {
+        "w/Cargo.toml": '[workspace]\nmembers = ["gen", "dep", "lone"]\n',
+        "w/lone/Cargo.toml": '[package]\nname = "lone"\nversion = "0.1.0"\n',
+        "w/lone/src/lib.rs": "pub fn l() {}\n",
+        "w/gen/Cargo.toml": '[package]\nname = "gen"\nversion = "0.1.0"\n\n[dependencies]\ndep = { path = "../dep" }\n',
+        "w/gen/src/lib.rs": ('include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../out/gen/", "table.rs"));\n'
+                             'const S: &str = include_str!("../../../share/data.txt");\n'),
+        "w/dep/Cargo.toml": '[package]\nname = "dep"\nversion = "0.1.0"\nbuild = "../../build/dep.rs"\n',
+        "w/dep/src/lib.rs": ('pub fn f() {}\nconst V: &str = include_str!("../../../vendor/sub/v.txt");\n'
+                             '#[cfg(test)]\nmod t {\n    const T: &str = include_str!("../../../share/test-only.txt");\n}\n'),
+        "w/Cargo.lock": ('version = 3\n\n[[package]]\nname = "dep"\nversion = "0.1.0"\n\n'
+                         '[[package]]\nname = "lone"\nversion = "0.1.0"\n\n'
+                         '[[package]]\nname = "gen"\nversion = "0.1.0"\ndependencies = [\n "dep",\n]\n'),
+        "out/gen/table.rs": 'include!("more.rs");\n',
+        "out/gen/more.rs": "pub const M: u8 = 1;\n",
+        "out/other/x.rs": "pub const X: u8 = 2;\n",
+        "build/dep.rs": "fn main() {}\n",
+        "share/data.txt": "d\n",
+        "share/test-only.txt": "t\n",
+    }
+    tree = MemoryTree(reach_files, {"vendor/sub": "2" * 40})
+    spaces = workspaces(tree)
+    ws = spaces["w"]
+    gen, dep = ws.find("gen"), ws.find("dep")
+    paths, _links, _lock = inputs(tree, ws, gen, {gen[0]: Ask(frozenset(), True)})
+    dropped, views = test_free(tree, spaces, {"w": set(gen)}, paths)
+    files, links = named_reach(tree, spaces, paths - dropped, views)
+    # Red if a closure's string literals are not followed out of its packages (the generated
+    # sources an `include!` names), or a file such a file names is not followed in turn.
+    expect("what a closure names outside itself is reached, transitively",
+           {"out/gen/table.rs", "out/gen/more.rs", "share/data.txt"} <= files, sorted(files))
+    # Red if a dependency's manifest strings are not read: its build script lies outside it.
+    expect("a dependency's manifest names its build script outside the package",
+           "build/dep.rs" in files, sorted(files))
+    # Red if a dependency's test-only literal is followed, or a file nothing names is reached.
+    expect("a dependency's test-only literal and an unnamed file are not reached",
+           "share/test-only.txt" not in files and "out/other/x.rs" not in files, sorted(files))
+    # Red if a manifest's member or path dependency is read as a file the build reads: the
+    # workspace manifest names every member, and none of them is in this build.
+    expect("a member a manifest names is no read", not any(p.startswith("w/lone/") for p in files),
+           sorted(files))
+    # Red if a place inside a submodule is dropped for not being in the tree's table.
+    expect("a place inside a submodule is its gitlink", links == {"vendor/sub": "2" * 40}, links)
+    # Red if what the closure holds itself is reported again.
+    expect("the closure's own files are not reported", not (files & paths), sorted(files & paths))
+    dep_paths, _l, _k = inputs(tree, ws, dep, {dep[0]: Ask(frozenset(), True)})
+    dep_files, _dl = named_reach(tree, spaces, dep_paths, {})
+    # Red if a package whose own tests are built is read narrowed: its test-only literal counts.
+    expect("a package built with its tests reaches what its tests name",
+           "share/test-only.txt" in dep_files, sorted(dep_files))
     print(f"lane_graph selftest: {cases} cases pass")
     return 0
 
