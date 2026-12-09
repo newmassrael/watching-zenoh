@@ -1028,6 +1028,12 @@ DEFERRED: dict[str, dict[str, str]] = {
                 "adjudicates"
             )
             for f in (
+                # `addressed-gets` narrows a pending get to one node's replies and Final. What it
+                # gates in public is METHODS of `SessionTables` under a simple cfg
+                # (`admit_answers_only_of`, `answer_leg_from`) and one under an `all(..)`
+                # with `storage-profile` (`admit_reply_from`); the rest is the row's private
+                # `answerer` field.
+                "addressed-gets",
                 # `action-trace` keeps the session machine's action counters. Their type
                 # (`action_trace::ActionTrace`) is in every build; what the feature gates in
                 # public is the reader `SessionLinkActions::trace_snapshot`, a METHOD under a
