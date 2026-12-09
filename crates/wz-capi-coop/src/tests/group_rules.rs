@@ -10,10 +10,12 @@
 //! with no zid or name of the member's, and so is each message the session sends the group.
 //!
 //! The members are sessions over the in-memory group of `tests::group_stack`, which joins
-//! [`GROUP`] on `lan7`, each stepped by its read task.
+//! [`GROUP`] on `lan7`, on the simulated world's clock, each stepped by the test's turns
+//! (`group_stack::Turns`).
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+#[cfg(all(feature = "access-acl-multicast", feature = "access-downsampling"))]
+use std::time::Duration;
 
 use wz_capi_port::{PeerLists, SessionDrive, SubscriberSink, WireKey};
 use wz_router_core::interceptor::{
@@ -25,22 +27,14 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
-#[cfg(feature = "access-acl-multicast")]
-use super::group_stack::open_member_under;
-use super::group_stack::{member_config, open_member, Engine, Network, GROUP};
+use super::group_stack::{member_config, Network, Turns, WorldMember as Engine, GROUP};
 use crate::EngineHold;
 
 /// What a subscriber heard: each sample's key and payload, in order.
 type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
-/// Wait, for at most five seconds, until `done`.
-fn eventually(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
+/// The seed of every world here.
+const SEED: u64 = 0x6e0d_7a1e;
 
 /// How a member states the group's governance.
 #[derive(Clone, Copy, PartialEq)]
@@ -53,8 +47,9 @@ enum Governs {
 }
 
 /// Member `member` of the group over `network`, stating the traffic policy `policy` and
-/// governing the group as `governs` says, stepped by its read task.
+/// governing the group as `governs` says, stepped by `turns`.
 fn member(
+    turns: &Turns,
     network: &Arc<Network>,
     member: u8,
     policy: Option<InterceptorConfig>,
@@ -64,25 +59,23 @@ fn member(
         traffic_policy: policy,
         ..member_config(member, GROUP)
     };
-    let engine = match governs {
-        Governs::Default => open_member(network, member, config),
+    match governs {
+        Governs::Default => turns.open(network, member, config),
         #[cfg(feature = "access-acl-multicast")]
         Governs::On => {
             let mut session = crate::engine::resolve_policy(&config);
             session
                 .select_govern_multicast(wz_session_core::policy::GovernMulticast::On)
                 .expect("a build carrying access-acl-multicast admits it on");
-            open_member_under(network, member, config, session)
+            turns.open_under(network, member, config, session)
         }
     }
-    .expect("the member joins");
-    SessionDrive::start_read_task(&*engine).expect("its read task starts");
-    engine
+    .expect("the member joins")
 }
 
 /// Wait until each of `members` lists every other by its zid, made of its byte.
-fn until_all_know_each_other(members: &[(&Engine, u8)]) {
-    eventually("each member to list every other", || {
+fn until_all_know_each_other(turns: &Turns, members: &[(&Engine, u8)]) {
+    turns.until("each member to list every other", || {
         members.iter().all(|(engine, own)| {
             let mut listed = engine.group_member_zids();
             listed.sort();
@@ -120,10 +113,10 @@ fn hear(engine: &Engine) -> Heard {
 }
 
 /// Put `payload` on `key` from `engine`, for its peers alone, once it is sent: a put the session's
-/// queue profile drops at once because another sender held the group's conduit (the member's read
-/// task answering the group) is put again, as zenoh-pico's caller puts again after its put failed.
-fn put(engine: &Engine, key: &str, payload: &[u8]) {
-    eventually("the put to be sent", || {
+/// queue profile drops at once because another sender held the group's conduit (the member's step
+/// answering the group) is put again, as zenoh-pico's caller puts again after its put failed.
+fn put(turns: &Turns, engine: &Engine, key: &str, payload: &[u8]) {
+    turns.until("the put to be sent", || {
         match engine.publish_on_wire_all(
             key,
             &WireKey::literal(),
@@ -251,15 +244,16 @@ fn keys_heard_of(
     (policy, governs): (Option<InterceptorConfig>, Governs),
     (sender_policy, sender_governs): (Option<InterceptorConfig>, Governs),
 ) -> Vec<String> {
+    let turns = Turns::new(SEED);
     let network = Arc::new(Network::default());
-    let first = member(&network, 1, policy, governs);
-    let second = member(&network, 2, sender_policy, sender_governs);
-    until_all_know_each_other(&[(&first, 1), (&second, 2)]);
+    let first = member(&turns, &network, 1, policy, governs);
+    let second = member(&turns, &network, 2, sender_policy, sender_governs);
+    until_all_know_each_other(&turns, &[(&first, 1), (&second, 2)]);
     let heard = hear(&first);
-    eventually("member 1 to hear the put on lab/open/a", || {
-        put(&second, "lab/secret/a", b"s");
-        put(&second, "lab/open/a", b"o");
-        std::thread::sleep(Duration::from_millis(20));
+    turns.until("member 1 to hear the put on lab/open/a", || {
+        put(&turns, &second, "lab/secret/a", b"s");
+        put(&turns, &second, "lab/open/a", b"o");
+        turns.for_ms(20);
         has_heard(&heard, "lab/open/a")
     });
     SessionDrive::close(&*second);
@@ -369,26 +363,27 @@ fn a_governed_groups_rate_limit_is_the_groups_not_each_members() {
         }])
     };
     let rate_heard = |governs: Governs| -> usize {
+        let turns = Turns::new(SEED);
         let network = Arc::new(Network::default());
-        let first = member(&network, 1, Some(one_an_hour()), governs);
-        let second = member(&network, 2, None, Governs::Default);
-        let third = member(&network, 3, None, Governs::Default);
-        until_all_know_each_other(&[(&first, 1), (&second, 2), (&third, 3)]);
+        let first = member(&turns, &network, 1, Some(one_an_hour()), governs);
+        let second = member(&turns, &network, 2, None, Governs::Default);
+        let third = member(&turns, &network, 3, None, Governs::Default);
+        until_all_know_each_other(&turns, &[(&first, 1), (&second, 2), (&third, 3)]);
         let heard = hear(&first);
         // Each sender's ready put is heard once member 1's subscriber is known to it; its rate put
         // follows on the group in its order, and its end put after that.
         for (sender, ready) in [(&second, "lab/open/ready2"), (&third, "lab/open/ready3")] {
-            eventually("member 1 to hear the sender", || {
-                put(sender, ready, b"r");
-                std::thread::sleep(Duration::from_millis(20));
+            turns.until("member 1 to hear the sender", || {
+                put(&turns, sender, ready, b"r");
+                turns.for_ms(20);
                 has_heard(&heard, ready)
             });
         }
-        put(&second, "lab/rate/a", b"2");
-        put(&third, "lab/rate/a", b"3");
-        put(&second, "lab/open/end2", b"e");
-        put(&third, "lab/open/end3", b"e");
-        eventually("member 1 to hear both ends", || {
+        put(&turns, &second, "lab/rate/a", b"2");
+        put(&turns, &third, "lab/rate/a", b"3");
+        put(&turns, &second, "lab/open/end2", b"e");
+        put(&turns, &third, "lab/open/end3", b"e");
+        turns.until("member 1 to hear both ends", || {
             has_heard(&heard, "lab/open/end2") && has_heard(&heard, "lab/open/end3")
         });
         let count = heard
@@ -456,15 +451,17 @@ fn a_denied_declaration_is_not_told_to_the_group() {
     use wz_capi_port::FilterPlane;
 
     let secret_told = |governs: Governs| -> bool {
+        let turns = Turns::new(SEED);
         let network = Arc::new(Network::default());
-        let first = member(&network, 1, None, Governs::Default);
+        let first = member(&turns, &network, 1, None, Governs::Default);
         let second = member(
+            &turns,
             &network,
             2,
             Some(sending_no_secret(vec![AclMessage::DeclareSubscriber])),
             governs,
         );
-        until_all_know_each_other(&[(&first, 1), (&second, 2)]);
+        until_all_know_each_other(&turns, &[(&first, 1), (&second, 2)]);
         let filter = |key: &str| {
             first
                 .declare_write_filter(
@@ -496,11 +493,11 @@ fn a_denied_declaration_is_not_told_to_the_group() {
                 )
                 .expect("a session with ids left declares");
         }
-        eventually("the open subscriber to open member 1's filter", || {
+        turns.until("the open subscriber to open member 1's filter", || {
             !first.write_filter_active(open)
         });
         if governs == Governs::Default {
-            eventually("the secret subscriber to open member 1's filter", || {
+            turns.until("the secret subscriber to open member 1's filter", || {
                 !first.write_filter_active(secret)
             });
         }
@@ -548,10 +545,11 @@ fn a_governed_groups_put_leaves_on_the_band_the_overwrite_rules_give() {
     // The band of the first sample member 1 hears on each key, `None` for one that carried no QoS.
     type Bands = Vec<(String, Option<Priority>)>;
     let bands = |governs: Governs| -> Bands {
+        let turns = Turns::new(SEED);
         let network = Arc::new(Network::default());
-        let first = member(&network, 1, None, Governs::Default);
-        let second = member(&network, 2, Some(real_time()), governs);
-        until_all_know_each_other(&[(&first, 1), (&second, 2)]);
+        let first = member(&turns, &network, 1, None, Governs::Default);
+        let second = member(&turns, &network, 2, Some(real_time()), governs);
+        until_all_know_each_other(&turns, &[(&first, 1), (&second, 2)]);
         let heard: Arc<Mutex<Bands>> = Arc::default();
         let into = Arc::clone(&heard);
         first
@@ -570,10 +568,10 @@ fn a_governed_groups_put_leaves_on_the_band_the_overwrite_rules_give() {
                 ),
             )
             .expect("a session with ids left declares");
-        eventually("member 1 to hear the put on lab/open/a", || {
-            put(&second, "lab/qos/a", b"q");
-            put(&second, "lab/open/a", b"o");
-            std::thread::sleep(Duration::from_millis(20));
+        turns.until("member 1 to hear the put on lab/open/a", || {
+            put(&turns, &second, "lab/qos/a", b"q");
+            put(&turns, &second, "lab/open/a", b"o");
+            turns.for_ms(20);
             heard
                 .lock()
                 .unwrap()
@@ -695,23 +693,25 @@ mod asked {
     /// (`GroupFace::ask`).
     #[test]
     fn a_governed_group_is_not_asked_a_denied_query() {
+        let turns = Turns::new(SEED);
         let network = Arc::new(Network::default());
         let first = member(
+            &turns,
             &network,
             1,
             Some(sending_no_secret(vec![AclMessage::Query])),
             Governs::On,
         );
-        let second = member(&network, 2, None, Governs::Default);
+        let second = member(&turns, &network, 2, None, Governs::Default);
         let asked = Arc::new(AtomicUsize::new(0));
         serve(&second, Arc::clone(&asked));
-        until_all_know_each_other(&[(&first, 1), (&second, 2)]);
+        until_all_know_each_other(&turns, &[(&first, 1), (&second, 2)]);
 
         let (issued, seen) = ask(&first, "lab/secret/a");
         assert_eq!(issued, Ok(0), "no leg to the group");
         let (issued, open) = ask(&first, "lab/open/a");
         assert_eq!(issued, Ok(1), "CONTROL: one leg, the group's");
-        eventually("the open get to end", || open.lock().unwrap().ended);
+        turns.until("the open get to end", || open.lock().unwrap().ended);
         assert_eq!(open.lock().unwrap().replies, ["lab/open/a"]);
         assert!(seen.lock().unwrap().replies.is_empty());
         assert_eq!(
@@ -729,9 +729,11 @@ mod asked {
     /// `RowReplies::admit`), or a Final held back with the reply it follows.
     #[test]
     fn a_reply_on_a_denied_key_is_not_sent_to_the_group() {
+        let turns = Turns::new(SEED);
         let network = Arc::new(Network::default());
-        let first = member(&network, 1, None, Governs::Default);
+        let first = member(&turns, &network, 1, None, Governs::Default);
         let second = member(
+            &turns,
             &network,
             2,
             Some(sending_no_secret(vec![AclMessage::Reply])),
@@ -739,17 +741,17 @@ mod asked {
         );
         let asked = Arc::new(AtomicUsize::new(0));
         serve(&second, Arc::clone(&asked));
-        until_all_know_each_other(&[(&first, 1), (&second, 2)]);
+        until_all_know_each_other(&turns, &[(&first, 1), (&second, 2)]);
 
         let (issued, secret) = ask(&first, "lab/secret/a");
         assert_eq!(issued, Ok(1), "one leg, the group's");
-        eventually("the secret get to end", || secret.lock().unwrap().ended);
+        turns.until("the secret get to end", || secret.lock().unwrap().ended);
         assert!(
             secret.lock().unwrap().replies.is_empty(),
             "the reply on the denied key"
         );
         let (_, open) = ask(&first, "lab/open/a");
-        eventually("the open get to end", || open.lock().unwrap().ended);
+        turns.until("the open get to end", || open.lock().unwrap().ended);
         assert_eq!(open.lock().unwrap().replies, ["lab/open/a"], "CONTROL");
         assert_eq!(asked.load(SeqCst), 2, "the member was asked both");
         SessionDrive::close(&*second);

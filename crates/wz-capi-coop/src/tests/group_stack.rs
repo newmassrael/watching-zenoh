@@ -265,3 +265,107 @@ fn member_links(network: &Arc<Network>, member: u8, config: &CoopConfig) -> AppL
     *own.lock().unwrap() = Arc::downgrade(&transport);
     app_links(SessionTransport::new(transport, &config.limits))
 }
+
+/// A member of the group on the simulated world's clock and entropy, stepped by [`Turns`].
+pub(super) type WorldMember = Session<AppLinks, super::sim::SetClock>;
+
+/// How far the clock moves on at each turn of [`Turns`]: well inside a beacon interval
+/// ([`profile`]), so the members beacon, and lose one another, as their terms say.
+const TURN_MS: u64 = 5;
+
+/// The turns a wait of [`Turns`] takes before it names the run stalled: a guard against a hang,
+/// never a verdict, past the members' lease ([`profile`]).
+const TURNS: usize = 8_192;
+
+/// The members of a group over in-memory stacks on the simulated world's clock and entropy,
+/// stepped by the test's turns: each turn steps every member once, as its read would, and then
+/// moves the clock on by [`TURN_MS`]. A run is a function of its seed and of the test's calls.
+pub(super) struct Turns {
+    sim: super::sim::Sim,
+    members: core::cell::RefCell<Vec<EngineHold<WorldMember>>>,
+}
+
+impl Turns {
+    /// A world of no member yet, of `seed`.
+    pub(super) fn new(seed: u64) -> Self {
+        Self {
+            sim: super::sim::Sim::new(seed),
+            members: core::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Open a session of `config` over `links`, stepped by each turn from here.
+    pub(super) fn open_links(
+        &self,
+        links: AppLinks,
+        config: CoopConfig,
+    ) -> Result<EngineHold<WorldMember>, OpenError> {
+        let engine = WorldMember::open(links, self.sim.clock(), self.sim.entropy(), config)?;
+        self.members.borrow_mut().push(engine.clone());
+        Ok(engine)
+    }
+
+    /// Open a session for `member` over a stack of `network`, stepped by each turn from here:
+    /// what the tests of a group's traffic policy open (`tests/group_rules.rs`).
+    #[cfg(feature = "interceptors")]
+    pub(super) fn open(
+        &self,
+        network: &Arc<Network>,
+        member: u8,
+        config: CoopConfig,
+    ) -> Result<EngineHold<WorldMember>, OpenError> {
+        self.open_links(member_links(network, member, &config), config)
+    }
+
+    /// [`Self::open`] under `policy`, the session's policies in place of the build's defaults.
+    #[cfg(feature = "access-acl-multicast")]
+    pub(super) fn open_under(
+        &self,
+        network: &Arc<Network>,
+        member: u8,
+        config: CoopConfig,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> Result<EngineHold<WorldMember>, OpenError> {
+        let links = member_links(network, member, &config);
+        let engine = WorldMember::open_with_policy(
+            links,
+            self.sim.clock(),
+            self.sim.entropy(),
+            config,
+            policy,
+        )?;
+        self.members.borrow_mut().push(engine.clone());
+        Ok(engine)
+    }
+
+    /// Step every member once, a closed one not at all, and move the clock on.
+    pub(super) fn turn(&self) {
+        // A copy of the list: a member's callbacks run inside its step.
+        let members = self.members.borrow().clone();
+        for engine in &members {
+            match wz_capi_port::SessionDrive::step_once(&**engine, 0) {
+                Ok(()) | Err(wz_capi_port::StepRefused::Closed) => {}
+                Err(refused) => panic!("a member the turns step runs no read task: {refused:?}"),
+            }
+        }
+        self.sim.advance_ms(TURN_MS);
+    }
+
+    /// Turn until `done`, named stalled past [`TURNS`].
+    pub(super) fn until(&self, what: &str, mut done: impl FnMut() -> bool) {
+        for _ in 0..TURNS {
+            if done() {
+                return;
+            }
+            self.turn();
+        }
+        assert!(done(), "STALL: {what} did not come within {TURNS} turns");
+    }
+
+    /// Turn for `ms` of the clock.
+    pub(super) fn for_ms(&self, ms: u64) {
+        for _ in 0..ms.div_ceil(TURN_MS) {
+            self.turn();
+        }
+    }
+}

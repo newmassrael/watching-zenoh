@@ -6192,17 +6192,12 @@ mod group;
 mod group_congested;
 #[cfg(all(feature = "group", feature = "app-transport"))]
 mod group_stack;
-// One session in two groups, each member stepped by its read task.
-#[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
+// One session in two groups, each member stepped by the test's turns.
+#[cfg(all(feature = "group", feature = "app-transport"))]
 mod two_groups;
 // The session's traffic policy held to its groups where it governs them, each member stepped by
-// its read task.
-#[cfg(all(
-    feature = "group",
-    feature = "app-transport",
-    feature = "threads",
-    feature = "interceptors"
-))]
+// the test's turns.
+#[cfg(all(feature = "group", feature = "app-transport", feature = "interceptors"))]
 mod group_rules;
 // The keys the program's objects hold in the session's key arena, counted as its blocks: a session
 // whose tables take their memory on use keeps none and hands copies of their own (`on_use`).
