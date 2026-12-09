@@ -26034,19 +26034,24 @@ layer_e6u_peer_unixpipe_forward() {
     # R2883 exactly as Layer E7u's twin above: the R311y397 refusal is gone and
     # the unit asserts the peer SERVES with a random zid.
     # R2074 — same conversion as Layer E7u's twin above, for the same reason.
-    _runci_guarded_test "E6U peer_no_zid" \
-        cargo test -p wz-ap-demo \
+    _e6u_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E6u || return 1
+    _runci_leg peer-no-zid -- _runci_guarded_test "E6U peer_no_zid" \
+        cargo test -p wz-ap-demo --no-fail-fast \
         --features routing-peer,transport-link-unixpipe \
         run_peer_without_zid_on_a_unixpipe_listen_serves \
-        -- --test-threads=1 --quiet || return 1
+        -- --test-threads=1 --quiet
     # (2) the e2e: build the peer+unixpipe binary, then route a Put between two
     #     distinct-zid --connect unixpipe clients through the peer.
-    (cd crates && cargo build -p wz-ap-demo \
-        --features routing-peer,transport-link-unixpipe --quiet) || return 1
+    _runci_leg demo -- _e6u_cargo build -p wz-ap-demo \
+        --features routing-peer,transport-link-unixpipe --quiet
     wz_test_args wz-integration-tests wz_peer_unixpipe_forward
-    _runci_guarded_test "E6u peer unixpipe forward" \
+    _runci_leg peer-unixpipe-forward --after demo -- _runci_guarded_test "E6u peer unixpipe forward" \
         cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 --quiet
+    _runci_legs_close
 }
 
 # ─── Layer E7s — router-hat data-plane cost, MEASURED (docs/router-data-plane-scaling.md) ───
