@@ -28205,7 +28205,11 @@ layer_e16_fs_backend_shares_a_directory_with_upstream() {
     # upstream's backend, which pins librocksdb-sys =0.17.1 (RocksDB 9.9.3) exactly, so it must
     # build its own engine: linked against the shared one it would pair 9.9.3 bindings with a
     # 10.4.2 library. It also means the two sides of every leg below run different engines.
-    (cd oracles && env -u ROCKSDB_LIB_DIR cargo build -p wz-oracle-fs-backend --release --quiet) || return 1
+    _e16_oracle_cargo() {
+        (cd oracles && env -u ROCKSDB_LIB_DIR cargo "$@")
+    }
+    _runci_legs_open E16 || return 1
+    _runci_leg oracle -- _e16_oracle_cargo build -p wz-oracle-fs-backend --release --quiet
     for leg in \
         fs_shared_dir_a_value_upstream_wrote_is_served_by_wz_with_its_encoding_and_timestamp \
         fs_shared_dir_a_value_wz_wrote_is_served_by_upstream_with_its_encoding_and_timestamp \
@@ -28213,11 +28217,12 @@ layer_e16_fs_backend_shares_a_directory_with_upstream() {
         fs_shared_dir_a_file_nobody_put_reads_the_same_through_both \
         fs_shared_dir_a_delete_by_wz_is_seen_by_upstream; do
         wz_test_args wz-integration-tests wz_fs_backend_shares_a_directory_with_upstream
-        _runci_guarded_test "Layer E16 ($leg)" \
+        _runci_leg "${leg//_/-}" --after oracle -- _runci_guarded_test "Layer E16 ($leg)" \
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-            --test-threads=1 --exact "${WZ_TEST_PREFIX}$leg" || return 1
+            --test-threads=1 --exact "${WZ_TEST_PREFIX}$leg"
     done
+    _runci_legs_close
 }
 
 # ─── Layer E17 — the stats registry's document against upstream's registry ───
