@@ -11,8 +11,8 @@
 //!
 //! The port of `scripts/lib/census_shard_plan.py`, whose docstring states why the split is by
 //! cost and what the weights may decide. It computes a plan from a table and the member list on
-//! stdin and runs nothing; with no argument it refuses, as the script does, so that is the gate's
-//! check. With `--units` it deals the census's units (`<unit> <crate> <key>...` lines, as
+//! stdin and runs nothing; with no argument it refuses, as the script does, so its check is its
+//! selftest, the run `scripts/run-ci.sh` makes of it over the tree. With `--units` it deals the census's units (`<unit> <crate> <key>...` lines, as
 //! `nondefault-tests-gate.sh` lists them) in place of whole members: a unit weighs the sum of its
 //! keys' rows, and a key with no row takes its crate's row over the crate's number of keys.
 //!
@@ -609,11 +609,13 @@ impl Gate for CensusShardPlan {
     }
 
     fn check_args(&self) -> &'static [&'static str] {
-        &[]
+        &["--selftest"]
     }
 
+    /// A plan is computed from a table and a member list a lane hands it, and a run with neither
+    /// refuses; the one mode that reads the tree alone is the selftest.
     fn check(&self, cx: &Context) -> Report {
-        self.main(cx, &[])
+        self.selftest(cx)
     }
 
     fn selftest(&self, cx: &Context) -> Report {
