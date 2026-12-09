@@ -1956,6 +1956,9 @@ impl Afters {
     }
 
     /// Keep `after` last: handed back past its kind's bound, which keeps it not.
+    // Out of line: the machine's walk, a kept loan and an ask each keep an after through this one
+    // body, whose place is found by a division.
+    #[inline(never)]
     fn push(&mut self, after: After) -> Result<(), After> {
         let (count, bound) = match after {
             After::Ask(_) => (&mut self.asks, AFTER_ASKS),
@@ -1972,6 +1975,9 @@ impl Afters {
     }
 
     /// The first thing kept, taken out.
+    // Out of line: the machine's walk and a part's let-go each take the first after out through
+    // this one body.
+    #[inline(never)]
     fn pop(&mut self) -> Option<After> {
         if self.len == 0 {
             return None;

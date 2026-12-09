@@ -358,6 +358,9 @@ impl GetParameters {
     /// Write one parameter, the text of `pieces` in order, after the separator when one precedes
     /// it. A parameter that does not fit is left out whole, so what is written stays a list of
     /// whole parameters; the bound above leaves none out.
+    // Out of line: the flag a get opens with and each parameter a walk writes go through this one
+    // body.
+    #[inline(never)]
     fn push(&mut self, pieces: &[&str]) {
         let start = self.len;
         let mut separator_bytes = [0u8; 4];
