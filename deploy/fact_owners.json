@@ -1,0 +1,65 @@
+{
+  "layers": [
+    {
+      "crate": "wz-capi-pico",
+      "layer": "L4",
+      "basis": {
+        "at": "docs/c-abi-architecture.md:135",
+        "quote": "L4  façade        wz-capi-pico"
+      }
+    },
+    {
+      "crate": "wz-capi-coop",
+      "layer": "L0",
+      "basis": {
+        "at": "docs/c-abi-architecture.md:229",
+        "quote": "The engine crate keeps only the wait set, timers and the read task."
+      }
+    },
+    {
+      "crate": "wz-runtime-coop",
+      "layer": "L0",
+      "basis": {
+        "at": "docs/c-abi-architecture.md:144",
+        "quote": "L0  driver        wz-runtime-coop"
+      }
+    },
+    {
+      "crate": "wz-runtime-posix",
+      "layer": "L0",
+      "basis": {
+        "at": "docs/c-abi-architecture.md:144",
+        "quote": "wz-runtime-posix/windows/zephyr"
+      }
+    },
+    {
+      "crate": "wz-runtime-zephyr",
+      "layer": "L0",
+      "basis": {
+        "at": "docs/c-abi-architecture.md:144",
+        "quote": "wz-runtime-posix/windows/zephyr"
+      }
+    },
+    {
+      "crate": "wz-capi-port",
+      "layer": "port",
+      "basis": {
+        "at": "docs/c-abi-architecture.md:186",
+        "quote": "its stores become L3 rows, its platform modules go to L0"
+      }
+    },
+    {
+      "crate": "wz-capi-core",
+      "layer": "engine",
+      "basis": {
+        "at": "docs/c-abi-migration/arch-l4-facade.md:73",
+        "quote": "It is the tokio engine that the `engine-tokio` leg of"
+      }
+    }
+  ],
+  "outside": [],
+  "primitives": [],
+  "facts": [],
+  "repay": [],
+  "paid": []
+}
