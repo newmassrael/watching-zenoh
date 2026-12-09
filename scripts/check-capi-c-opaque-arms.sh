@@ -65,7 +65,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/lib/artifact-root.sh
 source "$ROOT/scripts/lib/artifact-root.sh"
 wz_artifact_root_init "$ROOT" || exit 2
-REF="${WZ_ZENOH_C_REF:-$HOME/zenoh-c-ref}"
+# The published oracle and its source tree: the `zenoh-c` fixture unless the caller names its own
+# (scripts/lib/zenoh-c-fixture.sh).
+# shellcheck source=scripts/lib/zenoh-c-fixture.sh
+source "$ROOT/scripts/lib/zenoh-c-fixture.sh"
+wz_zenoh_c_provide || exit 1
+REF="${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}"
 OUT="$WZ_ARTIFACTS/target/zenoh-c-opaque"
 MANIFEST="$REF/build-resources/opaque-types/Cargo.toml"
 
@@ -183,7 +188,7 @@ generate unstable-shm "${BASE_FEATURES[@]}" -F unstable -F shared-memory || rc=1
 # The fix is the technique the census gate already uses: the oracle ships its own
 # `zenoh_configure.h`, so the arm is a fact to read rather than a default to
 # guess.
-PREFIX="${WZ_ZENOH_C_PREFIX:-$HOME/.local}"
+PREFIX="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}"
 INCLUDE="$PREFIX/include"
 CALIBRATION_ARM=""
 if [[ -f "$INCLUDE/zenoh_configure.h" ]]; then

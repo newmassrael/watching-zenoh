@@ -3277,25 +3277,19 @@ jobs:
         id: zenoh-c-cache
         uses: actions/cache/restore@v4
         with:
-          path: |
-            ~/.local/include
-            ~/.local/lib/libzenohc.so
-            ~/zenoh-c-ref
-          key: zenoh-c-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/install-zenoh-c.sh', 'scripts/zenoh-c-oracle.pin') }}
+          path: ~/.cache/watching-zenoh/oracles/fixtures/zenoh-c
+          key: zenoh-c-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/install-zenoh-c.sh', 'scripts/zenoh-c-oracle.pin', 'scripts/lib/artifact-root.sh', 'scripts/lib/fixtures.toml') }}
 
-      - name: Provision the zenoh-c oracle (cache miss only)
+      - name: Provision the zenoh-c oracle
+        # The `zenoh-c` test fixture: on a restored entry this only links it into the tree.
         id: zenoh-c-provision
-        if: steps.zenoh-c-cache.outputs.cache-hit != 'true'
         run: bash scripts/install-zenoh-c.sh
 
       - name: Save the zenoh-c oracle (cache miss only)
         if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zenoh-c-cache.outputs.cache-hit != 'true' && steps.zenoh-c-provision.outcome == 'success'
         uses: actions/cache/save@v4
         with:
-          path: |
-            ~/.local/include
-            ~/.local/lib/libzenohc.so
-            ~/zenoh-c-ref
+          path: ~/.cache/watching-zenoh/oracles/fixtures/zenoh-c
           key: ${{ steps.zenoh-c-cache.outputs.cache-primary-key }}
 
       - name: Prerequisites ready

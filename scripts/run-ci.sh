@@ -488,6 +488,11 @@ source scripts/lib/build-evidence.sh
 # scripts/build-wz-fixture.sh, the fixtures' recipe.
 # shellcheck source=scripts/lib/wz-builds.sh
 source scripts/lib/wz-builds.sh
+# `wz_zenoh_c_provide`: the zenoh-c oracle, the `zenoh-c` fixture, for a lane that reads it where
+# the defaults below put it (`${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}` and its source
+# tree beside it).
+# shellcheck source=scripts/lib/zenoh-c-fixture.sh
+source scripts/lib/zenoh-c-fixture.sh
 
 # ─── Artefact collection (R311y736, N28) ────────────────────────────
 #
@@ -18881,6 +18886,15 @@ _runci_zenohd_fixture() {
     _runci_fixture "$1"
 }
 
+# The zenoh-c oracle for a lane (`wz_zenoh_c_provide`), with the reason a lane prints when the
+# fixture cannot be made.
+_runci_zenoh_c_fixture() {
+    if ! wz_zenoh_c_provide; then
+        echo "  FAIL: the test fixture zenoh-c could not be made (its reason is above)" >&2
+        return 1
+    fi
+}
+
 # A zenohd product a lane reads is absent although the lane asked for its fixture. Only a router
 # built from crates.io (ZENOHD_FORCE_CRATES_IO=1, a choice of the caller's) lacks the plugins and
 # examples by design, so there the absence is a decline with that reason; anywhere else the
@@ -21549,6 +21563,7 @@ print(found[0])')" || [[ -z "$bin" ]]; then
 layer_m_scouting_multicast() {
     _runci_zenohd_fixture zenohd WZ_ZENOHD_BIN || return 1
     _runci_fixture zenoh-pico || return 1
+    _runci_zenoh_c_fixture || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=reference
     # R311y421 — WZ_M_REQUIRE arms this lane the way WZ_QZ_REQUIRE / WZ_A3_REQUIRE
@@ -22082,19 +22097,14 @@ PY
     # `udp/224.0.0.226:7451#iface=lo`, and upstream's `z_info.c` (events) and its printers (listing)
     # report it, once on libzenohc and once on wz's drop-in, which must agree block for block;
     # upstream's `z_pub.c` and `z_sub.c` cross between the two libraries on the group; and `z_sub.c`
-    # puts the same subscriber announcement on the group's wire on both. Needs the zenoh-c oracle,
-    # which the hosted interop job installs, and zenohd; SKIP on a box without either, FATAL under
-    # WZ_M_REQUIRE. The drop-in is built in the oracle's arm (`_runci_build_capi_c_for_oracle`),
+    # puts the same subscriber announcement on the group's wire on both. Needs the zenoh-c oracle
+    # and zenohd, fixtures the lane asked for first, so an absent one fails. The drop-in is built in the oracle's arm (`_runci_build_capi_c_for_oracle`),
     # since the oracle's headers decide the struct sizes the program is compiled against.
-    local m_zenoh_c="${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include/zenoh.h"
+    local m_zenoh_c="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}/include/zenoh.h"
     if [[ ! -f "$m_zenoh_c" || ! -x "$m_zenohd" ]]; then
-        if (( m_required )); then
-            _runci_leg zenoh-c.provisioned -- _m_absent \
-                "  Layer M FAIL: the zenoh-c oracle ($m_zenoh_c) or zenohd ($m_zenohd) is" \
-                "    absent but WZ_M_REQUIRE=1 — the hosted interop job provisions both."
-        else
-            _runci_skip "Layer M SKIP zenoh-c multicast group on wz (zenoh-c oracle or zenohd absent)"
-        fi
+        _runci_leg zenoh-c.provisioned -- _m_absent \
+            "  Layer M FAIL: the zenoh-c oracle ($m_zenoh_c) or zenohd ($m_zenohd) is absent" \
+            "    although the lane asked for both fixtures first"
     else
         _runci_leg capi-c.oracle -- _runci_build_capi_c_for_oracle M
         wz_test_args wz-integration-tests zenoh_c_peer_multicast_on_wz_capi
@@ -26767,10 +26777,9 @@ layer_e12_apfull_adminspace_pico() {
 # cannot skip anywhere, and every leg that needs pico lives in E14.
 # ─── Layer C1cc — §5.27 api-compat-c: the zenoh-c drop-in ───────────
 #
-# R311y498. The ORACLE (zenoh-c's headers, libzenohc.so, and a clone of its
-# examples) is machine-local and is NOT in this repo, so the lane SKIPs when it is
-# absent — and `WZ_C1CC_REQUIRE=1` turns that skip into a hard failure on any job
-# that provisions it. The arming flag exists because a skip is green, which is the
+# R311y498. The ORACLE (zenoh-c's headers, libzenohc.so, and its source tree with the
+# examples) is not in this repo; it is the `zenoh-c` test fixture, which the lane asks for
+# first, so an absent oracle fails the lane and never skips it: a skip is green, which is the
 # R311y265 masked-skip burn and what R311y495 caught C1bp doing for two rounds.
 #
 # Named C1cc, not C1bc: C1bc is `layer_c1bc_cargo_test_mcast_qos`. The first draft
@@ -26801,7 +26810,7 @@ layer_e12_apfull_adminspace_pico() {
 # the build every Kconfig-derived zenoh-c build is on once its capabilities leave the tokio engine.
 _runci_build_capi_c_for_oracle() {
     local lane="$1" engine="${2:-tokio}" engine_args=""
-    local zc_configure="${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include/zenoh_configure.h"
+    local zc_configure="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}/include/zenoh_configure.h"
     # TWO axes, not one (R311y540 measured the second). `Z_FEATURE_UNSTABLE_API`
     # moves 2 of the types wz declares and `Z_FEATURE_SHARED_MEMORY` moves 8, so
     # reading only the first would build the wrong cdylib the moment a lane is
@@ -26862,6 +26871,7 @@ _runci_build_capi_c_for_oracle() {
 # the provider's state); every build host grants GiB. Raised here, so the lane carries its own
 # precondition wherever it runs.
 layer_c1cc_api_compat_c() {
+    _runci_zenoh_c_fixture || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=default
     # Set by the oracle leg (`_runci_build_capi_c_for_oracle`) and read by the capability doors leg;
@@ -26926,14 +26936,10 @@ layer_c1cc_api_compat_c() {
     # ungated. Same argument as the clippy loop above.
     _runci_leg wz-capi-c-unit-shared-memory-arm -- _runci_guarded_test "C1cc wz-capi-c unit (shared-memory arm)" \
         cargo test -p wz-capi-c --features zenoh-c-shared-memory --quiet --no-fail-fast
-    if [[ ! -f "${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include/zenoh.h" \
-       || ! -f "${WZ_ZENOH_C_EXAMPLES:-$HOME/zenoh-c-ref/examples}/z_put.c" ]]; then
-        if [[ -n "${WZ_C1CC_REQUIRE:-}" ]]; then
-            _runci_leg zenoh-c-oracle.provisioned -- _c1cc_absent \
-                "  Layer C1cc FAIL — required (WZ_C1CC_REQUIRE set) but the zenoh-c oracle is absent"
-        else
-            _runci_skip "  Layer C1cc SKIP (zenoh-c oracle absent: headers + examples clone)"
-        fi
+    if [[ ! -f "${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}/include/zenoh.h" \
+       || ! -f "${WZ_ZENOH_C_EXAMPLES:-${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}/examples}/z_put.c" ]]; then
+        _runci_leg zenoh-c-oracle.provisioned -- _c1cc_absent \
+            "  Layer C1cc FAIL — the zenoh-c oracle is absent although the lane asked for its fixture"
         _runci_legs_close
         return
     fi
@@ -26964,7 +26970,7 @@ layer_c1cc_api_compat_c() {
         bin="$(_runci_lane_mktemp -d)/$src" || return 1
         out="$("${CC:-cc}" -std=c11 -Wall -Wextra -Werror "$@" \
             -I crates/wz-capi-c/include \
-            -I "${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include" \
+            -I "${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}/include" \
             "crates/wz-capi-c/tests/$src.c" \
             -L "$WZ_ARTIFACTS/crates/target/debug" -lwz_capi_c -o "$bin" 2>&1)" || {
             echo "  C1cc FAIL: the $what C consumer did not compile or link"
@@ -27872,18 +27878,14 @@ layer_c1ce_api_compat_c_unstable_oracle() {
         echo "  provision with: bash scripts/install-zenoh-c-arm.sh unstable)"
         return 0
     fi
-    # The examples corpus still comes from the reference clone; only the headers
-    # and the reference library change.
-    local examples="${WZ_ZENOH_C_EXAMPLES:-$HOME/zenoh-c-ref/examples}"
+    # The examples corpus still comes from the published oracle's source tree (the `zenoh-c`
+    # fixture); only the headers and the reference library change.
+    _runci_zenoh_c_fixture || return 1
+    local examples="${WZ_ZENOH_C_EXAMPLES:-${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}/examples}"
     if [[ ! -f "$examples/z_put.c" ]]; then
-        if [[ -n "${WZ_C1CE_REQUIRE:-}" ]]; then
-            echo "  Layer C1ce FAIL — required (WZ_C1CE_REQUIRE set) but the" >&2
-            echo "  zenoh-c examples clone is absent at $examples." >&2
-            echo "  Provision it with: bash scripts/install-zenoh-c.sh" >&2
-            return 1
-        fi
-        _runci_skip "  Layer C1ce SKIP (the zenoh-c examples clone is absent)"
-        return 0
+        echo "  Layer C1ce FAIL — the zenoh-c examples are absent at $examples although the" >&2
+        echo "  lane asked for the zenoh-c fixture first" >&2
+        return 1
     fi
 
     # The oracle this lane selects is named to every leg below through the environment; the
@@ -28131,16 +28133,14 @@ layer_c1cq_capi_c_on_the_coop_engine() {
 layer_c1cd_api_compat_c_attachment() {
     _runci_fixture zenoh-pico || return 1
     _runci_zenohd_fixture zenohd WZ_ZENOHD_BIN || return 1
-    if [[ ! -f "${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include/zenoh.h" \
-       || ! -f "${WZ_ZENOH_C_EXAMPLES:-$HOME/zenoh-c-ref/examples}/z_sub.c" \
+    _runci_zenoh_c_fixture || return 1
+    if [[ ! -f "${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}/include/zenoh.h" \
+       || ! -f "${WZ_ZENOH_C_EXAMPLES:-${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}/examples}/z_sub.c" \
        || ! -x "$WZ_ARTIFACTS"/target/zenohd/zenohd \
        || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_pub_attachment ]]; then
-        if [[ -n "${WZ_C1CD_REQUIRE:-}" ]]; then
-            echo "  Layer C1cd FAIL — required (WZ_C1CD_REQUIRE set) but an oracle is absent (zenoh-c headers+examples / zenohd / pico z_pub_attachment)" >&2
-            return 1
-        fi
-        _runci_skip "  Layer C1cd SKIP (needs the zenoh-c oracle AND zenohd AND the pico CLIs)"
-        return 0
+        echo "  Layer C1cd FAIL — an oracle is absent (zenoh-c headers+examples / zenohd /" \
+             "pico z_pub_attachment) although the lane asked for each one's fixture first" >&2
+        return 1
     fi
     _c1cd_cargo() {
         (cd crates && cargo "$@")

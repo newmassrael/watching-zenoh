@@ -71,7 +71,8 @@ COMPLETE = ".fixture-complete"
 MANIFEST = "fixture.json"
 #: The variables a recipe sees besides those its fixture names.
 BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME")
-FIELDS = ("name", "store", "requires", "recipe", "inputs", "sources", "tools", "env", "products")
+FIELDS = ("name", "store", "requires", "recipe", "inputs", "sources", "tools", "env", "passes",
+          "products")
 #: Where a fixture's product is kept. `fixtures`: this program's store, under the key of its inputs.
 #: `oracle`: the zenohd oracle store (scripts/lib/oracle_store.py), which its recipe, build-zenohd.sh,
 #: reads and fills itself under a lock and a key of its own (the pinned version and the recipe's
@@ -101,6 +102,7 @@ class Fixture:
     sources: tuple[str, ...]
     tools: tuple[str, ...]
     env: tuple[str, ...]
+    passes: tuple[str, ...]
     products: tuple[str, ...]
 
 
@@ -149,10 +151,18 @@ def parse(text: str) -> dict[str, Fixture]:
             raise FixtureError(f"fixture {name!r} has an empty recipe")
         if not lists["products"]:
             raise FixtureError(f"fixture {name!r} has no product")
-        if store in SELF_KEPT and (lists["sources"] or lists["tools"] or lists["env"]):
+        if store in SELF_KEPT and (lists["sources"] or lists["tools"] or lists["env"]
+                                   or lists["passes"]):
             raise FixtureError(
-                f"fixture {name!r} is kept in the {store} store, whose key is its own: sources, "
-                "tools and env would key nothing"
+                f"fixture {name!r} is kept in the {store} store, whose key is its own and whose "
+                "recipe sees the caller's environment: sources, tools, env and passes would say "
+                "nothing"
+            )
+        both = sorted(set(lists["env"]) & set(lists["passes"]))
+        if both:
+            raise FixtureError(
+                f"fixture {name!r} names {both} in both env and passes: a variable either decides "
+                "the product, and keys it, or only carries the recipe to bytes its inputs key"
             )
         for field in ("inputs", "sources", "products"):
             for path in lists[field]:
@@ -249,7 +259,7 @@ def key_of(manifest: dict) -> str:
 
 def recipe_env(fx: Fixture, environ: dict[str, str], entry: Path) -> dict[str, str]:
     env = {k: environ[k] for k in BASE_ENV if k in environ}
-    env.update({k: environ[k] for k in fx.env if k in environ})
+    env.update({k: environ[k] for k in fx.env + fx.passes if k in environ})
     env["WZ_ARTIFACT_ROOT"] = str(entry)
     env["WZ_FIXTURE_RECIPE"] = fx.name
     return env
@@ -500,6 +510,8 @@ sleep "${FX_SLEEP:-0}"
 mkdir -p "$WZ_ARTIFACT_ROOT/target/fx-out"
 cat recipe-input.txt >"$WZ_ARTIFACT_ROOT/target/fx-out/made"
 [[ -n "${FX_SKIP_PRODUCT:-}" ]] || cp "$WZ_ARTIFACT_ROOT/target/fx-out/made" "$WZ_ARTIFACT_ROOT/target/fx-made"
+printf '%s\n' "${FX_PASS:-}" >"$WZ_ARTIFACT_ROOT/passed"
+printf '%s\n' "${FX_UNNAMED:-}" >"$WZ_ARTIFACT_ROOT/unnamed"
 """
 
 _DECL = """schema = "wz-fixtures/1"
@@ -511,6 +523,7 @@ inputs = ["recipe.sh", "recipe-input.txt"]
 sources = ["vendor/sub"]
 tools = ["bash --version"]
 env = ["FX_FAIL", "FX_SLEEP", "FX_RUNS", "FX_SKIP_PRODUCT"]
+passes = ["FX_PASS"]
 products = ["target/fx-out", "target/fx-made"]
 """
 
@@ -563,6 +576,7 @@ def selftest() -> int:
             (_DECL.replace('products = ["target/fx-out", "target/fx-made"]', 'products = []'), "no product"),
             (_DECL.replace('"target/fx-made"', '"/abs"'), "an absolute product"),
             (_DECL + _DECL.split("\n", 2)[2], "a fixture declared twice"),
+            (_DECL.replace('passes = ["FX_PASS"]', 'passes = ["FX_RUNS"]'), "a variable both keyed and passed"),
         ):
             try:
                 parse(bad)
@@ -570,8 +584,11 @@ def selftest() -> int:
             except FixtureError:
                 expect(True, "")
 
-        # A miss: the recipe runs once, the entry is complete, its products are linked.
-        entry = go(env)
+        # A miss: the recipe runs once, the entry is complete, its products are linked. A variable
+        # the fixture passes reaches the recipe, and one it names nowhere does not.
+        entry = go({**env, "FX_PASS": "carried", "FX_UNNAMED": "leaked"})
+        expect(_read(entry / "passed") == "carried", "a variable the fixture passes did not reach the recipe")
+        expect(_read(entry / "unnamed") == "", "a variable the fixture names nowhere reached the recipe")
         expect(n_runs() == 1, f"a miss ran the recipe {n_runs()} time(s), not once")
         expect(_read(entry / COMPLETE) == entry.name, "a built entry is not marked complete")
         made = tree / "target" / "fx-made"
@@ -580,9 +597,12 @@ def selftest() -> int:
         expect(json.loads((entry / MANIFEST).read_text())["fixture"] == "fx",
                "the entry does not keep the manifest its key was made from")
 
-        # A hit: nothing runs, and a link the tree lost is made again.
+        # A hit: nothing runs, and a link the tree lost is made again. A passed variable keys
+        # nothing, so another value of it is the same entry.
         made.unlink()
         expect(go(env) == entry and n_runs() == 1, "a hit ran the recipe again")
+        expect(go({**env, "FX_PASS": "another"}) == entry and n_runs() == 1,
+               "another value of a passed variable moved the key")
         expect(made.is_symlink(), "a hit did not link a product the tree lacked")
 
         # Another tree with the same inputs reuses the entry.
@@ -681,6 +701,11 @@ def selftest() -> int:
         try:
             parse(odecl.read_text().replace('products', 'env = ["X"]\nproducts'))
             expect(False, "an oracle-store fixture with a key input of this store was accepted")
+        except FixtureError:
+            expect(True, "")
+        try:
+            parse(odecl.read_text().replace('products', 'passes = ["X"]\nproducts'))
+            expect(False, "an oracle-store fixture that passes a variable was accepted")
         except FixtureError:
             expect(True, "")
 

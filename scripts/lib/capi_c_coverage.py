@@ -42,6 +42,7 @@ import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
+import zenoh_c_archive_arm  # noqa: E402  (a sibling: where the zenoh-c oracle is read)
 
 CDYLIB_CANDIDATES = [
     artifact("crates/target/debug/libwz_capi_c.so"),
@@ -51,9 +52,9 @@ CDYLIB_CANDIDATES = [
 
 def oracle() -> tuple[pathlib.Path, pathlib.Path, pathlib.Path] | None:
     """(include, libdir, examples), or None when any part is absent."""
-    home = pathlib.Path(os.environ.get("HOME", ""))
-    prefix = pathlib.Path(os.environ.get("WZ_ZENOH_C_PREFIX", home / ".local"))
-    examples = pathlib.Path(os.environ.get("WZ_ZENOH_C_EXAMPLES", home / "zenoh-c-ref/examples"))
+    prefix = zenoh_c_archive_arm.oracle_prefix()
+    examples = pathlib.Path(os.environ.get("WZ_ZENOH_C_EXAMPLES")
+                            or zenoh_c_archive_arm.oracle_source() / "examples")
     include, libdir = prefix / "include", prefix / "lib"
     if not (include / "zenoh.h").is_file() or not (examples / "z_put.c").is_file():
         return None

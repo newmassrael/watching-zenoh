@@ -1401,24 +1401,63 @@ pub mod common {
         );
     }
 
-    /// The zenoh-c ORACLE on this machine: its include dir, its library dir, and
-    /// its example corpus.
+    /// The test fixture that holds the zenoh-c oracle at its pin (`scripts/lib/fixtures.toml`).
+    pub const ZENOH_C_FIXTURE: &str = "zenoh-c";
+
+    /// A location the caller names in `var`; an empty value names none, as the lanes' `${VAR:-}`
+    /// defaults read it.
+    fn named_location(var: &str) -> Option<PathBuf> {
+        std::env::var_os(var)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    }
+
+    /// Where the zenoh-c oracle is read: its install prefix and its example corpus, each where the
+    /// caller names it (`WZ_ZENOH_C_PREFIX`; `WZ_ZENOH_C_EXAMPLES`, else the examples of the
+    /// source tree `WZ_ZENOH_C_REF`) and otherwise at the tree paths the `zenoh-c` fixture is
+    /// linked at. The flag says whether either is the fixture's, which is when it must be made.
+    pub(crate) fn zenoh_c_locations(
+        prefix: Option<PathBuf>,
+        examples: Option<PathBuf>,
+        source: Option<PathBuf>,
+    ) -> (PathBuf, PathBuf, bool) {
+        let fixture = prefix.is_none() || (examples.is_none() && source.is_none());
+        let prefix = prefix.unwrap_or_else(|| wz_codegen_build::artifact("target/zenoh-c"));
+        let examples = examples.unwrap_or_else(|| {
+            source
+                .unwrap_or_else(|| wz_codegen_build::artifact("target/zenoh-c-ref"))
+                .join("examples")
+        });
+        (prefix, examples, fixture)
+    }
+
+    /// The zenoh-c oracle's prefix and examples, the fixture made present first when either is
+    /// its. A fixture that cannot be made fails the caller with the store's reason.
+    fn zenoh_c_provided() -> (PathBuf, PathBuf) {
+        let (prefix, examples, fixture) = zenoh_c_locations(
+            named_location("WZ_ZENOH_C_PREFIX"),
+            named_location("WZ_ZENOH_C_EXAMPLES"),
+            named_location("WZ_ZENOH_C_REF"),
+        );
+        if fixture {
+            wz_codegen_build::ensure_fixture(ZENOH_C_FIXTURE);
+        }
+        (prefix, examples)
+    }
+
+    /// The zenoh-c oracle's install prefix (`include/`, `lib/`), made present when it is the
+    /// fixture's.
+    pub fn zenoh_c_prefix() -> PathBuf {
+        zenoh_c_provided().0
+    }
+
+    /// The zenoh-c ORACLE: its include dir, its library dir, and its example corpus.
     ///
-    /// `None` when any part is missing. It is machine-local — the headers are an
-    /// installed artifact and the examples are a clone — so a caller must decide
-    /// whether absence is a SKIP or a hard failure. The lane makes that decision
-    /// with an arming flag; this function only reports.
-    ///
-    /// Overridable with `WZ_ZENOH_C_PREFIX` / `WZ_ZENOH_C_EXAMPLES` so a CI job
-    /// that provisions the oracle elsewhere does not need this list edited.
+    /// The `zenoh-c` test fixture unless the caller names its own (`zenoh_c_locations`), so a
+    /// test run by name provides it as a lane does. `None` when a part is missing from the
+    /// locations read.
     pub fn zenoh_c_oracle() -> Option<(PathBuf, PathBuf, PathBuf)> {
-        let home = PathBuf::from(std::env::var("HOME").ok()?);
-        let prefix = std::env::var("WZ_ZENOH_C_PREFIX")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| home.join(".local"));
-        let examples = std::env::var("WZ_ZENOH_C_EXAMPLES")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| home.join("zenoh-c-ref/examples"));
+        let (prefix, examples) = zenoh_c_provided();
         let include = prefix.join("include");
         let libdir = prefix.join("lib");
         if !include.join("zenoh.h").is_file()
@@ -8583,6 +8622,42 @@ mod tests {
     /// the reference build names the reference header's features. Turned red by two forms that
     /// share a directory, which a leg could read the wrong build from, or a word read as a form it
     /// does not name.
+    /// The zenoh-c oracle is read where the caller names it and otherwise at the `zenoh-c`
+    /// fixture's tree paths, and the fixture is made exactly when one location read is its. Turned
+    /// red by a default that is not the fixture's (a home-directory install no test provides), or
+    /// by a named oracle that still builds the fixture.
+    #[test]
+    fn the_zenoh_c_oracle_is_the_fixture_unless_each_location_is_named() {
+        use super::common::zenoh_c_locations;
+        let named = |p: &str| Some(PathBuf::from(p));
+        let fixture_prefix = wz_codegen_build::artifact("target/zenoh-c");
+        let fixture_examples = wz_codegen_build::artifact("target/zenoh-c-ref").join("examples");
+        assert_eq!(
+            zenoh_c_locations(None, None, None),
+            (fixture_prefix.clone(), fixture_examples.clone(), true)
+        );
+        assert_eq!(
+            zenoh_c_locations(named("/p"), named("/e"), None),
+            (PathBuf::from("/p"), PathBuf::from("/e"), false)
+        );
+        assert_eq!(
+            zenoh_c_locations(named("/p"), None, named("/r")),
+            (PathBuf::from("/p"), PathBuf::from("/r/examples"), false)
+        );
+        assert_eq!(
+            zenoh_c_locations(named("/p"), named("/e"), named("/r")),
+            (PathBuf::from("/p"), PathBuf::from("/e"), false)
+        );
+        assert_eq!(
+            zenoh_c_locations(None, named("/e"), None),
+            (fixture_prefix, PathBuf::from("/e"), true)
+        );
+        assert_eq!(
+            zenoh_c_locations(named("/p"), None, None),
+            (PathBuf::from("/p"), fixture_examples, true)
+        );
+    }
+
     #[test]
     fn each_form_of_the_pico_library_is_stated_by_its_word_and_kept_apart() {
         use super::common::PicoLibraryForm;

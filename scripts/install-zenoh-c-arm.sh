@@ -52,7 +52,14 @@ source "$ROOT/scripts/lib/artifact-root.sh"
 wz_artifact_root_init "$ROOT" || exit 2
 ARM="${1:?usage: install-zenoh-c-arm.sh <arm> [prefix]}"
 PREFIX="${2:-$WZ_ARTIFACTS/target/zenoh-c-$ARM}"
-REF="${WZ_ZENOH_C_REF:-$HOME/zenoh-c-ref}"
+# The zenoh-c source every arm is built from: the `zenoh-c` fixture's source tree unless the
+# caller names its own (scripts/lib/zenoh-c-fixture.sh).
+REF="${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}"
+if [[ -z "${WZ_ZENOH_C_REF:-}" ]]; then
+    # shellcheck source=scripts/lib/zenoh-c-fixture.sh
+    source "$ROOT/scripts/lib/zenoh-c-fixture.sh"
+    wz_zenoh_c_provide || exit 1
+fi
 
 # Per-arm scratch, so two arms can build CONCURRENTLY. The shm installer
 # hardcoded one `-src` / `-build` pair, which is correct for one arm and silent

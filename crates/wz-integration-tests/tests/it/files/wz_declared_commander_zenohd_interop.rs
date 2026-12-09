@@ -76,8 +76,8 @@ use std::time::Duration;
 use wz_host_test_support::{free_port, key_named_identity, KeyNamedIdentity};
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
-    graceful_terminate, read_captured, wait_for_substring, zenoh_core_example_binary,
-    zenohd_binary, ChildGuard,
+    graceful_terminate, read_captured, wait_for_substring, zenoh_c_prefix,
+    zenoh_core_example_binary, zenohd_binary, ChildGuard,
 };
 use wz_session_core::credential_identity::zid_from_spki_der;
 
@@ -245,12 +245,9 @@ fn witness() -> &'static Witness {
             .parent()
             .expect("the library's directory")
             .to_owned();
-        // `wz_capi_c.h` includes zenoh-c's `zenoh.h`: the headers of the pinned zenoh-c, under
-        // the prefix the C lanes name (`WZ_ZENOH_C_PREFIX`, default `~/.local`).
-        let include = std::env::var("WZ_ZENOH_C_PREFIX")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").expect("HOME")).join(".local"))
-            .join("include");
+        // `wz_capi_c.h` includes zenoh-c's `zenoh.h`: the headers of the pinned zenoh-c, the
+        // `zenoh-c` fixture unless the caller names its prefix (`WZ_ZENOH_C_PREFIX`).
+        let include = zenoh_c_prefix().join("include");
         assert!(
             include.join("zenoh.h").is_file(),
             "no zenoh.h under {include:?} for wz_capi_c.h to include (WZ_ZENOH_C_PREFIX)"

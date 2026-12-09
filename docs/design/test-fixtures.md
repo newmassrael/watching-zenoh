@@ -63,7 +63,7 @@ consequences:
 | `zenohd-unixpipe`, `-vsock`, `-shm`, `-stats` | oracle store | the same, with `ZENOHD_<VARIANT>=1` | `target/zenohd-<variant>/zenohd` | their resolvers; Layer Z legs. vsock declines only on a host without `vsock_loopback` |
 | sce-codegen | oracle store (`sce_codegen_store_entry`) | `build-sce.sh` | the store entry | codegen build scripts; already per machine |
 | RocksDB engine | `rocksdb_engine.py` store | `build-rocksdb-engine.sh` | the store entry | the non-default test legs; already per machine |
-| zenoh-c | not yet a fixture | `install-zenoh-c.sh` (`WZ_ZENOH_C_PREFIX`, examples dir) | a prefix outside the tree | C1cc, C1cd: still decline on absence |
+| `zenoh-c` | fixture store | `install-zenoh-c.sh` (the published archive, arm `unstable-shm`, and the tag's source, each held to the pin's SHA-256), `zenoh-c-oracle.pin`, `artifact-root.sh`; the version and checksum overrides keyed, a handed-in archive or source and the proxies passed unkeyed (`passes`) | `target/zenoh-c` (headers, `libzenohc.so`), `target/zenoh-c-ref` (the source tree and examples) | `zenoh_c_oracle`, `zenoh_c_prefix` and `zenoh_c_shared_library` (a named `WZ_ZENOH_C_PREFIX` with `WZ_ZENOH_C_EXAMPLES` or `WZ_ZENOH_C_REF` first); `zenoh-c-fixture.sh` for lanes M, C1cc, C1cd, C1ce, `install-zenoh-c-arm.sh`, `check-capi-c-opaque-arms.sh`, `pico-compare.sh`; the Python readers through `zenoh_c_archive_arm.oracle_prefix`/`oracle_source` |
 | `wz-ap-demo`, `wz-e2e-*` | cargo store | `build-wz-fixture.sh package <package>` (default features) | `crates/target/fixtures/<package>/debug/<package>` | `workspace_binary` (a lane's build in `crates/target/{debug,release}` first) |
 | `wz-hold-a-listener`, `wz-dial-a-listener` | cargo store | `build-wz-fixture.sh hold-a-listener|dial-a-listener` | `crates/target/fixtures/{hold,dial}-a-listener/debug/examples/...` | the two C1co listener tests (a named `WZ_PICO_*_BIN` first); lane C1co |
 | `wz-capi-pico-reference`, `-default` | cargo store, the reference form requires `zenoh-pico` | `build-wz-fixture.sh pico-library <form>` | `crates/target/wz-capi-pico-coop`, `crates/target/wz-capi-pico-default-nostd` | `wz_capi_pico_cdylib_of`; an unstated `WZ_PICO_LIBRARY_FORM` reads the reference form |
@@ -71,8 +71,11 @@ consequences:
 
 ## What is left, in order
 
-1. **zenoh-c** as a fixture of the fixture store, keyed by its pinned release and checksum. This
-   removes the C1cc and C1cd declines.
+1. **zenoh-c.** Done: the `zenoh-c` fixture, keyed by the installer, the pin and the overrides
+   that move what it unpacks. `install-zenoh-c.sh` with neither location named asks the store for
+   it, and the lanes M, C1cc, C1cd and C1ce ask before reading, so their declines on an absent
+   oracle are failures now. The hosted jobs cache the store entry, not a home-directory install.
+   Left: the tests that still print a skip on a `None` oracle (folded into item 3).
 2. **Binaries cargo builds.** Done for the default-feature binaries, the C1co examples and the two
    pico library forms (store `cargo`): the recipe is `scripts/build-wz-fixture.sh`, which runs the
    build `scripts/lib/wz-builds.sh` states and `run-ci.sh` sources, so a lane and a test build one

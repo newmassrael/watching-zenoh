@@ -23,6 +23,9 @@
 # tools: commands whose first line of output names a program the recipe runs, so a new compiler on
 #   the machine is a new key.
 # env: variables the recipe reads; each one's value is part of the key and is passed to it.
+# passes: variables the recipe reads only to reach bytes it holds to a digest its inputs name (an
+#   archive handed in, a proxy): passed to it and keyed by nothing, since they cannot change what
+#   it makes. A variable is one or the other.
 # products: tree paths (relative to the artifact root) a consumer reads; each is linked to the
 #   entry's copy. A recipe that does not make one of them has failed.
 
@@ -55,6 +58,18 @@ products = [
     "target/zenoh-pico-build-integration",
     "target/mbedtls",
 ]
+
+# The zenoh-c oracle at its pin (scripts/zenoh-c-oracle.pin): upstream's published release archive
+# (the headers and libzenohc.so) and the tag's source tree (the example corpus, upstream's tests,
+# the checkout the oracle arms are built from), each held to the pin's SHA-256 by the recipe.
+[[fixture]]
+name = "zenoh-c"
+recipe = ["bash", "scripts/install-zenoh-c.sh"]
+inputs = ["scripts/install-zenoh-c.sh", "scripts/zenoh-c-oracle.pin", "scripts/lib/artifact-root.sh"]
+env = ["ZENOH_C_VERSION", "WZ_ZENOH_C_SHA256", "WZ_ZENOH_C_SOURCE_SHA256"]
+passes = ["WZ_ZENOH_C_ARCHIVE", "WZ_ZENOH_C_SOURCE", "https_proxy", "HTTPS_PROXY", "http_proxy",
+          "HTTP_PROXY", "no_proxy", "NO_PROXY"]
+products = ["target/zenoh-c", "target/zenoh-c-ref"]
 
 # The reference router at the pin, with the plugins and examples its source build installs beside
 # it. Only the router is a product: a build from crates.io (ZENOHD_FORCE_CRATES_IO=1) makes no
