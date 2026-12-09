@@ -749,6 +749,17 @@ program built against the earlier form sets them at other offsets; on a 64-bit t
 reserved_size holds no byte and nothing before links moves.
 '''
 
+[[revision]]
+revision = 45
+major = 1
+records = ["bzg2-1209"]
+summary = '''
+The pace of one link or group stated apart from the session's (zext_link_settings_t): its batch,
+its lease and its keep-alive, and of a group its beacon interval and member cap, appended to the
+sized struct, each 0 for the session's; z_open judges each against the layer the link or the group
+is opened in.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
