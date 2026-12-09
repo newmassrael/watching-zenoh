@@ -759,25 +759,28 @@ port in `tools/wz-verify`, which runs each selftest with the `python3` of the la
   hands out. The runs are compared on their exit codes and on their stdout and stderr, each read
   with its run's `TMPDIR` as one token and each entry directly below it named by its order of
   first appearance (tempfile draws those names from the system's randomness, which no seed
-  reaches). Verdicts: SAME; NONDETERMINISTIC, with the first line that differs; FAILING, both
-  runs exit non-zero, outside this judgement and reported apart; STALLED, a run passed the stall
+  reaches). Verdicts: SAME; NONDETERMINISTIC, with the first line that differs; NOT-MEASURED,
+  both runs exit 2, the status by which a selftest says it gives no verdict because what it
+  needs is absent on this machine (a tool, a source), which the machine is given (a tool of
+  `bx.toml`) and not the member a row; FAILING, both runs exit non-zero otherwise, outside this
+  judgement and reported apart; STALLED, a run passed the stall
   guard (300 s by default, `--stall`), which is a guard named as one and judges nothing.
   `--check` prints a line per member (its verdict and its seconds) and then the count of runs,
-  same, different, failing and stalled.
+  same, different, not measured, failing and stalled.
 - **Table**: `docs/deterministic-tests/python-nondeterministic.tsv`, a header (`path`,
   `reason`) and one row per selftest known to differ. The first table is written from the
   first run of `--check`; a selftest made deterministic deletes its row, and a row is added
   only with a reason why the selftest cannot be one yet.
 - **Findings**: a member that differs and has no row; a row whose member ran the same twice (the
   row is stale); a row for a path that is not a member, a second row, a row with no reason, a
-  line that does not read as a row, a table with no header; a member that fails both runs or
-  stalls; a run of no selftest. A table of a header and no row is the ratchet's end and not a
+  line that does not read as a row, a table with no header; a member not measured, one that
+  fails both runs or stalls; a run of no selftest. A table of a header and no row is the ratchet's end and not a
   lost subject: the subject is the population, and a run of nothing is the finding for it.
 - **Selftest**: fixture scripts written to a temporary directory and run through the same
   judgement with a guard of one second: a steady one (the CONTROL, SAME), one that prints a set
   of strings in its order (NONDETERMINISTIC), one that prints the paths tempfile gives it (SAME),
   one whose exit code counts its runs (NONDETERMINISTIC on the exit code alone), one that always
-  fails (FAILING) and one that never ends (STALLED); one tabled copy that differs (no finding)
+  fails (FAILING), one that exits 2 (NOT-MEASURED) and one that never ends (STALLED); one tabled copy that differs (no finding)
   and one tabled copy that does not (stale). The judgement takes its runner as a parameter, and a
   runner of no process drives a stall of the second run and the table's findings.
 
