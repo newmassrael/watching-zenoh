@@ -1921,28 +1921,34 @@ mod asked {
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
         let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
         SessionDrive::start_read_task(&*third).expect("the third's read task starts");
-        // The addressed member answers after the other has answered and sent its Final.
-        second
-            .declare_entity_on_wire(
-                "demo/group/**",
-                WireKey::literal(),
-                None,
-                wz_capi_port::EntityOrder::queryable(
-                    Locality::Remote,
-                    false,
-                    false,
-                    crate::tests::answering(&second, move |query, out| {
-                        std::thread::sleep(Duration::from_millis(200));
-                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                            query.keyexpr,
-                            b"from-two",
-                        ))
-                        .expect("a reply on the query's own key");
-                    }),
-                ),
-            )
-            .expect("the engine has queryables in this build");
-        serve(&third, "demo/group/**", b"from-three");
+        // Each member answers on a key of its own, so a get that consolidates keeps both; the
+        // addressed member answers after the other has answered and sent its Final.
+        let answers_on = |engine: &crate::EngineHold<Engine>, key: &'static str, late: bool| {
+            engine
+                .declare_entity_on_wire(
+                    "demo/group/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(engine, move |_query, out| {
+                            if late {
+                                std::thread::sleep(Duration::from_millis(200));
+                            }
+                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                key,
+                                key.as_bytes(),
+                            ))
+                            .expect("a reply on a key under the query's");
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+        };
+        answers_on(&second, "demo/group/two", true);
+        answers_on(&third, "demo/group/three", false);
         let knows = |engine: &Engine, others: [u8; 2]| {
             let zids = engine.group_member_zids();
             others.iter().all(|member| zids.contains(&vec![*member; 4]))
@@ -1961,7 +1967,7 @@ mod asked {
 
         let (issued, seen) = ask_with(
             &first,
-            "demo/group/none",
+            "demo/group/*",
             &addressed(NodeFallback::Nothing),
             None,
         );
@@ -1969,7 +1975,7 @@ mod asked {
         eventually("the unasked get to end", || seen.lock().unwrap().ended);
         assert!(seen.lock().unwrap().replies.is_empty());
 
-        let (issued, seen) = ask(&first, "demo/group/every");
+        let (issued, seen) = ask(&first, "demo/group/*");
         assert_eq!(issued, Ok(1), "CONTROL: one leg, the group");
         eventually("the get to every node to end", || {
             seen.lock().unwrap().ended
@@ -1982,7 +1988,7 @@ mod asked {
 
         let (issued, seen) = ask_with(
             &first,
-            "demo/group/one",
+            "demo/group/*",
             &addressed(NodeFallback::Groups),
             None,
         );
@@ -1992,8 +1998,8 @@ mod asked {
             seen.lock().unwrap().replies,
             vec![(
                 ReplyKind::Put,
-                "demo/group/one".to_owned(),
-                b"from-two".to_vec()
+                "demo/group/two".to_owned(),
+                b"demo/group/two".to_vec()
             )],
             "the addressed member's reply alone"
         );
