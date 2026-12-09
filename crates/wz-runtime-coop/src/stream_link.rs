@@ -72,6 +72,7 @@ use wz_session_core::session_init_params::TcpConnection;
 
 use crate::atomic::{AtomicU8, Ordering};
 use crate::erased_socket::{ErasedSocket, HoldsSocket, PlacedSockets, SocketFault, StreamSide};
+use crate::link_region::TxLane;
 use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
@@ -1583,8 +1584,13 @@ pub struct StreamFlow<P, C: CellFlag = Cell<bool>> {
 /// is the write of what the link owes before it answers the peer's end inside the framing.
 struct RxHalf<C: CellFlag> {
     buf: RefCell<RxRegion<C>>,
-    /// The length of `buf`: a batch's length and the batch behind it.
-    len: usize,
+    /// The length of `buf`: a batch's length and the batch behind it. Moved only where the link
+    /// takes the receive pool its session keeps (`StreamFlow::keep_pool`).
+    len: Cell<usize>,
+    /// The receive pool the session told the link to keep, as how many buffers of how many bytes,
+    /// until the link's receive takes it (`StreamFlow::keep_pool`).
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    pool: Cell<Option<(usize, usize)>>,
     /// How many bytes at the front of `buf` were received.
     held: Cell<usize>,
     /// How many of those bytes the session was handed already: the batch the last receive lent,
@@ -2043,7 +2049,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             core::ptr::addr_of_mut!((*at).framing).write(framing);
             core::ptr::addr_of_mut!((*at).rx).write(RxHalf {
                 buf: RefCell::new(rx_buf),
-                len: rx_len,
+                len: Cell::new(rx_len),
+                #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+                pool: Cell::new(None),
                 held: Cell::new(held.min(rx_len)),
                 spent: Cell::new(0),
                 behind: Cell::new(Behind::UNREAD),
@@ -2137,7 +2145,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         match self.rx.behind.get() {
             Behind::WHOLE => true,
             Behind::UNREAD => false,
-            _ => self.rx.held.get() == self.rx.len,
+            _ => self.rx.held.get() == self.rx.len.get(),
         }
     }
 
@@ -2381,7 +2389,45 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.rx.spent.set(start);
         self.rx.held.set(held);
         self.rx.behind.set(Behind::after(last));
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        self.keep_pool(&mut buf);
         lent
+    }
+
+    /// Take the receive pool the session told the link to keep (`Self::shape_rx_pool`) where the
+    /// buffer can be let go now: it is the link's own of its pipeline's (`RxRegion::kept`), no
+    /// handshake message is read through it, no read is posted into it, and what it holds unread
+    /// fits a buffer of the pool. The unread bytes go to the front of the pool's first buffer, and
+    /// the buffer the handshake was read into is let go. Otherwise the pool waits for the end of a
+    /// later receive, which reads the unread bytes down.
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    fn keep_pool(&self, buf: &mut RxRegion<C>) {
+        let Some((buffers, len)) = self.rx.pool.get() else {
+            return;
+        };
+        let start = self.rx.spent.get();
+        let held = self.rx.held.get();
+        let unread = held.saturating_sub(start);
+        let posted =
+            self.socket.completes_into_buffer() && self.socket.posted_read() != PostedRead::None;
+        if !buf.is_kept() || self.rx.sieve.get().is_some() || posted || unread > len {
+            return;
+        }
+        let Some(mut kept) = RxRegion::kept(buffers, len) else {
+            return;
+        };
+        let carried = buf.bytes().and_then(|bytes| bytes.get(start..held));
+        if let (Some(part), Some(front)) = (
+            carried,
+            kept.bytes().and_then(|bytes| bytes.get_mut(..unread)),
+        ) {
+            front.copy_from_slice(part);
+        }
+        *buf = kept;
+        self.rx.pool.set(None);
+        self.rx.spent.set(0);
+        self.rx.held.set(unread);
+        self.rx.len.set(len);
     }
 
     /// Read the answer to the opening request the framing awaits into `bytes`, the receive buffer,
@@ -2454,7 +2500,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             .first_chunk::<STREAM_BATCH_LENGTH_BYTES>()?;
         let sieve = HandshakeSieve::new(
             usize::from(u16::from_le_bytes(*prefix)),
-            self.rx.len.saturating_sub(STREAM_BATCH_LENGTH_BYTES),
+            self.rx.len.get().saturating_sub(STREAM_BATCH_LENGTH_BYTES),
         );
         let body = start.saturating_add(STREAM_BATCH_LENGTH_BYTES);
         self.sift(sieve, bytes, start, body, held)
@@ -2484,7 +2530,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             self.rx.sieve.set(Some(sieve));
             stays
                 .saturating_add(sieve.unread())
-                .min(self.rx.len.saturating_sub(STREAM_BATCH_LENGTH_BYTES))
+                .min(self.rx.len.get().saturating_sub(STREAM_BATCH_LENGTH_BYTES))
         };
         // The length's place is taken as an array of its two bytes: a copy into `start..body`
         // keeps a panic for two lengths that differ, which `body`, saturating, leaves possible.
@@ -2505,9 +2551,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let held = bytes.get_mut(start..held).unwrap_or_default();
         #[cfg(feature = "transport-lowlatency")]
         if self.is_lean() {
-            return front_lean(held, self.rx.len);
+            return front_lean(held, self.rx.len.get());
         }
-        self.framing.front(held, self.rx.len, consume)
+        self.framing.front(held, self.rx.len.get(), consume)
     }
 
     /// Whether the link frames its batches as the lean transport does ([`Self::lean_framing`]).
@@ -2696,7 +2742,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // for, with none of the session's holds: nothing of it is numbered or written yet. A link that
     // has ended answers room, so the send that follows reports the end. With `lend` the room is
     // taken as it is found, lent under the same hold that found it.
-    fn room_for(&self, lend: bool) -> (RoomAnswer, Option<TxLent>) {
+    fn room_for(&self, lend: bool, lane: TxLane) -> (RoomAnswer, Option<TxLent>) {
         let free = RoomAnswer::at_once(LinkRoom::Free);
         let tx = self.tx.hold();
         // One take of the ring answers whether it owes the stream and lends, where the framing owes
@@ -2706,7 +2752,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             && !self.framing.control_begun()
             && !self.unwritable()
         {
-            match tx.region().lend_clear(usize::MAX, self.headroom()) {
+            match tx.region().lend_clear(usize::MAX, self.headroom(), lane) {
                 Clear::Granted(lent) => return (free, Some(lent)),
                 // Held by the frames the session holds lent, as below.
                 Clear::Full => return (free, None),
@@ -2718,11 +2764,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return (free, None);
         }
         let lent = if lend {
-            tx.region().lend(usize::MAX, self.headroom())
+            tx.region().lend_for(usize::MAX, self.headroom(), lane)
         } else {
             None
         };
-        let room = lent.is_some() || (!lend && tx.region().has_room()) || !self.owes_held(&tx);
+        let room =
+            lent.is_some() || (!lend && tx.region().has_room_for(lane)) || !self.owes_held(&tx);
         if room {
             (free, lent)
         } else {
@@ -2748,8 +2795,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // line where the link is reached through its table, which the session asks through the
     // entries the trait derives from this one (`wait_for_room_for`): two entries, one body.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    pub(crate) fn wait_for_room(&self, _priority: Priority, _wait: RoomWait) -> RoomAnswer {
-        self.room_for(false).0
+    pub(crate) fn wait_for_room(&self, priority: Priority, _wait: RoomWait) -> RoomAnswer {
+        self.room_for(false, TxLane::of(priority)).0
     }
 
     // The room and the slot are one take of the link's region, under its one hold: a slot of a
@@ -2758,7 +2805,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     pub(crate) fn wait_for_room_lent(
         &self,
         class: Reliability,
-        _priority: Priority,
+        priority: Priority,
         _wait: RoomWait,
     ) -> (RoomAnswer, Option<TxLent>) {
         #[cfg(feature = "quic")]
@@ -2767,7 +2814,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         #[cfg(not(feature = "quic"))]
         let _ = class;
-        self.room_for(true)
+        self.room_for(true, TxLane::of(priority))
     }
 
     // A frame carried apart asks for the room of its own carriage, not the streams'.
@@ -2776,13 +2823,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     pub(crate) fn wait_for_room_for(
         &self,
         class: Reliability,
-        _priority: Priority,
+        priority: Priority,
         _wait: RoomWait,
     ) -> RoomAnswer {
         if self.carries_apart(class) {
             self.room_apart(false).0
         } else {
-            self.room_for(false).0
+            self.room_for(false, TxLane::of(priority)).0
         }
     }
 
@@ -2793,19 +2840,25 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // and lends the room that frees; one the stream frees none for is refused, before the session
     // numbers or writes anything of the frame. The room reserved is what the batch is sealed in,
     // so a framing whose unit grows over the batch (a serial line's) has it to grow into.
+    #[inline(always)]
+    pub(crate) fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
+        self.lend_in(want, TxLane::of(priority))
+    }
+
+    /// [`Self::tx_lend`] of a frame that goes in `lane`: the Close goes behind every other.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    pub(crate) fn tx_lend(&self, want: usize, _priority: Priority) -> Option<TxLent> {
+    fn lend_in(&self, want: usize, lane: TxLane) -> Option<TxLent> {
         let tx = self.tx.hold();
         let headroom = self.headroom();
         let want = self.sealed_room(want);
-        if let Some(lent) = tx.region().lend(want, headroom) {
+        if let Some(lent) = tx.region().lend_for(want, headroom, lane) {
             return Some(lent);
         }
         if !self.owes_held(&tx) {
             return None;
         }
         self.write_owed(&tx);
-        tx.region().lend(want, headroom)
+        tx.region().lend_for(want, headroom, lane)
     }
 
     // A frame handed back is published in the ring, never refused: it leaves once every frame lent
@@ -2851,7 +2904,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if close.len() != CLOSE_BYTES {
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
         }
-        let Some(lent) = self.tx_lend(CLOSE_BYTES, Priority::Control) else {
+        let Some(lent) = self.lend_in(CLOSE_BYTES, TxLane::LAST) else {
             return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
         };
         let start = lent.grant.headroom;
@@ -3099,17 +3152,38 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // The receive buffer bounds the batch whatever the send side lends: a batch is counted with
     // its length, and the buffer holds both.
     pub(crate) fn link_rx_capacity(&self) -> usize {
-        self.framing.rx_capacity(self.rx.len).min(DEFAULT_LINK_MTU)
+        self.framing
+            .rx_capacity(self.rx.len.get())
+            .min(DEFAULT_LINK_MTU)
     }
 
     // The batch is settled once the session is established: the stream is told the most one frame
     // of it takes, so a stream that holds what its peer has not taken answers room for a frame of
     // that batch rather than for the largest a stream carries.
+    // A link whose records are lanes takes the queue's shape there, each block a frame of the batch.
     pub(crate) fn shape_tx_queue(&self, shape: wz_session_core::link::TxQueueShape) {
-        if let Some(frame) = self.framing.frame_bound(shape.batch_bytes) {
+        let frame = self.framing.frame_bound(shape.batch_bytes);
+        if let Some(frame) = frame {
             self.socket.set_send_low_water(frame);
         }
         self.tx.set_close_wait_us(shape.pipeline.close_wait_us);
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        self.tx.hold().region().shape(&shape, frame);
+    }
+
+    // A link whose receive buffer is its pipeline's keeps the session's pool, each buffer a frame
+    // of the batch; a framing whose frame grows with what it stuffs keeps its one buffer. The
+    // receive that runs the session's Established takes it as it ends, where this finds the buffer
+    // lent to it.
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    pub(crate) fn shape_rx_pool(&self, shape: wz_session_core::link::RxPoolShape) {
+        let Some(len) = self.framing.frame_bound(shape.batch_bytes) else {
+            return;
+        };
+        self.rx.pool.set(Some((shape.buffers, len)));
+        if let Ok(mut buf) = self.rx.buf.try_borrow_mut() {
+            self.keep_pool(&mut buf);
+        }
     }
 }
 
@@ -4287,6 +4361,158 @@ mod tests {
         StreamFlow::over(Pipe::<false>::default(), buffer(), slots())
     }
 
+    /// A link whose buffers are its pipeline's, as `PipelineBuffers` opens one: a receive buffer of
+    /// `len` bytes of its own and loose records of up to `len`.
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    fn piped(len: usize) -> Link {
+        StreamFlow::over(
+            Pipe::<false>::default(),
+            RxRegion::kept(1, len).expect("the heap has room"),
+            TxRegion::lanes(len).expect("the heap has room"),
+        )
+    }
+
+    /// The queue an established session shapes a link's records into: `qos`, every lane two
+    /// batches of 64 bytes, made at the shape.
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    fn shaped_queue(qos: bool) -> wz_session_core::link::TxQueueShape {
+        use wz_session_core::link::{QueueAllocation, TxPipeline, TxQueueShape};
+        TxQueueShape {
+            sizes: [2; Priority::NUM],
+            qos,
+            batch_bytes: 64,
+            queue_unit_bytes: 64,
+            pipeline: TxPipeline {
+                allocation: QueueAllocation::Init,
+                ..TxPipeline::DEFAULT
+            },
+        }
+    }
+
+    /// A link whose records are lanes takes the established queue's shape there: every block made
+    /// at the shape under `init`, and a frame held to a block, the frame of the negotiated batch,
+    /// where a loose record held the session's batch. Turned red by a shape that does not reach the
+    /// link's records (`StreamFlow::shape_tx_queue`).
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    #[test]
+    fn a_piped_link_takes_its_queues_shape_in_its_records() {
+        let link = piped(256);
+        assert_eq!(
+            link.tx.slot_len(),
+            256,
+            "a loose record holds the session's batch"
+        );
+        link.shape_tx_queue(shaped_queue(false));
+        assert_eq!(link.tx.slot_len(), 64, "a block is the batch's frame");
+        assert_eq!(link.tx.hold().region().slots(), 2, "one lane of two blocks");
+        assert_eq!(
+            link.send_blocking(b"abc", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        assert_eq!(*link.pipe().writes.borrow(), [batch(b"abc")]);
+    }
+
+    /// The Close a link writes last leaves behind a frame its session holds lent, whichever lane
+    /// that frame is in. Turned red by a Close lent in the control lane, ahead of the data lane
+    /// (`StreamFlow::tx_last` lending as `tx_lend` does).
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    #[test]
+    fn a_piped_links_close_leaves_behind_a_frame_held_lent() {
+        let link = piped(256);
+        link.shape_tx_queue(shaped_queue(true));
+        let open = link.tx_lend(4, Priority::Data).expect("a data record");
+        assert_eq!(link.tx_last(&[0x03, 0x00]), LinkSendOutcome::Sent);
+        assert!(
+            link.pipe().writes.borrow().is_empty(),
+            "the Close waits for the frame held lent"
+        );
+        // SAFETY: the record was lent above for four bytes behind its headroom.
+        unsafe {
+            core::ptr::copy_nonoverlapping(b"data".as_ptr(), open.base.add(open.grant.headroom), 4)
+        };
+        assert_eq!(
+            link.tx_slot_send(
+                open.grant.slot,
+                open.grant.headroom,
+                4,
+                Reliability::Reliable,
+                Priority::Data
+            ),
+            LinkSendOutcome::Sent
+        );
+        assert_eq!(
+            *link.pipe().writes.borrow(),
+            [batch(b"data"), batch(&[0x03, 0x00])]
+        );
+    }
+
+    /// A link whose receive buffer is its pipeline's keeps the pool its session tells it of: as
+    /// many buffers as it was told, each the frame of the negotiated batch, what it held unread
+    /// carried to the front of the first, and its batch bounded by a buffer from then on. Turned
+    /// red by a link that keeps the buffer it read the handshake into
+    /// (`StreamFlow::shape_rx_pool` not reaching `keep_pool`), or by a pool that loses the bytes
+    /// read behind the last batch.
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    #[test]
+    fn a_piped_link_keeps_the_receive_pool_its_session_tells_it_of() {
+        let link = piped(256);
+        let mut both = batch(b"first");
+        both.extend(batch(b"second"));
+        queue(&link, &both);
+        assert_eq!(received(&link), Some(b"first".to_vec()));
+        link.shape_rx_pool(wz_session_core::link::RxPoolShape {
+            buffers: 3,
+            batch_bytes: 64,
+        });
+        assert_eq!(link.rx.buf.borrow().buffers(), 3);
+        assert_eq!(
+            link.rx.len.get(),
+            64,
+            "a batch bounded by a buffer of the pool"
+        );
+        assert_eq!(
+            received(&link),
+            Some(b"second".to_vec()),
+            "carried to the pool"
+        );
+    }
+
+    /// A pool waits while the link holds more unread than one of its buffers takes, and is taken at
+    /// the end of the receive that reads it down. Turned red by a pool taken over bytes it cannot
+    /// hold (`keep_pool` without its bound on the unread bytes).
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    #[test]
+    fn a_piped_link_takes_its_pool_once_what_it_holds_unread_fits() {
+        let link = piped(256);
+        let mut three = batch(&[1; 20]);
+        three.extend(batch(&[2; 20]));
+        three.extend(batch(&[3; 20]));
+        queue(&link, &three);
+        assert_eq!(received(&link), Some(std::vec![1; 20]));
+        link.shape_rx_pool(wz_session_core::link::RxPoolShape {
+            buffers: 2,
+            batch_bytes: 32,
+        });
+        assert_eq!(link.rx.buf.borrow().buffers(), 1, "44 bytes unread wait");
+        assert_eq!(received(&link), Some(std::vec![2; 20]));
+        assert_eq!(link.rx.buf.borrow().buffers(), 2, "22 bytes unread fit");
+        assert_eq!(received(&link), Some(std::vec![3; 20]));
+    }
+
+    /// A link whose receive buffer is not its pipeline's keeps it whatever pool it is told of.
+    /// Turned red by a pool taken in place of a table's buffer (`keep_pool` without `is_kept`).
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    #[test]
+    fn a_link_over_a_tables_buffer_keeps_it_whatever_pool_it_is_told_of() {
+        let link = link();
+        link.shape_rx_pool(wz_session_core::link::RxPoolShape {
+            buffers: 3,
+            batch_bytes: 16,
+        });
+        assert_eq!(link.rx.buf.borrow().buffers(), 1);
+        assert_eq!(link.rx.len.get(), 34);
+    }
+
     /// A link written where it lies, as a stack opens one in a cell, is the link a value is: it
     /// lies where it was handed, its receive holds nothing over the buffer it was given, and its
     /// loop waits on its stream as a link made by value does. Turned red by a field
@@ -4298,7 +4524,11 @@ mod tests {
         let link = Link::over_in(&mut place, Pipe::<false>::default(), buffer(), slots());
         assert!(core::ptr::eq(link, at), "the link lies where it was handed");
         let value = self::link();
-        assert_eq!(link.rx.len, value.rx.len, "the buffer it was given");
+        assert_eq!(
+            link.rx.len.get(),
+            value.rx.len.get(),
+            "the buffer it was given"
+        );
         assert_eq!(link.rx.held.get(), 0, "nothing read off the stream yet");
         assert!(!link.holds_input());
         link.service();
@@ -4535,7 +4765,7 @@ mod tests {
         let end = bytes.len();
         // Nothing of the unit is held yet: what stays is none, and the length told is the unit's,
         // at most the buffer's room.
-        let told = UNIT.min(link.rx.len - STREAM_BATCH_LENGTH_BYTES);
+        let told = UNIT.min(link.rx.len.get() - STREAM_BATCH_LENGTH_BYTES);
         let told = u16::try_from(told).expect("a length a batch counts");
         assert_eq!(
             link.sift(
@@ -5667,7 +5897,7 @@ mod tests {
         assert_eq!(received(&link), Some(std::vec![7; 32]));
         assert_eq!(
             link.rx.held.get(),
-            link.rx.len,
+            link.rx.len.get(),
             "the read filled the buffer"
         );
         assert!(link.holds_input(), "the stream may hold what followed");
@@ -5717,7 +5947,7 @@ mod tests {
         assert_eq!(received(&link), Some(std::vec![7; 32]));
         assert_eq!(
             link.rx.held.get(),
-            link.rx.len,
+            link.rx.len.get(),
             "the read filled the buffer"
         );
         assert!(link.holds_input(), "the stream may hold what followed");

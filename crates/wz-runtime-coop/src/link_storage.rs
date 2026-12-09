@@ -416,6 +416,105 @@ impl<F: CellFlag> BufferSource<F> for HeapBuffers<F> {
     }
 }
 
+/// Every link's batches blocks of the heap as upstream's pipeline holds them: its receive buffer
+/// its own, until its session is established and it keeps the pool the session tells it of
+/// (`BoxedLinkDriver::shape_rx_pool`), and its outbound records loose blocks of the heap, each let
+/// go once written, until the session shapes them into lanes ([`TxRegion::lanes`]). The source of
+/// a kind whose links' buffers are their pipeline's
+/// ([`Piped`](crate::link_cells::Piped), `docs/design/link-buffer-supply.md` section 3). Sized by
+/// the session that lends it ([`Self::sized`]), a link's receive buffer and its loose records hold
+/// what the session's tables would lend it; unsized, the stack's own shape.
+#[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+#[derive(Debug)]
+pub struct PipelineBuffers<F: CellFlag = Cell<bool>> {
+    /// The bytes of a link's receive buffer and of a loose record.
+    sized: Option<usize>,
+    /// The form of the links' flags, of which the source holds nothing.
+    flag: core::marker::PhantomData<fn() -> F>,
+}
+
+// Not derived: a derive would ask `F: Copy` and `F: PartialEq`, and an atomic flag is neither.
+#[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+impl<F: CellFlag> Clone for PipelineBuffers<F> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+#[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+impl<F: CellFlag> Copy for PipelineBuffers<F> {}
+
+#[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+impl<F: CellFlag> Default for PipelineBuffers<F> {
+    fn default() -> Self {
+        Self::of(None)
+    }
+}
+
+#[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+impl<F: CellFlag> PartialEq for PipelineBuffers<F> {
+    fn eq(&self, other: &Self) -> bool {
+        self.sized == other.sized
+    }
+}
+
+#[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+impl<F: CellFlag> Eq for PipelineBuffers<F> {}
+
+#[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+impl<F: CellFlag> PipelineBuffers<F> {
+    const fn of(sized: Option<usize>) -> Self {
+        Self {
+            sized,
+            flag: core::marker::PhantomData,
+        }
+    }
+
+    /// Every link a receive buffer of `bytes` and loose records of up to `bytes` until its
+    /// session is established, as a session's tables lend each link buffers of their length.
+    pub const fn sized(bytes: usize) -> Self {
+        Self::of(Some(bytes))
+    }
+
+    /// The length of a loose record of a link whose receive buffer is `rx` bytes, as `tx` asks.
+    fn record_len(&self, rx: usize, tx: TxAsk) -> usize {
+        self.sized.unwrap_or_else(|| tx.shape(rx).1)
+    }
+}
+
+/// Each link's buffers its own, of the heap, in the pipeline's shape once its session is
+/// established.
+#[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+impl<F: CellFlag> BufferSource<F> for PipelineBuffers<F> {
+    #[inline(always)]
+    fn tables(&self) -> Option<&LinkTables<F>> {
+        None
+    }
+
+    #[inline(always)]
+    fn buffers_for(
+        &self,
+        rx: usize,
+        tx: TxAsk,
+    ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
+        let exhausted = LinkOpenError::Exhausted;
+        let rx_len = self.sized.unwrap_or(rx);
+        let tx = TxRegion::lanes(self.record_len(rx, tx)).ok_or(exhausted)?;
+        let rx = RxRegion::kept(1, rx_len).ok_or(exhausted)?;
+        Ok((rx, tx))
+    }
+
+    #[inline(always)]
+    fn lending_buffers(
+        &self,
+        lent: usize,
+        tx: TxAsk,
+    ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
+        let tx = TxRegion::lanes(self.record_len(lent, tx)).ok_or(LinkOpenError::Exhausted)?;
+        Ok((RxRegion::absent(), tx))
+    }
+}
+
 /// What a link of the kind `N` receives into: a region of its kind's flags.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub type RxOf<N> = RxRegion<<N as CountKind>::Flag>;

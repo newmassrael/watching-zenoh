@@ -552,9 +552,24 @@ impl<
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn shape_tx_queue(&self, shape: TxQueueShape) {
         match self {
+            #[cfg(not(all(feature = "link-pipeline", not(feature = "session-slot"))))]
             LinkBody::Datagram(_) => {}
+            #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+            LinkBody::Datagram(flow) => flow.shape_tx_queue(shape),
             LinkBody::Stream(flow) => flow.shape_tx_queue(shape),
             LinkBody::Added(link) => link.shape_tx_queue(shape),
+        }
+    }
+
+    // A stream whose receive buffer is its pipeline's keeps the session's pool; a datagram link
+    // keeps the one buffer it reads each datagram into whole.
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    #[inline(never)]
+    fn shape_rx_pool(&self, shape: wz_session_core::link::RxPoolShape) {
+        match self {
+            LinkBody::Datagram(_) => {}
+            LinkBody::Stream(flow) => flow.shape_rx_pool(shape),
+            LinkBody::Added(link) => link.shape_rx_pool(shape),
         }
     }
 

@@ -60,6 +60,7 @@ use wz_session_core::runtime_cell::FlagCell;
 
 use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{DatagramSide, ErasedSocket, HoldsSocket, PlacedSockets, SocketFault};
+use crate::link_region::TxLane;
 use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(test)]
 use crate::session_drive::Locator;
@@ -1188,9 +1189,9 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
     // why the ring holds two. An ask the ring has no room for is refused, which the lend-only
     // profile counts rather than answering from the heap.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    pub(crate) fn tx_lend(&self, want: usize, _priority: Priority) -> Option<TxLent> {
+    pub(crate) fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
         // The socket writes the datagram's own headers, so the frame starts at the record's front.
-        self.tx.lend(want, 0)
+        self.tx.lend_for(want, 0, TxLane::of(priority))
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
@@ -1226,13 +1227,20 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
     pub(crate) fn wait_for_room_lent(
         &self,
         _class: Reliability,
-        _priority: Priority,
+        priority: Priority,
         _wait: RoomWait,
     ) -> (RoomAnswer, Option<TxLent>) {
         (
             RoomAnswer::at_once(LinkRoom::Free),
-            self.tx.lend(usize::MAX, 0),
+            self.tx.lend_for(usize::MAX, 0, TxLane::of(priority)),
         )
+    }
+
+    // A datagram is the batch whole, with no head of the link's own: a link whose records are lanes
+    // takes the queue's shape there, each block a datagram of the batch.
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    pub(crate) fn shape_tx_queue(&self, shape: wz_session_core::link::TxQueueShape) {
+        self.tx.shape(&shape, Some(shape.batch_bytes));
     }
 
     pub(crate) fn open_blocking(&self) {}

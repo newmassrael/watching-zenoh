@@ -230,6 +230,14 @@ session-slot = ["session-unicast", "reassembly-slots", "wz-session-core/session-
 # counted to what it stated; links given nothing open no port.
 udp-listen = ["alloc", "session-unicast"]
 
+# A link's buffers as upstream's transmission pipeline and receive pool hold them
+# (`link_storage::PipelineBuffers`, the kind `link_cells::Piped`): until its session is
+# established each outbound record a block of the heap of its own, then lanes of blocks per
+# priority made at the shape or on first want as the queue's allocation mode says
+# (`link_lanes`), and a receive pool of `rx/buffer_size` over the batch. A preset that keeps
+# every link's memory in its session's arena names none of it, and none of it is in its build.
+link-pipeline = ["alloc", "session-unicast"]
+
 # `dial-in-flight`: a dial that does not hold whoever holds the session (`dial`, `faces`,
 # `ip_stack`). The heap profile's IP stack begins a `tcp/` or `tls/` connect without waiting
 # (`StreamDial::dial_started`) and the face asks it at each later step, and a connect the network

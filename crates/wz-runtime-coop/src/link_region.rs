@@ -20,6 +20,8 @@ use core::ptr::NonNull;
 // The heap profile's form exists only in the heap profile: under `session-slot` the crate does
 // not link `alloc` at all, which `lib.rs` keeps so a use creeping back into the slot profile is
 // a compile error and not a silent allocation.
+#[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+use alloc::boxed::Box;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::vec::Vec;
 
@@ -29,7 +31,11 @@ use wz_session_core::byte_cells::{ByteBuf, CellFlag, CountedBuf};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::link::SESSION_TX_SLOTS;
 use wz_session_core::link::{TxLent, TxSlot, TxSlotGrant};
+use wz_session_core::qos::Priority;
 use wz_session_core::tx_ring::{Clear, Reservation, Through, TxRing};
+
+#[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+use crate::link_lanes::TxLanes;
 
 /// Where a region's bytes lie and who gives them back.
 enum RegionBytes<F: CellFlag> {
@@ -38,6 +44,45 @@ enum RegionBytes<F: CellFlag> {
     Heap(Vec<UnsafeCell<u8>>),
     /// A buffer a table lent, given back to its table when the region goes.
     Table(ByteBuf<F>),
+    /// Blocks of the heap the link makes as its records want them, in lanes once its session is
+    /// established ([`TxRegion::lanes`]).
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    Lanes(Box<TxLanes<F>>),
+}
+
+/// Where a frame a link lends room for goes among the link's records: in the lane of its
+/// priority, or behind every other record ([`Self::LAST`], the link's Close). Only a link whose
+/// records are lanes of blocks (`link-pipeline`, `TxRegion::lanes`) reads it; every other form of
+/// the memory writes its records in the order they were lent, which puts the Close last already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TxLane {
+    /// The priority, `None` for last.
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    priority: Option<Priority>,
+}
+
+impl TxLane {
+    /// Behind every other record.
+    pub const LAST: Self = Self {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        priority: None,
+    };
+
+    /// The lane of `priority`.
+    pub const fn of(priority: Priority) -> Self {
+        #[cfg(not(all(feature = "link-pipeline", not(feature = "session-slot"))))]
+        let _ = priority;
+        Self {
+            #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+            priority: Some(priority),
+        }
+    }
+
+    /// The priority of the lane, `None` for a record lent last.
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    pub(crate) const fn priority(self) -> Option<Priority> {
+        self.priority
+    }
 }
 
 /// A link's outbound memory: its transmit ring (`docs/design/link-tx-ring.md`), laid over bytes
@@ -103,6 +148,32 @@ impl<F: CellFlag> TxRegion<F> {
     }
 }
 
+#[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+impl<F: CellFlag> TxRegion<F> {
+    /// Records of blocks of the heap the link makes as it wants them, each loose record at most
+    /// `record_len` bytes until its session is established and the records take its queue's shape
+    /// ([`Self::shape`]): the outbound memory of a link whose buffers are its pipeline's
+    /// ([`PipelineBuffers`](crate::link_storage::PipelineBuffers)). `None` where the heap has no
+    /// room for the book.
+    pub fn lanes(record_len: usize) -> Option<Self> {
+        Some(Self {
+            ring: TxRing::over(&mut []),
+            record_len,
+            bytes: RegionBytes::Lanes(Box::new(TxLanes::new(record_len)?)),
+        })
+    }
+
+    /// Take the shape of the established session's queue, each block `block_len` bytes where the
+    /// framing bounds a frame of its batch: lanes of blocks, as upstream's pipeline holds its
+    /// batches (`docs/design/link-buffer-supply.md` section 4.1). Nothing for every other form,
+    /// whose memory is laid when the link opens.
+    pub fn shape(&self, shape: &wz_session_core::link::TxQueueShape, block_len: Option<usize>) {
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            lanes.shape(shape, block_len);
+        }
+    }
+}
+
 impl<F: CellFlag> TxRegion<F> {
     /// A ring over `buf`, a buffer of a table, of frames of up to `slot_len` bytes: none with a
     /// `slot_len` of 0 or one past the buffer, which lends nothing. Out of line: every link a
@@ -141,14 +212,46 @@ impl<F: CellFlag> TxRegion<F> {
         self.record_len != 0
     }
 
-    /// The most bytes one frame is written in, the head included.
+    /// The most bytes one frame is written in, the head included: for lanes, a loose record's
+    /// before the session is established and a block's after.
     pub fn slot_len(&self) -> usize {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.record_len();
+        }
         self.record_len
     }
 
     /// How many frames of the longest the ring holds whole.
     pub fn slots(&self) -> usize {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.records();
+        }
         self.bytes.len().checked_div(self.record_len).unwrap_or(0)
+    }
+
+    /// [`Self::lend`] of a frame that goes in `lane`: what a link whose records are lanes
+    /// (`TxRegion::lanes`) lends by; every other form lends as [`Self::lend`] does.
+    #[inline(always)]
+    pub fn lend_for(&self, want: usize, headroom: usize, lane: TxLane) -> Option<TxLent> {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.lend(want, headroom, lane);
+        }
+        let _ = lane;
+        self.lend(want, headroom)
+    }
+
+    /// [`Self::has_room`] for a frame that goes in `lane`.
+    #[inline(always)]
+    pub fn has_room_for(&self, lane: TxLane) -> bool {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.has_room(lane);
+        }
+        let _ = lane;
+        self.has_room()
     }
 
     /// Lend a reservation of the ring for a frame of `want` bytes behind `headroom` bytes the link
@@ -157,6 +260,10 @@ impl<F: CellFlag> TxRegion<F> {
     /// now. Out of line: a link lends from several of its steps, one body for all of them.
     #[inline(never)]
     pub fn lend(&self, want: usize, headroom: usize) -> Option<TxLent> {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.lend(want, headroom, TxLane::of(Priority::DEFAULT));
+        }
         let room = min(headroom.saturating_add(want), self.record_len);
         if room <= headroom {
             return None;
@@ -168,9 +275,15 @@ impl<F: CellFlag> TxRegion<F> {
     /// [`Self::lend`] where the ring owes its link nothing, asked under one take of its hold
     /// ([`TxRing::reserve_clear`]): [`Clear::Owed`], nothing lent, where it owes a published frame,
     /// and [`Clear::Full`] where it owes none and lends none. A link that writes what it owes
-    /// before it lends walks what it owes only where it owes.
+    /// before it lends walks what it owes only where it owes. The frame goes in `lane`, as
+    /// [`Self::lend_for`]'s does.
     #[inline(never)]
-    pub fn lend_clear(&self, want: usize, headroom: usize) -> Clear<TxLent> {
+    pub fn lend_clear(&self, want: usize, headroom: usize, lane: TxLane) -> Clear<TxLent> {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.lend_clear(want, headroom, lane);
+        }
+        let _ = lane;
         let room = min(headroom.saturating_add(want), self.record_len);
         // A frame that would hold no byte past its headroom is lent nothing; asked for none, the
         // ring still answers whether it owes.
@@ -204,6 +317,11 @@ impl<F: CellFlag> TxRegion<F> {
 
     /// Let the reservation lent as `slot` go unsent.
     pub fn abort(&self, slot: TxSlot) {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            lanes.abort(slot);
+            return;
+        }
         if let Some(lent) = self.lent(slot) {
             self.ring.abort(lent);
         }
@@ -212,11 +330,19 @@ impl<F: CellFlag> TxRegion<F> {
     /// Whether the frame lent as `slot` leads: nothing lent or published before it waits to be
     /// written.
     pub fn leads(&self, slot: TxSlot) -> bool {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.leads(slot);
+        }
         self.lent(slot).is_some_and(|lent| self.ring.leads(&lent))
     }
 
     /// The byte at `at` of the reservation lent as `slot`.
     pub fn byte(&self, slot: TxSlot, at: usize) -> Option<u8> {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.byte(slot, at);
+        }
         let lent = self.lent(slot)?;
         self.ring.bytes(&lent).get(at).copied()
     }
@@ -238,6 +364,10 @@ impl<F: CellFlag> TxRegion<F> {
         seal: impl FnOnce(&mut [u8], usize, usize) -> Option<(usize, usize)>,
         write: impl FnOnce(&[u8]) -> usize,
     ) -> Option<Through> {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.publish(slot, start, len, mark, seal, write);
+        }
         let index = usize::try_from(slot.0).ok()?;
         // SAFETY: as `Self::lent`'s: the session hands the name back once, to this call.
         unsafe {
@@ -267,6 +397,10 @@ impl<F: CellFlag> TxRegion<F> {
         len: usize,
         send: impl FnOnce(&[u8]) -> T,
     ) -> Option<T> {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.send_now(slot, start, len, send);
+        }
         let lent = self.lent(slot)?;
         let Some(end) = start.checked_add(len).filter(|&end| end <= lent.room()) else {
             self.ring.abort(lent);
@@ -278,27 +412,48 @@ impl<F: CellFlag> TxRegion<F> {
     /// Whether the first frame is published and waits to be written: a frame published behind
     /// one the session still writes waits for it, and is not owed until it leads.
     pub fn owes(&self) -> bool {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.owes();
+        }
         self.ring.first_mark().is_some()
     }
 
     /// Whether a frame as long as the longest would be lent now.
     pub fn has_room(&self) -> bool {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.has_room(TxLane::of(Priority::DEFAULT));
+        }
         self.lends() && self.ring.has_room(self.record_len)
     }
 
     /// The mark of the first published record ([`Self::publish`]).
     pub fn first_mark(&self) -> Option<u8> {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.first_mark();
+        }
         self.ring.first_mark()
     }
 
     /// Hand `write` what is left of the first published record, and count what it answers it
     /// took: the bytes taken.
     pub fn write_first(&self, write: impl FnOnce(&[u8]) -> usize) -> usize {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.write_first(write);
+        }
         self.ring.take_record_part(write)
     }
 
     /// Drop every published record unwritten: the link has ended.
     pub fn discard(&self) {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            lanes.discard();
+            return;
+        }
         while self.ring.take_record_part(<[u8]>::len) > 0 {}
     }
 }
@@ -310,6 +465,8 @@ impl<F: CellFlag> RegionBytes<F> {
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             Self::Heap(cells) => cells.len(),
             Self::Table(buf) => buf.raw().1,
+            #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+            Self::Lanes(_) => 0,
         }
     }
 }
@@ -333,7 +490,7 @@ fn cells_ptr(cells: &[UnsafeCell<u8>]) -> NonNull<u8> {
 
 /// `len` zero bytes of the heap as cells, or `None` when the heap has no room for them.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-fn heap_cells(len: usize) -> Option<Vec<UnsafeCell<u8>>> {
+pub(crate) fn heap_cells(len: usize) -> Option<Vec<UnsafeCell<u8>>> {
     wz_session_core::byte_cells::zeroed_bytes(len).map(cells_of)
 }
 
@@ -419,6 +576,13 @@ enum RxBytes<F: CellFlag> {
     Table(ByteBuf<F>),
     /// A buffer of the session's counted table, held for the link's life and given back with it.
     Counted(CountedBuf<F>),
+    /// Buffers of the heap the link keeps for its life once its session is established, as many
+    /// as the session pools (`BoxedLinkDriver::shape_rx_pool`), each a frame of the negotiated
+    /// batch, as upstream's receive task pools them. No payload shares a buffer of a link whose
+    /// buffers are its pipeline's (`docs/design/link-buffer-supply.md` section 3), so the link reads
+    /// into the first, and the rest stand ready.
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    Kept(Vec<Vec<u8>>),
     /// A buffer of the pool the session's links share, held only while it holds something of the
     /// link's own: a stream's partial length or batch, or a batch it was asked to keep, as
     /// zenoh-pico keeps a stream peer's partial batch in a buffer of the peer's
@@ -515,6 +679,8 @@ impl<F: CellFlag> RxRegion<F> {
             RxBytes::Heap(bytes) => Some((bytes.as_mut_slice(), None)),
             RxBytes::Table(buf) => Some((buf.as_mut_slice(), None)),
             RxBytes::Counted(buf) => Some((buf.as_mut_slice(), None)),
+            #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+            RxBytes::Kept(kept) => kept.first_mut().map(|bytes| (bytes.as_mut_slice(), None)),
             #[cfg(feature = "session-unicast-accept")]
             RxBytes::Pool {
                 pool,
@@ -534,6 +700,38 @@ impl<F: CellFlag> RxRegion<F> {
     }
 }
 
+#[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+impl<F: CellFlag> RxRegion<F> {
+    /// `buffers` zeroed buffers of `len` bytes each, at least one, the link's for its life, or
+    /// `None` when the heap has no room for them.
+    pub fn kept(buffers: usize, len: usize) -> Option<Self> {
+        let buffers = buffers.max(1);
+        let mut kept = Vec::new();
+        kept.try_reserve_exact(buffers).ok()?;
+        for _ in 0..buffers {
+            kept.push(wz_session_core::byte_cells::zeroed_bytes(len)?);
+        }
+        Some(Self {
+            bytes: RxBytes::Kept(kept),
+        })
+    }
+
+    /// Whether the buffers are the link's own of its pipeline's ([`Self::kept`]): what a link
+    /// takes the receive pool its session keeps in place of.
+    pub fn is_kept(&self) -> bool {
+        matches!(self.bytes, RxBytes::Kept(_))
+    }
+
+    /// How many buffers the region keeps: one for every form but [`Self::kept`]'s.
+    #[cfg(test)]
+    pub(crate) fn buffers(&self) -> usize {
+        match &self.bytes {
+            RxBytes::Kept(kept) => kept.len(),
+            _ => 1,
+        }
+    }
+}
+
 /// Where a link receives into, read by the link's receive: its own buffer, which it holds for its
 /// life, or, in a build that accepts links, a buffer of its session's pool (`RxRegion::pooled`),
 /// which it holds only while the buffer holds something of the link's own.
@@ -546,6 +744,8 @@ impl<F: CellFlag> RxRegion<F> {
             RxBytes::Heap(bytes) => bytes.len(),
             RxBytes::Table(buf) => buf.raw().1,
             RxBytes::Counted(buf) => buf.as_slice().len(),
+            #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+            RxBytes::Kept(kept) => kept.first().map_or(0, Vec::len),
             #[cfg(feature = "session-unicast-accept")]
             RxBytes::Pool { pool, .. } => pool.size(),
         }

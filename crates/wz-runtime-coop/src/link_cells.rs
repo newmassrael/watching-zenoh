@@ -433,6 +433,52 @@ impl<N: CountKind> CountKind for OnLent<N> {
     }
 }
 
+/// Counted, celled and given its ports and groups as `M` is, every link's buffers its pipeline's
+/// ([`PipelineBuffers`](crate::link_storage::PipelineBuffers)): the kind of a session whose links'
+/// batches are blocks of the heap in the shape of upstream's transmission pipeline and its receive
+/// pool, whatever `M` says of where its tables lie (`docs/design/link-buffer-supply.md` section 3).
+/// The buffer source is an axis apart from the table policy, so it wraps the kind of either.
+#[cfg(feature = "link-pipeline")]
+pub struct Piped<M: CountKind>(PhantomData<fn() -> M>);
+
+#[cfg(feature = "link-pipeline")]
+impl<M: CountKind> CountKind for Piped<M> {
+    type Flag = M::Flag;
+    type Shared = M::Shared;
+    type Cells = M::Cells;
+    type Buffers = crate::link_storage::PipelineBuffers<M::Flag>;
+    #[cfg(feature = "udp-listen")]
+    type Ports = M::Ports;
+    type Groups = M::Groups;
+
+    #[inline]
+    fn read(word: &CountWord) -> usize {
+        M::read(word)
+    }
+
+    #[inline]
+    fn update(word: &CountWord, f: impl FnMut(usize) -> Option<usize>) -> usize {
+        M::update(word, f)
+    }
+
+    type Local<T> = M::Local<T>;
+
+    #[inline]
+    fn new_local<T>(value: T) -> Self::Local<T> {
+        M::new_local(value)
+    }
+
+    #[inline]
+    fn with_local<T, U>(local: &Self::Local<T>, f: impl FnOnce(&mut T) -> U) -> U {
+        M::with_local(local, f)
+    }
+
+    #[inline]
+    fn try_with_local<T, U>(local: &Self::Local<T>, f: impl FnOnce(&mut T) -> U) -> Option<U> {
+        M::try_with_local(local, f)
+    }
+}
+
 /// Where the cells of a source come from ([`CellSource::ORIGIN`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CellOrigin {
