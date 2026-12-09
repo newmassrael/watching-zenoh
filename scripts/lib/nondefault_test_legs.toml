@@ -3044,6 +3044,19 @@
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 os-host" = ""
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 peer" = ""
 
+# A publisher for its own session alone counted against a peer's subscriber, the listener and
+# its dialler driven by the program on its own time over streams of its transport: the option
+# fields of the localities beside the transport, the time base and the drive doors.
+"wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41" = "wz-capi-pico|hook|files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber|"
+"wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 app-transport" = ""
+"wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 config-drive" = ""
+"wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 config-policy" = ""
+"wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 locality-options-query" = ""
+"wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 locality-options-sub" = ""
+"wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 object-pool" = ""
+"wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 session-step" = ""
+"wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 time-base" = ""
+
 # A matching listener past the table a document lowered, refused with pico's out of memory and
 # its slot left null (`files::matching_listener_refused::`, its test behind `config-document`).
 "wz-capi-pico:files::matching_listener_refused:::6775da02" = "wz-capi-pico|hook|files::matching_listener_refused::|"

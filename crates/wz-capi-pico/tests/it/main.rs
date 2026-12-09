@@ -59,3 +59,13 @@ mod program_transports;
 ))]
 #[path = "../support/program_world.rs"]
 mod world;
+
+// The streams of that world, over the program's transport.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+#[path = "../support/program_streams.rs"]
+mod streams;
