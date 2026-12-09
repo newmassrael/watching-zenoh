@@ -363,6 +363,7 @@
       "kind": "actions-cache",
       "prefixes": ["lane-verdicts-"],
       "owners": ["lane-verdicts.yml:record"],
+      "readers": ["ci.yml:plan", "mutation.yml:plan", "nightly.yml:plan", "platform.yml:plan"],
       "budget_mb": 5,
       "measured_mb": 0.1,
       "measured_on": "2026-12-09",
@@ -372,7 +373,7 @@
       "protect": false,
       "evict_priority": 40,
       "allow_run_scoped": true,
-      "note": "The manifest of hosted lane passes (scripts/lib/lane_verdicts.py, docs/design/hosted-verdict-flow.md 2.7): a JSON map from a lane step's key to the run and commit that passed it. Saved by each run of lane-verdicts.yml under its own run id and attempt, because an entry is immutable and each run adds its passes; the pruner keeps the newest. Not yet measured on a hosted run: 240 lane steps of about 300 bytes each and 30 days of keys stay under 1 MB, so the budget of 5 MB is that bound with room. Losing it costs one run of every lane and nothing else: a pass is only reused when the manifest holds it."
+      "note": "The manifest of hosted lane passes (scripts/lib/lane_verdicts.py, docs/design/hosted-verdict-flow.md 2.7): a JSON map from a lane step's key to the run and commit that passed it. Saved by each run of lane-verdicts.yml under its own run id and attempt, because an entry is immutable and each run adds its passes; the pruner keeps the newest. The plan job of ci.yml, nightly.yml, mutation.yml and platform.yml restores it and saves nothing. Not yet measured on a hosted run: 240 lane steps of about 300 bytes each and 30 days of keys stay under 1 MB, so the budget of 5 MB is that bound with room. Losing it costs one run of every lane and nothing else: a pass is only reused when the manifest holds it."
     },
     {
       "id": "fuzz-corpus",

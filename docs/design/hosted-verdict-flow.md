@@ -375,10 +375,21 @@ Item 7's other rules stay: an opaque lane is never reused, an S lane never, a re
   tracked file, gitlink and lock entry it reads) and its env (the toolchain pin, the `[tools.*]`
   tables of `bx.toml`, the oracle pins);
 - what the digest does not hold and a hosted verdict depends on (the hosted part, `H`): the runner
-  image (`ImageOS`, `ImageVersion`), `runner.os` and `runner.arch`; the step's own `env` and the
-  job's matrix values (a shard is its own key); and each `uses:` of the job resolved to the commit
-  its tag names when the plan is made (a moved tag of an action is a new key). An E lane's machine
-  identity is the runner image's, since a hosted runner has none of its own to keep.
+  label and the image it ran on (its series and version, the `Image` group at the top of the job's
+  log); the job's whole definition with its matrix value put in (a shard is its own key), the
+  workflow's `env` and `defaults`, and the step's own `env`; the run's event and its dispatch
+  inputs but the commit one names; and each `uses:` of the job resolved to the commit its tag names
+  when the plan is made (a moved tag of an action is a new key; a local action is its directory's
+  tree and the actions it uses). An E lane's machine identity is the runner image's, since a hosted
+  runner has none of its own to keep.
+
+A job that runs no lane step (Platform's jobs, ci.yml's `portability` and `pico-dll-windows`) is a
+unit of its own, one per matrix value, whose verdict is its job's conclusion and whose
+`D` is every tracked path of the tree but the ledger (`docs/.atomic/`, `docs/rounds/`, which no
+build or test reads): it runs again whenever anything else moved, and never on a pass of another
+tree. A label other than the plan's own (`windows-latest`, `macos-latest`) is keyed by the image
+its jobs last ran on, which the record keeps from each run's job logs; a label no run has named yet
+has no key.
 
 The toolchain is an exact channel (`rust-toolchain.toml`, `1.97.0`), so its pin's blob names the
 compiler; the zenohd, zenoh-c and zenoh-pico oracles are named by their pins in `D`. What neither
@@ -398,25 +409,33 @@ Why the cache and not another store: a commit status cannot be found by its key;
 expires and is found only by listing a run's; a ref of the repository written by a workflow puts a
 writing token on `main`'s runs. The cache is keyed, scoped by ref, and written by the run itself.
 
-**The plan.** Each push run and night starts with a `plan` job (`scripts/lib/lane_verdicts.py
---plan`): for each lane step of the run's jobs it computes K, and a K the newest manifest holds is
-reused. Its outputs are the lanes reused and the jobs with a lane to run; a job none of whose lanes
-runs is skipped, and a lane step reused is skipped by its `if`. The plan writes its reading as an
-artifact of the run (`lane-plan.json`: each step's lane, unit, K and, when reused, the pass it
-reuses), and for each reused lane a commit status on the head (context `lane <unit>`, state
-`success`, description `reused: run <id> at <commit>, digest <D>`), so a reader of the commit is
-told which run and which commit the verdict is. A plan that cannot compute or read reuses nothing
-and runs every lane: a failure of the plan is a run of everything, never a skip.
+**The plan.** Each run of CI, Nightly, Mutation and Platform starts with a `plan` job
+(`scripts/lib/lane_verdicts.py --plan --workflow <file>`) that every other job needs: for each unit
+of the run's jobs it computes K, and a K the newest manifest holds is reused. Its outputs are the
+jobs to run, the lane steps reused and the matrices it writes: a job none of whose units runs is
+skipped and takes no runner; a lane step reused is skipped by its `if`; a job another running job
+needs, or one with a static matrix, runs whole (its outputs and its instances are one); Mutation's
+matrix is the scopes the plan does not reuse. The plan writes its reading as the run's `lane-plan`
+artifact (each unit's K and, when reused, the run and commit it reuses), puts the reused units and
+their runs in the step summary, and sets one commit status on the head (context `lane reuse
+(<workflow>)`). A plan that cannot compute or read reuses nothing and names every job: a failure of
+the plan is a run of everything, never a skip. `lane_verdicts.py --check` holds every job to the
+plan's guard and every lane step to its own. One job does not wait for the plan: ci.yml's
+`nightly-verdict` (bookkeeping). The plan keys only the units of the jobs its run's event runs (a
+night's jobs on a dispatched night, the push's on every other run) and analyses only their lanes;
+it prints its seconds by phase, and `--profile` its costliest calls. It stands in front of every
+push job, so its 8 minutes and `pico-dll-windows`'s 52 (the longest of its measured runs, with
+room) hold the push's 60.
 
-**The record.** `hosted_ranges.py` reads a skipped lane step that `lane-plan.json` names reused as a
-pass reused from that run and commit, and says so; a skipped step it does not name stays `masked`.
-The run's summary lists the reused lanes with their sources. The publisher (`push-range-verdict.yml`,
-when a run of CI or Nightly on `main` ends) adds the run's own passes to the manifest, from the
-steps that ran and passed and the K the plan wrote for each.
+**The record.** `lane-verdicts.yml`, when a run of those workflows on `main` ends, reads the run's
+`lane-plan` artifact and its jobs: a unit that ran and passed enters the manifest under the K of the
+image its own job ran on; a unit that ran and did not pass leaves it. `hosted_ranges.py` reads the
+same artifact: a step or a job the plan skipped for a reused pass is that pass, named with the run
+and the commit it is from, never `masked`.
 
-**Red is never reused.** Only a step that ran and passed enters the manifest; a red, a skipped, a
-cancelled or a timed-out step enters nothing, so a red lane runs again at its next run whatever its
-digest.
+**Red is never reused.** Only a unit that ran and passed enters the manifest; a red, a skipped, a
+cancelled or a timed-out one enters nothing and takes the pass its key held out, so a red unit runs
+again at its next run whatever its digest.
 
 **The audit.** A key that leaves out an input the lane reads turns a red into a reused pass. Each
 night runs `AUDIT_SHARE` of the lanes it would reuse anyway (one constant, first a quarter, raised
@@ -425,14 +444,12 @@ number of nights, and a run that fails a lane the manifest holds as a pass
 under the same K is a red of its own: the lane's declaration is incomplete, named with both runs.
 The audited lane's pass is not reused until its declaration is repaired.
 
-**Observing first.** The plan runs first after the run, in `lane-verdicts.yml` (when a run of CI or
-Nightly on `main` ends), with `--observe`: it keys the run's head against the manifest as it stood
-before the run, reuses nothing, and says what it would have reused and how long it took; the record
-then adds the run's passes. The plan moves to the head of CI and Nightly, and steps begin to be
-skipped, only once that time and that share have been read on hosted runners. Measured on a
-workstation on 2026-12-09 (`lane_verdicts.py --check`): 240 lane steps, 232 keyed, a plan with an
-empty plan store 63 to 166 s, and 8 s with a warm one. The warm store is 513 MB, which the cache
-budget has no room for, so a hosted plan is a cold one.
+**Running.** The owner asked on 2026-12-09 that the nights run only what they need, so the plan
+moved from observing after the run to the head of each run. Measured on a workstation that day: a
+plan with an empty plan store 63 to 166 s, and 8 s with a warm one. The warm store is 513 MB, which
+the cache budget has no room for, so a hosted plan is a cold one. The manifest of schema 1, written
+while observing, is read as empty: the first run of each workflow runs everything and lays the
+first passes.
 
 **What it costs and what it bounds.** The plan job is one runner for the time `lane_digest` takes
 over the run's lanes, ahead of the run's jobs; the soft-job budget of the push chain carries it. A
