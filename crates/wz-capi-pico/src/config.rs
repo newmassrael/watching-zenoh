@@ -382,8 +382,15 @@ mod entries {
             }
             // The rows held after the replaced one move down over it, in their order; their values
             // stay where they lie in the text.
+            // `at` is a held row (`rposition`), so the rows from it to `held` are at least one and
+            // the turn by one lies within them; the test of an empty range states that to the
+            // compiler, which keeps `rotate_left`'s assertion, a panic, without it.
             if let Some(at) = replaced {
-                if let Some(rows) = self.rows.get_mut(at..self.held) {
+                if let Some(rows) = self
+                    .rows
+                    .get_mut(at..self.held)
+                    .filter(|rows| !rows.is_empty())
+                {
                     rows.rotate_left(1);
                 }
             }
@@ -773,6 +780,38 @@ mod entries {
             assert!(
                 text.iter().all(|&byte| byte == UNTOUCHED),
                 "text copied whole"
+            );
+        }
+
+        /// A replaced key's row is taken out of where it stood and held last, the rows after it
+        /// moved down in their order, whichever row it was: the only one, the first, one between
+        /// two, or the last, which has no row after it. Turned red by a replace that leaves the
+        /// row where it stood, moves the other rows out of their order, or loses one.
+        #[test]
+        fn a_replaced_row_is_held_last_whichever_row_it_was() {
+            let mut place = place_filled(0);
+            let at = place.as_mut_ptr();
+            // SAFETY: a place for one table that holds none.
+            unsafe { ConfigEntries::write_empty(at) };
+            // SAFETY: `write_empty` left a table there, borrowed nowhere else.
+            let entries = unsafe { &mut *at };
+            fn keys(entries: &ConfigEntries) -> Vec<u8> {
+                entries.held_rows().iter().map(|row| row.key).collect()
+            }
+            assert_eq!(entries.insert(1, "a"), Z_OK);
+            assert_eq!(entries.insert(1, "b"), Z_OK);
+            assert_eq!(keys(entries), [1], "the only row");
+            assert_eq!(entries.insert(2, "c"), Z_OK);
+            assert_eq!(entries.insert(3, "d"), Z_OK);
+            assert_eq!(entries.insert(1, "e"), Z_OK);
+            assert_eq!(keys(entries), [2, 3, 1], "the first row");
+            assert_eq!(entries.insert(1, "f"), Z_OK);
+            assert_eq!(keys(entries), [2, 3, 1], "the last row");
+            assert_eq!(entries.insert(3, "g"), Z_OK);
+            assert_eq!(keys(entries), [2, 1, 3], "a row between two");
+            assert_eq!(
+                [entries.get(1), entries.get(2), entries.get(3)],
+                [Some("f"), Some("c"), Some("g")]
             );
         }
     }
