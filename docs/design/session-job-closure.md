@@ -66,12 +66,12 @@ places bytes and does not yet name the code each step removes.
 
 | step | the structure | estimate (peer) |
 |---|---|---:|
-| S1 | one driver of a face's life: the runtime's supervisor of faces drives the dial walk, the accept, the dues and the lookup, and the C ABI engine asks it, rather than the engine stepping its own copy of the life over the supervisor's | -8,000 to -15,000 |
+| S1 | one driver of a face's life: the runtime's supervisor of faces drives the dial walk, the accept, the dues and the lookup, and the C ABI engine asks it, rather than the engine stepping its own copy of the life over the supervisor's | -1,500 to -3,000 (corrected: `s1-link-life-owner.md` section 2.3) |
 | S2 | one writer of the declaration tables: the core's tables are the declarations, and the engine's `Declarations` and registry become the C ABI's view of them | -4,000 to -7,000 |
 | S3 | one walk of the links for a put: the decision, the placing and the send in one pass over the session's links, as `_z_send_n_msg` is | -3,000 to -5,000 |
 
-- S1 is the largest by its gap and the one whose reading is least done: which of the three
-  layers keeps each part of the life is section 4's first question.
+- S1's first estimate took the gap of the jobs whole, the receive and the send in it; read by
+  part (`s1-link-life-owner.md`), the life's own structural gap is smaller than S2's and S3's.
 - B1b2 (one stepped scout, `b1-read-turn.md` section 8) puts the lookup's sockets behind a port
   table of the engine. S1 decides whether the engine keeps a lookup at all, or the supervisor
   does; so B1b2 waits for S1's design and is folded into it, not done before it.
@@ -81,7 +81,5 @@ places bytes and does not yet name the code each step removes.
 
 ## 4. Next
 
-1. S1's reading: for each part of the life (dial walk, accept, dues, lookup, handshake's start,
-   a link lost), which of the three layers holds its state and which steps it, with the bytes of
-   each; then S1's design and its first step.
-2. Then S2, then S3, each read the same way before its design.
+1. S1's reading and steps: `s1-link-life-owner.md`.
+2. S2 and S3, each read by part the same way before its design.
