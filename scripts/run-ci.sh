@@ -11432,7 +11432,11 @@ query_timeout_pub_field_cannot_bypass_the_query_timeout_gate"
 # each NEG runs in exactly one arm. The final arm omits all of them at once
 # and also clippy-gates that subset.
 layer_c1bj_cargo_test_loopback_metadata_gates() {
-    local base=transport-unicast,codec-push,pubsub-put,pubsub-allow-loop arm
+    local base=transport-unicast,codec-push,pubsub-put,pubsub-allow-loop arm drops
+    _c1bj_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1bj || return 1
     # Each metadata atom off in turn, then all of them off: the drops each build has are held to
     # the names its listing gives.
     for arm in \
@@ -11442,14 +11446,15 @@ layer_c1bj_cargo_test_loopback_metadata_gates() {
         pubsub-timestamp,pubsub-encoding,pubsub-source-info,pubsub-qos \
         pubsub-timestamp,pubsub-encoding,pubsub-source-info,pubsub-attachment \
         ""; do
-        _runci_guarded_test "C1bj loopback drops ${arm:-none}" \
-            cargo test -p wz-runtime-tokio --no-default-features --features "$base${arm:+,$arm}" --lib loopback_drops_ --quiet \
-            || return 1
+        drops="${arm:-none}"
+        _runci_leg "loopback-drops.${drops//,/.}" -- _runci_guarded_test "C1bj loopback drops ${arm:-none}" \
+            cargo test -p wz-runtime-tokio --no-default-features --features "$base${arm:+,$arm}" --lib loopback_drops_ --quiet
     done
-    _runci_guarded_test "C1bj push metadata drops qos" \
-        cargo test -p wz-runtime-tokio --no-default-features --features "$base" --lib push_metadata_drops_qos --quiet \
-        || return 1
-    (cd crates && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features "$base" --quiet -- -D warnings)
+    _runci_leg push-metadata-drops-qos -- _runci_guarded_test "C1bj push metadata drops qos" \
+        cargo test -p wz-runtime-tokio --no-default-features --features "$base" --lib push_metadata_drops_qos --quiet
+    _runci_leg clippy-runtime-tokio-nodefault-alltargets.base -- \
+        _c1bj_cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features "$base" --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1e — cargo test -p wz-session-core (query dispatch plane) ──
