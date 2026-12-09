@@ -605,6 +605,8 @@ impl<'a> AnswerParts<'a> {
     /// [`Self::keyed_meta`] of a payload in whichever form it lies: one slice, or a run its
     /// holder walks, staged as it lies so nothing copies it together.
     #[cfg(feature = "alloc")]
+    // Out of line: a cache's answer and a query's reply lay their parts through this one body.
+    #[inline(never)]
     pub fn keyed_meta_run(
         key: &'a str,
         payload: crate::byte_run::RunRef<'a>,
