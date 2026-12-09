@@ -68,7 +68,10 @@ impl Record {
     };
 }
 
-/// The records of the ring, oldest first, in a circle of [`RING_RECORDS`] places.
+/// The records of the ring, oldest first, in a circle of [`RING_RECORDS`] places. Settled at every
+/// take of the hold: the oldest and the newest record are not gone, as each change that leaves a
+/// record gone settles the book before it lets the hold go (`Book::forget`, `Book::took`,
+/// `Book::hand_back`), so a question of the book reads it as it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Book {
     records: [Record; RING_RECORDS],
@@ -177,7 +180,6 @@ impl Book {
 
     /// Book a record of `want` bytes in a ring of `len`: its place and where it starts.
     fn reserve(&mut self, len: usize, want: usize) -> Option<(usize, usize)> {
-        self.settle();
         let at = self.place(len, want)?;
         let index = self.index(self.count);
         *self.records.get_mut(index)? = Record {
@@ -198,22 +200,53 @@ impl Book {
             .map(|record| (record.at, record.room))
     }
 
+    /// Where the reserved record at place `index` starts, how long it is and whether it is the
+    /// oldest record: a record that leads while it is reserved leads until it is published, as only
+    /// the records before it could take that from it.
+    fn lead_reserved(&self, index: usize) -> Option<(usize, usize, bool)> {
+        let (at, room) = self.reserved(index)?;
+        Some((at, room, self.count > 0 && self.first == index))
+    }
+
+    /// `reservation`, the oldest record, written through as the wire bytes `from .. end` of which
+    /// the stream took `taken`: gone where it took them all, and published marked `mark` with
+    /// those taken counted as the reader's otherwise. Whether a published record is owed after it.
+    fn hand_back(
+        &mut self,
+        reservation: &Reservation,
+        from: usize,
+        end: usize,
+        mark: u8,
+        taken: usize,
+    ) -> bool {
+        if self.leads(reservation) {
+            if taken >= end.saturating_sub(from) {
+                if let Some(record) = self.records.get_mut(reservation.index) {
+                    record.state = State::Gone;
+                }
+                self.part = 0;
+                self.settle();
+            } else if self.publish(reservation, from, end, mark) != 0 {
+                self.part = taken;
+            }
+        }
+        self.first().is_some()
+    }
+
     /// Whether `reservation` names a record the writer holds.
     fn holds(&self, reservation: &Reservation) -> bool {
         self.reserved(reservation.index) == Some((reservation.at, reservation.room))
     }
 
     /// Whether `reservation` is the oldest record.
-    fn leads(&mut self, reservation: &Reservation) -> bool {
-        self.settle();
+    fn leads(&self, reservation: &Reservation) -> bool {
         self.count > 0 && self.first == reservation.index && self.holds(reservation)
     }
 
     /// Where what is left of the oldest record's wire bytes lies, how many of them the reader has
     /// taken and its mark, where it is published.
     #[inline(never)]
-    fn first(&mut self) -> Option<(usize, usize, usize, u8)> {
-        self.settle();
+    fn first(&self) -> Option<(usize, usize, usize, u8)> {
         let part = self.part;
         let record = self.nth(0)?;
         match record.state {
@@ -306,10 +339,10 @@ pub enum Clear<T> {
     Full,
 }
 
-/// What [`TxRing::publish_through`] did with a record.
+/// What [`TxRing::hand_through`] did with a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Through {
-    /// The bytes published ([`TxRing::publish_marked`]).
+    /// The frame's wire bytes: written through, published, or both.
     pub published: usize,
     /// The bytes of them the writer's `write` took; `None` where it was not handed them, the
     /// record not leading or another reader taking.
@@ -498,33 +531,6 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         })
     }
 
-    /// [`Self::resume`], with the record's bytes handed to `f` before the reservation is answered:
-    /// a writer that seals its frame as it hands it back finds the record reserved once, where
-    /// [`Self::bytes_mut`] would take the hold to ask again. `f` runs outside the hold.
-    ///
-    /// # Safety
-    ///
-    /// As [`Self::resume`].
-    #[inline(never)]
-    pub unsafe fn resume_with<T>(
-        &self,
-        index: usize,
-        f: impl FnOnce(&mut [u8]) -> T,
-    ) -> Option<(Reservation, T)> {
-        let (at, room) = self.with_book(|book| book.reserved(index))?;
-        // SAFETY: the record is reserved, and by the caller's word no other reservation of it
-        // lives: its bytes are the writer's alone until it publishes or lets it go, which takes the
-        // reservation answered here.
-        let answer = f(unsafe { self.part(at, at.saturating_add(room)) });
-        let reservation = Reservation {
-            ring: self.address(),
-            index,
-            at,
-            room,
-        };
-        Some((reservation, answer))
-    }
-
     /// The bytes of `reservation`, written for as many calls as the batch in it stays open: none
     /// for a reservation this ring does not hold.
     pub fn bytes_mut<'r>(&'r self, reservation: &'r mut Reservation) -> &'r mut [u8] {
@@ -619,67 +625,82 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         self.with_book(|book| book.publish(&reservation, from, end, mark))
     }
 
-    /// [`Self::publish_marked`], and where the record then leads (nothing reserved or published
-    /// before it waits) and no reader is taking, its wire bytes handed to `write` at once, the
-    /// writer the ring's one reader for that call: a link that writes each frame as it is handed
-    /// back does not walk the ring from its first record again to find the one it just published.
-    /// `write` answers how many bytes it took, counted as [`Self::take_record_part`] counts them,
-    /// the rest staying first. Two takes of the hold, where the publish and a reader's take are
-    /// three, and a reader's question whether anything is owed one more.
+    /// Hand the reservation at `index` back as a frame: `seal` is handed its bytes and answers the
+    /// wire bytes `from .. end` among them, and where the record leads (nothing reserved or
+    /// published before it waits) and no reader is taking, those bytes go to `write` from where
+    /// they lie before the record is published, the writer the ring's one reader for the call.
+    /// `write` answers how many it took: a record taken whole is let go, and one the stream took
+    /// part of is published with those counted as taken, the rest first. A record that does not
+    /// lead is published to leave in its turn. Two takes of the hold either way; a frame the
+    /// stream takes as it is handed back is never walked as the first record. What became of it;
+    /// `None`, nothing published, where `index` names no reservation, and where `seal` refuses
+    /// the frame (`None`, or no byte), the reservation then let go.
+    ///
+    /// # Safety
+    ///
+    /// No other [`Reservation`] of that record lives: the one the writer was given was handed
+    /// back by the name it was lent under, and is not used again.
     #[inline(never)]
-    pub fn publish_through(
+    pub unsafe fn hand_through(
         &self,
-        reservation: Reservation,
-        from: usize,
-        end: usize,
+        index: usize,
         mark: u8,
+        seal: impl FnOnce(&mut [u8]) -> Option<(usize, usize)>,
         write: impl FnOnce(&[u8]) -> usize,
-    ) -> Through {
-        let end = min(end, reservation.room);
-        let from = min(from, end);
-        if from == end || reservation.ring != self.address() {
-            self.abort(reservation);
-            return Through {
-                published: 0,
-                taken: None,
-                owes: self.first_mark().is_some(),
-            };
-        }
+    ) -> Option<Through> {
         let reading = self.reading.take();
-        let (published, first, owes) = self.with_book(|book| {
-            let published = book.publish(&reservation, from, end, mark);
-            let first = book.first();
-            let leads = published != 0 && book.first == reservation.index;
-            (
-                published,
-                first.filter(|_| reading && leads),
-                first.is_some(),
-            )
-        });
-        let Some((at, to, _, _)) = first else {
-            if reading {
-                self.reading.store(false, Ordering::Release);
-            }
-            return Through {
+        let Some((at, room, leads)) = self.with_book(|book| book.lead_reserved(index)) else {
+            self.let_reading_go(reading);
+            return None;
+        };
+        let reservation = Reservation {
+            ring: self.address(),
+            index,
+            at,
+            room,
+        };
+        // SAFETY: the record is reserved, and by the caller's word no other reservation of it
+        // lives: its bytes are the writer's alone until it is published or let go below.
+        let sealed = seal(unsafe { self.part(at, at.saturating_add(room)) })
+            .map(|(from, end)| {
+                let end = min(end, room);
+                (min(from, end), end)
+            })
+            .filter(|(from, end)| from < end);
+        let Some((from, end)) = sealed else {
+            self.let_reading_go(reading);
+            self.abort(reservation);
+            return None;
+        };
+        if !(reading && leads) {
+            let (published, owes) = self.with_book(|book| {
+                let published = book.publish(&reservation, from, end, mark);
+                (published, book.first().is_some())
+            });
+            self.let_reading_go(reading);
+            return Some(Through {
                 published,
                 taken: None,
                 owes,
-            };
-        };
-        // SAFETY: the record is published and the oldest: the writer reaches none of it, and
-        // `reading` makes this the one reader until it is let go below.
-        let rest: &[u8] = unsafe { self.part(at, to) };
+            });
+        }
+        // SAFETY: the record leads and is still reserved, so no reader takes it, and `reading`
+        // keeps every other reader off the ring until it is let go below.
+        let rest: &[u8] = unsafe { self.part(at.saturating_add(from), at.saturating_add(end)) };
         let taken = min(write(rest), rest.len());
-        let whole = taken == rest.len();
-        let owes = self.with_book(|book| {
-            book.took(taken, whole);
-            book.first().is_some()
-        });
+        let owes = self.with_book(|book| book.hand_back(&reservation, from, end, mark, taken));
         self.reading.store(false, Ordering::Release);
-        Through {
-            published,
+        Some(Through {
+            published: rest.len(),
             taken: Some(taken),
             owes,
+        })
+    }
+
+    /// Let the reader's hold go where this call took it.
+    fn let_reading_go(&self, reading: bool) {
+        if reading {
+            self.reading.store(false, Ordering::Release);
         }
     }
 
@@ -1119,43 +1140,66 @@ mod tests {
         assert!(unsafe { ring.resume(0) }.is_none());
     }
 
-    /// A record published as it leads is handed to the writer's `write` at once and taken as far as
-    /// it took, the rest first; one published behind a record still reserved is not handed over and
-    /// is not owed until that record goes. Turned red by a record written through out of its turn,
-    /// a part write that loses the rest, or an answer of nothing owed with the rest still there.
+    /// A frame that leads is handed to the writer's `write` from its reservation and taken as far
+    /// as it took, the rest published first; one behind a record still reserved is published, not
+    /// handed over, and not owed until that record goes; one taken whole leaves no record. Turned
+    /// red by a frame written through out of its turn, a part write that loses the rest, or a
+    /// frame written whole that the ring keeps.
     #[test]
-    fn a_record_that_leads_is_written_through_as_it_is_published() {
+    fn a_leading_frame_is_written_from_its_reservation() {
         let mut bytes = [0u8; 32];
         let ring = Ring::over(&mut bytes);
-        let mut open = ring.reserve(8).expect("the open batch");
-        let mut behind = ring.reserve(4).expect("a frame behind it");
-        ring.bytes_mut(&mut behind)[..2].copy_from_slice(b"kk");
+        let open = ring.reserve(8).expect("the open batch").index();
+        let behind = ring.reserve(4).expect("a frame behind it").index();
         let mut handed = 0;
+        // SAFETY: each reservation is handed back once, by its place, and not used again.
+        let through = unsafe {
+            ring.hand_through(
+                behind,
+                0,
+                |room| {
+                    room[..2].copy_from_slice(b"kk");
+                    Some((0, 2))
+                },
+                |_| {
+                    handed += 1;
+                    2
+                },
+            )
+        };
         assert_eq!(
-            ring.publish_through(behind, 0, 2, 0, |_| {
-                handed += 1;
-                2
-            }),
-            Through {
+            through,
+            Some(Through {
                 published: 2,
                 taken: None,
                 owes: false
-            },
+            }),
             "behind the open batch, which is not published"
         );
         assert_eq!(handed, 0);
-        ring.bytes_mut(&mut open)[..4].copy_from_slice(b"open");
         let mut wire = Vec::new();
+        // SAFETY: as above.
+        let through = unsafe {
+            ring.hand_through(
+                open,
+                0,
+                |room| {
+                    room[..4].copy_from_slice(b"open");
+                    Some((0, 4))
+                },
+                |rest| {
+                    wire.extend_from_slice(&rest[..3]);
+                    3
+                },
+            )
+        };
         assert_eq!(
-            ring.publish_through(open, 0, 4, 0, |rest| {
-                wire.extend_from_slice(&rest[..3]);
-                3
-            }),
-            Through {
+            through,
+            Some(Through {
                 published: 4,
                 taken: Some(3),
                 owes: true
-            },
+            }),
             "the rest of it, and the frame behind it"
         );
         assert_eq!(wire, b"ope");
@@ -1167,18 +1211,35 @@ mod tests {
         assert_eq!(ring.take_record_part(|rest| rest.len()), 1);
         assert_eq!(next_record(&ring).as_deref(), Some(&b"kk"[..]));
         assert!(ring.is_empty());
-        let mut last = ring.reserve(4).expect("room");
-        ring.bytes_mut(&mut last)[..1].copy_from_slice(b"z");
+        let last = ring.reserve(4).expect("room").index();
+        let mut wire = Vec::new();
+        // SAFETY: as above.
+        let through = unsafe {
+            ring.hand_through(
+                last,
+                0,
+                |room| {
+                    room[1] = b'z';
+                    Some((1, 2))
+                },
+                |rest| {
+                    wire.extend_from_slice(rest);
+                    rest.len()
+                },
+            )
+        };
         assert_eq!(
-            ring.publish_through(last, 0, 1, 0, |rest| rest.len()),
-            Through {
+            through,
+            Some(Through {
                 published: 1,
                 taken: Some(1),
                 owes: false
-            },
+            }),
             "CONTROL: written whole, nothing is left"
         );
-        assert!(ring.is_empty() && ring.reserve(32).is_some());
+        assert_eq!(wire, b"z");
+        assert!(ring.is_empty() && !ring.holds_reservation());
+        assert!(ring.reserve(32).is_some(), "the whole ring back");
     }
 
     /// A reservation is granted at one ask only where nothing published waits for the reader, and
@@ -1206,32 +1267,107 @@ mod tests {
         ring.abort(granted);
     }
 
-    /// A record taken back by its place is handed to the writer with its bytes, the same bytes a
-    /// write through the reservation reaches. Turned red by bytes of another record, or a record
-    /// no longer reserved taken back.
+    /// A frame the seal refuses, or that holds no byte, is let go with nothing published or
+    /// written, a place that names no reservation hands nothing back, and a frame past its
+    /// reservation is cut to it. Turned red by a refused frame that keeps its room, or a record let
+    /// go handed back again.
     #[test]
-    fn a_record_taken_back_is_handed_over_with_its_bytes() {
+    fn a_frame_refused_at_its_hand_over_is_let_go() {
         let mut bytes = [0u8; 16];
         let ring = Ring::over(&mut bytes);
-        put(&ring, b"ab");
-        let held = ring.reserve(4).expect("room behind it");
-        let index = held.index();
-        // SAFETY: `held` is not used again: the one taken back stands for it.
-        let (mut again, len) = unsafe {
-            ring.resume_with(index, |room| {
-                room.copy_from_slice(b"cdef");
-                room.len()
-            })
+        let mut written = 0;
+        let refused = ring.reserve(16).expect("the whole ring").index();
+        // SAFETY: each reservation is handed back once, by its place, and not used again; the
+        // third call names one let go, which no reservation stands for.
+        unsafe {
+            assert_eq!(
+                ring.hand_through(
+                    refused,
+                    0,
+                    |_| None,
+                    |_| {
+                        written += 1;
+                        0
+                    }
+                ),
+                None
+            );
+            let empty = ring.reserve(16).expect("let go whole").index();
+            assert_eq!(
+                ring.hand_through(
+                    empty,
+                    0,
+                    |_| Some((3, 3)),
+                    |_| {
+                        written += 1;
+                        0
+                    }
+                ),
+                None,
+                "a frame of no byte"
+            );
+            assert_eq!(written, 0);
+            assert!(!ring.holds_reservation() && ring.is_empty());
+            assert_eq!(
+                ring.hand_through(empty, 0, |_| Some((0, 1)), |_| 1),
+                None,
+                "let go already"
+            );
+            let kept = ring
+                .reserve(16)
+                .expect("CONTROL: the whole ring again")
+                .index();
+            assert_eq!(
+                ring.hand_through(kept, 0, |_| Some((0, 20)), |rest| rest.len()),
+                Some(Through {
+                    published: 16,
+                    taken: Some(16),
+                    owes: false
+                }),
+                "cut to the reservation"
+            );
         }
-        .expect("reserved");
-        assert_eq!(len, 4);
-        assert_eq!(ring.bytes_mut(&mut again), b"cdef");
-        assert_eq!(again.index(), held.index());
-        assert_eq!(ring.commit(again, 4), 4);
-        // SAFETY: as above; the record is published, so nothing is taken back.
-        assert!(unsafe { ring.resume_with(index, |_| ()) }.is_none());
-        assert_eq!(next_record(&ring).as_deref(), Some(&b"ab"[..]));
-        assert_eq!(next_record(&ring).as_deref(), Some(&b"cdef"[..]));
+    }
+
+    /// The book is settled by each change that leaves a record gone: a frame behind records let go
+    /// out of their order leads once the last of them goes, and is written through. Turned red by a
+    /// let-go that leaves a gone record oldest, which the book, read as it is, would take as
+    /// leading.
+    #[test]
+    fn a_frame_leads_once_the_records_before_it_are_let_go() {
+        let mut bytes = [0u8; 16];
+        let ring = Ring::over(&mut bytes);
+        let first = ring.reserve(4).expect("room");
+        let second = ring.reserve(4).expect("room");
+        let third = ring.reserve(4).expect("room").index();
+        ring.abort(second);
+        ring.abort(first);
+        let mut wire = Vec::new();
+        // SAFETY: the reservation is handed back once, by its place, and not used again.
+        let through = unsafe {
+            ring.hand_through(
+                third,
+                0,
+                |room| {
+                    room.copy_from_slice(b"wxyz");
+                    Some((0, 4))
+                },
+                |rest| {
+                    wire.extend_from_slice(rest);
+                    rest.len()
+                },
+            )
+        };
+        assert_eq!(
+            through,
+            Some(Through {
+                published: 4,
+                taken: Some(4),
+                owes: false
+            })
+        );
+        assert_eq!(wire, b"wxyz");
+        assert!(ring.is_empty() && !ring.holds_reservation());
     }
 
     /// One writer and one reader on two threads pass every record, in order, through a ring far

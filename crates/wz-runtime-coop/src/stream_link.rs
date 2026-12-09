@@ -2888,7 +2888,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             ring.abort(slot);
             return LinkSendOutcome::Sent;
         }
-        // A frame that leads is written as it is published, the walk of what is owed
+        // A frame that leads is written from where it was sealed, the walk of what is owed
         // (`Self::write_owed`) left for what it does not settle: a unit of the framing's own the
         // stream took part of, which goes first, or what is still owed once the frame is written.
         let mut failed = None;

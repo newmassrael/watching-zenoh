@@ -227,7 +227,7 @@ impl<F: CellFlag> TxRegion<F> {
     /// bytes, and answers where the bytes to write lie
     /// ([`crate::stream_link::StreamFraming::seal`]). The record is marked `mark` for the link's
     /// writer, and where it leads, handed to `write` at once, which answers the bytes it took
-    /// ([`TxRing::publish_through`]). What became of it; `None`, the reservation let go, where
+    /// ([`TxRing::hand_through`]). What became of it; `None`, the reservation let go, where
     /// the frame is not inside it or `seal` refuses it.
     pub fn publish(
         &self,
@@ -240,22 +240,20 @@ impl<F: CellFlag> TxRegion<F> {
     ) -> Option<Through> {
         let index = usize::try_from(slot.0).ok()?;
         // SAFETY: as `Self::lent`'s: the session hands the name back once, to this call.
-        let (lent, sealed) = unsafe {
-            self.ring.resume_with(index, |bytes| {
-                let capacity = bytes.len();
-                start
-                    .checked_add(len)
-                    .filter(|&end| end <= capacity)
-                    .and_then(|end| seal(bytes, start, end))
-                    .filter(|&(from, to)| from < to && to <= capacity)
-            })
-        }?;
-        match sealed {
-            Some((from, to)) => Some(self.ring.publish_through(lent, from, to, mark, write)),
-            None => {
-                self.ring.abort(lent);
-                None
-            }
+        unsafe {
+            self.ring.hand_through(
+                index,
+                mark,
+                |bytes| {
+                    let capacity = bytes.len();
+                    start
+                        .checked_add(len)
+                        .filter(|&end| end <= capacity)
+                        .and_then(|end| seal(bytes, start, end))
+                        .filter(|&(from, to)| from < to && to <= capacity)
+                },
+                write,
+            )
         }
     }
 
