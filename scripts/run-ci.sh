@@ -18487,7 +18487,9 @@ _c1j_required_negs() {
 }
 
 layer_c1j_runtime_tokio_subset_behavior() {
-    local name feats expected got rc out seen=0
+    local name feats expected got rc out seen=0 failed=0
+    # Every subset is built and tested whatever the subsets before it did, so one red shows every
+    # red beside it.
     while IFS=$'\t' read -r name feats; do
         seen=$((seen + 1))
         expected=$(_c1j_required_negs "$name" | sort)
@@ -18500,7 +18502,8 @@ layer_c1j_runtime_tokio_subset_behavior() {
             if [ "$rc" -ne 0 ]; then
                 echo "  C1j FAIL: subset $name did not BUILD (exit $rc) — not a drift verdict:"
                 wz_build_evidence - 20 <<<"$out" | sed 's/^/      /'
-                return 1
+                failed=1
+                continue
             fi
             got=$(printf '%s' "$out" \
                 | sed -n 's/^session::tests::\(.*rejects_typed_and_emits_nothing_when_[a-z_]*\): test$/\1/p' \
@@ -18510,16 +18513,20 @@ layer_c1j_runtime_tokio_subset_behavior() {
                 echo "            (a guard was cfg-elided, renamed, or its gate widened)"
                 echo "    expected:"; printf '%s\n' "$expected" | sed 's/^/      /'
                 echo "    got:";      printf '%s\n' "$got" | sed 's/^/      /'
-                return 1
+                failed=1
+                continue
             fi
         fi
-        if ! (cd crates && cargo test -p wz-runtime-tokio --no-default-features --features "$feats" --quiet); then
+        if ! (cd crates && cargo test -p wz-runtime-tokio --no-default-features --features "$feats" \
+            --no-fail-fast --quiet); then
             echo "  C1j FAIL: wz-runtime-tokio subset $name behaviour tests failed"
-            return 1
+            failed=1
+            continue
         fi
         echo "  C1j wz-runtime-tokio subset $name tests OK${expected:+ (NEG set pinned)}"
     done < <(_wz_runtime_tokio_coherent_subsets)
     _wz_subset_floor C1j "$seen" || return 1
+    (( failed == 0 ))
 }
 
 # ─── Layer C4d — wz-runtime-tokio arbitrary-subset CLIPPY ────────────
