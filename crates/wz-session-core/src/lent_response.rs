@@ -1080,7 +1080,7 @@ mod tests {
         );
         let reply = ReplyParts {
             kind: PartsKind::Reply {
-                body: PartsBody::Put(b"ok"),
+                body: PartsBody::Put(crate::byte_run::RunRef::of(b"ok")),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
