@@ -209,11 +209,7 @@ impl Config {
 /// The door of a test's own handshake offer, which upstream's tests state through a transport
 /// manager's builder (`io/zenoh-transport/src/manager.rs` @
 /// `pub fn resolution(mut self, resolution: Resolution) -> Self {`) and no configuration key.
-#[cfg(all(
-    feature = "internal",
-    feature = "engine-coop",
-    not(feature = "engine-tokio")
-))]
+#[cfg(all(feature = "internal", feature = "engine-coop"))]
 impl Config {
     /// Have each link of the session opened with this configuration announce `offer`'s levels on
     /// its Init in place of the session's own. A second offer replaces the first; the default
@@ -361,11 +357,7 @@ pub(crate) struct ExtStatements {
     #[cfg(wz_engine)]
     policies: wz_session_core::policy_document::PolicySet,
     /// The levels the open's caller has each link's InitSyn announce in place of the session's.
-    #[cfg(all(
-        feature = "internal",
-        feature = "engine-coop",
-        not(feature = "engine-tokio")
-    ))]
+    #[cfg(all(feature = "internal", feature = "engine-coop"))]
     handshake_offer: wz_session_core::handshake_axes::HandshakeOffer,
     /// The transport the open's caller has every link of the session opened over.
     #[cfg(feature = "app-transport")]
