@@ -2690,7 +2690,7 @@ pub(crate) struct Takes {
     pub(crate) plans: core::sync::atomic::AtomicUsize,
     /// Of those, the puts sent from the put their plan prepared, with nothing of the session taken
     /// (`Session::put_prepared`).
-    #[cfg(wz_face_places)]
+    #[cfg(wz_prepared_puts)]
     pub(crate) prepared: core::sync::atomic::AtomicUsize,
     /// The keys the session's tables named for a plain put through a write filter.
     pub(crate) namings: core::sync::atomic::AtomicUsize,

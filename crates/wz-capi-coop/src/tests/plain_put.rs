@@ -548,7 +548,7 @@ fn way_on(engine: &Engine, router: &Router, key: &str) -> (KeyHold, FilterId) {
 /// Interest, and its session answers one only with `interest-answer` (`CatchAll`). Where it does,
 /// the filter opens at the first of the two declarations; the other moves what a plan stands on
 /// only at the step that reads it, so the puts made between two steps share one plan.
-fn way_with(
+pub(super) fn way_with(
     engine: &Engine,
     router: &Router,
     key: &str,
@@ -564,6 +564,26 @@ fn way_with(
     });
     router.send(Command::DeclareSubscriber(1, "demo/**"));
     until(engine, "the filter to open", || {
+        !engine.write_filter_active(filter)
+    });
+    engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
+    (hold, filter)
+}
+
+/// A second publisher's way, on the declared key `key` under `demo/`, beside one `way_with` made
+/// first: the router's subscriber that opened the first opens this one's filter too.
+#[cfg(all(wz_send_lock, feature = "listen"))]
+pub(super) fn another_way(
+    engine: &Engine,
+    key: &str,
+    params: PlainPutParams,
+) -> (KeyHold, FilterId) {
+    let hold = engine
+        .acquire_keyexpr(key)
+        .expect("a session with ids left declares");
+    let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+    let filter = filter_named(engine, key, &wire);
+    until(engine, "the second filter to open", || {
         !engine.write_filter_active(filter)
     });
     engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
@@ -664,20 +684,22 @@ fn the_puts_of_a_publisher_are_written_from_its_plan_while_it_stands() {
 }
 
 /// How many puts were sent as their plan prepared them, with nothing of the session taken.
-#[cfg(wz_face_places)]
-fn prepared(engine: &Engine) -> usize {
+#[cfg(wz_prepared_puts)]
+pub(super) fn prepared(engine: &Engine) -> usize {
     engine.takes.prepared.load(Ordering::SeqCst)
 }
 
-/// Where each face's leg is sent apart, the bare puts of a publisher after the first two are sent
-/// as the take of the second prepared them, with nothing of the session taken: the first plans
+/// Where each face's leg is sent apart, and where every face is sent under the session's send lock,
+/// the bare puts of a publisher after the first two are sent as the take of the second prepared
+/// them, with nothing of the session taken but the place they are sent under: the first plans
 /// its way under a take, the second is written from the plan under a take and prepares it, and
 /// each after it takes nothing and still reaches the router. A way stated again forgets what was
 /// prepared as its hold lets go, so the next two bare puts take the session again. CONTROL: a put
 /// that brings its own facts takes the session at each put and is never sent as prepared. Turned
 /// red by a prepared put sent under a take (`Session::put_prepared`), by one kept past a hold that
-/// moved its way (`PreparedPuts::forget_all`), or by one never kept (`Session::put_on_faces`).
-#[cfg(wz_face_places)]
+/// moved its way (`PreparedPuts::forget_all`), or by one never kept (`Session::put_on_faces`,
+/// `Session::put_leg`).
+#[cfg(wz_prepared_puts)]
 #[test]
 fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
     let router = Router::start(CatchAll::None);
