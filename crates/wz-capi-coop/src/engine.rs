@@ -3709,6 +3709,15 @@ pub(crate) struct LinkRooms<W> {
     /// table's lock, as a test reads it.
     #[cfg(all(test, feature = "std", wz_behind_waiters))]
     table_reads: core::sync::atomic::AtomicUsize,
+    /// Whether a send stands in the line of any face (`RoomTable::lined`), written under the
+    /// table's lock by every change of the lines and read without it: a send that asks the lines
+    /// where none stands in one is behind no send and takes no lock, as zenoh-pico's put takes
+    /// its transmit lock alone
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_flush_or_incr_batch`).
+    /// A hint, as every answer of the table is: a read that misses a join being made is one
+    /// ordered before that join, which the lock would allow as well.
+    #[cfg(wz_behind_waiters)]
+    lined: AtomicBool,
 }
 
 /// What the faces that are up name for a wait for their room, each at its face's place, and the
@@ -3856,6 +3865,17 @@ impl RoomTable {
         line.second = second;
     }
 
+    /// Whether a send stands in the line of any face that holds its place: a send in a line
+    /// counts in the line of each face it joined, a face's going drops its line's counts.
+    #[cfg(wz_behind_waiters)]
+    fn lined(&mut self) -> bool {
+        let mut every = DroppedOn::none(self.mark);
+        every.insert(usize::MAX);
+        // Read into a local, so no temporary of the tail borrows `every` past its drop.
+        let lined = self.held_of(&every).any(|(_, place)| place.line.counts());
+        lined
+    }
+
     /// Free every place, a place made on use kept for its next face.
     fn free_all(&mut self) {
         #[cfg(not(wz_on_use))]
@@ -3964,6 +3984,11 @@ impl FaceLine {
         } else {
             self.first != 0
         }
+    }
+
+    /// Whether the line counts a send in either generation.
+    const fn counts(&self) -> bool {
+        self.first != 0 || self.second != 0
     }
 
     /// Count a send in: in the served generation where no send waits, else in the other. The
@@ -4086,6 +4111,8 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
         let mut rooms = lock(&self.rooms.rooms);
         rooms.leave(&mut self.again.line, Some(no_room));
         rooms.join(&mut self.again.line, no_room);
+        self.rooms.relined(&mut rooms);
+        drop(rooms);
         self.again.faces = *no_room;
     }
 
@@ -4093,7 +4120,10 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
     /// generation it counted in moves on without it, and in no line after (`Line::lined`), passed
     /// over on no face.
     pub(crate) fn leave_every_line(&mut self) {
-        lock(&self.rooms.rooms).leave(&mut self.again.line, None);
+        let mut rooms = lock(&self.rooms.rooms);
+        rooms.leave(&mut self.again.line, None);
+        self.rooms.relined(&mut rooms);
+        drop(rooms);
         self.again.line.lined = false;
     }
 
@@ -4111,7 +4141,9 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
 #[cfg(wz_behind_waiters)]
 impl<W: LinkWaits> Drop for WaitingOnSet<'_, W> {
     fn drop(&mut self) {
-        lock(&self.rooms.rooms).leave(&mut self.again.line, None);
+        let mut rooms = lock(&self.rooms.rooms);
+        rooms.leave(&mut self.again.line, None);
+        self.rooms.relined(&mut rooms);
     }
 }
 
@@ -4233,6 +4265,8 @@ impl<W: LinkWaits> LinkRooms<W> {
             #[cfg(all(test, feature = "std", wz_behind_waiters))]
             core::ptr::addr_of_mut!((*at).table_reads)
                 .write(core::sync::atomic::AtomicUsize::new(0));
+            #[cfg(wz_behind_waiters)]
+            core::ptr::addr_of_mut!((*at).lined).write(AtomicBool::new(false));
             os::mutex_in(
                 NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).rooms)),
                 |rooms| rooms.write(RoomTable::over(places)),
@@ -4292,14 +4326,27 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// Let go of what the face at place `at` named: its link is lost, or the face has gone. Its
     /// place is free.
     pub(crate) fn forget(&self, at: usize) {
-        if let Some(place) = lock(&self.rooms).held(at) {
+        let mut rooms = lock(&self.rooms);
+        if let Some(place) = rooms.held(at) {
             *place = None;
         }
+        #[cfg(wz_behind_waiters)]
+        self.relined(&mut rooms);
     }
 
     /// Let go of what every face named: the faces' links are ended.
     pub(crate) fn forget_all(&self) {
-        lock(&self.rooms).free_all();
+        let mut rooms = lock(&self.rooms);
+        rooms.free_all();
+        #[cfg(wz_behind_waiters)]
+        self.relined(&mut rooms);
+    }
+
+    /// Write whether a send stands in a line (`Self::lined`) as `rooms`, the table held,
+    /// stands after a change of its lines.
+    #[cfg(wz_behind_waiters)]
+    fn relined(&self, rooms: &mut RoomTable) {
+        self.lined.store(rooms.lined(), Ordering::Release);
     }
 
     /// Mark each face of `set` as waited on for its room by a blocking send with nothing of the
@@ -4319,6 +4366,7 @@ impl<W: LinkWaits> LinkRooms<W> {
             lined: true,
         };
         rooms.join(&mut line, set);
+        self.relined(&mut rooms);
         drop(rooms);
         WaitingOnSet {
             rooms: self,
@@ -4341,8 +4389,16 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// face at place `at` for another's wait ahead of it there (`Line::behind_at`): the one rule
     /// a droppable send is dropped by (`BehindWaiters`) and a blocking one stands back by.
     #[cfg(wz_behind_waiters)]
-    #[inline(never)]
+    #[inline]
     pub(crate) fn behind(&self, at: usize, line: Option<&Line>) -> bool {
+        // A send in a line counts in its faces' lines: where none stands in one, none is behind.
+        self.lined.load(Ordering::Acquire) && self.behind_in_table(at, line)
+    }
+
+    /// [`Self::behind`] read off the table, under its lock.
+    #[cfg(wz_behind_waiters)]
+    #[inline(never)]
+    fn behind_in_table(&self, at: usize, line: Option<&Line>) -> bool {
         #[cfg(all(test, feature = "std"))]
         self.read_table();
         let Some(place) = lock(&self.rooms).place(at).flatten() else {
@@ -4356,6 +4412,10 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// before it takes the session's lock (`Session::behind_waiting_sends`).
     #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
     pub(crate) fn waited(&self) -> DroppedOn {
+        if !self.lined.load(Ordering::Acquire) {
+            // Empty, so the mark it is read as of is never asked.
+            return DroppedOn::none(0);
+        }
         #[cfg(all(test, feature = "std"))]
         self.read_table();
         let mut rooms = lock(&self.rooms);
