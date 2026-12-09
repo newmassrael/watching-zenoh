@@ -15440,39 +15440,49 @@ layer_c1by_replay_engine() {
 # workspace-unified one), and pin the SET of oracle test names (R311y634 — a SET,
 # never a count).
 layer_c1bx_tls_record_oracle() {
-    local listing missing name
-    (cd crates && cargo clippy -p wz-tls-record --all-targets --quiet -- -D warnings) || return 1
-
-    (cd crates && cargo test -p wz-tls-record --quiet) || {
-        echo "  C1bx FAIL: wz-tls-record does not pass in isolation"; return 1; }
-
-    listing="$(cd crates && cargo test -p wz-tls-record --test end_to_end -- --list 2>/dev/null)" \
-        || { echo "  C1bx FAIL: the oracle tests did not list"; return 1; }
-    missing=0
-    for name in \
-        a_captured_tls_flow_is_decrypted_with_the_captures_own_key_log \
-        a_mid_session_flow_keeps_its_records_and_cannot_be_matched_to_a_log \
-        a_pcapng_carrying_its_own_key_log_decrypts_through_the_public_path \
-        a_pcapng_whose_key_log_is_for_another_connection_says_which_refusal_it_is \
-        a_capture_of_a_full_handshake_finds_the_epoch_boundary_by_trial \
-        the_server_direction_decrypts_with_its_own_secret \
-        a_session_that_rekeys_decrypts_past_the_update \
-        a_hole_desynchronises_the_numbering_and_the_reader_resynchronises \
-        a_resumed_sessions_early_data_decrypts_as_the_first_epoch \
-        the_server_direction_has_no_early_epoch \
-        a_hole_across_a_key_change_is_recovered_in_the_new_epoch \
-        a_record_that_opens_under_nothing_leaves_the_epoch_where_it_was \
-        a_half_key_log_names_the_direction_rather_than_the_epoch \
-        a_key_update_message_confirms_the_epoch_change_the_trial_found \
-        an_epoch_change_with_no_announcement_is_counted_and_not_confirmed
-    do
-        grep -qF "$name: test" <<<"$listing" || {
-            echo "  C1bx FAIL: $name is absent from the oracle target"
-            missing=1
-        }
-    done
-    [[ $missing -eq 0 ]] || return 1
-
+    _c1bx_cargo() {
+        (cd crates && cargo "$@")
+    }
+    # Runs a check and, when it fails, says which with the reason given first.
+    _c1bx_said() {
+        local why="$1"
+        shift
+        "$@" || { echo "  C1bx FAIL: $why"; return 1; }
+    }
+    # Each pinned set lists its target and requires every name in it, so a dropped witness reds
+    # even while the suite that holds the rest stays green.
+    _c1bx_pinned() {
+        local listing="$1" absent="$2" name missing=0
+        shift 2
+        for name in "$@"; do
+            grep -qF "$name: test" <<<"$listing" || {
+                echo "  C1bx FAIL: $name is absent $absent"
+                missing=1
+            }
+        done
+        [[ $missing -eq 0 ]]
+    }
+    _c1bx_oracle_set() {
+        local listing
+        listing="$(_c1bx_cargo test -p wz-tls-record --test end_to_end -- --list 2>/dev/null)" \
+            || { echo "  C1bx FAIL: the oracle tests did not list"; return 1; }
+        _c1bx_pinned "$listing" "from the oracle target" \
+            a_captured_tls_flow_is_decrypted_with_the_captures_own_key_log \
+            a_mid_session_flow_keeps_its_records_and_cannot_be_matched_to_a_log \
+            a_pcapng_carrying_its_own_key_log_decrypts_through_the_public_path \
+            a_pcapng_whose_key_log_is_for_another_connection_says_which_refusal_it_is \
+            a_capture_of_a_full_handshake_finds_the_epoch_boundary_by_trial \
+            the_server_direction_decrypts_with_its_own_secret \
+            a_session_that_rekeys_decrypts_past_the_update \
+            a_hole_desynchronises_the_numbering_and_the_reader_resynchronises \
+            a_resumed_sessions_early_data_decrypts_as_the_first_epoch \
+            the_server_direction_has_no_early_epoch \
+            a_hole_across_a_key_change_is_recovered_in_the_new_epoch \
+            a_record_that_opens_under_nothing_leaves_the_epoch_where_it_was \
+            a_half_key_log_names_the_direction_rather_than_the_epoch \
+            a_key_update_message_confirms_the_epoch_change_the_trial_found \
+            an_epoch_change_with_no_announcement_is_counted_and_not_confirmed
+    }
     # R311y698 (§1.2a) — the QUIC CONNECTION READER, pinned as its own SET.
     #
     # These live in the LIB target rather than the oracle one, because what they
@@ -15482,42 +15492,42 @@ layer_c1bx_tls_record_oracle() {
     # the oracle set above, and stating the split is the point -- a round that
     # dropped one of these would leave the wiring ungated while rustls kept
     # agreeing about the parts that were never in question.
-    listing="$(cd crates && cargo test -p wz-tls-record --lib -- --list 2>/dev/null)" \
-        || { echo "  C1bx FAIL: the library tests did not list"; return 1; }
-    for name in \
-        quic::connection::tests::a_connection_is_followed_from_its_connection_id_to_a_one_rtt_stream \
-        quic::connection::tests::a_short_header_needs_a_length_only_the_handshake_states \
-        quic::connection::tests::a_mid_connection_capture_opens_on_a_declared_length_and_never_on_a_guess \
-        quic::connection::tests::a_mid_connection_capture_follows_a_key_update \
-        quic::connection::tests::a_rekeyed_connection_on_the_second_suite_is_followed_too \
-        quic::connection::tests::two_key_updates_on_the_second_suite_walk_every_rung \
-        quic::connection::tests::a_datagram_that_coalesces_two_packets_opens_both \
-        quic::connection::tests::a_space_with_no_key_is_refused_differently_from_a_key_that_failed \
-        quic::connection::tests::a_rekeyed_connection_is_followed_into_the_next_generation \
-        quic::connection::tests::the_sequence_table_is_bounded_and_says_what_it_refused \
-        quic::connection::tests::the_quic_client_hello_offset_is_the_tls_one_without_a_record_header \
-        quic::connection::tests::a_retry_packet_is_refused_by_name_and_not_as_a_truncation \
-        quic::connection::tests::an_unsupported_version_is_named_before_its_type_bits_are_walked \
-        quic::frame_tests::every_frame_type_in_the_table_is_walked_past_to_the_stream_behind_it \
-        quic::frame_tests::a_datagram_frame_is_application_bytes_with_no_stream
-    do
-        grep -qF "$name: test" <<<"$listing" || {
-            echo "  C1bx FAIL: $name is absent from the wz-tls-record lib target"
-            missing=1
-        }
-    done
-    [[ $missing -eq 0 ]] || return 1
-
+    _c1bx_lib_set() {
+        local listing
+        listing="$(_c1bx_cargo test -p wz-tls-record --lib -- --list 2>/dev/null)" \
+            || { echo "  C1bx FAIL: the library tests did not list"; return 1; }
+        _c1bx_pinned "$listing" "from the wz-tls-record lib target" \
+            quic::connection::tests::a_connection_is_followed_from_its_connection_id_to_a_one_rtt_stream \
+            quic::connection::tests::a_short_header_needs_a_length_only_the_handshake_states \
+            quic::connection::tests::a_mid_connection_capture_opens_on_a_declared_length_and_never_on_a_guess \
+            quic::connection::tests::a_mid_connection_capture_follows_a_key_update \
+            quic::connection::tests::a_rekeyed_connection_on_the_second_suite_is_followed_too \
+            quic::connection::tests::two_key_updates_on_the_second_suite_walk_every_rung \
+            quic::connection::tests::a_datagram_that_coalesces_two_packets_opens_both \
+            quic::connection::tests::a_space_with_no_key_is_refused_differently_from_a_key_that_failed \
+            quic::connection::tests::a_rekeyed_connection_is_followed_into_the_next_generation \
+            quic::connection::tests::the_sequence_table_is_bounded_and_says_what_it_refused \
+            quic::connection::tests::the_quic_client_hello_offset_is_the_tls_one_without_a_record_header \
+            quic::connection::tests::a_retry_packet_is_refused_by_name_and_not_as_a_truncation \
+            quic::connection::tests::an_unsupported_version_is_named_before_its_type_bits_are_walked \
+            quic::frame_tests::every_frame_type_in_the_table_is_walked_past_to_the_stream_behind_it \
+            quic::frame_tests::a_datagram_frame_is_application_bytes_with_no_stream
+    }
+    _runci_legs_open C1bx || return 1
+    _runci_leg clippy-tls-record-alltargets -- \
+        _c1bx_cargo clippy -p wz-tls-record --all-targets --quiet -- -D warnings
+    _runci_leg test-tls-record -- _c1bx_said "wz-tls-record does not pass in isolation" \
+        _c1bx_cargo test -p wz-tls-record --no-fail-fast --quiet
+    _runci_leg oracle-set -- _c1bx_oracle_set
+    _runci_leg lib-set -- _c1bx_lib_set
     # R311y698 — and the FIXTURE feature builds on its own. Feature unification
     # means `cargo test -p wz-analyze` turns it on and nothing else does, so a
     # break inside `quic::fixture` would surface only through another crate's
     # lane. `a lane must compile the feature alone` is this workspace's own
     # measured rule.
-    (cd crates && cargo test -p wz-tls-record --features fixtures --quiet) || {
-        echo "  C1bx FAIL: wz-tls-record does not pass with the fixtures feature alone"
-        return 1
-    }
-
+    _runci_leg test-tls-record.fixtures -- \
+        _c1bx_said "wz-tls-record does not pass with the fixtures feature alone" \
+        _c1bx_cargo test -p wz-tls-record --features fixtures --no-fail-fast --quiet
     # R311y708 — AND THE OTHER SIDE OF THE ISOLATION THIS LANE CHOSE. The lane
     # above builds `-p` on purpose, so its feature resolution is the crate's own.
     # That is exactly one of the two resolutions this crate is compiled under,
@@ -15536,12 +15546,10 @@ layer_c1bx_tls_record_oracle() {
     # for lanes), and it costs seconds because only rustls and this crate rebuild
     # -- the workspace lane that would otherwise be the only witness costs
     # minutes and lives on a runner.
-    (cd crates && cargo test -p wz-tls-record --features rustls/tls12 --all-targets --quiet) || {
-        echo "  C1bx FAIL: wz-tls-record does not build where the workspace's rustls has tls12"
-        return 1
-    }
-
-    echo "  C1bx: the decryptor is checked against rustls and the SET is pinned"
+    _runci_leg test-tls-record-alltargets.rustls-tls12 -- \
+        _c1bx_said "wz-tls-record does not build where the workspace's rustls has tls12" \
+        _c1bx_cargo test -p wz-tls-record --features rustls/tls12 --all-targets --no-fail-fast --quiet
+    _runci_legs_close
 }
 
 # ── R311y710/y711 (§1.2a) — Layer C1bz: the DOCS resolve, workspace-wide.
