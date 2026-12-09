@@ -1883,6 +1883,11 @@ pub enum KeyWireFormRefused {
 }
 
 impl From<TransportRefusal> for OpenError {
+    // Out of line where the open's ports make the refusal twice beside the end of a walk
+    // (`open_ports` under listen): one body rather than a copy of the match in each, measured
+    // 254 B less in the peer image. Without listen the walk's end alone makes it, where the call
+    // was measured 10 B more in the client image.
+    #[cfg_attr(feature = "listen", inline(never))]
     fn from(refused: TransportRefusal) -> Self {
         match refused {
             TransportRefusal::NoEndpoint => OpenError::NoEndpoint,
