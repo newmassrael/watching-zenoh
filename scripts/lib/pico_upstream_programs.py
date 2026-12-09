@@ -1410,18 +1410,30 @@ HOST_CANNOT = 0.25
 # Where only one play of a pair fails, the chance it is the library's when the library's odds of
 # failing are nine times the control's.
 LIBRARY_WORSE = 0.9
-_MSVC_C_INIT = ("{path} initializes a file-scope pointer from another, which C does not take as a "
-                "constant and MSVC's cl refuses (C2099), whatever header it is compiled against")
+# The line of each example MSVC's cl cannot compile, at the pin, and its text: a pointer at file scope
+# initialized from another, which C does not take as a constant expression and cl refuses (C2099),
+# whatever header the example is compiled against. The selftest holds each line to the vendored tree.
+MSVC_C_INIT_SITES = {
+    "examples/unix/c11/z_queryable_attachment.c": (29, "char *value = default_value;"),
+    "examples/unix/c11/z_queryable_channel.c": (24, "char *value = default_value;"),
+}
+
+
+def _msvc_c_init(path: str) -> str:
+    line, text = MSVC_C_INIT_SITES[path]
+    return (f"`vendor/zenoh-pico/{path}:{line}` (`{text}`) initializes a file-scope pointer from another, "
+            f"which C does not take as a constant and MSVC's cl refuses (C2099), whatever header it is "
+            f"compiled against")
 HOST_CANNOT_CARRY = {
     ("windows", "tests/z_perf_tx"): _PERF_END,
     ("windows", "tests/z_perf_rx"): _PERF_END,
     ("windows", "tests/z_test_peer_multicast"): "zenoh-pico's four multicast peers end in a fail-fast abort "
                                                 "(0xC0000409) while they query each other on this host",
-    ("windows", "c11/z_get_attachment"): _MSVC_C_INIT.format(path="examples/unix/c11/z_queryable_attachment.c"),
-    ("windows", "c11/z_queryable_attachment"): _MSVC_C_INIT.format(path="examples/unix/c11/z_queryable_attachment.c"),
-    ("windows", "c11/z_queryable_channel"): _MSVC_C_INIT.format(path="examples/unix/c11/z_queryable_channel.c"),
+    ("windows", "c11/z_get_attachment"): _msvc_c_init("examples/unix/c11/z_queryable_attachment.c"),
+    ("windows", "c11/z_queryable_attachment"): _msvc_c_init("examples/unix/c11/z_queryable_attachment.c"),
+    ("windows", "c11/z_queryable_channel"): _msvc_c_init("examples/unix/c11/z_queryable_channel.c"),
     ("windows", "scripts/attachment/query_and_queryable"):
-        _MSVC_C_INIT.format(path="examples/unix/c11/z_queryable_attachment.c"),
+        _msvc_c_init("examples/unix/c11/z_queryable_attachment.c"),
 }
 
 
@@ -3473,10 +3485,13 @@ class Network:
     why: str = ""
 
 
-def linux_network() -> Network:
-    """The network a Linux host gives the scenarios: its own inside a sandbox already, a sandbox when
-    `netns_sandbox_probe` says one can be made here, the host's shared one otherwise."""
-    if os.environ.get("WZ_NETNS_SANDBOX") == "1":
+def linux_network(environ: dict[str, str] | None = None) -> Network:
+    """The network a Linux host gives the scenarios: its own inside a sandbox already or on a hosted
+    runner, which holds nothing but this run (as `scripts/run-ci.sh` leaves its pico legs there), a
+    sandbox when `netns_sandbox_probe` says one can be made here, the host's shared one otherwise.
+    `environ` is the process's environment unless given."""
+    env = os.environ if environ is None else environ
+    if env.get("WZ_NETNS_SANDBOX") == "1" or env.get("GITHUB_ACTIONS") == "true":
         return Network("own")
     probe = subprocess.run(["bash", "-c", 'source "$1" && netns_sandbox_probe; rc=$?; echo "$NETNS_TOPOLOGY_WHY"; '
                             'exit $rc', "netns-probe", str(TOPOLOGY)], stdout=subprocess.PIPE,
@@ -3967,6 +3982,16 @@ def selftest() -> int:
 
     findings = table_findings(PICO)
     expect("the table holds against the vendored tree", findings == [], findings)
+    if (PICO / "CMakeLists.txt").is_file():
+        moved = {path: (line, text) for path, (line, text) in MSVC_C_INIT_SITES.items()
+                 if (PICO / path).read_text(encoding="utf-8").splitlines()[line - 1].strip() != text}
+        expect("each line cited as one MSVC's cl cannot compile reads its text in the vendored tree", not moved, moved)
+    expect("each scenario declared not carried for MSVC's C2099 cites the line in the vendored tree",
+           all(any(f"vendor/zenoh-pico/{path}:{line}`" in why for path, (line, _) in MSVC_C_INIT_SITES.items())
+               for why in HOST_CANNOT_CARRY.values() if "C2099" in why))
+    expect("a hosted runner and a sandbox already entered are the run's own network, with no probe",
+           linux_network({"GITHUB_ACTIONS": "true"}) == Network("own")
+           and linux_network({"WZ_NETNS_SANDBOX": "1"}) == Network("own"))
     expect("the programs left out for zenoh-pico's private layer are the three API tests that read it",
            private_internals() == {"tests/z_api_admin_space_test.c", "tests/z_api_source_info_test.c",
                                    "tests/z_api_timestamp_test.c"}, private_internals())

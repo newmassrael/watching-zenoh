@@ -12682,6 +12682,36 @@ layer_z8_upstream_suite() {
     _runci_legs_close
 }
 
+# ─── Layer Zpu — zenoh-pico's own programs on the library, on Linux ─────────
+#
+# zenoh-pico's API tests, its other test programs, its examples and its test scripts on the POSIX
+# library without std of the release profile, each against zenoh-pico's own counterparts through a
+# stock zenohd, zenoh-pico in the library's place first as the control
+# (scripts/pico-upstream-programs.sh over scripts/lib/pico_upstream_programs.py; release-proof row
+# L23). It is where the scenarios a Windows host cannot carry are judged on the library: zenoh-pico
+# itself fails them there (HOST_CANNOT_CARRY: the perf pair, the multicast peer test, the examples
+# MSVC's cl cannot compile), so the Windows night reads the host and not the library, and this
+# host carries them. The run provides its router, its Mbed TLS and its kconfiglib itself, each by
+# the script that owns its pin, and ends its last play before the deadline
+# (`WZ_PICO_UPSTREAM_SECONDS` from the layer's start, 6600 when unset), so the limit never cuts a
+# play. Opt-in on a machine: it needs the network (the router's source is cloned) and over an hour.
+# The nightly lane names it (`--layer Zpu`); a person asks with `WZ_RUN_LAYER_ZPU=1`.
+layer_zpu_pico_upstream_linux() {
+    if [[ "$ONLY_LAYER" != "Zpu" && "${WZ_RUN_LAYER_ZPU:-0}" -ne 1 ]]; then
+        echo "Layer Zpu SKIP (opt-in: needs the network and over an hour; --layer Zpu or WZ_RUN_LAYER_ZPU=1)"
+        return 0
+    fi
+    local seconds="${WZ_PICO_UPSTREAM_SECONDS:-6600}"
+    if [[ ! "$seconds" =~ ^[1-9][0-9]*$ ]]; then
+        echo "  Zpu FAIL: WZ_PICO_UPSTREAM_SECONDS is a whole number of seconds, not '$seconds'" >&2
+        return 1
+    fi
+    local until=$(( $(date +%s) + seconds ))
+    _runci_legs_open Zpu || return 1
+    _runci_leg run -- bash scripts/pico-upstream-programs.sh host-peer-ext-admin -- --until "$until"
+    _runci_legs_close
+}
+
 # ─── Layer C1co — the pico client-only build dials a listener ──────────
 #
 # The pico build without `peer` opens a client session to a node that listens: it publishes to
@@ -29350,6 +29380,7 @@ run_layer C1cs layer_c1cs_capability_cost || overall=1
 run_layer C1tw layer_c1tw_twin_jobs || overall=1
 run_layer C1pl layer_c1pl_pinned_library || overall=1
 run_layer Z8 layer_z8_upstream_suite || overall=1
+run_layer Zpu layer_zpu_pico_upstream_linux || overall=1
 run_layer C1co layer_c1co_pico_client_dials_a_listener || overall=1
 run_layer C1p32 layer_c1p32_pico_i686 || overall=1
 run_layer C1nh layer_c1nh_no_heap_after_open || overall=1

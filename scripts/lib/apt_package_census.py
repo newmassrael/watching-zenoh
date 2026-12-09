@@ -200,6 +200,9 @@ _add("bubblewrap", "Layer C1ob builds every consumer bundle in a bwrap sandbox w
 _add("valgrind", "Layer C1cc runs zenoh-c's two leak programs as upstream's CMake does, through "
      "its `run_leak_check.sh` under valgrind (`z_leak_pub_sub_test`, "
      "`z_leak_queryable_get_test`); the job sets WZ_C1CC_REQUIRE.", ["capi-c-arms"])
+_add("valgrind", "Layer Zpu plays zenoh-pico's leak script (tests/memory_leak.py), which runs its "
+     "programs under valgrind and holds them to its report; a host without it measures nothing "
+     "of that case (pico_upstream_programs.py VALGRIND).", ["pico-upstream-linux"])
 
 
 # bindgen, which is where libclang is consumed. 25.2 MB of a 32.3 MB job, and
