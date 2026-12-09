@@ -17579,15 +17579,9 @@ layer_c1bh_cargo_test_storage_host_dir() {
         && cargo clippy -p wz-ap-demo --quiet -- -D warnings)
 }
 layer_c2_cargo_clippy() {
-    # R2275 (item 615) — `legs` is why this lane's pass is evidence. Every
-    # invocation below is `--quiet` and a clean clippy prints nothing, so before
-    # this counter the lane's whole output on a hosted runner was the ONE
-    # `C2 deploy SKIP` line: MEASURED on run 33568402673, where the reading
-    # classified C2 DECLINED — "the lane ran nothing" — in both jobs that ran
-    # it, while a full workspace clippy had in fact just succeeded. The counter
-    # is incremented only after an invocation actually returns 0, so the number
-    # it reports cannot outlive the work.
-    local legs=0
+    # R2275 (item 615) — every invocation below is `--quiet` and a clean clippy
+    # prints nothing, so the lane's evidence is the line the ledger's close prints:
+    # how many legs ran and passed, which no leg that did not run can add to.
     # Stage 4b — exclude wz-session-lwip (no_std-engine crate, mutually
     # exclusive with tokio's http-send in a unified graph; isolated clippy
     # is in Layer C1m). Stage 5 — exclude wz-mcu-session-acceptor for the
@@ -17597,15 +17591,22 @@ layer_c2_cargo_clippy() {
     # feature-unification reason (isolated clippy in C1s). Same rationale as
     # the C1 exclude, and since R2940 the same derived no_std set.
     local nostd excludes=()
-    nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
-    for member in $nostd; do excludes+=(--exclude "$member"); done
-    (cd crates && cargo clippy --workspace --all-targets "${excludes[@]}" \
-        --exclude wz-runtime-tokio-multicast-tests --quiet -- -D warnings) || return 1
-    legs=$((legs + 1))
+    _c2_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _c2_excludes() {
+        local member
+        nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
+        for member in $nostd; do excludes+=(--exclude "$member"); done
+    }
+    _runci_legs_open C2 || return 1
+    _runci_leg nostd-members -- _c2_excludes
+    _runci_leg clippy-workspace --after nostd-members -- \
+        _c2_cargo clippy --workspace --all-targets "${excludes[@]}" --exclude wz-runtime-tokio-multicast-tests --quiet -- -D warnings
     # The mcu-qemu deploy arm that sat here is Layer C2m (R3416): it SKIPped
     # wherever C2 ran, since no job running C2 installs `arm-none-eabi-gcc`, so
     # the deploy crate was linted by nothing while this lane passed.
-    _runci_lane_did C2 "$legs" "clippy run(s)"
+    _runci_legs_close
 }
 
 # ─── Layer C2m — the mcu-qemu deploy crate under clippy ──────────────
