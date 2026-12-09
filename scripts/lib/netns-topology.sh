@@ -324,26 +324,30 @@ netns_topology_probe() {
 # function `netns_net_<name>` here, run with the namespace's privilege inside the new stack.
 # Its failure is a DEFECT (4): the namespace was made and the profile would not build in it.
 
-# multicast-loopback: every group on one device. `lo` is up with multicast on, and the IPv4 and
-# IPv6 multicast ranges are routed to it ahead of any other device, so a datagram sent to a
-# group loops back to every member in this stack and to nothing outside it, and
-# `IP_MULTICAST_ALL` sees every group on the one device. The default-route device of the
-# sandbox (`wzhost0`) is there too, for a program that needs a default route to start.
+# multicast-loopback: every group on one device, the stack's default-route device `wzhost0` (a
+# dummy with multicast on), so a datagram sent to a group loops back to every member in this
+# stack and to nothing outside it. The device is the default route's because a socket that
+# joins or sends with no interface named is put on the route's device, and a scouting socket
+# joins on the interfaces it lists, which leave out the loopback: both must land on the one
+# device every sender uses, or a group member and a sender meet on different devices. `lo` has
+# multicast on as well, for a program pinned to it (`#iface=lo`, zenoh-pico's own CI). With
+# every group on one device, `IP_MULTICAST_ALL` sees every group a socket of the stack joined.
 netns_net_multicast_loopback() {
     if ! ip link set lo up 2>/dev/null || ! ip link set lo multicast on 2>/dev/null; then
         NETNS_TOPOLOGY_WHY="\`lo\` would not come up with multicast on"
         return 4
     fi
-    if ! ip link show wzhost0 >/dev/null 2>&1; then
-        _netns_sandbox_host_side || true
+    if ! ip link show wzhost0 >/dev/null 2>&1 && ! _netns_sandbox_host_side; then
+        NETNS_TOPOLOGY_WHY="no default-route device \`wzhost0\` could be made (a dummy device)"
+        return 4
     fi
-    if ! ip route replace 224.0.0.0/4 dev lo metric 1 2>/dev/null; then
-        NETNS_TOPOLOGY_WHY="\`ip route replace 224.0.0.0/4 dev lo\` failed"
+    if ! ip route replace 224.0.0.0/4 dev wzhost0 metric 1 2>/dev/null; then
+        NETNS_TOPOLOGY_WHY="\`ip route replace 224.0.0.0/4 dev wzhost0\` failed"
         return 4
     fi
     if [[ -d /proc/sys/net/ipv6 ]] \
-        && ! ip -6 route replace multicast ff00::/8 dev lo table local metric 1 2>/dev/null; then
-        NETNS_TOPOLOGY_WHY="\`ip -6 route replace multicast ff00::/8 dev lo table local\` failed"
+        && ! ip -6 route replace multicast ff00::/8 dev wzhost0 table local metric 1 2>/dev/null; then
+        NETNS_TOPOLOGY_WHY="\`ip -6 route replace multicast ff00::/8 dev wzhost0 table local\` failed"
         return 4
     fi
     return 0

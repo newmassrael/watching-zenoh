@@ -167,14 +167,18 @@ tests).
 
 | network | built by | what the stack holds | capabilities |
 |---|---|---|---|
-| `multicast-loopback` | `netns_net_multicast_loopback` | `lo` up with multicast on; `224.0.0.0/4` and `ff00::/8` routed to `lo`, so every group is on one device; the sandbox's dummy default-route device `wzhost0` | NET_ADMIN |
+| `multicast-loopback` | `netns_net_multicast_loopback` | the default-route device `wzhost0` (a dummy, multicast on) carries `224.0.0.0/4` and `ff00::/8`, so every group is on one device, the one an unpinned sender and an unpinned or listed join both use; `lo` multicast on for a program pinned to it | NET_ADMIN |
 | `multicast-loopback+pairs` | the same, then the test's own `NetnsPair` | the above, plus veth pairs the test builds inside it | NET_ADMIN, SYS_ADMIN |
 | `raw-ethernet` | the same | the above, with raw sockets allowed | NET_ADMIN, NET_RAW |
 
-Three points are still to measure. Delivery inside the sandbox could not be measured from a coding
-session: the guard refuses `netns-sandbox.sh`. The other two are the IPv6 route on `lo` and
-whether the `IP_MULTICAST_ALL` arm holds with every group on `lo`. Step N2 measures all three
-with the first tests that use the profile.
+Measured on the first tests in it (N2, by name, on the host where Layer M failed): the
+groups were first routed to `lo`. A wz scouting responder then saw no Scout, because a scouting
+socket joins on the interfaces it lists, and those leave the loopback out, while the sender left by
+`lo`. Routed to the default-route device, the join and the send meet. Two tests remain red in the
+network, and the network is not why: `scouting_socket_move_loopback`'s `IP_MULTICAST_ALL` arm and its
+`#join=` arm. A scouting socket binds the group address on unix (`RxBind::Group`), so it never
+receives a datagram for another group, whatever the memberships. The hosted run is red on the
+first arm too.
 
 ### Which test needs which network (Layer M, 2026-12-09)
 
