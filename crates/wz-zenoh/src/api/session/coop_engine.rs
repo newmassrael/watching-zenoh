@@ -300,8 +300,9 @@ pub(super) type Hold = EngineHold<Session<links::Links, host::Clock>>;
 pub(super) struct CoopSession {
     /// What the session finds over the host's sockets for its life: declared first, so its
     /// thread, which holds the engine, ends before the keep-alives stop and the drive closes the
-    /// session.
-    _scouted: Scouted,
+    /// session. `None` for a session its driver turns over the program's transport, which finds
+    /// what its turns bring up and holds no window on the host's clock.
+    _scouted: Option<Scouted>,
     /// Dropped before the drive: the keep-alives stop before the drive closes the session. `None`
     /// for a session opened for a driver of the program's, whose driver makes the keep-alives'
     /// turns.
@@ -360,6 +361,12 @@ impl CoopSession {
         // refused in upstream's words first, as upstream's runtime refuses it before it runs any
         // role.
         refuse_unrouted_router(mode, CoopBuild::CARRIES.router_node)?;
+        // What the program's transport cannot carry is refused before anything is bound or
+        // dialled, as the other ABIs refuse it.
+        #[cfg(feature = "app-transport")]
+        if config.transport().is_some() {
+            refuse_uncarried_by_the_transport(&plan)?;
+        }
         plan.refuse_uncarried_south(role, CoopBuild::CARRIES.router_node)
             .map_err(open_document::refusal_error)?;
         open_document::refuse_unmapped::<ZenohCoop>(&plan.ignored, &document, SESSION_REACH)?;
@@ -397,7 +404,19 @@ impl CoopSession {
         };
         // The links are made of the plan's certificate material, which the engine's config does
         // not carry: material that cannot make a channel refuses the open here.
-        let session_links = links::made(&plan, &host::clock())?;
+        let session_links = links::made(
+            &plan,
+            &host::clock(),
+            #[cfg(feature = "app-transport")]
+            config.transport(),
+        )?;
+        // A session its driver turns over the program's transport is opened only as far as its
+        // first dial is begun: the program's stack moves only while the program runs, so the
+        // driver's turns complete the handshake, and no thread of the library's waits for it.
+        #[cfg(all(feature = "app-transport", feature = "program-driver"))]
+        let program_turns = config.transport().is_some() && turned_by == super::TurnedBy::Driver;
+        #[cfg(not(all(feature = "app-transport", feature = "program-driver")))]
+        let program_turns = false;
         // The key ids the configuration's `zext/key-ids` states, which a link names keys by where
         // its form says so. The plan's document is zenoh's configuration alone, so they are read
         // off the member. A build without the capability hands none, and the engine refuses any
@@ -452,6 +471,7 @@ impl CoopSession {
         };
         // The arena in the system's fresh pages: reserved whole here and resident only as the
         // session writes it (docs/design/coop-open-memory.md).
+        #[cfg(not(feature = "app-transport"))]
         let engine = Session::open_in(
             session_links,
             host::clock(),
@@ -460,8 +480,35 @@ impl CoopSession {
             policy,
             key_ids,
             &wz_capi_coop::arena::HostPages,
-        )
-        .map_err(|error| open_error(error, scope))?;
+        );
+        #[cfg(feature = "app-transport")]
+        let engine = {
+            use wz_capi_coop::open_source::OpenSource;
+            let until = if program_turns {
+                wz_capi_coop::OpenUntil::DialBegun
+            } else {
+                wz_capi_coop::OpenUntil::LinkUp
+            };
+            (|| config)
+                .open_with(|input| {
+                    Session::assemble(
+                        session_links,
+                        host::clock(),
+                        host::entropy(),
+                        input,
+                        policy,
+                        key_ids,
+                        wz_capi_coop::arena::OpenStorage {
+                            memory: &wz_capi_coop::arena::HostPages,
+                            plan: wz_capi_coop::arena::PlanFrom::config(
+                                &wz_capi_coop::arena::HeldPlaces::NONE,
+                            ),
+                        },
+                    )
+                })
+                .and_then(|engine| Session::open_assembled_until(engine, until))
+        };
+        let engine = engine.map_err(|error| open_error(error, scope))?;
         let drive = Session::into_drive(engine);
         // The session declares its subscribers and publishers under the configuration's
         // aggregates, as upstream's session reads `aggregation/*` at its open, before the
@@ -481,13 +528,19 @@ impl CoopSession {
         };
         #[cfg(not(feature = "program-driver"))]
         let lease = Some(start_turns(&drive)?);
-        let scouted = wz_capi_coop::scout::scouted::start::<host::Multicast, _, _, _, _>(
-            host::clock(),
-            scouting,
-            &policy,
-            drive.engine_hold(),
-        )
-        .map_err(|refused| zerror!("the session's scouting did not start: {refused}"))?;
+        let scouted = if program_turns {
+            None
+        } else {
+            Some(
+                wz_capi_coop::scout::scouted::start::<host::Multicast, _, _, _, _>(
+                    host::clock(),
+                    scouting,
+                    &policy,
+                    drive.engine_hold(),
+                )
+                .map_err(|refused| zerror!("the session's scouting did not start: {refused}"))?,
+            )
+        };
         let zid = ZenohId::try_from(drive.engine_ref().session_zid().as_slice())
             .map_err(|error| zerror!("the engine's zid is not one zenoh holds: {error}"))?;
         let admin_space = admin_space.map(|statement| {
@@ -1358,6 +1411,39 @@ impl Drop for ScoutThread {
 fn refuse_unrouted_router(mode: WhatAmI, carries_node: bool) -> ZResult<()> {
     if mode == WhatAmI::Router && !carries_node {
         bail!("`mode` = \"router\": this build of the cooperative engine carries no router");
+    }
+    Ok(())
+}
+
+/// Refuse an open of `plan` over the program's transport (`Config::set_transport`) for what the
+/// transport cannot carry: a scout, whose search asks on the system's sockets the transport
+/// replaces, and a locator that names no stream, a datagram's or a group's, which no port of this
+/// crate is asked to open. A transport carries the links of a session or none of them, so the
+/// open is refused rather than any of them made on the system's sockets.
+#[cfg(feature = "app-transport")]
+fn refuse_uncarried_by_the_transport(plan: &OpenPlan) -> ZResult<()> {
+    use wz_session_core::app_link_table::{kind_for_locator, AppLinkKind};
+
+    if plan.scouting.is_some() {
+        bail!(
+            "`scouting/multicast/enabled`: a session over the program's transport scouts on \
+             nothing, as a scout asks on the system's sockets"
+        );
+    }
+    let dialled = plan.connect.iter().map(|locator| (locator, false));
+    let listened = plan
+        .listen
+        .iter()
+        .chain(plan.groups.iter().map(|group| &group.endpoint))
+        .map(|locator| (locator, true));
+    for (locator, listen) in dialled.chain(listened) {
+        let kind = kind_for_locator(locator, listen);
+        if !matches!(
+            kind,
+            Some(AppLinkKind::StreamDial | AppLinkKind::StreamListen)
+        ) {
+            bail!("`{locator}`: the program's transport carries streams alone, and this is none");
+        }
     }
     Ok(())
 }

@@ -809,6 +809,14 @@ impl Engine {
         if turned_by == TurnedBy::Driver {
             return Err(no_driver_on_the_tokio_engine());
         }
+        // Refused for the same reason: its links would be the system's sockets all the same.
+        #[cfg(feature = "app-transport")]
+        if config.transport().is_some() {
+            bail!(
+                "`Config::set_transport`: the program's transport is the cooperative engine's, \
+                 and this build runs the tokio engine"
+            );
+        }
 
         let expanded = config.0.clone().expanded();
         let zid = expanded.id();

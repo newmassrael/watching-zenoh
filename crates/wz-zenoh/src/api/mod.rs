@@ -55,10 +55,21 @@ pub(crate) mod handlers;
 pub(crate) mod info;
 pub(crate) mod liveliness;
 pub(crate) mod matching;
+#[cfg(feature = "app-transport")]
+pub(crate) mod program_transport;
+// The simulated world the tests of the cooperative engine open their sessions in, over the
+// program's transport and turned by their drivers.
 pub(crate) mod publisher;
 pub(crate) mod querier;
 pub(crate) mod query;
 pub(crate) mod queryable;
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "program-driver",
+    not(feature = "engine-tokio")
+))]
+pub(crate) mod sim_world;
 // R3706: the sample's remaining user, the reply, is slice Z3; until it lands the constructor from a
 // frame (`from_push`) has no caller.
 #[allow(dead_code)]
