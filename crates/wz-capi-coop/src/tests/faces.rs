@@ -346,6 +346,44 @@ fn a_face_the_peer_closes_whole_departs_closed_whole() {
     });
 }
 
+/// A peer that closes its session closes its link to this one with a Close of that link alone, as
+/// zenoh's transport writes each Close (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+/// `async fn close(&self, reason: u8) -> ZResult<()> {`), so the face departs lost with its link
+/// here, which zenoh-c's link doors tell as the link's going. Turned red by a Close that names the
+/// session where the link is the session's last.
+#[cfg(all(
+    feature = "close-scope-link",
+    feature = "transport-closed-whole",
+    feature = "listen"
+))]
+#[test]
+fn a_face_whose_peer_closes_its_session_departs_lost_with_its_link() {
+    use super::transport_mode::{dialler, listener};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener(&sim, super::client_config());
+        let client = dialler(&sim, &listener, &endpoint, super::client_config());
+        let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let into = told.clone();
+        wz_capi_port::SessionApi::watch_faces(
+            &*listener,
+            wz_session_core::face::FaceEventSink::of_arc(Arc::new(
+                move |kind: FaceEventKind, face: &FaceSnapshot| {
+                    if kind.of_face() && !kind.is_arrival() {
+                        into.lock().unwrap().push(face.closed_whole);
+                    }
+                },
+            )),
+        )
+        .expect("an open session watches its faces");
+        drop(client);
+        sim.turns_until("the listener to lose the face", || {
+            !told.lock().unwrap().is_empty()
+        });
+        assert_eq!(*told.lock().unwrap(), [false]);
+    });
+}
+
 /// In a build that does not tell the two ends apart, a face the peer closes with a Close of the
 /// session departs as every face there does, lost with its link. Turned red by a build that keeps
 /// the fact where its ABI does not read it.

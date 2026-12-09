@@ -685,6 +685,7 @@
 # `tests::snapshot::`), which the zenoh-pico preset's rows below leave off.
 "wz-capi-coop:*:7ceb4a1c" = "wz-capi-coop|hook||"
 "wz-capi-coop:*:7ceb4a1c advanced" = ""
+"wz-capi-coop:*:7ceb4a1c close-scope-link" = ""
 "wz-capi-coop:*:7ceb4a1c connectivity" = ""
 "wz-capi-coop:*:7ceb4a1c interest-answer" = ""
 "wz-capi-coop:*:7ceb4a1c link-admission" = ""
@@ -5087,6 +5088,7 @@
 # built with, named; the filter is EMPTY so a test added later is claimed
 # without touching this row.
 "wz-session-core:*:742376dd" = "wz-session-core|hook||"
+"wz-session-core:*:742376dd close-scope-link" = ""
 "wz-session-core:*:742376dd codec-close" = ""
 "wz-session-core:*:742376dd codec-frame" = ""
 "wz-session-core:*:742376dd codec-init-body" = ""
