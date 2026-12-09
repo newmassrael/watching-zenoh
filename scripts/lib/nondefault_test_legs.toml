@@ -232,20 +232,6 @@
 # touching the row; the `cfg(not(..))` twin it replaces runs in the default build.
 "wz-capi-c:--test=session_roles:3bd2a72b" = "wz-capi-c|hook|--test=session_roles|"
 "wz-capi-c:--test=session_roles:3bd2a72b router-node" = ""
-"wz-capi-c:admin_space:abcec67a" = "wz-capi-c|hook|session::coop_engine::tests::admin_space::|"
-"wz-capi-c:admin_space:abcec67a -default" = ""
-"wz-capi-c:admin_space:abcec67a os-host" = ""
-
-# The runtime admin space on the cooperative engine, which a build with the queryable answers:
-# a peer's root document lists the client it stands on, a space not read or not enabled answers
-# nothing beside a queryable that does, and a build without the queryable refuses one. The
-# filter is the tests' module, so a test added to it is claimed whatever it is called.
-"wz-capi-c:admin_space:d065ffef" = "wz-capi-c|hook|session::coop_engine::tests::admin_space::|"
-"wz-capi-c:admin_space:d065ffef -default" = ""
-"wz-capi-c:admin_space:d065ffef os-host" = ""
-"wz-capi-c:admin_space:d065ffef peer" = ""
-"wz-capi-c:admin_space:d065ffef query" = ""
-"wz-capi-c:admin_space:d065ffef queryable" = ""
 
 # The program's transport through this ABI's doors (`app-transport`, on the cooperative engine of
 # `os-host` alone): the doors' refusals and codes, the numbers shared with the pico ABI, the
@@ -468,6 +454,28 @@
 "wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff router-node" = ""
 "wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff switch-doors" = ""
 
+# The runtime admin space on the cooperative engine, which a build with the queryable answers:
+# a peer's root document lists the client it stands on, a space not read or not enabled answers
+# nothing beside a queryable that does, and a build without the queryable refuses one. Its
+# sessions meet in the simulated world behind the ABI (`sim_world`), which the program's
+# transport, the drive and the step make. The filter is the tests' module, so a test added to
+# it is claimed whatever it is called.
+"wz-capi-c:session::coop_engine::tests::admin_space:::46149011" = "wz-capi-c|hook|session::coop_engine::tests::admin_space::|"
+"wz-capi-c:session::coop_engine::tests::admin_space:::46149011 -default" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::46149011 app-transport" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::46149011 config-drive" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::46149011 os-host" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::46149011 session-step" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69" = "wz-capi-c|hook|session::coop_engine::tests::admin_space::|"
+"wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 -default" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 app-transport" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 config-drive" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 os-host" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 peer" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 query" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 queryable" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 session-step" = ""
+
 # The keep-alives beside the read on the cooperative engine (`os-host`, with the listener
 # `peer` builds): a callback that blocks past the lease leaves the peers hearing the session,
 # and the control whose keep-alives are the read's falls silent. The tests are compiled only on
@@ -492,12 +500,15 @@
 
 # One transport to a node on the cooperative engine under the session's `link-admission`: a peer
 # that dials two ports of one listener holds one transport over one link to it, the second link
-# refused in its handshake as zenoh-c's session refuses it (`tests::one_transport::`, 1).
-# MEASURED: 1 passed, 1.6 s.
-"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326" = "wz-capi-c|hook|session::coop_engine::tests::one_transport::|"
-"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326 -default" = ""
-"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326 link-admission" = ""
-"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326 os-host" = ""
+# refused in its handshake as zenoh-c's session refuses it (`tests::one_transport::`, 1), the
+# two peers in the simulated world behind the ABI (`sim_world`).
+"wz-capi-c:session::coop_engine::tests::one_transport:::593af7da" = "wz-capi-c|hook|session::coop_engine::tests::one_transport::|"
+"wz-capi-c:session::coop_engine::tests::one_transport:::593af7da -default" = ""
+"wz-capi-c:session::coop_engine::tests::one_transport:::593af7da app-transport" = ""
+"wz-capi-c:session::coop_engine::tests::one_transport:::593af7da config-drive" = ""
+"wz-capi-c:session::coop_engine::tests::one_transport:::593af7da link-admission" = ""
+"wz-capi-c:session::coop_engine::tests::one_transport:::593af7da os-host" = ""
+"wz-capi-c:session::coop_engine::tests::one_transport:::593af7da session-step" = ""
 
 # The link of QUIC datagrams alone (`transport_quic_datagram`): a put each way over `rel=0`,
 # beside the streamed link's tests, in the module of both.
@@ -590,6 +601,16 @@
 "wz-capi-c:session_step::tests:::46149011 config-drive" = ""
 "wz-capi-c:session_step::tests:::46149011 os-host" = ""
 "wz-capi-c:session_step::tests:::46149011 session-step" = ""
+
+# The simulated world behind the ABI itself (`sim_world::`): a stream accepted and not read is no
+# rest, and a dial reaches the listener of its locator alone.
+"wz-capi-c:sim_world:::8c5de7a0" = "wz-capi-c|hook|sim_world::|"
+"wz-capi-c:sim_world:::8c5de7a0 -default" = ""
+"wz-capi-c:sim_world:::8c5de7a0 app-transport" = ""
+"wz-capi-c:sim_world:::8c5de7a0 config-drive" = ""
+"wz-capi-c:sim_world:::8c5de7a0 os-host" = ""
+"wz-capi-c:sim_world:::8c5de7a0 peer" = ""
+"wz-capi-c:sim_world:::8c5de7a0 session-step" = ""
 
 # The structs the doors of the program's transport and of the step read and write no further
 # than the program's size (`sized`). The filter is the module.
