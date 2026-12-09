@@ -1813,6 +1813,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
+/// Each face's link generation, which a change kept under a take is owed by.
+#[cfg(wz_send_lock)]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> super::kept::LinksOf
+    for DirectRows<L, C, Abi>
+{
+    fn link_of(&self, at: usize) -> Option<u16> {
+        self.get(at).map(|face| face.gate.link())
+    }
+}
+
 /// The faces' legs of the plans are a column of the face table, a row's own.
 #[cfg(wz_plans)]
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> plan::LegsOf
@@ -2156,9 +2166,10 @@ pub(super) struct FaceGate(RowGate<LinkWord>);
 // thread (no `threads`), whose every reader and writer of it is that thread.
 unsafe impl Sync for FaceGate {}
 
-#[cfg(wz_plans)]
+#[cfg(any(wz_plans, wz_send_lock))]
 impl FaceGate {
-    /// The generation of the face's link, the low bits a plan's leg keeps (`plan::Leg::is_on`):
+    /// The generation of the face's link, the low bits a plan's leg keeps (`plan::Leg::is_on`)
+    /// and a kept change's face is owed it by (`kept::KeptChanges::on_link`):
     /// the face's one count of its links, which moves as the read retires a link and as the next
     /// is placed.
     fn link(&self) -> u16 {
@@ -13255,6 +13266,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     groups: self,
                 },
             },
+        ))
+    }
+
+    /// [`Self::live_on_link`] where the faces share the session's send lock (`wz_send_lock`): `f`
+    /// handed besides the changes kept under that lock, which the hold takes first, and each
+    /// face's link generation, so an operation keeps what it tells a face to write after the take
+    /// (`Session::planned`). `None` once the session is closed.
+    #[cfg(wz_send_lock)]
+    #[inline(always)]
+    pub(super) fn live_on_link_kept<U>(
+        &self,
+        f: impl FnOnce(
+            &mut EngineState<L, C, Abi>,
+            LinkTxOf<'_, C, L>,
+            &mut super::kept::KeptChanges,
+            &dyn super::kept::LinksOf,
+        ) -> U,
+    ) -> Option<U> {
+        let mut guard = self.live_to_send()?;
+        let (core, keep) = guard.with_kept()?;
+        Some(f(
+            core,
+            FaceTx {
+                every: PhantomData,
+                #[cfg(feature = "group")]
+                groups: self,
+            },
+            keep,
+            &self.direct,
         ))
     }
 

@@ -59,6 +59,7 @@ use super::LinkActions;
 use super::{DynSink, SinkOf};
 use wz_runtime_coop::faces::{FacePlaces, FaceRecord};
 use wz_runtime_coop::ClockSource;
+use wz_session_control::{Change, ControlMsg};
 #[cfg(feature = "group")]
 use wz_session_core::declare_form::GroupDeclaration;
 #[cfg(wz_initial_final)]
@@ -82,11 +83,6 @@ use wz_session_core::row_callback::ListenerKind;
 #[cfg(feature = "group")]
 use wz_session_core::wireexpr_resolve::KeyexprBuf;
 // The trait of the one send that reads it, the initial interest's Final.
-#[cfg(wz_plans)]
-use wz_session_control::Texts;
-use wz_session_control::{Change, ControlMsg};
-#[cfg(wz_plans)]
-use wz_session_core::named_key::KeyShape;
 #[cfg(wz_initial_final)]
 use wz_session_core::response_sink::DeclareReplySink;
 use wz_session_core::session_actions::DeclaredKind;
@@ -98,7 +94,9 @@ use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
 #[cfg(wz_plans)]
-use super::plan::{Plan, Span};
+use super::copied::Kept;
+#[cfg(wz_plans)]
+use super::plan::Plan;
 use super::{EngineHalf, EngineState, Face};
 use crate::LinkCount;
 
@@ -695,8 +693,10 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// link refused it at a plan's write does (`Session::leg_refused`), where a refusal excludes
     /// (`declaration-refusal-excludes`). How the session takes its locks does not decide what a
     /// later operation finds: the excluded face is told nothing more and its next link everything.
-    /// Without the feature a refusal is the refusing face's miss alone, and nothing leaves.
-    #[cfg(feature = "query")]
+    /// Without the feature a refusal is the refusing face's miss alone, and nothing leaves. A
+    /// change kept under the take and refused at its write after it is answered alike
+    /// (`Session::write_kept`).
+    #[cfg(any(feature = "query", wz_send_lock))]
     fn exclude_refused_now(&mut self, at: usize);
 
     /// How many declarations the replay of each face [`fan_out`] walks (its link up and holding a
@@ -927,7 +927,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         false
     }
 
-    #[cfg(feature = "query")]
+    #[cfg(any(feature = "query", wz_send_lock))]
     fn exclude_refused_now(&mut self, at: usize) {
         #[cfg(feature = "declaration-refusal-excludes")]
         if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
@@ -2534,6 +2534,11 @@ pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi
     draft: Option<super::plan::Draft<'a>>,
     /// The operation's own message (`Self::own`), as its caller made it.
     own: Option<&'a dyn SendTo<C, SinkOf<L>>>,
+    /// Where the faces share the session's send lock and the operation has no message of its own,
+    /// the keep its changes for the faces are copied into, each written once the take is let go
+    /// of (`super::kept`).
+    #[cfg(wz_send_lock)]
+    keeping: Option<super::kept::Keeping<'a>>,
     /// Whether the faces and the groups are told anything ([`Self::untold`]). Where the dial
     /// role's face is the only one and an operation holds its place, a hold of no wire says it
     /// alone.
@@ -2555,9 +2560,31 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             #[cfg(wz_plans)]
             draft: None,
             own,
+            #[cfg(wz_send_lock)]
+            keeping: None,
             #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
             tells: true,
         }
+    }
+
+    /// Sends kept through `keeping` and written once the take is let go of, where the faces share
+    /// the session's send lock; `tx` reaches the groups' rows.
+    #[cfg(wz_send_lock)]
+    pub(super) fn kept(tx: super::LinkTxOf<'a, C, L>, keeping: super::kept::Keeping<'a>) -> Self {
+        Self {
+            tx,
+            abi: core::marker::PhantomData,
+            own: None,
+            keeping: Some(keeping),
+            #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
+            tells: true,
+        }
+    }
+
+    /// What the decision kept, where its changes were kept (`Self::kept`).
+    #[cfg(wz_send_lock)]
+    pub(super) fn made(&self) -> Option<super::kept::Made> {
+        self.keeping.as_ref().map(super::kept::Keeping::made)
     }
 
     /// Legs that tell no face and no group: what the program's undeclaration on a session a step
@@ -2573,6 +2600,8 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             #[cfg(wz_plans)]
             draft: None,
             own: None,
+            #[cfg(wz_send_lock)]
+            keeping: None,
             #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
             tells: false,
         }
@@ -2680,6 +2709,10 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         if self.draft.is_some() {
             return false;
         }
+        #[cfg(wz_send_lock)]
+        if self.keeping.is_some() {
+            return false;
+        }
         super::lends_no_link(self.tx)
     }
 
@@ -2690,7 +2723,11 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         if let Some(draft) = self.draft.as_mut() {
             draft.fails_whole(row);
         }
-        #[cfg(not(wz_plans))]
+        #[cfg(wz_send_lock)]
+        if let Some(keeping) = self.keeping.as_mut() {
+            keeping.fails_whole(row);
+        }
+        #[cfg(not(any(wz_plans, wz_send_lock)))]
         let _ = row;
     }
 
@@ -2744,16 +2781,21 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             draft.leg(at, index);
             return Some(true);
         }
+        #[cfg(wz_send_lock)]
+        if let Some(keeping) = self.keeping.as_mut() {
+            if matches!(delta, Delta::Unnamed) {
+                return Some(false);
+            }
+            #[cfg(feature = "group")]
+            if !delta.tells_links() {
+                return Some(true);
+            }
+            return keeping.keep(at, row, delta, entry);
+        }
         let _ = (at, row, entry);
         super::send_through(wire, self.tx, &ControlMsg::Change(delta))
     }
 }
-
-/// A change as a plan keeps it ([`Change`]): its texts copied into the plan's text, an entity's
-/// key with the shape the tables named it by, so the copy is named on the wire as the tables
-/// named the key.
-#[cfg(wz_plans)]
-pub(super) type Kept = Change<Span, (Span, KeyShape)>;
 
 /// One message of a plan ([`super::plan::Entry`]): a change with its texts copied into the plan,
 /// so it borrows nothing of the session's state, or the operation's own message.
@@ -2768,65 +2810,13 @@ pub(super) enum Told {
     Own,
 }
 
-/// A change's texts copied into a plan: `None` where the plan has no room for one.
-#[cfg(wz_plans)]
-struct Copying<'p>(&'p mut Plan);
-
-#[cfg(wz_plans)]
-impl<'t> Texts<&'t str, NamedKey<'t>> for Copying<'_> {
-    type Out = Span;
-    type OutKey = (Span, KeyShape);
-
-    fn text(&mut self, text: &'t str) -> Option<Span> {
-        self.0.copy(text)
-    }
-
-    fn rest(&mut self, kept: Span, whole: &'t str, rest: &'t str) -> Option<Span> {
-        if whole.ends_with(rest) {
-            kept.tail(rest.len())
-        } else {
-            self.0.copy(rest)
-        }
-    }
-
-    fn key(&mut self, key: NamedKey<'t>) -> Option<(Span, KeyShape)> {
-        Some((self.0.copy(key.text())?, key.shape()))
-    }
-}
-
-/// A change's texts read back off the plan that copied them.
-#[cfg(wz_plans)]
-struct Reading<'p>(&'p Plan);
-
-#[cfg(wz_plans)]
-impl<'p> Texts<Span, (Span, KeyShape)> for Reading<'p> {
-    type Out = &'p str;
-    type OutKey = NamedKey<'p>;
-
-    fn text(&mut self, text: Span) -> Option<&'p str> {
-        let plan = self.0;
-        Some(plan.text(text))
-    }
-
-    fn rest(&mut self, _: &'p str, _: Span, rest: Span) -> Option<&'p str> {
-        let plan = self.0;
-        Some(plan.text(rest))
-    }
-
-    /// `None` for a copy the key's shape names no key by.
-    fn key(&mut self, (key, shape): (Span, KeyShape)) -> Option<NamedKey<'p>> {
-        let plan = self.0;
-        shape.name(plan.text(key))
-    }
-}
-
 /// `delta` as a plan keeps it, its texts copied into `plan`: `None` for a declaration whose key
 /// the tables name no more, or where the plan has no room for its texts. It keeps what the change
 /// tells the groups beside what it tells the links, so one entry is told to the faces and the
 /// groups alike (`Legs::tell_group`).
 #[cfg(wz_plans)]
 fn told_of(plan: &mut Plan, delta: &Delta<'_>) -> Option<Told> {
-    delta.in_form(&mut Copying(plan)).map(Told::Change)
+    super::copied::kept_of(plan, delta).map(Told::Change)
 }
 
 #[cfg(wz_plans)]
@@ -2835,11 +2825,7 @@ impl Told {
     /// operation's own message, and [`Change::Unnamed`] for a key its copy names no more.
     pub(super) fn delta<'p>(&self, plan: &'p Plan) -> Option<Delta<'p>> {
         match self {
-            Self::Change(change) => Some(
-                change
-                    .in_form(&mut Reading(plan))
-                    .unwrap_or(Change::Unnamed),
-            ),
+            Self::Change(change) => Some(super::copied::delta_of(plan, change)),
             Self::Own => None,
         }
     }
