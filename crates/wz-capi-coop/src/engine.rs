@@ -3705,6 +3705,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 pub(crate) struct LinkRooms<W> {
     waits: W,
     rooms: Mutex<RoomTable>,
+    /// How many times a send's question of the lines (`Self::behind`, `Self::waited`) took the
+    /// table's lock, as a test reads it.
+    #[cfg(all(test, feature = "std", wz_behind_waiters))]
+    table_reads: core::sync::atomic::AtomicUsize,
 }
 
 /// What the faces that are up name for a wait for their room, each at its face's place, and the
@@ -4226,6 +4230,9 @@ impl<W: LinkWaits> LinkRooms<W> {
         // so each field is too, and each is written once.
         unsafe {
             core::ptr::addr_of_mut!((*at).waits).write(waits);
+            #[cfg(all(test, feature = "std", wz_behind_waiters))]
+            core::ptr::addr_of_mut!((*at).table_reads)
+                .write(core::sync::atomic::AtomicUsize::new(0));
             os::mutex_in(
                 NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).rooms)),
                 |rooms| rooms.write(RoomTable::over(places)),
@@ -4336,6 +4343,8 @@ impl<W: LinkWaits> LinkRooms<W> {
     #[cfg(wz_behind_waiters)]
     #[inline(never)]
     pub(crate) fn behind(&self, at: usize, line: Option<&Line>) -> bool {
+        #[cfg(all(test, feature = "std"))]
+        self.read_table();
         let Some(place) = lock(&self.rooms).place(at).flatten() else {
             return false;
         };
@@ -4347,6 +4356,8 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// before it takes the session's lock (`Session::behind_waiting_sends`).
     #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
     pub(crate) fn waited(&self) -> DroppedOn {
+        #[cfg(all(test, feature = "std"))]
+        self.read_table();
         let mut rooms = lock(&self.rooms);
         let mut every = DroppedOn::none(rooms.mark);
         every.insert(usize::MAX);
@@ -4357,6 +4368,18 @@ impl<W: LinkWaits> LinkRooms<W> {
             }
         }
         waited
+    }
+
+    /// Count a read of the table for a send's question of the lines (`Self::table_reads`).
+    #[cfg(all(test, feature = "std", wz_behind_waiters))]
+    fn read_table(&self) {
+        self.table_reads.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many times a send's question of the lines took the table's lock.
+    #[cfg(all(test, feature = "std", wz_behind_waiters))]
+    pub(crate) fn table_reads(&self) -> usize {
+        self.table_reads.load(Ordering::Relaxed)
     }
 
     /// The line of the face at place `at`, as a test reads it: the counts of its first and second
