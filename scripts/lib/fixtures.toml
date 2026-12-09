@@ -238,6 +238,31 @@ recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-declare-obse
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
 products = ["crates/target/fixtures/wz-e2e-declare-observer/debug/wz-e2e-declare-observer"]
 
+# The zenoh-c ABI's library in the forms the tests read, each in a target directory of its own
+# (scripts/lib/wz-builds.sh). The oracle form is built in the arm of the zenoh-c oracle the caller
+# compares against and on the engine it names (`WZ_ZENOH_C_PREFIX`, `WZ_CAPI_C_ENGINE`), so its
+# directory is named by both and it is located by asking the recipe where it is.
+[[fixture]]
+name = "wz-capi-c-oracle"
+store = "cargo"
+recipe = ["bash", "scripts/build-wz-fixture.sh", "capi-c", "oracle"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh", "scripts/lib/wz_config.py"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "capi-c", "oracle", "--where"]
+
+[[fixture]]
+name = "wz-capi-c-default"
+store = "cargo"
+recipe = ["bash", "scripts/build-wz-fixture.sh", "capi-c", "default"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+products = ["crates/target/fixtures/wz-capi-c-default/debug/libwz_capi_c.so"]
+
+[[fixture]]
+name = "wz-capi-c-lifecycle"
+store = "cargo"
+recipe = ["bash", "scripts/build-wz-fixture.sh", "capi-c", "lifecycle"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+products = ["crates/target/fixtures/wz-capi-c-lifecycle/debug/libwz_capi_c.so"]
+
 # The listening pico node the client-only build and the real zenoh-pico dial (Layer C1co).
 [[fixture]]
 name = "wz-hold-a-listener"

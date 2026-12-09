@@ -73,7 +73,10 @@ consequences:
 | `wz-hold-a-listener`, `wz-dial-a-listener` | cargo store | `build-wz-fixture.sh hold-a-listener|dial-a-listener` | `crates/target/fixtures/{hold,dial}-a-listener/debug/examples/...` | the two C1co listener tests (a named `WZ_PICO_*_BIN` first); lane C1co |
 | `wz-capi-pico-reference`, `-default` | cargo store, the reference form requires `zenoh-pico` | `build-wz-fixture.sh pico-library <form>` | `crates/target/wz-capi-pico-coop`, `crates/target/wz-capi-pico-default-nostd` | `wz_capi_pico_cdylib_of`; an unstated `WZ_PICO_LIBRARY_FORM` reads the reference form |
 | `pico-forms` | cargo store | `pico-additional-forms.sh` (default feature list), `artifact-root.sh`, `wz_config.py` | `crates/target/pico-forms/{single,split}/...`, `crates/target/pico-forms/include` | `pico_additional_split_wire.rs`; lane Epico |
+| `wz-capi-c-oracle` | cargo store, located (`build-wz-fixture.sh capi-c oracle --where`) | `build-wz-fixture.sh capi-c oracle`: the arm read from the oracle's header (`WZ_ZENOH_C_PREFIX`, else the `zenoh-c` fixture, made first) by `wz_config.py --drop-in-features c`, the engine `WZ_CAPI_C_ENGINE` (coop unless named), the observation plane; `wz-builds.sh` | `crates/target/fixtures/wz-capi-c-oracle/<engine>-<digest of the cargo words>/debug/libwz_capi_c.{so,a}` and `capabilities-on` beside the profile | `wz_capi_c_cdylib`, `wz_capi_c_staticlib`, `wz_capi_c_capabilities_on`; lanes C1cc (coop, and tokio for the capability doors), C1ce, C1cd, M (tokio) |
+| `wz-capi-c-default`, `wz-capi-c-lifecycle` | cargo store | `build-wz-fixture.sh capi-c default|lifecycle` | `crates/target/fixtures/wz-capi-c-{default,lifecycle}/debug/libwz_capi_c.so` | `wz_capi_c_default_cdylib`, `wz_capi_c_lifecycle_cdylib` (a named `WZ_CAPI_C_LIFECYCLE_LIB` first); lanes C1cc, Z |
 | the example cdylibs of `built_fixture.rs` | cargo | builds its own | `crates/target/...` | not yet a fixture |
+| the release `libwz_capi_c.so` of the throughput differential | cargo, lane P | the lane builds it | `crates/target/release/libwz_capi_c.so` | `wz_capi_c_release_cdylib`; not yet a fixture |
 
 ## What is left, in order
 

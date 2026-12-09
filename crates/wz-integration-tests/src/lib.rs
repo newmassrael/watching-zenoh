@@ -1286,8 +1286,9 @@ pub mod common {
             "ABI ARM MISMATCH: the cdylib on disk is the {} arm and this oracle's header \
              is the {} one. Every field past the short prefix of a feature-conditional \
              options struct would be read at the wrong offset, and any diff downstream \
-             would report that as a behavioural divergence. Build the matching arm \
-             (`cargo build -p wz-capi-c{}`) or run Layer C1cc, which does it for you.",
+             would report that as a behavioural divergence. The oracle form is built in the arm \
+             of the header at WZ_ZENOH_C_PREFIX, so a library at hand that is not that form \
+             was named by hand (`cargo build -p wz-capi-c{}` builds the matching arm).",
             if wz_is_unstable {
                 "unstable"
             } else {
@@ -1317,22 +1318,56 @@ pub mod common {
     /// before the edit and the oracle reported PASS, which is the exact shape
     /// R311y482 named: a damage probe reading green because the damage never
     /// reached the artifact.
+    ///
+    /// It is the oracle form, the test fixture [`WZ_CAPI_C_ORACLE_FIXTURE`]: built in the arm of
+    /// the zenoh-c oracle the caller compares against (`WZ_ZENOH_C_PREFIX`, else the `zenoh-c`
+    /// fixture), on the engine it names (`WZ_CAPI_C_ENGINE`, else the cooperative one), with the
+    /// observation plane on, in a target directory of its own (`scripts/lib/wz-builds.sh`).
     pub fn wz_capi_c_cdylib() -> PathBuf {
-        let crates_dir = project_root().join("crates");
-        let candidates = [
-            artifact("crates/target/debug/libwz_capi_c.so"),
-            artifact("crates/target/release/libwz_capi_c.so"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                assert_capi_cdylib_is_not_stale(c, &crates_dir, "wz-capi-c");
-                return c.clone();
-            }
+        let library = wz_codegen_build::ensure_fixture(WZ_CAPI_C_ORACLE_FIXTURE);
+        assert_capi_cdylib_is_not_stale(&library, &project_root().join("crates"), "wz-capi-c");
+        library
+    }
+
+    /// The test fixture of the zenoh-c ABI's library in the oracle's arm (`scripts/lib/fixtures.toml`).
+    pub const WZ_CAPI_C_ORACLE_FIXTURE: &str = "wz-capi-c-oracle";
+
+    /// The test fixture of the zenoh-c ABI's library at the crate's default features.
+    pub const WZ_CAPI_C_DEFAULT_FIXTURE: &str = "wz-capi-c-default";
+
+    /// The test fixture of the zenoh-c ABI's library with the doors a lifecycle client calls.
+    pub const WZ_CAPI_C_LIFECYCLE_FIXTURE: &str = "wz-capi-c-lifecycle";
+
+    /// The variable a caller names the capabilities of its own library in, a comma list of
+    /// feature names over the crate's default.
+    pub const WZ_CAPI_C_CAPABILITIES_ON: &str = "WZ_CAPI_C_CAPABILITIES_ON";
+
+    /// The features [`wz_capi_c_cdylib`] was built with over the crate's default, a comma list:
+    /// what the caller names in [`WZ_CAPI_C_CAPABILITIES_ON`], else what the oracle form's
+    /// build wrote beside its target directory (`capabilities-on`).
+    pub fn wz_capi_c_capabilities_on() -> String {
+        if let Some(stated) = std::env::var_os(WZ_CAPI_C_CAPABILITIES_ON) {
+            return stated.to_string_lossy().into_owned();
         }
-        panic!(
-            "libwz_capi_c.so not found in {candidates:?}; \
-             run `cargo build -p wz-capi-c` first"
-        );
+        let library = wz_capi_c_cdylib();
+        let record = capabilities_record(&library);
+        std::fs::read_to_string(&record)
+            .map(|text| text.trim().to_owned())
+            .unwrap_or_else(|e| {
+                panic!(
+                    "the oracle form {library:?} has no record of its features at {record:?}: {e}"
+                )
+            })
+    }
+
+    /// Where the oracle form's build records its features: beside its profile directories, in
+    /// the target directory the library is in.
+    pub(crate) fn capabilities_record(library: &Path) -> PathBuf {
+        library
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or_else(|| panic!("{library:?} is not in a profile of a target directory"))
+            .join("capabilities-on")
     }
 
     /// R3365 — the same cdylib, but the RELEASE build and only that.
@@ -1360,45 +1395,32 @@ pub mod common {
     /// lane makes with capabilities on, and both are `libwz_capi_c.so`, so this form has a target
     /// directory of its own. Guarded against a stale artifact as that one is.
     pub fn wz_capi_c_default_cdylib() -> PathBuf {
-        let crates_dir = project_root().join("crates");
-        let target = artifact("crates/target/wz-capi-c-default");
-        let candidates = [
-            target.join("debug/libwz_capi_c.so"),
-            target.join("release/libwz_capi_c.so"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                assert_capi_cdylib_is_not_stale(c, &crates_dir, "wz-capi-c");
-                return c.clone();
-            }
-        }
-        panic!(
-            "libwz_capi_c.so not found in {candidates:?}; from crates/, run \
-             `cargo build -p wz-capi-c --target-dir {}` first",
-            target.display()
-        );
+        let library = wz_codegen_build::ensure_fixture(WZ_CAPI_C_DEFAULT_FIXTURE);
+        assert_capi_cdylib_is_not_stale(&library, &project_root().join("crates"), "wz-capi-c");
+        library
     }
 
-    /// The zenoh-c ABI's STATIC library (`crate-type` `staticlib`), which the same
-    /// `cargo build -p wz-capi-c` writes beside the shared one. Resolved and guarded as
-    /// [`wz_capi_c_cdylib`] is: the debug build first, and refused when older than the
-    /// sources it is built from.
+    /// The zenoh-c ABI's cdylib with `lifecycle-doors` and `identity-make`, both off by
+    /// default: the library the caller names in `WZ_CAPI_C_LIFECYCLE_LIB`, else the test fixture
+    /// [`WZ_CAPI_C_LIFECYCLE_FIXTURE`].
+    pub fn wz_capi_c_lifecycle_cdylib() -> PathBuf {
+        named_location("WZ_CAPI_C_LIFECYCLE_LIB").unwrap_or_else(|| {
+            let library = wz_codegen_build::ensure_fixture(WZ_CAPI_C_LIFECYCLE_FIXTURE);
+            assert_capi_cdylib_is_not_stale(&library, &project_root().join("crates"), "wz-capi-c");
+            library
+        })
+    }
+
+    /// The zenoh-c ABI's STATIC library (`crate-type` `staticlib`) of the oracle form, which
+    /// the same build writes beside the shared one ([`wz_capi_c_cdylib`]).
     pub fn wz_capi_c_staticlib() -> PathBuf {
-        let crates_dir = project_root().join("crates");
-        let candidates = [
-            artifact("crates/target/debug/libwz_capi_c.a"),
-            artifact("crates/target/release/libwz_capi_c.a"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                assert_capi_cdylib_is_not_stale(c, &crates_dir, "wz-capi-c");
-                return c.clone();
-            }
-        }
-        panic!(
-            "libwz_capi_c.a not found in {candidates:?}; \
-             run `cargo build -p wz-capi-c` first"
+        let library = wz_capi_c_cdylib().with_extension("a");
+        assert!(
+            library.is_file(),
+            "the build of the oracle form wrote no static library at {library:?}"
         );
+        assert_capi_cdylib_is_not_stale(&library, &project_root().join("crates"), "wz-capi-c");
+        library
     }
 
     /// The test fixture that holds the zenoh-c oracle at its pin (`scripts/lib/fixtures.toml`).
@@ -8549,6 +8571,22 @@ pub mod common {
 mod tests {
     use super::bounded::{BoundedChild as _, BoundedStatus as _};
     use super::common::capture_tail;
+
+    #[test]
+    fn the_oracle_forms_feature_record_sits_beside_its_profiles() {
+        let library =
+            std::path::Path::new("/a/fixtures/wz-capi-c-oracle/coop-0123/debug/libwz_capi_c.so");
+        assert_eq!(
+            super::common::capabilities_record(library),
+            std::path::Path::new("/a/fixtures/wz-capi-c-oracle/coop-0123/capabilities-on")
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "is not in a profile of a target directory")]
+    fn a_library_outside_a_target_directory_has_no_feature_record() {
+        super::common::capabilities_record(std::path::Path::new("libwz_capi_c.so"));
+    }
     use super::common::demo_log_filter_over;
     use super::common::{
         cargo_tree_of_demo, configured_zid_value, coop_engine_build_refusal, demo_newest_source,

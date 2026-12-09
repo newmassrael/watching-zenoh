@@ -9,6 +9,9 @@
 #   bash scripts/build-wz-fixture.sh hold-a-listener       the listening pico node (Layer C1co)
 #   bash scripts/build-wz-fixture.sh dial-a-listener       the dialing pico session (Layer C1co)
 #   bash scripts/build-wz-fixture.sh pico-library <form>   the pico C library, reference|default
+#   bash scripts/build-wz-fixture.sh capi-c <form>         the zenoh-c ABI's library,
+#                                                          default|lifecycle|oracle
+#   bash scripts/build-wz-fixture.sh capi-c oracle --where where the oracle form is
 #
 # Each runs the build scripts/lib/wz-builds.sh states, the one the lanes of scripts/run-ci.sh run,
 # into the target directory those lanes read. Cargo's fingerprint is the key: a build whose inputs
@@ -29,7 +32,7 @@ source scripts/lib/wz-builds.sh
 refuse() {
     echo "build-wz-fixture: $*" >&2
     echo "  usage: build-wz-fixture.sh package <package> | hold-a-listener | dial-a-listener |" >&2
-    echo "         pico-library reference|default" >&2
+    echo "         pico-library reference|default | capi-c default|lifecycle|oracle [--where]" >&2
     exit 2
 }
 
@@ -49,6 +52,29 @@ case "${1:-}" in
             reference) pico_build_coop_reference ;;
             default) pico_build_default ;;
             *) refuse "pico-library names no form: '${2:-}'" ;;
+        esac
+        ;;
+    capi-c)
+        case "${2:-}" in
+            default) wz_build_capi_c_default "$WZ_ARTIFACTS/crates/target/fixtures/wz-capi-c-default" ;;
+            lifecycle) wz_build_capi_c_lifecycle "$WZ_ARTIFACTS/crates/target/fixtures/wz-capi-c-lifecycle" ;;
+            oracle)
+                # Its engine and its arm are the caller's (`WZ_CAPI_C_ENGINE`, `WZ_ZENOH_C_PREFIX`),
+                # so where it is depends on them, and the fixture is located by asking.
+                if [[ "${3:-}" == --where ]]; then
+                    dir="$(wz_capi_c_oracle_dir)"
+                    echo "$dir/debug/libwz_capi_c.so"
+                    exit 0
+                fi
+                [[ -z "${3:-}" ]] || refuse "capi-c oracle takes --where or nothing, not '$3'"
+                # The arm is read from the oracle's header, so an oracle the caller does not name
+                # is made first.
+                if [[ -z "${WZ_ZENOH_C_PREFIX:-}" ]]; then
+                    python3 scripts/lib/fixtures.py ensure zenoh-c >/dev/null
+                fi
+                wz_build_capi_c_oracle
+                ;;
+            *) refuse "capi-c names no form: '${2:-}'" ;;
         esac
         ;;
     *)

@@ -179,3 +179,107 @@ rust_host_triple() {
     fi
     echo "$host"
 }
+
+# THE ZENOH-C ABI'S LIBRARY (wz-capi-c) in the forms the lanes and the tests read. Every form is
+# one file name, `libwz_capi_c.so`, so each has a target directory of its own: in one directory
+# they would replace each other, and which form a test read would depend on the order the lanes
+# ran in.
+
+# The instruments of the observation plane, and the other doors whose C consumers link the oracle
+# form, ride on every oracle form. They add doors under wz's own `wz_capi_c_` prefix and no type,
+# so no arm's layout moves, and the symbol census, which counts only upstream's four prefixes,
+# does not see them. `layout-doors` is the report the footprint legs read the library's types
+# through.
+WZ_CAPI_C_PLANE="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors"
+
+# wz_capi_c_engine: the engine of the oracle form. The caller names it in `WZ_CAPI_C_ENGINE`
+# (tokio or coop); unnamed, it is the cooperative engine, the one Layer C1cc compares the drop-in
+# on, so a test run by name reads the form its lane reads.
+wz_capi_c_engine() {
+    echo "${WZ_CAPI_C_ENGINE:-coop}"
+}
+
+# wz_capi_c_oracle_header: the zenoh-c configuration header whose arm the oracle form is built in.
+# It is the prefix the caller names (`WZ_ZENOH_C_PREFIX`), else the `zenoh-c` fixture's. That is
+# the prefix the twice-and-diff tests compile and compare against (`zenoh_c_locations`), because
+# the oracle's headers decide the struct sizes a program is compiled against.
+wz_capi_c_oracle_header() {
+    echo "${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}/include/zenoh_configure.h"
+}
+
+# wz_capi_c_over_default: what the oracle form adds to the crate's default features, as a comma
+# list: the arm's features, then the plane. The capability-doors test reads this list.
+#
+# The arm has TWO axes, not one (R311y540 measured the second): `Z_FEATURE_UNSTABLE_API` moves 2
+# of the types wz declares and `Z_FEATURE_SHARED_MEMORY` moves 8, so reading only the first would
+# build the wrong library the moment a lane is pointed at an SHM oracle, and the failure would be
+# a SIZE mismatch, a corrupted caller frame rather than a link error. The rule is the
+# declaration's (deploy/wz-config.toml, the zenoh-c rows that name a macro), read by
+# `wz_config.py --drop-in-features c`, which a consumer that builds the drop-in for its own
+# installed zenoh-c calls too. It ADDS the arm's features to the default, which sits at the
+# origin of both axes (open-debt item 616; `zenoh_c_archive_arm.py` holds the rule to every arm).
+# A missing header is a failure: the oracle it belongs to was asked for first.
+wz_capi_c_over_default() {
+    local header arm
+    header="$(wz_capi_c_oracle_header)"
+    if [[ ! -f "$header" ]]; then
+        echo "wz-builds: no zenoh-c configuration header at $header to choose the arm by" >&2
+        return 1
+    fi
+    arm="$(python3 scripts/lib/wz_config.py --drop-in-features c "$header")" || return 1
+    arm="${arm#--features }"
+    arm="${arm//wz-capi-c\//}"
+    echo "${arm:+$arm,}$WZ_CAPI_C_PLANE"
+}
+
+# wz_capi_c_oracle_words: the cargo words of the oracle form: the engine's, then the features over
+# the default.
+wz_capi_c_oracle_words() {
+    local engine over engine_words=""
+    engine="$(wz_capi_c_engine)"
+    over="$(wz_capi_c_over_default)" || return 1
+    case "$engine" in
+        tokio) ;;
+        coop) engine_words="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1 ;;
+        *)
+            echo "wz-builds: WZ_CAPI_C_ENGINE='$engine' names no engine of the zenoh-c ABI (tokio or coop)" >&2
+            return 1
+            ;;
+    esac
+    echo "${engine_words:+$engine_words }--features $over"
+}
+
+# wz_capi_c_oracle_dir: the target directory of the oracle form, named by its engine and a digest
+# of its cargo words, so each form has a directory of its own and the same form finds its
+# directory again.
+wz_capi_c_oracle_dir() {
+    local words digest
+    words="$(wz_capi_c_oracle_words)" || return 1
+    digest="$(printf '%s' "$words" | sha256sum)"
+    echo "$WZ_ARTIFACTS/crates/target/fixtures/wz-capi-c-oracle/$(wz_capi_c_engine)-${digest:0:12}"
+}
+
+# wz_build_capi_c_oracle: the oracle form, and beside it `capabilities-on`, the features it adds
+# to the default, which the capability-doors test reads.
+wz_build_capi_c_oracle() {
+    local words dir
+    words="$(wz_capi_c_oracle_words)" || return 1
+    dir="$(wz_capi_c_oracle_dir)" || return 1
+    echo "  wz-capi-c oracle form: $words"
+    # shellcheck disable=SC2086 # the cargo words are words on purpose
+    (cd crates && cargo build -p wz-capi-c $words --target-dir "$dir" --quiet) || return 1
+    wz_capi_c_over_default >"$dir/capabilities-on"
+}
+
+# wz_build_capi_c_default <target dir>: the crate's default features and no other, zenoh-c's own
+# default build, the form a claim about a capability left off is read from.
+wz_build_capi_c_default() {
+    (cd crates && cargo build -p wz-capi-c --target-dir "$1" --quiet)
+}
+
+# wz_build_capi_c_lifecycle <target dir>: the default with the two doors a lifecycle client calls,
+# both off by default.
+wz_build_capi_c_lifecycle() {
+    (cd crates && cargo build -p wz-capi-c --features lifecycle-doors,identity-make \
+        --target-dir "$1" --quiet)
+}

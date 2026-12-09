@@ -105,8 +105,9 @@ class Fixture:
     env: tuple[str, ...]
     passes: tuple[str, ...]
     products: tuple[str, ...]
-    # A command that prints where the product is, for an oracle-store fixture whose store, not the
-    # tree, keeps it: the resolver its consumers ask, so the fixture and they read one place.
+    # A command that prints where the product is, for a fixture whose recipe keeps it somewhere the
+    # declaration cannot name (the oracle store's entry; a cargo build whose directory is named by
+    # the caller's choices): the resolver its consumers ask, so the fixture and they read one place.
     locate: tuple[str, ...] = ()
 
 
@@ -153,9 +154,10 @@ def parse(text: str) -> dict[str, Fixture]:
             lists[field] = tuple(value)
         if not lists["recipe"]:
             raise FixtureError(f"fixture {name!r} has an empty recipe")
-        if lists["locate"] and store != "oracle":
-            raise FixtureError(f"fixture {name!r}: only an oracle-store fixture is located by a "
-                               "command; the others are kept at their declared paths")
+        if lists["locate"] and store not in SELF_KEPT:
+            raise FixtureError(f"fixture {name!r}: only a fixture whose recipe keeps its product "
+                               f"({' or '.join(SELF_KEPT)} store) is located by a command; this "
+                               "store keeps it at its declared paths")
         if lists["locate"] and lists["products"]:
             raise FixtureError(f"fixture {name!r} names both products and a locate command: its "
                                "product is in one place")
@@ -499,7 +501,7 @@ def ensure_in_tree(fx: Fixture, checkout: Path, environ: dict[str, str], log, ou
 
 
 def _located(fx: Fixture, checkout: Path, environ: dict[str, str], log) -> Path:
-    """The product an oracle-store fixture's `locate` command names, held to existing."""
+    """The product a located fixture's `locate` command names, held to existing."""
     try:
         run = subprocess.run(list(fx.locate), cwd=checkout, env=environ, stdin=subprocess.DEVNULL,
                              capture_output=True, text=True)
@@ -816,8 +818,9 @@ def selftest() -> int:
         expect(all(p.returncode == 0 for p in tprocs) and order == ["start", "end", "start", "end"],
                f"two in-tree recipe runs overlapped: {order}")
 
-        # An oracle-store fixture its store keeps elsewhere is located by the command its consumers
-        # use; one whose command names a missing file has failed, by name.
+        # A fixture whose recipe keeps its product where the declaration cannot name it is located
+        # by the command its consumers use, in either store whose recipe keeps its product; one
+        # whose command names a missing file has failed, by name.
         (tree / "kept.sh").write_text('mkdir -p "$FX_KEPT"\necho k >"$FX_KEPT/bin"\n')
         kdecl = tree / "kept.toml"
         kdecl.write_text('schema = "wz-fixtures/1"\n\n[[fixture]]\nname = "kp"\nstore = "oracle"\n'
@@ -826,6 +829,11 @@ def selftest() -> int:
         kept = base / "kept-store"
         got = ensure("kp", tree, {**env, "FX_KEPT": str(kept)}, kdecl, log=messages.append, out=quiet)
         expect(got == kept / "bin", f"a located fixture returned {got}, not where its command said")
+        cdecl = tree / "kept-cargo.toml"
+        cdecl.write_text(kdecl.read_text().replace('store = "oracle"', 'store = "cargo"'))
+        (kept / "bin").unlink()
+        got = ensure("kp", tree, {**env, "FX_KEPT": str(kept)}, cdecl, log=messages.append, out=quiet)
+        expect(got == kept / "bin", f"a located cargo fixture returned {got}, not where its command said")
         try:
             (kept / "bin").unlink()
             (tree / "kept.sh").write_text("true\n")
@@ -834,7 +842,7 @@ def selftest() -> int:
         except FixtureError as e:
             expect("where its locate command says" in str(e), f"the absent located product is not named: {e}")
         for bad, what in (
-            (kdecl.read_text().replace('store = "oracle"', 'store = "cargo"'), "a located fixture outside the oracle store"),
+            (kdecl.read_text().replace('store = "oracle"', 'store = "fixtures"'), "a located fixture in the store that keeps its products at their paths"),
             (kdecl.read_text().replace('locate =', 'products = ["target/x"]\nlocate ='), "both products and locate"),
         ):
             try:

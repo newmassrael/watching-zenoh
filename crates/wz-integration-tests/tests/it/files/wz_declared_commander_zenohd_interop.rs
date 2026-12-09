@@ -63,8 +63,8 @@
 //!
 //! Requires python3, cargo (the node is built when the first leg runs) and the reference zenohd
 //! and its examples (`scripts/build-zenohd.sh`), and for the witness a C compiler, zenoh-c's
-//! headers (`WZ_ZENOH_C_PREFIX`) and the library built with its doors, named by
-//! `WZ_CAPI_C_LIFECYCLE_LIB`. Runs on the `--ignored` lane; the file's `zenohd`
+//! headers (`WZ_ZENOH_C_PREFIX`) and the library built with its doors
+//! (`wz_capi_c_lifecycle_cdylib`). Runs on the `--ignored` lane; the file's `zenohd`
 //! token keeps Layer E's sweep off it.
 
 use std::fs::File;
@@ -76,8 +76,8 @@ use std::time::Duration;
 use wz_host_test_support::{free_port, key_named_identity, KeyNamedIdentity};
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
-    graceful_terminate, read_captured, wait_for_substring, zenoh_c_prefix,
-    zenoh_core_example_binary, zenohd_binary, ChildGuard,
+    graceful_terminate, read_captured, wait_for_substring, wz_capi_c_lifecycle_cdylib,
+    zenoh_c_prefix, zenoh_core_example_binary, zenohd_binary, ChildGuard,
 };
 use wz_session_core::credential_identity::zid_from_spki_der;
 
@@ -202,10 +202,6 @@ struct Witness {
     _dir: tempfile::TempDir,
 }
 
-/// The library the witness links: `libwz_capi_c.so` built with `lifecycle-doors` and
-/// `identity-make` (both off by default), named by the lane that built it.
-const WITNESS_LIBRARY: &str = "WZ_CAPI_C_LIFECYCLE_LIB";
-
 impl Witness {
     /// Run the witness with `args`: what it printed on standard output, or why it failed.
     fn run(&self, args: &[&str]) -> Result<String, String> {
@@ -231,16 +227,9 @@ impl Witness {
 fn witness() -> &'static Witness {
     static WITNESS: OnceLock<Witness> = OnceLock::new();
     WITNESS.get_or_init(|| {
-        let library = PathBuf::from(std::env::var(WITNESS_LIBRARY).unwrap_or_else(|_| {
-            panic!(
-                "{WITNESS_LIBRARY} names no library: build `cargo build -p wz-capi-c --features \
-                 lifecycle-doors,identity-make` and name the libwz_capi_c.so it wrote"
-            )
-        }));
-        assert!(
-            library.is_file(),
-            "{WITNESS_LIBRARY}: no file at {library:?}"
-        );
+        // The library the witness links: built with `lifecycle-doors` and `identity-make`.
+        let library = wz_capi_c_lifecycle_cdylib();
+        assert!(library.is_file(), "no lifecycle library at {library:?}");
         let libdir = library
             .parent()
             .expect("the library's directory")

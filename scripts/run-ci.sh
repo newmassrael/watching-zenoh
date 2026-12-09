@@ -22100,7 +22100,9 @@ PY
             "  Layer M FAIL: the zenoh-c oracle ($m_zenoh_c) or zenohd ($m_zenohd) is absent" \
             "    although the lane asked for both fixtures first"
     else
-        _runci_leg capi-c.oracle -- _runci_build_capi_c_for_oracle M
+        # The drop-in these legs read runs on the tokio engine.
+        local -x WZ_CAPI_C_ENGINE=tokio
+        _runci_leg capi-c.oracle -- _runci_build_capi_c_for_oracle M tokio
         wz_test_args wz-integration-tests zenoh_c_peer_multicast_on_wz_capi
         _runci_leg zenoh-c-multicast-group-on-wz --after capi-c.oracle -- _runci_guarded_test "M zenoh-c multicast group on wz" \
             env WZ_ZENOHD_BIN="$m_zenohd" cargo test -p wz-integration-tests \
@@ -24230,14 +24232,11 @@ layer_z_zenohd_interop() {
     # witness of a consumer's program: the zid granted `status` is that of a key a C client made with
     # the library's door, and that client (crates/wz-capi-c/tests/c_lifecycle_witness.c) opens its
     # session from deploy/clients/commander.json5, makes the verbs' keys and reads the replies with
-    # the library. The library is built with the two doors it calls, both off by default, in a
-    # target directory of its own so the default build the other lanes link is not replaced.
-    local cmd_capi_target="$WZ_ARTIFACTS/crates/target/wz-capi-c-lifecycle"
-    _runci_leg capi-c.lifecycle -- _z_in_crates cargo build -p wz-capi-c \
-        --features lifecycle-doors,identity-make --target-dir "$cmd_capi_target" --quiet
+    # the library. The library is built with the two doors it calls, both off by default: the
+    # `wz-capi-c-lifecycle` test fixture, the one the test asks for itself.
+    _runci_leg capi-c.lifecycle -- _runci_fixture wz-capi-c-lifecycle
     wz_test_args wz-integration-tests wz_declared_commander_zenohd_interop
     _runci_leg zcmd --after capi-c.lifecycle -- _runci_guarded_test Zcmd env WZ_ZENOHD_BIN="$zenohd" \
-        WZ_CAPI_C_LIFECYCLE_LIB="$cmd_capi_target/debug/libwz_capi_c.so" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         -- --ignored --quiet --test-threads=1
     # Decision D17 (docs/session-lifecycle-intent.md section 5b): a command sealed by its
@@ -26772,66 +26771,30 @@ layer_e12_apfull_adminspace_pico() {
 # which oracle they have — and C1cc's layout leg still checks the result, so a
 # wrong selection here is caught rather than trusted.
 #
-# A FUNCTION rather than a copy in each lane: R311y500 added a second consumer
-# (C1cd, on the job that has zenohd), and two copies of an arm selection is two
-# places for the cdylib to be built for the wrong header. `$1` is the lane name,
-# for the message only.
-# `$2` names the engine: unset, the manifest's default build on the tokio engine; `coop`, the
-# default's features the cooperative engine runs, on `os-host` (`wz_config.py --default-on-engine`),
-# the build every Kconfig-derived zenoh-c build is on once its capabilities leave the tokio engine.
+# It is the `wz-capi-c-oracle` test fixture, the one a test of the lane asks for itself
+# (`wz_capi_c_cdylib`), on <engine> (tokio or coop); the arm and the plane are stated once, in
+# scripts/lib/wz-builds.sh. Each form has a target directory of its own there, so no lane's form
+# replaces another's and nothing is restored after. A lane states the engine to its legs too
+# (`WZ_CAPI_C_ENGINE`), because a test reads the form of the engine it is told. `$1` is the lane
+# name, for the message only.
 _runci_build_capi_c_for_oracle() {
-    local lane="$1" engine="${2:-tokio}" engine_args=""
-    local zc_configure="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}/include/zenoh_configure.h"
-    # TWO axes, not one (R311y540 measured the second). `Z_FEATURE_UNSTABLE_API`
-    # moves 2 of the types wz declares and `Z_FEATURE_SHARED_MEMORY` moves 8, so
-    # reading only the first would build the wrong cdylib the moment a lane is
-    # pointed at an SHM oracle — and the failure would be a SIZE mismatch, which
-    # is a corrupted caller frame rather than a link error.
-    #
-    # The rule is the declaration's (deploy/wz-config.toml, the zenoh-c rows that name a
-    # macro), read by `wz_config.py --drop-in-features c`, which a consumer that builds the
-    # drop-in for its own installed zenoh-c calls too rather than keeping a copy. It ADDS the
-    # arm's features to the default, which sits at the origin of both axes (open-debt item
-    # 616; `zenoh_c_archive_arm.py` holds the rule to every arm).
-    #
-    # Absent header => no features, i.e. the default arm. That is unchanged, and it is fine:
-    # the layout leg SKIPs when the oracle is absent, so nothing compares the build against
-    # anything.
-    local capi_c_args=""
-    if [[ -f "$zc_configure" ]]; then
-        capi_c_args="$(python3 scripts/lib/wz_config.py --drop-in-features c "$zc_configure")" \
-            || return 1
-    fi
-    if [[ -n "$capi_c_args" ]]; then
-        echo "  Layer $lane: oracle selects wz-capi-c $capi_c_args"
-    else
-        echo "  Layer $lane: oracle selects wz-capi-c default features (unstable, no shm)"
-    fi
-    # The four instruments of the observation plane ride on every oracle build: they add doors
-    # under wz's own `wz_capi_c_` prefix and no type, so no arm's layout moves and the symbol
-    # census, which counts only upstream's four prefixes, does not see them, and the C consumer
-    # of the doors (`c_observation_plane_consumer.c`) links the very library the arm selected.
-    # `identity-make`, `lifecycle-doors` and `switch-doors` likewise: their C consumers
-    # (`c_identity_consumer.c`, `c_lifecycle_consumer.c`, `c_switch_doors_consumer.c`) link this
-    # library. `segment-sender`, `rx-callback-offload`, `time-base`, `e2e-sender`,
-    # `config-verdict` and `group` are in the plane for the same reason, so their doors are in the
-    # library the arm graded. `layout-doors` is the report the footprint legs read the library's
-    # types through.
-    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors"
-    if [[ "$engine" == coop ]]; then
-        engine_args="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
-        echo "  Layer $lane: the drop-in on the cooperative engine ($engine_args)"
-    elif [[ "$engine" != tokio ]]; then
-        echo "  Layer $lane FAIL: no engine '$engine' of the zenoh-c ABI (tokio or coop)" >&2
-        return 1
-    fi
-    # What this build adds to the default, as a reader of its doors is told it
-    # (`WZ_CAPI_C_CAPABILITIES_ON`): the arm's features and the plane, without the package name.
-    _runci_capi_c_over_default="${capi_c_args#--features }"
-    _runci_capi_c_over_default="${_runci_capi_c_over_default//wz-capi-c\//}"
-    _runci_capi_c_over_default="${_runci_capi_c_over_default:+$_runci_capi_c_over_default,}$plane"
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-c $engine_args $capi_c_args --features "$plane" --quiet)
+    local lane="$1" engine="$2"
+    case "$engine" in
+        tokio | coop) ;;
+        *)
+            echo "  Layer $lane FAIL: no engine '$engine' of the zenoh-c ABI (tokio or coop)" >&2
+            return 1
+            ;;
+    esac
+    echo "  Layer $lane: the drop-in in the oracle's arm on the $engine engine"
+    WZ_CAPI_C_ENGINE="$engine" _runci_fixture wz-capi-c-oracle
+}
+
+# The upstream examples that link against the oracle form a lane built (`capi_c_coverage.py`).
+_runci_capi_c_coverage() {
+    local dir
+    dir="$(wz_capi_c_oracle_dir)" || return 1
+    python3 scripts/lib/capi_c_coverage.py "$dir/debug/libwz_capi_c.so"
 }
 
 # THE SHARED-MEMORY LEGS NEED LOCKABLE MEMORY, as E18's do and for the same reason: a session's
@@ -26845,9 +26808,9 @@ layer_c1cc_api_compat_c() {
     _runci_zenoh_c_fixture || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=default
-    # Set by the oracle leg (`_runci_build_capi_c_for_oracle`) and read by the capability doors leg;
-    # empty when that leg failed, and then the doors leg is skipped.
-    local _runci_capi_c_over_default=""
+    # The legs below compare the drop-in on the cooperative engine; the two that read the tokio
+    # form say so themselves.
+    local -x WZ_CAPI_C_ENGINE=coop
     uring_raise_memlock $((64 * 1024 * 1024))
     echo "  C1cc: RLIMIT_MEMLOCK soft=$(uring_soft_memlock_bytes) hard=$(uring_hard_memlock_bytes) bytes (-1 = unlimited)"
     _c1cc_in_crates() {
@@ -26860,18 +26823,16 @@ layer_c1cc_api_compat_c() {
         return 1
     }
     _runci_legs_open C1cc || return 1
-    _runci_leg capi-c.oracle -- _runci_build_capi_c_for_oracle C1cc
+    _runci_leg capi-c.oracle -- _runci_build_capi_c_for_oracle C1cc tokio
     _runci_leg demo -- _c1cc_in_crates cargo build -p wz-ap-demo --quiet
     # The doors of each capability of the zenoh-c ABI, held to the library built with it and to
-    # the default one built without it (`zenoh_c_abi_capability_doors.rs`). Here, before the unit
-    # tests below rebuild the library at its path on the default features: the on form reads the
-    # library the build above made, and is told what that build added to the default.
-    _runci_leg capi-c.default -- _c1cc_in_crates cargo build -p wz-capi-c \
-        --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-c-default" --quiet
+    # the default one built without it (`zenoh_c_abi_capability_doors.rs`). The on form is the
+    # tokio oracle form, and the test reads what its build added to the default from the build.
+    _runci_leg capi-c.default -- _runci_fixture wz-capi-c-default
     wz_test_args wz-integration-tests zenoh_c_abi_capability_doors a_wz_capi_c_library_
     _runci_leg capability-doors --after capi-c.oracle,capi-c.default -- _runci_guarded_test \
         "C1cc capability doors" \
-        env WZ_CAPI_C_CAPABILITIES_ON="$_runci_capi_c_over_default" \
+        env WZ_CAPI_C_ENGINE=tokio \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     _runci_leg capi-core.clippy -- _c1cc_in_crates cargo clippy -p wz-capi-core --all-targets --quiet -- -D warnings
     # BOTH ABI arms are clippy-gated, not just the one this oracle selects: the
@@ -26938,15 +26899,17 @@ layer_c1cc_api_compat_c() {
     _c1cc_c_consumer() {
         local what="$1" src="$2" verdict="$3" bin out
         shift 3
+        local lib
+        lib="$(wz_capi_c_oracle_dir)/debug" || return 1
         bin="$(_runci_lane_mktemp -d)/$src" || return 1
         out="$("${CC:-cc}" -std=c11 -Wall -Wextra -Werror "$@" \
             -I crates/wz-capi-c/include \
             -I "${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}/include" \
             "crates/wz-capi-c/tests/$src.c" \
-            -L "$WZ_ARTIFACTS/crates/target/debug" -lwz_capi_c -o "$bin" 2>&1)" || {
+            -L "$lib" -lwz_capi_c -o "$bin" 2>&1)" || {
             echo "  C1cc FAIL: the $what C consumer did not compile or link"
             echo "$out"; return 1; }
-        out="$(LD_LIBRARY_PATH="$WZ_ARTIFACTS/crates/target/debug" "$bin" 2>&1)" || {
+        out="$(LD_LIBRARY_PATH="$lib" "$bin" 2>&1)" || {
             echo "  C1cc FAIL: the $what C consumer failed"
             echo "$out"; return 1; }
         grep -qxF "$verdict" <<<"$out" || {
@@ -27468,7 +27431,7 @@ layer_c1cc_api_compat_c() {
     done
     # REPORTED, never enforced — see the script's own header for why a ratchet
     # needs a committed baseline and is a separate decision.
-    _runci_leg capi-c-coverage --after capi-c.oracle-coop -- python3 scripts/lib/capi_c_coverage.py
+    _runci_leg capi-c-coverage --after capi-c.oracle-coop -- _runci_capi_c_coverage
     # R311y540 — the OTHER ABI arm. Everything above measures wz against the
     # INSTALLED header, which exists for exactly one `Z_FEATURE_*` set, so the
     # arm this machine did NOT provision is measured by nothing at all. That is
@@ -27796,9 +27759,6 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_nodes_clock_follows_its_role_and_its_config_on_wz_and_libzenohc"
-    # The manifest's default build back in place of the cooperative one: the lanes after this
-    # one read the library at the same path and were judged on that build.
-    _runci_leg capi-c.restore -- _runci_build_capi_c_for_oracle "C1cc restore"
     _runci_legs_close
 }
 
@@ -27854,24 +27814,16 @@ layer_c1ce_api_compat_c_unstable_oracle() {
         return 1
     fi
 
-    # The oracle this lane selects is named to every leg below through the environment; the
-    # restore at the end builds for the oracle the caller named, or for none if it named none.
-    local caller_prefix="${WZ_ZENOH_C_PREFIX-}" caller_named="${WZ_ZENOH_C_PREFIX+named}"
-    local -x WZ_ZENOH_C_PREFIX="$shm"
+    # The oracle this lane selects, and the engine its drop-in runs on, are named to every leg
+    # below through the environment.
+    local -x WZ_ZENOH_C_PREFIX="$shm" WZ_CAPI_C_ENGINE=tokio
     _c1ce_cargo() {
         (cd crates && cargo "$@")
-    }
-    _c1ce_restore() {
-        if [[ -n "$caller_named" ]]; then
-            WZ_ZENOH_C_PREFIX="$caller_prefix" _runci_build_capi_c_for_oracle "C1ce restore"
-        else
-            (unset WZ_ZENOH_C_PREFIX; _runci_build_capi_c_for_oracle "C1ce restore")
-        fi
     }
     _runci_legs_open C1ce || return 1
     # Build the arm THIS oracle selects — resolved by reading both defines
     # rather than one.
-    _runci_leg capi-c-oracle -- _runci_build_capi_c_for_oracle C1ce
+    _runci_leg capi-c-oracle -- _runci_build_capi_c_for_oracle C1ce tokio
     # R2282 (open-debt item 620) — the SYMBOL CENSUS on this arm. Its ceilings
     # are committed PER ARM (`zenoh_c_abi_symbol_census.rs::BASELINES`) and the
     # test hard-FAILs on an arm it has no row for, so all four rows exist; but
@@ -28029,13 +27981,8 @@ layer_c1ce_api_compat_c_unstable_oracle() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_same_session_queryable_is_heard_in_full_on_every_ask_on_wz_and_libzenohc"
     # REPORTED, never enforced, exactly as C1cc's is.
-    _runci_leg capi-c-coverage --after capi-c-oracle -- python3 scripts/lib/capi_c_coverage.py
+    _runci_leg capi-c-coverage --after capi-c-oracle -- _runci_capi_c_coverage
 
-    # Leave the cdylib as the DEFAULT oracle wants it. Layers that run after this
-    # one read the same artifact path, and a lane that hands the next one a
-    # cdylib built for a different header is the one-shared-artifact hazard this
-    # tree has already been bitten by.
-    _runci_leg restore-default-oracle -- _c1ce_restore
     _runci_legs_close
 }
 
@@ -28112,7 +28059,9 @@ layer_c1cd_api_compat_c_attachment() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open C1cd || return 1
-    _runci_leg capi-c-oracle-build -- _runci_build_capi_c_for_oracle C1cd
+    # The drop-in this lane's legs read runs on the tokio engine.
+    local -x WZ_CAPI_C_ENGINE=tokio
+    _runci_leg capi-c-oracle-build -- _runci_build_capi_c_for_oracle C1cd tokio
     # R311y519 — the lane's OWN dependency, and it is not the subject under test.
     # `spawn_zenohd` gates readiness by driving a real wz open against the router
     # (`wait_for_zenohd_handshake_ready`), and that probe is the wz-ap-demo
