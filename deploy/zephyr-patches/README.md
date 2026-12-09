@@ -35,3 +35,4 @@ Zephyr's own source, and not beside the tree.
 |---|---|---|
 | 0001 | the card's driver lost every frame of 1,513 or 1,514 bytes: it asked for a packet the size of the frame and its FCS rounded up to a DWORD, which the allocator caps at the MTU and the Ethernet header | the MCU speed matrix's fragmenting cells (docs/mcu-speed-matrix.md, section 8) |
 | 0002 | the driver dropped a frame it could not take with a fast-forward of the card's FIFO, which the datasheet allows only over four or more DWORDs and QEMU's model of the card gets wrong, so a guest that once ran out of receive packets read every later frame from the wrong word | the same matrix's receiving cells |
+| 0003 | the network stack delivered a datagram it reassembled from IP fragments after the packets the interface received behind its last fragment, so a short datagram sent right after a long one arrived first | the matrix's fragmenting cells with 0001 and 0002 applied |

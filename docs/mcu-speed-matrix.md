@@ -222,7 +222,7 @@ a sample crosses them, so a loss is the first layer whose count falls short of t
 | `wire_in_ipv4`, `wire_in_datagrams`, `wire_in_split` | the dump: IPv4 frames to the guest; the router's UDP datagrams, each once, and how many of them came in IPv4 fragments |
 | `wire_in_frames`, `wire_in_fragments`, `wire_in_fragments_last`, `wire_in_keepalives`, `wire_in_other` | the dump: what each of those batches begins with, a zenoh frame, a fragment (and whether it ends its chain), a keep-alive or anything else |
 | `card_refused` | frames the emulator could not hand the card (its stderr) |
-| `guest_link_lost` | IPv4 frames the card took (`wire_in_ipv4` less `card_refused`) that the guest's stack never counted (less `guest_ipv4_recv` and `guest_l2_dropped`) |
+| `guest_link_lost` | IPv4 frames the card took (`wire_in_ipv4` less `card_refused`) that the guest's stack never counted (less `guest_ipv4_recv` and `guest_l2_dropped`); the stack counts a datagram it reassembled once more at IPv4, so each split datagram (`wire_in_split`) is one more expected, and a lost fragment counts itself and the reassembly it broke |
 | `guest_l2_dropped` | frames the guest stack's Ethernet layer discarded (the NET line's `processing_error`) |
 | `guest_ipv4_recv`, `guest_ipv4_drop`, `guest_udp_recv`, `guest_udp_drop` | the guest stack's counters of what it took and dropped |
 
@@ -332,7 +332,8 @@ guest as two zenoh fragments, the first in a batch of 2,048 bytes, a datagram th
 IPv4 fragments of 1,514 and 610 bytes on the wire, the second a datagram of 1,110 bytes. Every cell, both
 arms, both threading arms: the card refused nothing, the guest's IPv4 layer counted two frames per sample
 and its bytes received are 610 + 1,110 per sample, so the frame of 1,514 bytes never reached it
-(`guest_link_lost` = `wire_in_split`); the first zenoh fragment is never reassembled and no sample is.
+(`guest_link_lost` = twice `wire_in_split`, the frame and the reassembly it broke); the first zenoh
+fragment is never reassembled and no sample is.
 The cause is Zephyr's driver of the card at the pinned revision (drivers/ethernet/eth_smsc911x.c,
 `smsc_recv_pkt`): the length the card reports counts the frame check sequence, and the driver asks for a
 buffer of that length rounded up to a whole word less the sequence, 1,516 bytes for a 1,514-byte frame;
@@ -345,6 +346,20 @@ length and the sequence past it. The tree is a choice of the run, `scripts/mcu-s
 none|apply`: `none` builds on the provisioned pin, which loses every fragmenting sample, every run;
 `apply` builds on the pin with the queue, a tree of its own beside the provisioned one, which stays the
 pin for every other lane. The run records which, as `zephyr`, with the queue's digest.
+
+**The fragmenting cells with the driver fixed: the stack delivered the pieces out of order.** With
+patches 0001 and 0002, every split datagram reached the guest's UDP layer (`guest_udp_recv` =
+`wire_in_datagrams`, `guest_ipv4_recv` = `wire_in_ipv4` + `wire_in_split`, nothing dropped), yet the
+cells took one to ten samples of the hundreds sent, both arms, both threading arms. The user network
+hands the guest a sample's three frames at once (the 610-byte fragment and the 1,110-byte datagram after
+it arrive in the same microsecond in every dump), so the card's driver queues all three for the stack's
+RX thread before it reassembles the first datagram; the stack then feeds the reassembled datagram back
+with `net_recv_data()` (subsys/net/ip/ipv4_fragment.c, `reassemble_packet`), which appends it to the
+RX queue (subsys/net/ip/net_core.c, `net_queue_rx`), behind the 1,110-byte datagram. The library reads
+the sample's last zenoh fragment before its first and drops both; a sample arrives only when the
+datagrams happened to come apart in time. Upstream's main does the same (read at db08068f2e68). Patch
+0003 queues a reassembled datagram at the head of its traffic class's RX queue, the place of the
+fragment that completed it.
 
 **The receiving cells: a burst the guest's Ethernet layer never recovered from.** One cell of the
 twenty-four lost its window: the guest's IPv4 layer took 78 frames of 3,351 and its Ethernet layer
