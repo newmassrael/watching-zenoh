@@ -11092,34 +11092,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut held = Some(self.lock());
         #[cfg(all(feature = "threads", not(wz_one_lock)))]
         let mut held = None;
+        // The face's input and its own time served alone are walked by one hand of one type, so
+        // the receive's bookkeeping is one body for both.
         #[cfg(not(feature = "router"))]
-        let walked = match input {
-            ThroughInput::Walk(input) => read.walk_beside(input, now_ms, |records| {
-                records.as_mut().map(|records| {
-                    DirectSink::link(
-                        self,
-                        records,
-                        #[cfg(feature = "threads")]
-                        held.take(),
-                    )
-                })
-            }),
-            ThroughInput::Serve => read.walk_beside_through(
-                ThroughInput::Serve,
-                now_ms,
-                |records| {
-                    records.as_mut().map(|records| {
-                        DirectSink::link(
-                            self,
-                            records,
-                            #[cfg(feature = "threads")]
-                            held.take(),
-                        )
-                    })
-                },
-                |hand, step| step(hand),
-            ),
-        };
+        let walked = read.walk_beside(input, now_ms, |records| {
+            records.as_mut().map(|records| {
+                DirectSink::link(
+                    self,
+                    records,
+                    #[cfg(feature = "threads")]
+                    held.take(),
+                )
+            })
+        });
         // A link the engine's router holds is read through the router's read of its face, which
         // routes each record and hands the session's hand every other event.
         #[cfg(feature = "router")]
