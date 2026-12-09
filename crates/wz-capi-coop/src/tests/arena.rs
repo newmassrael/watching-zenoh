@@ -1702,6 +1702,70 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_an
     }
 }
 
+/// A group's member rows declare the chain buffers they claim at once, a pair for each member row
+/// (`MAX_GROUP_MEMBERS`), or the larger of that and a Router's where the session may hold one,
+/// and a session claims them for the groups its plan makes a place for (`arena::group_rows`), not
+/// for each group its config names. Turned red by a declaration other than what the rows hold, or
+/// by claims counted for a group past `GROUP_FACES`, which the open refuses.
+#[cfg(all(feature = "group", not(feature = "grow-with-peers")))]
+#[test]
+fn a_sessions_chain_claims_count_the_groups_its_plan_makes_rows_for() {
+    let rows = caps::MAX_GROUP_MEMBERS * 2;
+    let each = if cfg!(feature = "reassembly-router") {
+        rows.max(wz_runtime_coop::reassembly_rx::SESSION_CHAIN_BUFFERS)
+    } else {
+        rows
+    };
+    assert_eq!(crate::engine::GROUP_CHAINS, Some(each));
+    assert_eq!(crate::arena::chains_claimed(0, 0), Some(0));
+    for groups in [1, 2, crate::arena::GROUP_FACES + 1] {
+        assert_eq!(
+            crate::arena::chains_claimed(0, groups),
+            Some(crate::arena::group_rows(groups) * each),
+            "{groups} groups named"
+        );
+    }
+}
+
+/// A session whose transport is a group holds its pool of chains for the group's member rows,
+/// which hold a pair for each member, as zenoh-pico's member entries hold a buffer for each
+/// reliability: the pool is what its links and its group claim, up to the build's
+/// `REASSEMBLY_CHAINS`, and never empty where a member may fragment. Turned red by a pool that
+/// counts the links' claims alone, which lays none out for a session of no link beside its group.
+#[cfg(all(feature = "group", not(wz_on_use), not(feature = "grow-with-peers")))]
+#[test]
+fn a_group_sessions_pool_holds_what_its_member_rows_claim() {
+    let config = CoopConfig {
+        groups: vec![group_join(1_024)],
+        ..client_config()
+    };
+    let links = crate::arena::links_of(&config).expect("the links are counted");
+    let claimed = crate::engine::LINK_CHAINS
+        .and_then(|each| links.checked_mul(each))
+        .zip(crate::engine::GROUP_CHAINS)
+        .and_then(|(by_links, each)| by_links.checked_add(each))
+        .map_or(caps::REASSEMBLY_CHAINS, |claimed| {
+            claimed.min(caps::REASSEMBLY_CHAINS)
+        });
+    let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
+    let buffers = row(&plan, "reassembly buffers");
+    assert_eq!(buffers.count, claimed);
+    assert!(
+        buffers.count >= caps::REASSEMBLY_CHAINS.min(2),
+        "a member's pair of chains finds its buffers: {plan:?}"
+    );
+}
+
+/// Where what the peers add grows (`grow-with-peers`) a group's member rows claim as many pairs as
+/// the group admits members, which no build constant bounds: the session's pool is the one it
+/// states. Turned red by a growing table that declares a bound.
+#[cfg(all(feature = "group", feature = "grow-with-peers"))]
+#[test]
+fn a_growing_member_table_claims_no_bound_of_the_pool() {
+    assert_eq!(crate::engine::GROUP_CHAINS, None);
+    assert_eq!(crate::arena::chains_claimed(0, 1), None);
+}
+
 /// A link's stage declares the chain buffers it claims at once: one for each reliability where
 /// the link rejoins in its own buffers, and a Router's slots with the message it keeps where the
 /// session may hold a Router. Turned red by a declaration other than what the stage holds.

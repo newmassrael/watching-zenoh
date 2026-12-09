@@ -3171,18 +3171,19 @@ const fn reassembly_pool(
     })
 }
 
-/// The most chain buffers `links` links and `groups` groups claim of the session's pool at once:
-/// each link's stage's (`engine::LINK_CHAINS`) and each group's (`engine::GROUP_CHAINS`), as each
-/// claimant declares it (`wz_session_core::chain_staging::ChainClaims`). `None` where a claimant's
-/// grows, or past the address space: the pool is then the one the session states.
-const fn chains_claimed(links: usize, groups: usize) -> Option<usize> {
+/// The most chain buffers `links` links and a config's `groups` groups claim of the session's pool
+/// at once: each link's stage's (`engine::LINK_CHAINS`) and each group's the plan makes a place
+/// for (`engine::GROUP_CHAINS`, [`group_rows`]), as each claimant declares it
+/// (`wz_session_core::chain_staging::ChainClaims`). `None` where a claimant's grows, or past the
+/// address space: the pool is then the one the session states.
+pub(crate) const fn chains_claimed(links: usize, groups: usize) -> Option<usize> {
     let by_links = match crate::engine::LINK_CHAINS {
         Some(each) => links.checked_mul(each),
         None => None,
     };
     #[cfg(feature = "group")]
     let by_groups = match crate::engine::GROUP_CHAINS {
-        Some(each) => groups.checked_mul(each),
+        Some(each) => group_rows(groups).checked_mul(each),
         None => None,
     };
     // A build without groups refuses a config that joins one.
