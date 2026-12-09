@@ -143,7 +143,10 @@ mod alignment {
                 parts.key.unwrap_or_default().to_string(),
                 parts.body.bytes().unwrap_or_default().to_vec(),
                 parts.encoding.map(|e| e.packed_id),
-                parts.attachment.unwrap_or_default().to_vec(),
+                parts
+                    .attachment
+                    .map(|attachment| attachment.to_vec())
+                    .unwrap_or_default(),
             ));
             Ok(())
         }
