@@ -13,13 +13,15 @@ deploy/pico_perf_ceiling_mcu.json.
                      [--qemu-machine MACHINE] [--qemu qemu-system-arm] [--reps 3] [--sizes 8,64,1024]
                      [--threads st,mt] [--workloads put,sub,rtt,frag-rel,frag-be] [--puts 2000] [--window-ms 2000]
                      [--warmup-ms 500] [--offer-rate 1000] [--offer-bytes 128000] [--round-trips 500]
-                     [--warmup-round-trips 50] [--timeout-ms 200] [--router-log FILTER]
+                     [--warmup-round-trips 50] [--timeout-ms 200] [--router-log FILTER] [--zephyr-tree TEXT]
         the matrix; DIR (--images) holds <arm>-<threads>.elf for each arm and threading arm asked, --peer the
         host probe (scripts/host-bench/perf_probe.c built against zenoh-pico on the host), --pacer the host
         publisher that offers a stated rate (scripts/host-bench/paced_pub.c, built the same way), --zenohd the
         router both images dial. --qemu-machine, when given, must be the board's own machine. --router-log
         hands the router a log filter (its RUST_LOG), by default ROUTER_LOG_DEFAULT, which says when it
         ended a session whose lease ran out; a wider one reads what it was sent and what it answered.
+        --zephyr-tree is what the images were built from against the pinned Zephyr tree and its patch
+        queue (scripts/lib/zephyr_patch_queue.py --describe), kept in the record as `zephyr`.
     mcu_speed.py --gate RESULT [--table TABLE]
         the gate over a run's mcu-speed.json: every cell of W over P held to its row of TABLE (by default the
         committed deploy/pico_perf_ceiling_mcu.json). Exit 0 every row held, 1 a row failed, 2 an input
@@ -999,6 +1001,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "offer_rate": args.offer_rate, "offer_bytes": args.offer_bytes, "router_log": args.router_log,
         "round_trips": args.round_trips, "warmup_round_trips": args.warmup_round_trips,
         "timeout_ms": args.timeout_ms, "start": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "zephyr": args.zephyr_tree,
     }
     try:
         router = start_router(args.zenohd, udp, tcp, run / "zenohd.log", args.router_log)
@@ -1670,6 +1673,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--round-trips", type=int, default=500)
     parser.add_argument("--warmup-round-trips", type=int, default=50)
     parser.add_argument("--timeout-ms", type=int, default=200)
+    parser.add_argument("--zephyr-tree", default="not recorded")
     return cmd_run(parser.parse_args(argv[2:]))
 
 
