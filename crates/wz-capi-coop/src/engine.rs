@@ -17994,7 +17994,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Each face the put reached whose tables say its link's leg sends the descriptor: the
         // stamp of the link's session (`registry::ShmStamp`), read by the rule that leg reads it
         // by (`wz_session_core::extshm::admits_protocol`).
-        let mut uses = faces.map_or(0, |faces| {
+        let to_faces = faces.map_or(0, |faces| {
             core.faces
                 .placed()
                 .filter(|(at, place)| {
@@ -18003,24 +18003,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .count()
         });
         #[cfg(feature = "group")]
-        if self.joins_groups {
-            uses = uses.saturating_add(core.engine.groups.joins().count());
-        }
+        let to_groups = if self.joins_groups {
+            core.engine.groups.joins().count()
+        } else {
+            0
+        };
+        #[cfg(not(feature = "group"))]
+        let to_groups = 0;
         // The session's own subscribers are handed one view, taken once for them all
         // (`Self::publish_handed_to_subscribers`).
         #[cfg(feature = "local-subscriber")]
-        if let PutBy::Options(opts) = put.by {
-            if self.local_subscribers
-                && opts.allowed_destination.allows_local()
-                && opts.target_peer().is_none()
-                && tables(&core.app).own_sample_reaches_any(keyexpr)
-            {
-                uses = uses.saturating_add(1);
+        let to_own = usize::from(match put.by {
+            PutBy::Options(opts) => {
+                self.local_subscribers
+                    && opts.allowed_destination.allows_local()
+                    && opts.target_peer().is_none()
+                    && tables(&core.app).own_sample_reaches_any(keyexpr)
             }
-        }
+            PutBy::Plain { .. } => false,
+        });
         #[cfg(not(feature = "local-subscriber"))]
-        let _ = keyexpr;
-        buffer.plan_receivers(uses);
+        let to_own = {
+            let _ = keyexpr;
+            0
+        };
+        buffer.plan_receivers(to_faces.saturating_add(to_groups).saturating_add(to_own));
     }
 
     /// The faces' legs of a put whose take read `reached` (`Self::put_on_faces`), dropped
