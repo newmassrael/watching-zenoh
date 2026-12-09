@@ -27,6 +27,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-admin/src/admin_connect.rs` | S6 | |
 | `crates/wz-admin/src/admin_reply.rs` | S6 | |
 | `crates/wz-admin/src/adminspace.rs` | S6 | |
+| `crates/wz-admin/src/content_encoding.rs` | S6 | |
 | `crates/wz-admin/src/lib.rs` | S6 | |
 | `crates/wz-ap-demo-app/src/lib.rs` | S10 | |
 | `crates/wz-ap-demo-app/src/session.rs` | S10 | |

@@ -8,7 +8,7 @@
     0 [ label = "a1b2c3d4e5f60718" ]
 }
 
-@/a1b2c3d4e5f60718/router/metrics	application/openmetrics-text; version=1.0.0; charset=utf-8	# HELP zenoh_build Zenoh build version.
+@/a1b2c3d4e5f60718/router/metrics	application/openmetrics-text; version=1.0.0; charset=utf-8;content-encoding=gzip	# HELP zenoh_build Zenoh build version.
 # TYPE zenoh_build info
 zenoh_build_info{local_id="a1b2c3d4e5f60718",local_whatami="router",version="<version>"} 1
 # EOF

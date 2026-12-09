@@ -97,14 +97,20 @@ pub(super) fn space() -> String {
     format!("@/{ROUTER}/router/**")
 }
 
-/// One line of a reply's document: `key`, encoding and payload separated by a tab.
+/// One line of a reply's document: `key`, encoding and payload separated by a tab. A compressed
+/// payload is written as the document it carries, read back with the one codec of its content
+/// encoding, while its encoding still names the compression.
 pub(super) fn line_of(reply: &crate::query::Reply) -> Option<String> {
     let sample = reply.result().ok()?;
+    let encoding = sample.encoding().to_string();
+    let payload = sample.payload().to_bytes();
+    let document = wz_admin::content_encoding::decoded(&encoding, &payload)
+        .expect("a reply whose encoding claims gzip carries a gzip stream");
     Some(format!(
         "{}\t{}\t{}",
         sample.key_expr(),
-        sample.encoding(),
-        String::from_utf8_lossy(&sample.payload().to_bytes()),
+        encoding,
+        String::from_utf8_lossy(&document),
     ))
 }
 

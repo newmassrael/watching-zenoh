@@ -52,6 +52,16 @@
 "wz-admin:*:cbabfdf7 adminspace-router-linkstate" = ""
 "wz-admin:*:cbabfdf7 adminspace-write" = ""
 "wz-admin:*:cbabfdf7 session-unicast" = ""
+"wz-admin:*:d473a624" = "wz-admin|hook||"
+"wz-admin:*:d473a624 adminspace-config-hotreload" = ""
+"wz-admin:*:d473a624 adminspace-core" = ""
+"wz-admin:*:d473a624 adminspace-introspection-handlers" = ""
+"wz-admin:*:d473a624 adminspace-metrics" = ""
+"wz-admin:*:d473a624 adminspace-plugins-handlers" = ""
+"wz-admin:*:d473a624 adminspace-router-linkstate" = ""
+"wz-admin:*:d473a624 adminspace-write" = ""
+"wz-admin:*:d473a624 metrics-gzip" = ""
+"wz-admin:*:d473a624 session-unicast" = ""
 
 # S9b, row R7: the admin surface on the core's fixed backing with the Err reply, the build
 # the core's own row of that name ran it in, and the proof file `tests/admin_reply_fits.rs`,

@@ -167,6 +167,9 @@ engine-coop = [
     # starts it whatever the features: the engine's own space answers it, under what the
     # configuration states at each query, and the session applies the writes under its `config`.
     "wz-capi-coop/admin-space",
+    # Its metrics gzipped unless a GET states `compression=false`, as upstream's always are
+    # (`zenoh/src/net/runtime/adminspace.rs` @ `encoding.push_str(";content-encoding=gzip");`).
+    "wz-capi-coop/metrics-gzip",
     # A listen locator the open does not require is tried once and the open goes on, and a peer's
     # connect endpoints it does not reach are dialled again behind it, as upstream's peer connects
     # in the background (`zenoh/src/net/runtime/orchestrator.rs` @
@@ -479,6 +482,8 @@ wz-runtime-tokio = { path = "../wz-runtime-tokio", optional = true, default-feat
     "adminspace-introspection-handlers",
     "adminspace-router-linkstate",
     "adminspace-metrics",
+    # The metrics gzipped unless a GET states `compression=false`, as upstream's always are.
+    "metrics-gzip",
     "adminspace-read",
     # Upstream's `zenoh` always carries `tracing`, and its own test of regions counts the spans of
     # its routing; the node opens the same ones, in a build of the facade only.
@@ -516,6 +521,9 @@ wz-driver-tokio = { path = "../wz-driver-tokio", optional = true }
 
 # The tests of the cancellation token run on a runtime of several threads.
 [dev-dependencies]
+# The one codec of a compressed admin reply's content encoding, which the admin space's tests read
+# the gzipped metrics back with, as a client of a node that compressed them does.
+wz-admin = { path = "../wz-admin", default-features = false, features = ["metrics-gzip"] }
 # The certificates the cooperative engine's `tls/` and `quic/` tests issue for the loopback.
 rcgen = "0.13"
 tokio ={ version = "1.47.1", default-features = false, features = ["macros", "rt-multi-thread", "sync", "time"] }
