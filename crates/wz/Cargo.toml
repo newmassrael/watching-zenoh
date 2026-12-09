@@ -1412,12 +1412,14 @@ transport-multilink = ["wz-runtime-tokio?/transport-multilink", "wz-runtime-coop
 transport-stats = ["wz-runtime-tokio?/transport-stats"]
 # The node's resource snapshot (the sampled snapshot of the observation plane): the hosted
 # platform's source, the task that takes a snapshot on the period, and each face's message counter;
-# on the cooperative runtime, each link's session counts. The zenoh-pico C library's engine
-# implements the cooperative runtime's faces, so it counts too where the runtime does.
+# on the cooperative runtime, each link's session counts. The engine of the zenoh-pico and the
+# zenoh-c C libraries implements the cooperative runtime's faces, so each counts too where the
+# runtime does.
 resource-snapshot = [
     "wz-runtime-tokio?/resource-snapshot",
     "wz-runtime-coop?/resource-snapshot",
     "wz-capi-pico?/resource-snapshot",
+    "wz-capi-c?/resource-snapshot",
 ]
 
 # ============================================================
