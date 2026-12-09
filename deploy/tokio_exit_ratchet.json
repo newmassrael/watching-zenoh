@@ -20,9 +20,6 @@
       "wz-capi-core": [
         "normal"
       ],
-      "wz-integration-tests": [
-        "dev"
-      ],
       "wz-runtime-tokio-multicast-tests": [
         "dev"
       ],
