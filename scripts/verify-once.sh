@@ -32,6 +32,8 @@
 #                                            (scripts/preflight-shapes.sh --lanes); tier
 #                                            presubmit always does, and runs no lane while
 #                                            one fails
+#   --keep-going                             when a shape fails, run the lanes none of whose
+#                                            shapes stands failed or flaky (exit 1 still)
 #
 # It is not a landing step (owner decision 2026-12-05): a landing is judged by the hooks'
 # publication, pin and SSOT gates alone, and hosted CI runs every lane on each push to main,
@@ -74,10 +76,11 @@ plan_only=0
 check_only=0
 summary_only=0
 preflight=0
+keep_going=0
 tier="presubmit"
 
 usage() {
-    sed -n '5,34p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '5,36p' "$0" | sed 's/^# \{0,1\}//'
 }
 set_mode() {
     if [[ "$mode" != "changed" ]]; then
@@ -120,6 +123,10 @@ while [[ $# -gt 0 ]]; do
         ;;
     --preflight)
         preflight=1
+        shift
+        ;;
+    --keep-going)
+        keep_going=1
         shift
         ;;
     --tier)
@@ -240,6 +247,10 @@ if [[ $plan_only -eq 1 || $check_only -eq 1 ]]; then
     echo "verify-once: lanes are still to run (above); run \`bash scripts/verify-once.sh\`" >&2
     exit 1
 fi
+# The receipts written below are what a landing is judged by, so each bx call from here waits in
+# the fleet's fair queue as landing work (bx RFC 0046, 4), the shapes' call too, which inherits
+# it. A plan or a check, above, runs no bx and is charged nothing.
+export BX_CLASS=land
 
 bx_bin="$(command -v bx || true)"
 if [[ -z "$bx_bin" && -x "$HOME/.local/bin/bx" ]]; then
@@ -258,17 +269,38 @@ ids="$(cat "$work/ids")"
 
 # The shapes compile in minutes and the lanes take hours: a compile or clippy error the shapes
 # find is the lanes' first red, given before any lane runs. Only the lanes about to run are read.
+held_rc=0
 if [[ $preflight -eq 1 ]]; then
     preflight_rc=0
-    bash scripts/preflight-shapes.sh --lanes "$ids" || preflight_rc=$?
+    bash scripts/preflight-shapes.sh --lanes "$ids" --held-out "$work/held" || preflight_rc=$?
     case "$preflight_rc" in
     0) ;;
     3)
         echo "verify-once: a build shape was not measured (above); the lanes build it themselves" >&2
         ;;
     1)
-        echo "verify-once: a build shape of the lanes failed (above); no lane runs until it compiles" >&2
-        exit 1
+        if [[ $keep_going -eq 0 ]]; then
+            echo "verify-once: a build shape of the lanes failed (above); no lane runs until it" >&2
+            echo "             compiles (--keep-going runs the lanes it holds no shape of)" >&2
+            exit 1
+        fi
+        # The lanes a failed shape holds would fail on it; the others are judged now, so the
+        # repair re-runs only what it moves (docs/design/verify-incremental.md, 6).
+        held="$(cat "$work/held" 2>/dev/null || true)"
+        if [[ -z "$held" ]]; then
+            echo "verify-once: a shape failed and no held lane was read (above); no lane runs" >&2
+            exit 1
+        fi
+        ids="$(python3 -I "$ledger" without --ids "$ids" --held "$held")" || {
+            echo "verify-once: the lanes the failed shapes hold could not be left out (above)" >&2
+            exit 2
+        }
+        held_rc=1
+        echo "verify-once: --keep-going: held $held; running the others" >&2
+        if [[ -z "$ids" ]]; then
+            echo "verify-once: every lane to run is held by a failed shape (above)" >&2
+            exit 1
+        fi
         ;;
     *)
         echo "verify-once: the build shapes could not be run (exit $preflight_rc, above): a refused" >&2
@@ -345,6 +377,10 @@ if [[ -s "$work/flaky" ]]; then
     exit 1
 fi
 if [[ $pend_rc -ne 0 ]]; then
+    exit 1
+fi
+if [[ $held_rc -ne 0 ]]; then
+    echo "verify-once: the lanes that ran passed; $held wait for a failed shape (above)" >&2
     exit 1
 fi
 echo "verify-once: every lane the branch moved has a pass at its digest or is quarantined (above)"

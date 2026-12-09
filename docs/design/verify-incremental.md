@@ -12,6 +12,18 @@ ran. After the repair the fourth run compiled all 304 shapes again (6797 s) and 
 One failed shape cost the whole shape step a second time, although the repair moved the inputs of a
 few shapes only.
 
+Two other causes of the wall time were bx's, not this tree's, and are named so that a measurement
+after this work is not read as theirs:
+
+- **The class of the work.** `verify-once.sh` ran its bx calls as `interactive` work (bx's default,
+  weight 2 in the fleet's fair queue, bx RFC 0046, 4), although its receipts are what a landing is
+  judged by. It now exports `BX_CLASS=land` (weight 4) once its plan is made, and a plan or a check a
+  person only reads runs no bx and sets no class (section 9, step 7).
+- **A batch asked back.** When a machine asked a batch back for a higher-ranked run (bx RFC 0090,
+  4.6), the batch's unstarted units went straight back into the queue and the yielded batch still
+  counted as a place of its set. bx fixed it in its commit df8758a6 (RFC 0090 4.6 amended
+  2026-12-10): the unstarted units wait again with no try spent, and the set queues anew.
+
 ## 2. What a verdict is keyed by today (read from the source)
 
 - **A lane** is keyed by D(L, t) (`scripts/lib/lane_digest.py`, "What the digest holds"): its spec,
@@ -113,13 +125,17 @@ verdict, the exit, the host bx ran it on, the commit it was judged at and the ti
   S(s, t). After a red it compiles the failed shapes and the shapes the repair moved, and prints every
   other with the commit its pass was judged on. Because the selection is by key and not by mode, it is
   the same under `--only-red`, `--all` excepted (`--all` compiles every shape of the lanes).
-- **`--only-red` for lanes** becomes: the lanes that have no pass at their current digest and whose
-  newest measured receipt on this line of history (a receipt whose commit is an ancestor of the head)
-  failed. A lane the repair moved is still red until a run at its new digest passes, so the false pass
-  of section 2 is gone; a lane never judged is not red and is left to the default mode.
-- **`--keep-going`** (verify-once): when a shape fails, the lanes whose shapes all passed run, and only
-  the lanes that make a failed shape are held. A held lane is printed with the shape that holds it.
-  Without the flag the rule stays the owner's of 2026-12-05: no lane runs while a shape fails.
+- **`--only-red` for lanes** becomes: the failed units and the units whose digest moved. A lane runs
+  when its receipts at its current digest stand failed, or when it has no verdict at its current
+  digest and this line of history judged it at other inputs (`gate_ledger.line_verdict`: its newest
+  measured receipt whose commit is the head or an ancestor of it). A lane the repair moved is still
+  red until a run at its new digest passes, so the false pass of section 2 is gone, and a lane the
+  line passed and a later commit moved is judged again at its new inputs. A lane this line never
+  judged is left to the default mode; a receipt of a branch the head does not contain says nothing.
+- **`--keep-going`** (verify-once): when a shape fails, the lanes none of whose shapes stands failed or
+  flaky at its key run (`preflight-shapes.sh --held-out`, `gate_ledger.py without`), and the run
+  still ends 1. Without the flag the rule stays the owner's of 2026-12-05: no lane runs while a shape
+  fails.
 
 With these, the four runs of batch 33 would have been: run 2 compiles 304 shapes, 303 pass and are
 kept; run 4 compiles the one failed shape and the shapes the repair moved, then runs the lanes.
@@ -188,7 +204,10 @@ item. Splitting the queue's own batches would need:
    failed one is; a shape the repair moved is.
 6. `--only-red` by lineage (`gate_ledger.make_plan`). Red first: a lane failed at its old digest and
    moved by the repair is in the plan.
-7. `verify-once.sh --keep-going`.
+7. `verify-once.sh --keep-going`, and its bx calls as landing work (`BX_CLASS=land`). Red first: a
+   part of a held lane is not left out; a run whose text sets no class, sets it before the plan's
+   exit, or calls bx before it, is refused (`gate_ledger.land_class_problems`, held against the
+   script itself).
 8. `scripts/lib/batch_bisect.py` and `verify-once.sh --bisect`.
 
 ## 10. Measurement (run by the coordinator, through bx)

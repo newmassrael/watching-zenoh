@@ -126,7 +126,13 @@ Usage:
         --results results.jsonl --ids C1nh,C1co --started T
     python3 scripts/lib/gate_ledger.py summary --base origin/main --head HEAD
     python3 scripts/lib/gate_ledger.py plan-time --head H --mode changed [--tier T] <step>=<seconds>...
+    python3 scripts/lib/gate_ledger.py without --ids C1h:1,A5 --held C1h
     python3 scripts/lib/gate_ledger.py --selftest
+
+`without` prints the ids whose lane is not held: the lanes `verify-once.sh --keep-going` runs while
+a failed shape holds the others. `verify-once.sh` runs its bx calls as landing work
+(`BX_CLASS=land`, bx RFC 0046, 4) and its plan as none; the selftest holds that against the script's
+text (`land_class_problems`).
 """
 
 from __future__ import annotations
@@ -577,6 +583,42 @@ def line_verdict(root: Path, lane_id: str, head: str) -> dict | None:
         if is_ancestor(root, rec["commit"], head):
             return rec
     return None
+
+
+#: The class `scripts/verify-once.sh` runs bx as: its receipts are what a landing is judged by, so
+#: they wait in the fleet's fair queue as landing work (bx RFC 0046, 4), not as a person's.
+LAND_CLASS_LINE = "export BX_CLASS=land"
+_PLAN_EXIT = re.compile(r"^if \[\[ \$plan_only -eq 1 \|\| \$check_only -eq 1 \]\]; then$")
+_BX_CALL = re.compile(r'^\s*(?:\S+=\S*\s+)*(?:"\$bx_bin"|bash scripts/preflight-shapes\.sh(?! --plan))\s')
+
+
+def ids_without(ids: list[str], held: list[str]) -> list[str]:
+    """The lane ids of `ids` whose lane is not one of `held` (a part, `C1h:2`, by its lane), in order:
+    what `verify-once.sh --keep-going` runs while a shape holds those lanes."""
+    out = set(held)
+    return [i for i in ids if split_id(i)[0] not in out]
+
+
+def land_class_problems(text: str) -> list[str]:
+    """What keeps `verify-once.sh`'s text (`text`) from running its bx calls, and only them, as
+    landing work: the class is exported once, after the branch where a plan or a check exits (a
+    person reading a plan charges the fleet nothing), before the first bx call (the shapes' call
+    inherits it), and no line sets another."""
+    lines = text.splitlines()
+    sets = [i for i, line in enumerate(lines) if "BX_CLASS" in line]
+    at = [i for i in sets if lines[i].strip() == LAND_CLASS_LINE]
+    problems: list[str] = []
+    if len(at) != 1:
+        problems.append(f"`{LAND_CLASS_LINE}` is on {len(at)} lines, not one")
+    problems += [f"line {i + 1} sets another class: {lines[i].strip()}" for i in sets if i not in at]
+    if len(at) != 1:
+        return problems
+    plan = next((i for i, line in enumerate(lines) if _PLAN_EXIT.match(line)), None)
+    if plan is None or plan > at[0]:
+        problems.append("the class is set before the branch where a plan or a check exits")
+    problems += [f"line {i + 1} runs bx before the class is set: {line.strip()}"
+                 for i, line in enumerate(lines[:at[0]]) if _BX_CALL.match(line)]
+    return problems
 
 
 def latest_verdict(root: Path, lane_id: str, digest: str) -> dict | None:
@@ -1488,6 +1530,31 @@ def selftest() -> int:
         # Red when a receipt whose bytes are not its name is read.
         expect("a shape receipt whose bytes are not its name is ignored",
                quiet(lambda: shape_receipts(root, "cd" * 32)) == [])
+    # Red when a part of a held lane runs, or a lane a held name only begins with is dropped.
+    expect("--keep-going leaves out every part of a held lane and nothing else",
+           ids_without(["C1h:1", "C1h:2", "C1hx", "A5"], ["C1h", "Z9"]) == ["C1hx", "A5"],
+           str(ids_without(["C1h:1", "C1h:2", "C1hx", "A5"], ["C1h", "Z9"])))
+    # The class verify-once's bx calls wait in the fleet's queue as (bx RFC 0046, 4).
+    plan_exit = ("if [[ $plan_only -eq 1 || $check_only -eq 1 ]]; then\n    exit 1\nfi\n")
+    good = plan_exit + "export BX_CLASS=land\nbash scripts/preflight-shapes.sh --lanes \"$ids\"\n\"$bx_bin\" --checks ci\n"
+    expect("a run that sets the land class after the plan's exit and before bx is sound",
+           land_class_problems(good) == [], str(land_class_problems(good)))
+    # Red when a run's bx call waits as interactive work: no class is set.
+    expect("a run that sets no class is refused",
+           land_class_problems(plan_exit + "\"$bx_bin\" --checks ci\n") != [])
+    # Red when a plan a person only reads is charged as landing work.
+    expect("a class set before the plan's exit is refused",
+           land_class_problems("export BX_CLASS=land\n" + plan_exit + "\"$bx_bin\" --checks ci\n") != [])
+    # Red when the shapes compile before the class is set, or a later line sets another class.
+    expect("a bx call before the class is set is refused",
+           land_class_problems(plan_exit + "bash scripts/preflight-shapes.sh --lanes x\nexport BX_CLASS=land\n") != [])
+    expect("a second class is refused",
+           land_class_problems(good + "BX_CLASS=interactive \"$bx_bin\" --checks ci\n") != [])
+    said = land_class_problems((REPO_ROOT / "scripts/verify-once.sh").read_text(encoding="utf-8"))
+    expect("scripts/verify-once.sh runs its bx calls as landing work, and its plan as none", said == [], str(said))
+    shapes_text = (REPO_ROOT / "scripts/preflight-shapes.sh").read_text(encoding="utf-8")
+    # Red when the shapes' call sets a class of its own and does not take verify-once's.
+    expect("scripts/preflight-shapes.sh takes its caller's class", "BX_CLASS" not in shapes_text)
     print(f"gate-ledger selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
 
@@ -1536,6 +1603,9 @@ def main() -> int:
     p.add_argument("--log", type=Path, help="the run's log: kept in the store, named by every receipt")
     p.add_argument("--unjudged", type=Path,
                    help="lines '<lane id>\\t<why>': passes whose tests were not judged, written unmeasured")
+    p = sub.add_parser("without")
+    p.add_argument("--ids", required=True, help="the lane ids, comma-separated")
+    p.add_argument("--held", required=True, help="the lanes to leave out, comma-separated")
     p = sub.add_parser("plan-time")
     p.add_argument("--head", required=True)
     p.add_argument("--mode", choices=MODES, required=True)
@@ -1570,6 +1640,10 @@ def main() -> int:
             if args.flaky_out:
                 Path(args.flaky_out).write_text(",".join(plan.flaky()), encoding="utf-8")
             return 1 if plan.to_run() else (4 if plan.flaky() else 0)
+        if args.cmd == "without":
+            print(",".join(ids_without([i for i in args.ids.split(",") if i],
+                                       [h for h in args.held.split(",") if h])))
+            return 0
         if args.cmd == "plan-time":
             try:
                 steps = plan_steps(args.steps)
