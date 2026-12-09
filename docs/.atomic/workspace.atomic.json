@@ -14788,6 +14788,32 @@
         "Layer E judges fragment 3 on main after this batch.",
         "A handshake extension the session does not run is to be skipped."
       ]
+    },
+    "Round 5001": {
+      "decision_summary": "Three branches land as one batch on main.\nLanes run every check as a leg and report every red.\nThe formal tools are supplied from one store the hosts share.\nThe C1cs night reds are repaid at their causes.",
+      "changes_bullets": [
+        "legs-all-1209b: legs g1, g2 and g3 merged; RATCHET falls to 24 and 26.",
+        "legs-g3-keep: the kept-chain cfg is reverted for main's alias.",
+        "tlc-store-1209: bx.toml declares jre and tlc in one store per machine.",
+        "c1cs-night2-1209: the size ledger places three new crates' bytes.",
+        "c1cs-night2-1209: a bound with no value is not handed to the build.",
+        "c1cs-night2-1209: a loaned key's slot is read in one body."
+      ],
+      "verification_bullets": [
+        "legs-all-1209b: merge_keeps_parents_gate passes over eight merges.",
+        "legs-all-1209b: runci_leg_ledger_gate passes with 8 tests.",
+        "tlc-store-1209: formal_tools selftest and check pass.",
+        "c1cs-night2-1209: the size ledger places every byte; other is 6 B.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The four nights are asked of this commit at once.",
+        "The hosts are provisioned with jre and tlc after this landing."
+      ]
     }
   },
   "inventory_entries": {
