@@ -310,6 +310,10 @@ CAPABILITY_FEATURES = frozenset({
     # the subscriber, no door and no type, so no footprint moves. On in the default, off in the
     # zenoh-c preset, which runs one job for each source as zenoh does.
     "advanced-periodic-at-declare",
+    # A serializer held to the quota of bytes the process's runtime limits state, a value past it
+    # refused whole: a behaviour of the serializer and its writer's doors, no door and no type, so
+    # no footprint moves. Off in the default and in every arm, as zenoh-c's refuses no value.
+    "serialize-quota",
     # The session behaviours a policy turns on or off at open, each on in the default as zenoh-c's
     # session has it (`deploy/wz-config.toml`): a scouting window that asks on the family wildcard
     # where the host lists no multicast interface, a session's own put and get delivered to its own
