@@ -2047,6 +2047,20 @@ implies = []
 help = "A node's lifecycle verbs from a client: the key a verb is asked by and the answer read back (wz_capi_c_lifecycle_key, wz_capi_c_lifecycle_read, wz-own doors over lifecycle_wire)."
 
 [[capability]]
+id = "layout-doors"
+kconfig = "WZ_CAP_LAYOUT_DOORS"
+# Off by default: zenoh-c has no layout report, its program reads a type's size from
+# zenoh_opaque.h at compile time, and the table and its walk cost the client library about 1.5 KB
+# of code (nm, capic-client-coop). The gates that hold this library's types to upstream's read the
+# report out of a build that turns it on (Layer C1ch's and C1cc's plane, the opaque arms).
+default = "off"
+os_needs = []
+upstream_off = ["zenoh", "zenoh-c"]
+abis = ["core", "c"]
+implies = []
+help = "This build's footprint of each zenoh-c type it lays out, with the type's name, read out of the library by a tool in another language (wz_capi_c_layout, wz_capi_c_layout_name, wz-own doors)."
+
+[[capability]]
 id = "segment-sender"
 kconfig = "WZ_CAP_SEGMENT_SENDER"
 # Off by default: neither zenoh-c nor zenoh-pico has such doors, and they link the piece writer of
@@ -2949,12 +2963,18 @@ default = "off"
 # `static z_result_t _z_unicast_handle_fragment_inner(`), with no quota, no deadline and no wait
 # for a buffer, and drops the peer whose buffer it cannot allocate. The Router is a stronger
 # guarantee than that and is off in that preset, the preset's contract being zenoh-pico's
-# (docs/design/d1-10-pico-face-reassembly.md). A behaviour of the cooperative engine
-# (wz-capi-coop's feature of the same name), chosen at a session's open, which a session turns on
-# with its policy of the same name. The tokio engine's runtime keeps its Router whatever is named.
+# (docs/design/d1-10-pico-face-reassembly.md). Off as well in the zenoh-c preset: zenoh rejoins a
+# transport's fragmented messages in one buffer for each reliability, grown to the message's size
+# up to its capacity, with no quota, no deadline and no wait for a buffer
+# (`io/zenoh-transport/src/common/defragmentation.rs` @ `pub(crate) struct DefragBuffer {`), which
+# is the cooperative engine's own stage, and zenoh-c's session is zenoh's. A behaviour of the
+# cooperative engine (wz-capi-coop's feature of the same name), chosen at a session's open, which a
+# session turns on with its policy of the same name. The zenoh-c ABI carries it on that engine
+# alone: the tokio engine's runtime keeps its Router whatever is named.
 os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
+coop_only_abis = ["c"]
 implies = []
 help = "A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back, for a session whose policy of the same name is on (wz-own). Off, or with the policy off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session."
 

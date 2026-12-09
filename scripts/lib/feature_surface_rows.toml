@@ -390,6 +390,7 @@
 # `wz_capi_c_identity_make` and the struct it fills, declared in `wz_capi_c.h`; off by
 # default for the size of the certificate writer it links.
 "off_axis wz-capi-c identity-make" = ""
+"off_axis wz-capi-c layout-doors" = ""
 "off_axis wz-capi-c lifecycle-doors" = ""
 "off_axis wz-capi-c resource-snapshot" = ""
 
