@@ -39,6 +39,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import platform
 import shlex
 import shutil
@@ -72,7 +73,7 @@ MANIFEST = "fixture.json"
 #: The variables a recipe sees besides those its fixture names.
 BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME")
 FIELDS = ("name", "store", "requires", "recipe", "inputs", "sources", "tools", "env", "passes",
-          "products")
+          "products", "locate")
 #: Where a fixture's product is kept. `fixtures`: this program's store, under the key of its inputs.
 #: `oracle`: the zenohd oracle store (scripts/lib/oracle_store.py), which its recipe, build-zenohd.sh,
 #: reads and fills itself under a lock and a key of its own (the pinned version and the recipe's
@@ -85,7 +86,7 @@ FIELDS = ("name", "store", "requires", "recipe", "inputs", "sources", "tools", "
 STORES = ("fixtures", "oracle", "cargo")
 #: The stores whose recipe keeps the product itself and puts it in the tree.
 SELF_KEPT = ("oracle", "cargo")
-REQUIRED = ("name", "recipe", "inputs", "products")
+REQUIRED = ("name", "recipe", "inputs")
 
 
 class FixtureError(Exception):
@@ -104,6 +105,9 @@ class Fixture:
     env: tuple[str, ...]
     passes: tuple[str, ...]
     products: tuple[str, ...]
+    # A command that prints where the product is, for an oracle-store fixture whose store, not the
+    # tree, keeps it: the resolver its consumers ask, so the fixture and they read one place.
+    locate: tuple[str, ...] = ()
 
 
 def _relative(path: str, what: str) -> str:
@@ -149,7 +153,13 @@ def parse(text: str) -> dict[str, Fixture]:
             lists[field] = tuple(value)
         if not lists["recipe"]:
             raise FixtureError(f"fixture {name!r} has an empty recipe")
-        if not lists["products"]:
+        if lists["locate"] and store != "oracle":
+            raise FixtureError(f"fixture {name!r}: only an oracle-store fixture is located by a "
+                               "command; the others are kept at their declared paths")
+        if lists["locate"] and lists["products"]:
+            raise FixtureError(f"fixture {name!r} names both products and a locate command: its "
+                               "product is in one place")
+        if not lists["products"] and not lists["locate"]:
             raise FixtureError(f"fixture {name!r} has no product")
         if store in SELF_KEPT and (lists["sources"] or lists["tools"] or lists["env"]
                                    or lists["passes"]):
@@ -475,6 +485,8 @@ def ensure_in_tree(fx: Fixture, checkout: Path, environ: dict[str, str], log, ou
         raise FixtureError(f"the recipe of {fx.name} ({' '.join(fx.recipe)}) did not start: {e}") from e
     if rc != 0:
         raise FixtureError(f"the recipe of {fx.name} ({' '.join(fx.recipe)}) exited {rc}; its output is above")
+    if fx.locate:
+        return _located(fx, checkout, environ, log)
     paths = [artifact_root.artifact(p, environ, checkout) for p in fx.products]
     missing = [p for p, path in zip(fx.products, paths) if not _present(path)]
     if missing:
@@ -484,6 +496,27 @@ def ensure_in_tree(fx: Fixture, checkout: Path, environ: dict[str, str], log, ou
         )
     log(f"fixtures: {fx.name} is in the tree, from the {fx.store} store")
     return paths[0]
+
+
+def _located(fx: Fixture, checkout: Path, environ: dict[str, str], log) -> Path:
+    """The product an oracle-store fixture's `locate` command names, held to existing."""
+    try:
+        run = subprocess.run(list(fx.locate), cwd=checkout, env=environ, stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True)
+    except OSError as e:
+        raise FixtureError(f"the locate command of {fx.name} did not start: {e}") from e
+    lines = run.stdout.strip().splitlines()
+    if run.returncode != 0 or not lines:
+        raise FixtureError(f"the locate command of {fx.name} ({' '.join(fx.locate)}) exited "
+                           f"{run.returncode} and named no product: {run.stderr.strip()}")
+    path = Path(lines[-1])
+    if not path.is_absolute():
+        path = checkout / path
+    if not _present(path):
+        raise FixtureError(f"the recipe of {fx.name} exited 0 and its product is not at {path}, "
+                           "where its locate command says it is")
+    log(f"fixtures: {fx.name} is at {path}, from the {fx.store} store")
+    return path
 
 
 def ensure(name: str, checkout: Path = CHECKOUT, environ: dict[str, str] | None = None,
@@ -522,16 +555,6 @@ def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out,
     return entry
 
 
-def _a_product_place(product: str, gitmodules: str) -> bool:
-    """A product is under the tree's `target/`, the crates' or a vendored workspace's (a submodule
-    builds into its own `target/`, which the artifact root moves as it moves the others)."""
-    if product.startswith(("target/", "crates/target/")):
-        return True
-    parts = product.split("/")
-    return (len(parts) > 3 and parts[2] == "target"
-            and f"path = {parts[0]}/{parts[1]}\n" in gitmodules + "\n")
-
-
 def check(decl: Path = DECL, checkout: Path = CHECKOUT) -> list[str]:
     """What is wrong with the declaration against the tree; reads no store and builds nothing."""
     try:
@@ -549,13 +572,17 @@ def check(decl: Path = DECL, checkout: Path = CHECKOUT) -> list[str]:
         script = next((w for w in fx.recipe if w.endswith((".sh", ".py"))), None)
         if script and script not in fx.inputs:
             problems.append(f"{fx.name}: its recipe runs {script}, which is not one of its inputs")
+        for read in sorted({m for w in fx.locate for m in re.findall(r"scripts/[\w./-]+\.(?:sh|py)", w)}):
+            if read not in fx.inputs:
+                problems.append(f"{fx.name}: its locate command reads {read}, which is not one of "
+                                "its inputs")
         for source in fx.sources:
             if f"path = {source}\n" not in gitmodules + "\n":
                 problems.append(f"{fx.name}: source {source} is not a submodule of .gitmodules")
         for product in fx.products:
-            if not _a_product_place(product, gitmodules):
-                problems.append(f"{fx.name}: product {product} is not under target/, "
-                                "crates/target/ or a submodule's target/, the tree's products")
+            if not product.startswith(("target/", "crates/target/")):
+                problems.append(f"{fx.name}: product {product} is not under target/ or "
+                                "crates/target/, the tree's products")
     return problems
 
 
@@ -789,14 +816,32 @@ def selftest() -> int:
         expect(all(p.returncode == 0 for p in tprocs) and order == ["start", "end", "start", "end"],
                f"two in-tree recipe runs overlapped: {order}")
 
-        # A product is the tree's, the crates' or a submodule's build; anything else is not a product.
-        modules = '[submodule "vendor/sub"]\n\tpath = vendor/sub\n'
-        expect(_a_product_place("vendor/sub/target/release/x", modules)
-               and _a_product_place("crates/target/x", modules)
-               and not _a_product_place("vendor/other/target/release/x", modules)
-               and not _a_product_place("vendor/sub/build/x", modules)
-               and not _a_product_place("src/x", modules),
-               "a product place was judged against the submodules wrongly")
+        # An oracle-store fixture its store keeps elsewhere is located by the command its consumers
+        # use; one whose command names a missing file has failed, by name.
+        (tree / "kept.sh").write_text('mkdir -p "$FX_KEPT"\necho k >"$FX_KEPT/bin"\n')
+        kdecl = tree / "kept.toml"
+        kdecl.write_text('schema = "wz-fixtures/1"\n\n[[fixture]]\nname = "kp"\nstore = "oracle"\n'
+                         'recipe = ["bash", "kept.sh"]\ninputs = ["kept.sh"]\n'
+                         'locate = ["bash", "-c", "echo \\"$FX_KEPT/bin\\""]\n')
+        kept = base / "kept-store"
+        got = ensure("kp", tree, {**env, "FX_KEPT": str(kept)}, kdecl, log=messages.append, out=quiet)
+        expect(got == kept / "bin", f"a located fixture returned {got}, not where its command said")
+        try:
+            (kept / "bin").unlink()
+            (tree / "kept.sh").write_text("true\n")
+            ensure("kp", tree, {**env, "FX_KEPT": str(kept)}, kdecl, log=messages.append, out=quiet)
+            expect(False, "a located fixture whose product is absent passed")
+        except FixtureError as e:
+            expect("where its locate command says" in str(e), f"the absent located product is not named: {e}")
+        for bad, what in (
+            (kdecl.read_text().replace('store = "oracle"', 'store = "cargo"'), "a located fixture outside the oracle store"),
+            (kdecl.read_text().replace('locate =', 'products = ["target/x"]\nlocate ='), "both products and locate"),
+        ):
+            try:
+                parse(bad)
+                expect(False, f"a declaration with {what} was accepted")
+            except FixtureError:
+                expect(True, "")
 
         # A fixture's requirements are made first, each once, in order; a requirement that is not
         # declared, or two fixtures that require each other, are refused by name.

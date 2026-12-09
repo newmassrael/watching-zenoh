@@ -288,12 +288,13 @@ products = [
     "crates/target/pico-forms/include",
 ]
 
-# The pinned sce-codegen, built from vendor/sce (scripts/build-sce.sh), whose build is kept in the
-# machine's oracle store when vendor/sce has no changes of its own and copied into the tree; the
-# link-emitter tests drive it.
+# The pinned sce-codegen, built from vendor/sce (scripts/build-sce.sh). Its build is kept in the
+# machine's oracle store when vendor/sce has no changes of its own, and in the checkout otherwise,
+# so it is located by the resolver every consumer asks (`sce_codegen_binary`); the link-emitter
+# tests drive it.
 [[fixture]]
 name = "sce-codegen"
 store = "oracle"
 recipe = ["bash", "scripts/build-sce.sh"]
 inputs = ["scripts/build-sce.sh", "scripts/lib/sce-codegen-oracle.sh", "scripts/lib/artifact-root.sh"]
-products = ["vendor/sce/target/release/sce-codegen"]
+locate = ["bash", "-c", "source scripts/lib/sce-codegen-oracle.sh && sce_codegen_binary"]
