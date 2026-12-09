@@ -103,6 +103,7 @@
 use std::net::Ipv4Addr;
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::common::{
     graceful_terminate, group_route_iface, read_captured, spawn_on_ephemeral_port,
@@ -149,6 +150,14 @@ const PAYLOAD: &str = "WZ-ROUTER-MCAST-EGRESS-INTEROP-S4";
 #[test]
 #[ignore = "binary-dep multicast e2e (wz-ap-demo --features router-multicast-faces + zenoh-pico z_sub); Layer M runs via --ignored"]
 fn wz_router_hat_multicast_egress_reaches_pico_zsub() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(wz_router_hat_multicast_egress_reaches_pico_zsub),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE, "wz-ap-demo"],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let demo = wz_ap_demo_binary();
     let z_sub = zenoh_pico_cli_binary("z_sub");
     let iface = group_route_iface(GROUP);

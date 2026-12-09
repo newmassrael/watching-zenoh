@@ -45,6 +45,7 @@
 
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::common::{
     configured_zid_value, hello_zid_value, per_process_zid_hex, read_captured,
@@ -65,6 +66,14 @@ use wz_integration_tests::common::{
 #[test]
 #[ignore = "binary-dep + multicast e2e (zenohd multicast-scouting router); run via Layer M / --ignored"]
 fn wz_scout_discovers_zenohd_over_multicast_and_opens_the_advertised_locator() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(wz_scout_discovers_zenohd_over_multicast_and_opens_the_advertised_locator),
+        &[wz_codegen_build::ZENOHD_FIXTURE, "wz-ap-demo"],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let demo = wz_ap_demo_binary();
 
     // A zenohd with its DEFAULT multicast scouting responder. The returned port

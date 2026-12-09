@@ -34,6 +34,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
@@ -238,6 +239,18 @@ fn zenohd_member() -> (ChildGuard, File) {
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn upstream_zinfo_on_wz_announces_a_zenohd_group_member_as_libzenohc_does() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(upstream_zinfo_on_wz_announces_a_zenohd_group_member_as_libzenohc_does),
+        &[
+            wz_codegen_build::ZENOHD_FIXTURE,
+            wz_integration_tests::common::ZENOH_C_FIXTURE,
+            wz_integration_tests::common::WZ_CAPI_C_ORACLE_FIXTURE,
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (include, _, examples) = zenoh_c_oracle();
     assert_zenoh_c_arm_pairing(&include);
     let dir = tempfile::tempdir().expect("tempdir for the compiled programs");
@@ -264,6 +277,18 @@ fn upstream_zinfo_on_wz_announces_a_zenohd_group_member_as_libzenohc_does() {
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn upstream_zinfo_printers_on_wz_list_a_zenohd_group_member_as_libzenohc_does() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(upstream_zinfo_printers_on_wz_list_a_zenohd_group_member_as_libzenohc_does),
+        &[
+            wz_codegen_build::ZENOHD_FIXTURE,
+            wz_integration_tests::common::ZENOH_C_FIXTURE,
+            wz_integration_tests::common::WZ_CAPI_C_ORACLE_FIXTURE,
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (include, _, examples) = zenoh_c_oracle();
     assert_zenoh_c_arm_pairing(&include);
     let dir = tempfile::tempdir().expect("tempdir for the compiled programs");
@@ -345,6 +370,17 @@ const SUB_KEY: &str = "demo/mc/**";
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn upstream_zpub_and_zsub_cross_between_libzenohc_and_wz_on_a_multicast_group() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(upstream_zpub_and_zsub_cross_between_libzenohc_and_wz_on_a_multicast_group),
+        &[
+            wz_integration_tests::common::ZENOH_C_FIXTURE,
+            wz_integration_tests::common::WZ_CAPI_C_ORACLE_FIXTURE,
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (include, _, examples) = zenoh_c_oracle();
     assert_zenoh_c_arm_pairing(&include);
     let dir = tempfile::tempdir().expect("tempdir for the compiled programs");
@@ -433,6 +469,19 @@ fn declared_on_group(label: &str, exe: &Path, args: &[&str]) -> BTreeSet<String>
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn upstream_zsub_on_wz_announces_its_subscriber_on_a_multicast_group_as_libzenohc_does() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            upstream_zsub_on_wz_announces_its_subscriber_on_a_multicast_group_as_libzenohc_does
+        ),
+        &[
+            wz_integration_tests::common::ZENOH_C_FIXTURE,
+            wz_integration_tests::common::WZ_CAPI_C_ORACLE_FIXTURE,
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (include, _, examples) = zenoh_c_oracle();
     assert_zenoh_c_arm_pairing(&include);
     let dir = tempfile::tempdir().expect("tempdir for the compiled programs");

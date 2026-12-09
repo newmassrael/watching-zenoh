@@ -41,6 +41,7 @@
 use std::net::IpAddr;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, multicast_memberships, read_captured, wz_ap_demo_binary,
@@ -134,6 +135,16 @@ fn memberships_while_running(
 #[ignore = "binary-dep multicast e2e (wz-ap-demo router-multicast-faces, locator-iface) on lo \
             for IPv4 and on a multicast-capable NIC for IPv6; Layer M runs via --ignored"]
 fn multicast_locator_flag_joins_its_own_and_extra_groups_on_the_named_interface() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            multicast_locator_flag_joins_its_own_and_extra_groups_on_the_named_interface
+        ),
+        &["wz-ap-demo"],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     for (label, own, extra, device) in [
         ("IPv4", "239.255.73.50", "239.255.73.51", "lo".to_owned()),
         (

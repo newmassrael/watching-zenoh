@@ -30,6 +30,7 @@
 
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, read_captured, spawn_on_ephemeral_port,
@@ -159,6 +160,14 @@ fn messages_counted(label: &str, with_member: bool) -> u64 {
 #[test]
 #[ignore = "binary-dep multicast e2e (wz-ap-demo --features router-multicast-faces,locator-iface,adminspace-router-linkstate,adminspace-read,resource-snapshot + wz-e2e-admin-probe) on lo; Layer M runs via --ignored"]
 fn wz_router_hat_counts_its_multicast_group_in_its_snapshot() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(wz_router_hat_counts_its_multicast_group_in_its_snapshot),
+        &["wz-ap-demo", "wz-e2e-admin-probe"],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     assert_demo_binary_newer_than_sources(&wz_ap_demo_binary());
     let alone = messages_counted("a router alone in its group", false);
     let together = messages_counted("a router with a second member in its group", true);

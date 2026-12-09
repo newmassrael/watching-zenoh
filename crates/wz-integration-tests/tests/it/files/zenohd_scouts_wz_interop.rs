@@ -43,6 +43,7 @@
 
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, configured_zid_value, face_zid_value,
@@ -68,6 +69,14 @@ const ADVERTISED_NEEDLE: &str = "ADVERTISED SELF LOCATOR ";
 #[test]
 #[ignore = "binary-dep e2e: needs zenohd (stock) + wz-ap-demo[+scouting-responder]; runs via --ignored"]
 fn a_stock_zenohd_discovers_wz_by_scouting_and_dials_what_its_hello_advertised() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_stock_zenohd_discovers_wz_by_scouting_and_dials_what_its_hello_advertised),
+        &[wz_codegen_build::ZENOHD_FIXTURE, "wz-ap-demo"],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let demo = wz_ap_demo_binary();
     // A demo built before this round has no `--scout-listen` at all, so a stale
     // one does not merely weaken this proof — it reproduces the exact red the

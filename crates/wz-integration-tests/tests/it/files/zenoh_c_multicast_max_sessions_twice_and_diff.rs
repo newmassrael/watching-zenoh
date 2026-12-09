@@ -29,6 +29,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::common::{
     assert_zenoh_c_arm_pairing, compile_zenoh_c_example, graceful_terminate, read_captured,
@@ -164,6 +165,19 @@ fn second_member_heard(
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn a_group_held_to_one_member_by_max_sessions_ignores_the_second_on_wz_and_libzenohc() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            a_group_held_to_one_member_by_max_sessions_ignores_the_second_on_wz_and_libzenohc
+        ),
+        &[
+            wz_integration_tests::common::ZENOH_C_FIXTURE,
+            wz_integration_tests::common::WZ_CAPI_C_ORACLE_FIXTURE,
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (include, _, examples) = zenoh_c_oracle();
     assert_zenoh_c_arm_pairing(&include);
     let dir = tempfile::tempdir().expect("tempdir for the compiled programs");

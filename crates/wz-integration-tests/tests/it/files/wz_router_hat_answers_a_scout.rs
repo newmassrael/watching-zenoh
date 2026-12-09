@@ -73,6 +73,7 @@ use std::io::ErrorKind;
 use std::net::{Ipv4Addr, UdpSocket};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_codecs::scout::Scout;
 use wz_codecs::whatami::WhatAmI;
@@ -488,6 +489,14 @@ fn scout_and_read_hello(
             wz-ap-demo[+router-hat-router,scouting-responder,routing-peer,zenoh-config] \
             and a multicast route; runs via --ignored"]
 fn a_wz_router_hat_answers_a_scout_with_a_hello_that_says_router() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_wz_router_hat_answers_a_scout_with_a_hello_that_says_router),
+        &["wz-ap-demo"],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let demo = wz_ap_demo_binary();
     // A demo built before this round has no `--scout-listen` on `--router-hat`
     // at all, so a stale binary does not weaken this proof — it reproduces the

@@ -39,6 +39,7 @@
 use std::net::Ipv4Addr;
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, group_route_iface, read_captured, wait_for_substring,
@@ -122,6 +123,18 @@ fn multicast_rows(body: &str) -> Vec<&str> {
 #[test]
 #[ignore = "binary-dep multicast e2e (wz-ap-demo --features router-multicast-faces,locator-iface,adminspace-router-linkstate + wz-e2e-admin-probe + zenoh-pico z_pub); Layer M runs via --ignored"]
 fn wz_router_lists_a_pico_multicast_member_in_its_sessions() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(wz_router_lists_a_pico_multicast_member_in_its_sessions),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            "wz-ap-demo",
+            "wz-e2e-admin-probe",
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let demo = wz_ap_demo_binary();
     assert_demo_binary_newer_than_sources(&demo);
     let probe = wz_e2e_admin_probe_binary();

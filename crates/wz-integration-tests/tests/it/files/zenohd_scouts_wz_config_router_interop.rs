@@ -64,6 +64,7 @@
 
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, configured_zid_value, face_zid_value,
@@ -166,6 +167,16 @@ struct Outcome {
             wz-ap-demo[+router-hat-router,routing-peer,scouting-responder,zenoh-config] \
             and a multicast route; runs via --ignored"]
 fn a_stock_zenohd_scouting_for_routers_dials_a_wz_router_selected_by_a_config_file() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            a_stock_zenohd_scouting_for_routers_dials_a_wz_router_selected_by_a_config_file
+        ),
+        &[wz_codegen_build::ZENOHD_FIXTURE, "wz-ap-demo"],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let demo = wz_ap_demo_binary();
     // A demo built before the config path existed reproduces the exact red this
     // test detects and sends the diagnosis hunting in the responder for a defect

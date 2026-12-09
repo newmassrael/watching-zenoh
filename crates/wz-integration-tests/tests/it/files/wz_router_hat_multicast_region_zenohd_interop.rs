@@ -62,6 +62,7 @@
 use std::net::Ipv4Addr;
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, graceful_terminate, group_route_iface, read_captured,
@@ -319,6 +320,19 @@ fn assert_group_put_stays_out_of_the_peer_region(who: &str, o: &Outcome) {
 #[test]
 #[ignore = "binary-dep multicast e2e (zenohd + zenoh-pico + wz-ap-demo); Layer M runs via --ignored"]
 fn zenohd_router_keeps_a_multicast_put_out_of_its_peer_region_multicast() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(zenohd_router_keeps_a_multicast_put_out_of_its_peer_region_multicast),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            wz_codegen_build::ZENOHD_FIXTURE,
+            "wz-ap-demo",
+            "wz-e2e-admin-probe",
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let outcome = run_topology(Router::Zenohd, 17761);
     assert_group_put_stays_out_of_the_peer_region("zenohd", &outcome);
 }
@@ -328,6 +342,19 @@ fn zenohd_router_keeps_a_multicast_put_out_of_its_peer_region_multicast() {
 #[test]
 #[ignore = "binary-dep multicast e2e (zenohd + zenoh-pico + wz-ap-demo --features router-multicast-faces); Layer M runs via --ignored"]
 fn wz_router_hat_keeps_a_multicast_put_out_of_its_peer_region_multicast() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(wz_router_hat_keeps_a_multicast_put_out_of_its_peer_region_multicast),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            wz_codegen_build::ZENOHD_FIXTURE,
+            "wz-ap-demo",
+            "wz-e2e-admin-probe",
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let outcome = run_topology(Router::Wz, 17762);
     assert_group_put_stays_out_of_the_peer_region("wz router-hat", &outcome);
 }

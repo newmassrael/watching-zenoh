@@ -28,6 +28,7 @@
 
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, read_captured, wait_for_substring, wz_ap_demo_binary,
@@ -64,6 +65,14 @@ fn sample(lines: &[&str], family: &str, labels: &[&str]) -> u64 {
 #[test]
 #[ignore = "binary-dep multicast e2e (wz-ap-demo --features router-multicast-faces,locator-iface,adminspace-router-linkstate,adminspace-metrics,wz/transport-stats + wz-e2e-admin-probe) on lo; Layer M runs via --ignored"]
 fn wz_router_serves_its_multicast_group_in_its_node_registry() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(wz_router_serves_its_multicast_group_in_its_node_registry),
+        &["wz-ap-demo", "wz-e2e-admin-probe"],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let demo = wz_ap_demo_binary();
     assert_demo_binary_newer_than_sources(&demo);
     let probe = wz_e2e_admin_probe_binary();

@@ -38,6 +38,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::bounded::BoundedStatus as _;
 use wz_integration_tests::common::{
@@ -131,6 +132,18 @@ fn client_to(port: u16) -> Session {
 #[test]
 #[ignore = "binary-dep e2e (zenohd + wz-ap-demo with transport-multicast) + multicast on loopback; set WZ_ZENOHD_BIN, run via Layer M / --ignored"]
 fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo),
+        &[
+            wz_codegen_build::ZENOHD_FIXTURE,
+            "wz-ap-demo",
+            "wz-e2e-admin-probe",
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (mut zenohd, zenohd_port) = spawn_zenohd_on_ephemeral_tcp(|| {
         tempfile::tempfile().expect("tempfile for readiness probe stderr")
     });
