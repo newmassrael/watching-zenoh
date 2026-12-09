@@ -1078,10 +1078,10 @@ mod tests {
         );
     }
 
-    /// The set of links lies last, past an 8-byte `struct_size`, at one offset on a target of
-    /// one pointer width and with no implicit hole on either. Turned red by a struct without
-    /// `reserved_size` (its `ended` at 4 on a 32-bit target, a hole before `links`), or by a
-    /// set moved before members a program built against the earlier form sets.
+    /// The set of links lies last, past an 8-byte `struct_size`, with no implicit hole. Turned
+    /// red on a 32-bit target by a struct without `reserved_size` (its `ended` at 4, a hole
+    /// before `links`), and on any target by a set moved before the members a program built
+    /// against the earlier form sets.
     #[cfg(feature = "liveliness-get")]
     #[test]
     fn the_liveliness_options_hold_the_set_last_with_no_hole() {
