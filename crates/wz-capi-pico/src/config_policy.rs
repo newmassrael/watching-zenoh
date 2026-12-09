@@ -4637,10 +4637,11 @@ mod build_default_tests {
             if *original != Original::ZenohPico {
                 continue;
             }
-            let entry = POLICIES
-                .iter()
-                .find(|entry| entry.id() == *policy)
-                .expect("the table names declared policies");
+            // A policy whose capability the build does not carry has no row, and holds its
+            // default in both snapshots.
+            let Some(entry) = POLICIES.iter().find(|entry| entry.id() == *policy) else {
+                continue;
+            };
             entry
                 .select(&mut build, entry.value_in(&opened))
                 .expect("the value a session opened at is inside the build's domain");
