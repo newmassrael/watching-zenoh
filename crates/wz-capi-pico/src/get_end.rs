@@ -9,8 +9,9 @@
 //! `crate::get_to_peer`) and where its end is told (`get-options`); the door is in a build with any
 //! of the three, and a member whose capability the build lacks, set, is refused with
 //! `ZEXT_ERR_UNSUPPORTED` once the closure is consumed. `zext_liveliness_get`'s
-//! (`zext_liveliness_get_options_t`) state where its end is told (`get-options`). Each door with no
-//! options is its upstream twin.
+//! (`zext_liveliness_get_options_t`) state where its end is told (`get-options`) and the set of
+//! links its Interest is sent on (`switch-doors`), refused as `zext_get`'s is in a build without
+//! it. Each door with no options is its upstream twin.
 //!
 //! zenoh-pico ends a get with the drop of its reply closure and says no more, so a program cannot
 //! tell a get its peers answered from one whose deadline cut it short, one it cancelled or one its
@@ -197,14 +198,18 @@ unsafe impl crate::sized_in::SizedIn for zext_get_options_t {
 #[derive(Clone, Copy)]
 pub struct zext_liveliness_get_options_t {
     pub struct_size: usize,
+    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// Told the get's end, once, before the closure's drop; none for NULL.
     pub ended: Option<zext_get_end_fn>,
-    /// Not NULL is refused: a snapshot is asked of every link.
+    /// Not NULL is refused: a snapshot is asked of the links, never of one node.
     pub destination: *const crate::zid::z_id_t,
     /// Only `0`, none, is taken.
     pub fallback: u8,
     /// Zero.
     pub reserved: [u8; 7],
+    /// The set of links the snapshot is asked on; one of no slot states none (`switch-doors`).
+    pub links: crate::link_slots::zext_link_set_t,
 }
 
 #[cfg(all(feature = "get-options", feature = "liveliness-get"))]
@@ -212,16 +217,18 @@ impl Default for zext_liveliness_get_options_t {
     fn default() -> Self {
         Self {
             struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             ended: None,
             destination: core::ptr::null(),
             fallback: 0,
             reserved: [0; 7],
+            links: crate::link_slots::zext_link_set_t { slots: 0 },
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults (no `ended`, no
-// destination, no fallback).
+// destination, no fallback, no set).
 #[cfg(all(feature = "get-options", feature = "liveliness-get"))]
 unsafe impl crate::sized_in::SizedIn for zext_liveliness_get_options_t {
     const BASE: usize = core::mem::size_of::<Self>();
@@ -535,30 +542,41 @@ pub unsafe extern "C" fn zext_liveliness_get(
     ext: *const zext_liveliness_get_options_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        let (ended, refused) = if ext.is_null() {
+        let (read, refused) = if ext.is_null() {
             (None, Z_OK)
         } else {
             match crate::sized_in::read_in(ext) {
                 Ok(read) => {
                     let refused = if read.fallback != 0
                         || read.reserved != [0; 7]
+                        || read.reserved_size.iter().any(|byte| *byte != 0)
                         || !read.destination.is_null()
+                        || (cfg!(not(feature = "switch-doors")) && read.links.slots != 0)
                     {
                         crate::result::ZEXT_ERR_UNSUPPORTED
                     } else {
                         Z_OK
                     };
-                    (read.ended, refused)
+                    (Some(read), refused)
                 }
                 Err(code) => (None, code),
             }
         };
+        let ended = read.as_ref().and_then(|read| read.ended);
+        #[cfg(feature = "switch-doors")]
+        let links = match read.as_ref() {
+            Some(read) => crate::link_sets::links_on(zs, read.links),
+            None => crate::door_links::DoorLinks::NONE,
+        };
+        #[cfg(not(feature = "switch-doors"))]
+        let links = crate::door_links::DoorLinks::NONE;
         told_door(callback, ended, refused, |door| {
             crate::get::get_family(
                 crate::get::GetFrom::Liveliness {
                     zs,
                     keyexpr,
                     options,
+                    links,
                 },
                 core::ptr::null(),
                 0,
@@ -1048,14 +1066,74 @@ mod tests {
             &LIVELINESS_GET_DEFAULTS,
             &zext_liveliness_get_options_t::default(),
             |a, b| {
-                a.ended.is_none() == b.ended.is_none()
+                a.reserved_size == b.reserved_size
+                    && a.ended.is_none() == b.ended.is_none()
                     && a.destination == b.destination
                     && a.fallback == b.fallback
                     && a.reserved == b.reserved
+                    && a.links == b.links
             },
             // SAFETY: the rule's buffers hold their `struct_size` bytes.
             |at| unsafe { zext_liveliness_get_options_default(at) },
         );
+    }
+
+    /// The set of links lies last, past an 8-byte `struct_size`, at one offset on a target of
+    /// one pointer width and with no implicit hole on either. Turned red by a struct without
+    /// `reserved_size` (its `ended` at 4 on a 32-bit target, a hole before `links`), or by a
+    /// set moved before members a program built against the earlier form sets.
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn the_liveliness_options_hold_the_set_last_with_no_hole() {
+        use core::mem::{offset_of, size_of};
+        let pointer = size_of::<usize>();
+        assert_eq!(offset_of!(zext_liveliness_get_options_t, ended), 8);
+        assert_eq!(
+            offset_of!(zext_liveliness_get_options_t, destination),
+            8 + pointer
+        );
+        assert_eq!(
+            offset_of!(zext_liveliness_get_options_t, fallback),
+            8 + 2 * pointer
+        );
+        assert_eq!(
+            offset_of!(zext_liveliness_get_options_t, links),
+            16 + 2 * pointer
+        );
+        assert_eq!(size_of::<zext_liveliness_get_options_t>(), 24 + 2 * pointer);
+    }
+
+    /// A set of links on a build whose doors state none is refused, told, before the drop; the
+    /// CONTROL is the same options with no set, which the door does not refuse for the set (it
+    /// answers `Z_ERR_NULL` for the missing session). Turned red by a set read in such a build.
+    #[cfg(all(feature = "liveliness-get", not(feature = "switch-doors")))]
+    #[test]
+    fn a_liveliness_get_on_a_set_is_refused_where_no_door_states_one() {
+        let asked = |links: u64| {
+            let seen = Seen::leaked();
+            let mut callback = moved(seen);
+            let ext = zext_liveliness_get_options_t {
+                ended: Some(seen_ended),
+                links: crate::link_slots::zext_link_set_t { slots: links },
+                ..zext_liveliness_get_options_t::default()
+            };
+            // SAFETY: the closure and the options are live; no session is needed for a refusal
+            // of the options.
+            let code = unsafe {
+                zext_liveliness_get(
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    &mut callback,
+                    core::ptr::null_mut(),
+                    &ext,
+                )
+            };
+            (code, seen.told(), seen.end(), seen.dropped())
+        };
+        assert_eq!(asked(1), (ZEXT_ERR_UNSUPPORTED, 1, ZEXT_GET_REFUSED, 1));
+        let control = asked(0);
+        assert_ne!(control.0, ZEXT_ERR_UNSUPPORTED, "CONTROL: no set");
+        assert_eq!(control.3, 1);
     }
 
     /// A told get on the cooperative engine, through the one body every get shares, is told what

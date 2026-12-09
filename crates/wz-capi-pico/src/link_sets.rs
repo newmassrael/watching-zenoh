@@ -1347,5 +1347,110 @@ pub(crate) mod tests {
                 close(listener);
             }
         }
+
+        /// What one liveliness get heard: the tokens handed to it, and its end.
+        #[cfg(feature = "get-options")]
+        #[derive(Default)]
+        struct Snapshot {
+            tokens: AtomicUsize,
+            ended: AtomicUsize,
+        }
+
+        #[cfg(feature = "get-options")]
+        unsafe extern "C" fn heard_token(
+            _reply: *mut crate::get::z_loaned_reply_t,
+            context: *mut c_void,
+        ) {
+            (*context.cast::<Snapshot>())
+                .tokens
+                .fetch_add(1, Ordering::SeqCst);
+        }
+
+        #[cfg(feature = "get-options")]
+        unsafe extern "C" fn snapshot_ended(context: *mut c_void) {
+            (*context.cast::<Snapshot>())
+                .ended
+                .fetch_add(1, Ordering::SeqCst);
+        }
+
+        /// A liveliness get on a set is asked on the links of the set alone: the dialler's
+        /// snapshot on slot 1, which names no link of it, hears none of the listener's token,
+        /// and its snapshot on slot 0, asked after it on the one link the dialler has, hears it.
+        /// The CONTROL is that second snapshot. Turned red by a door that drops the set
+        /// (`zext_liveliness_get`'s `links`, `GetFrom::Liveliness`'s `links`), or by a body
+        /// that asks a snapshot of every link (`get_family`'s `get_on_link_set`).
+        #[cfg(feature = "get-options")]
+        #[test]
+        fn a_liveliness_get_on_a_set_asks_the_links_of_the_set_alone() {
+            let locator = listen_locator();
+            // SAFETY: every pointer is to a live value of this frame; each snapshot's context
+            // outlives its get, which ended before the context goes.
+            unsafe {
+                let listener = open(Z_CONFIG_LISTEN_KEY, &locator, c"off");
+                let dialler = open(Z_CONFIG_CONNECT_KEY, &locator, c"on");
+                let alive = key("demo/links/alive");
+                let mut token: crate::liveliness::z_owned_liveliness_token_t = core::mem::zeroed();
+                assert_eq!(
+                    crate::liveliness::z_liveliness_declare_token(
+                        z_session_loan(&listener),
+                        &mut token,
+                        &alive,
+                        core::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                // The tokens the dialler's snapshot on `slots` heard, read once it ended.
+                let snapshot = |slots: u64| -> usize {
+                    let seen = Snapshot::default();
+                    let mut closure: z_owned_closure_reply_t = core::mem::zeroed();
+                    assert_eq!(
+                        z_closure_reply(
+                            &mut closure,
+                            Some(heard_token),
+                            Some(snapshot_ended),
+                            core::ptr::from_ref(&seen).cast_mut().cast(),
+                        ),
+                        Z_OK
+                    );
+                    let mut options: crate::liveliness::z_liveliness_get_options_t =
+                        core::mem::zeroed();
+                    assert_eq!(
+                        crate::liveliness::z_liveliness_get_options_default(&mut options),
+                        Z_OK
+                    );
+                    options.timeout_ms = 2_000;
+                    assert_eq!(
+                        crate::get_end::zext_liveliness_get(
+                            z_session_loan(&dialler),
+                            &alive,
+                            z_closure_reply_move(&mut closure),
+                            &mut options,
+                            &crate::get_end::zext_liveliness_get_options_t {
+                                links: zext_link_set_t { slots },
+                                ..crate::get_end::zext_liveliness_get_options_t::default()
+                            },
+                        ),
+                        Z_OK
+                    );
+                    until("the snapshot to end", || {
+                        seen.ended.load(Ordering::SeqCst) > 0
+                    });
+                    seen.tokens.load(Ordering::SeqCst)
+                };
+                until("a snapshot on slot 0 to hear the listener's token", || {
+                    snapshot(1) > 0
+                });
+                assert_eq!(snapshot(1 << 1), 0, "slot 1 names no link of the dialler");
+                assert!(
+                    snapshot(1) > 0,
+                    "CONTROL: the snapshot on slot 0, asked after it, hears the token"
+                );
+                crate::liveliness::z_liveliness_undeclare_token(
+                    crate::liveliness::z_liveliness_token_move(&mut token),
+                );
+                close(dialler);
+                close(listener);
+            }
+        }
     }
 }

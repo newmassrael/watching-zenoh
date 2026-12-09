@@ -284,15 +284,27 @@ typedef struct zext_get_options_t {
   uint8_t reserved[7];
 } zext_get_options_t;
 
-/* A liveliness get's options beside upstream's: ended as a get's
- * (get-options). A snapshot is asked of every link, so a destination is
- * ZEXT_ERR_UNSUPPORTED; fallback and reserved as a get's. */
+/* A liveliness get's options beside upstream's.
+ *
+ * ended as a get's (get-options). A snapshot is asked of links, never of one
+ * node, so a destination is ZEXT_ERR_UNSUPPORTED; fallback, reserved and
+ * reserved_size as a get's.
+ *
+ * links (switch-doors): the links the snapshot's Interest is sent on, as a
+ * get's set; a set of no slot states none, and the snapshot is asked of every
+ * link, as zenoh-pico asks it. The session's entity-link-restriction policy
+ * decides whether a set is allowed, as for a get. Since revision
+ * @abi-revision. */
 typedef struct zext_liveliness_get_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   zext_get_end_fn *ended;
   const z_id_t *destination;
   uint8_t fallback;
   uint8_t reserved[7];
+  zext_link_set_t links;
 } zext_liveliness_get_options_t;
 
 /* The options of each declaring function beside upstream's: the set of links
