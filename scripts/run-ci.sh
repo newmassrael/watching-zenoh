@@ -18918,8 +18918,8 @@ _runci_zenoh_c_fixture() {
 # declaration and the recipe disagree, which fails the lane.
 _zenohd_fixture_lacks() {
     if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" == 1 ]]; then
-        _z_unavailable "$1 (ZENOHD_FORCE_CRATES_IO=1: a crates.io zenohd carries no plugin and no example)"
-        return $?
+        _z_unavailable "$1 (ZENOHD_FORCE_CRATES_IO=1: a crates.io zenohd carries no plugin and no example)" || return 1
+        return 0
     fi
     echo "  FAIL — $1 is absent although its zenohd fixture was asked for" \
          "(scripts/lib/fixtures.toml and scripts/build-zenohd.sh disagree, or a variable names it)" >&2
