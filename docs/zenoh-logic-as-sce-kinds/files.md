@@ -852,6 +852,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/erased_socket/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/executor.rs` | S5 | |
 | `crates/wz-runtime-coop/src/faces.rs` | S5 | |
+| `crates/wz-runtime-coop/src/faces/wait.rs` | S5 | |
 | `crates/wz-runtime-coop/src/gates.rs` | S5 | |
 | `crates/wz-runtime-coop/src/held_gates.rs` | S5 | |
 | `crates/wz-runtime-coop/src/group_transport.rs` | S5 | |
