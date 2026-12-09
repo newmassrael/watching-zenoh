@@ -1,0 +1,35 @@
+impact = ["watching-zenoh/local-ci-gates", "watching-zenoh/build-and-verify"]
+decision = '''
+- Land batch 30: group fallback get and a measured build's own env.
+- Entity kinds beside the session tables; one own-reach scan.
+- Empty encoding and attachment read as the upstream defaults.
+- Feature-keyed lanes; plan workers default to one.
+- A close that can stop or refuse; a peer outlives its dialled link.
+- A bounded plan store; no lane reads the test records.
+- Repays main's build red: a group-only form's dead link-loss method.
+'''
+changes = '''
+- peerlinks-f5 at 834b9fdf90.
+- c1tw-w1 at 442e0a507c.
+- places-6a0 at ff0e64bbab.
+- attempty at 39ba9c5827.
+- featclo at 295e7eddd6.
+- u-e1 at 5ed179530a.
+- lifedisp3 at 42b5206717.
+- planevict at 75d05b1622.
+- peerloss at 2422006656.
+'''
+verification = '''
+- Each item: its named tests, red seen first for a defect, crate clippy.
+- lane_digest --check OK on featclo after the ledger import fix.
+- Merged tree: the coordinator's pre-land static gate set, no red.
+- Not run locally: 32-bit layout, Windows; hosted CI.
+'''
+carry = '''
+- Build break: coop group rows held under the face lock form.
+- Reference parity: initial DeclareFinal, replay order, key place.
+- Reference parity: fixed-arm undeclare id, inline-key-roles policy.
+- Liveliness interest and reply-err-key policies: regenerate on main.
+- C1tw W2 and W3, then pay the real growth.
+- m2b2 at or under main; one WZ_JOBS knob; P1 growth repaid.
+'''
