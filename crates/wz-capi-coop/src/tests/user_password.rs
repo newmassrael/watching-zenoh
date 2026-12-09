@@ -46,27 +46,41 @@ fn a_client_that_presents_a_user_of_the_dictionary_exchanges_puts() {
     two_sessions_exchange_puts(asking, || presenting(b"secret"), false);
 }
 
-/// A listener that asks for a long user and a client that presents it, each advertising a batch far
-/// shorter than its handshake with the user, reach each other: each link's buffers hold the
-/// widest handshake message with the user's extension, counted at the open from the user's length
+/// A listener that asks for `user` and a client that presents it, each advertising `batch_size`.
+fn long_user_pair(user: &[u8], batch_size: u16) -> (CoopConfig, CoopConfig) {
+    let at = |usrpwd: SessionUsrPwd| CoopConfig {
+        batch_size,
+        usrpwd: Some(usrpwd),
+        ..client_config()
+    };
+    (
+        at(SessionUsrPwd::default().asking(vec![(user.to_vec(), b"secret".to_vec())])),
+        at(SessionUsrPwd::default().presenting(user.to_vec(), b"secret".to_vec())),
+    )
+}
+
+/// A user whose OpenSyn is wider than the build's handshake reaches a listener that asks for it,
+/// at a batch that holds the OpenSyn. Turned red by a step of the handshake that holds the user's
+/// extension in less than its length.
+#[test]
+fn a_long_user_reaches_its_listener() {
+    each_seed(|seed| {
+        let (listener, client) = long_user_pair(&[b'u'; 300], client_config().batch_size);
+        assert_eq!(dial_one_that_must_reach(seed, listener, client), (true, 1));
+    });
+}
+
+/// The pair of [`a_long_user_reaches_its_listener`], each advertising a batch far shorter than its
+/// handshake with the user, reach each other: each link's buffers hold the widest handshake
+/// message with the user's extension, counted at the open from the user's length
 /// (`arena::PlanShape::of`), so the client's OpenSyn with the user and its HMAC is sent and read
-/// whole. The CONTROL is the same pair at the default batch. Turned red by buffers that hold the
-/// build's handshake alone, which the OpenSyn of this user overruns.
+/// whole. Turned red by buffers that hold the build's handshake alone, which the OpenSyn of this
+/// user overruns.
 #[test]
 fn a_long_user_reaches_its_listener_over_a_batch_shorter_than_its_handshake() {
-    let user = vec![b'u'; 300];
-    let asking = |batch_size: u16| CoopConfig {
-        batch_size,
-        usrpwd: Some(SessionUsrPwd::default().asking(vec![(user.clone(), b"secret".to_vec())])),
-        ..client_config()
-    };
-    let presenting = |batch_size: u16| CoopConfig {
-        batch_size,
-        usrpwd: Some(SessionUsrPwd::default().presenting(user.clone(), b"secret".to_vec())),
-        ..client_config()
-    };
+    let (_, client) = long_user_pair(&[b'u'; 300], 64);
     assert!(
-        presenting(64)
+        client
             .usrpwd
             .as_ref()
             .map(|usrpwd| usrpwd.handshake_chains().widest_message())
@@ -74,16 +88,8 @@ fn a_long_user_reaches_its_listener_over_a_batch_shorter_than_its_handshake() {
         "CONTROL: the user's OpenSyn is wider than the build's handshake"
     );
     each_seed(|seed| {
-        let control = client_config().batch_size;
-        assert_eq!(
-            dial_one_that_must_reach(seed, asking(control), presenting(control)),
-            (true, 1),
-            "CONTROL: the default batch"
-        );
-        assert_eq!(
-            dial_one_that_must_reach(seed, asking(64), presenting(64)),
-            (true, 1)
-        );
+        let (listener, client) = long_user_pair(&[b'u'; 300], 64);
+        assert_eq!(dial_one_that_must_reach(seed, listener, client), (true, 1));
     });
 }
 
