@@ -191,6 +191,14 @@ fn main() {
         println!("cargo:rustc-cfg=wz_place_one_body");
     }
 
+    // Whether a send place keeps a message's chain for the sender that comes back with it
+    // (`send_place::KeptChain`): a build that fragments, on the heap, a message it sends. One that
+    // fragments and sends none, the handshake-only profile, cuts no chain and keeps none.
+    println!("cargo:rustc-check-cfg=cfg(wz_kept_chains)");
+    if on("CARGO_FEATURE_ALLOC") && on("CARGO_FEATURE_TRANSPORT_FRAGMENTATION") && data_send {
+        println!("cargo:rustc-cfg=wz_kept_chains");
+    }
+
     // Whether a link's send place keeps a batch its link had no room to begin
     // (`send_place::SendPlace::offer_held`): a build whose link places write in lent slots, the
     // one way a link answers that it has no room for a frame yet (`BoxedLinkDriver::tx_offer`).
