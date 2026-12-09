@@ -314,6 +314,183 @@ pub fn decode_frame_in<'d>(
     Ok((env.header, payload))
 }
 
+/// A frame read as its bytes arrive, by a link whose buffer is shorter than the frame: each byte
+/// destuffed as it is read (as `cobs_decode` destuffs, the zero a block's stuffing took out
+/// written once another block follows), the payload's bytes written where the caller reads them,
+/// and the CRC32 counted over them as they pass, so the frame is checked as [`decode_frame_in`]
+/// checks it with no buffer that holds it whole. A few numbers, kept by the link between its
+/// reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameThrough {
+    /// The bytes of the COBS block being read still to come; none at a code byte.
+    block: u8,
+    /// Whether the block read last ends with a zero its stuffing took out.
+    zero: bool,
+    /// The end marker was read and the frame checked whole.
+    ended: bool,
+    /// How many bytes of the destuffed frame were read: its header, length, payload and CRC.
+    at: u16,
+    /// The payload's length, once read.
+    len: u16,
+    /// The CRC32 of the payload read so far, then, once the payload is read, its value, which
+    /// the CRC the frame carries must equal.
+    crc: u32,
+}
+
+/// The bytes of the destuffed frame in front of its payload: the header and the length.
+const FRAME_HEAD_BYTES: u16 = 3;
+
+/// The bytes of the CRC32 behind a frame's payload.
+const FRAME_CRC_BYTES: u16 = 4;
+
+/// The bytes of the destuffed frame besides its payload.
+const FRAME_FIELD_BYTES: u16 = FRAME_HEAD_BYTES + FRAME_CRC_BYTES;
+
+impl Default for FrameThrough {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FrameThrough {
+    /// A frame of which nothing is read yet.
+    pub const fn new() -> Self {
+        Self {
+            block: 0,
+            zero: false,
+            ended: false,
+            at: 0,
+            len: 0,
+            crc: CRC32_START,
+        }
+    }
+
+    /// Whether the frame was read to its end marker and checked whole.
+    pub const fn ended(&self) -> bool {
+        self.ended
+    }
+
+    /// The fewest bytes of the frame still to come: the rest of the COBS block being read and the
+    /// byte behind it, the next code byte or the end marker; none once the frame ended. A read
+    /// of these never passes the frame's end.
+    pub const fn rest(&self) -> usize {
+        if self.ended {
+            0
+        } else {
+            (self.block as usize).saturating_add(1)
+        }
+    }
+
+    /// Read the frame's bytes from `region[*raw]` on, the payload's written from `region[*out]` on,
+    /// which lies before `*raw`: a frame's destuffed bytes are never more than its stuffed ones,
+    /// so the payload is written over bytes already read. Both places move on as the bytes are
+    /// read and written. The read stops behind the payload's length, which it tells, for the
+    /// caller to count before it reads on; at the frame's end marker; and at the end of
+    /// `region`. A frame that destuffs to more than its fields, whose payload is past
+    /// [`SERIAL_MTU`], that ends before its fields, or whose CRC is not its payload's, is refused
+    /// as [`decode_frame_in`] refuses it, `*raw` behind the byte that refused it.
+    pub fn read(
+        &mut self,
+        region: &mut [u8],
+        out: &mut usize,
+        raw: &mut usize,
+    ) -> Result<Option<usize>, SerialFrameError> {
+        while !self.ended {
+            let Some(&byte) = region.get(*raw) else {
+                break;
+            };
+            *raw = raw.saturating_add(1);
+            if byte == SERIAL_EOP {
+                // The end marker, at a code byte or inside a block cut short as `cobs_decode`
+                // ends one: the frame holds its fields and no more.
+                let whole = self
+                    .len
+                    .checked_add(FRAME_FIELD_BYTES)
+                    .is_some_and(|whole| whole == self.at);
+                if !whole {
+                    return Err(SerialFrameError::Malformed);
+                }
+                self.ended = true;
+                break;
+            }
+            let destuffed = if self.block == 0 {
+                self.block = byte.saturating_sub(1);
+                core::mem::replace(&mut self.zero, byte != 0xFF).then_some(0)
+            } else {
+                self.block = self.block.saturating_sub(1);
+                Some(byte)
+            };
+            if let Some(byte) = destuffed {
+                if let Some(len) = self.destuffed(byte, region, out)? {
+                    return Ok(Some(len));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Take the frame's next destuffed `byte`: the payload's length once its two bytes are in,
+    /// which the read tells.
+    fn destuffed(
+        &mut self,
+        byte: u8,
+        region: &mut [u8],
+        out: &mut usize,
+    ) -> Result<Option<usize>, SerialFrameError> {
+        let at = self.at;
+        self.at = at.saturating_add(1);
+        let payload_end = self.len.saturating_add(FRAME_HEAD_BYTES);
+        match at {
+            // The header: the receiver reads none on the data path.
+            0 => {}
+            1 => self.len = u16::from(byte),
+            2 => {
+                let [low, _] = self.len.to_le_bytes();
+                self.len = u16::from_le_bytes([low, byte]);
+                let len = usize::from(self.len);
+                if len > SERIAL_MTU {
+                    return Err(SerialFrameError::TooLarge);
+                }
+                return Ok(Some(len));
+            }
+            _ if at < payload_end => {
+                self.crc = crc32_step(self.crc, byte);
+                *region.get_mut(*out).ok_or(SerialFrameError::Cobs)? = byte;
+                *out = out.saturating_add(1);
+            }
+            _ if at < payload_end.saturating_add(FRAME_CRC_BYTES) => {
+                if at == payload_end {
+                    self.crc ^= CRC32_START;
+                }
+                let carried = usize::from(at.saturating_sub(payload_end));
+                if self.crc.to_le_bytes().get(carried) != Some(&byte) {
+                    return Err(SerialFrameError::CrcMismatch);
+                }
+            }
+            _ => return Err(SerialFrameError::Malformed),
+        }
+        Ok(None)
+    }
+}
+
+/// The register [`crc32`] starts from and is turned by at its end.
+const CRC32_START: u32 = 0xFFFF_FFFF;
+
+/// One byte of [`crc32`]: its register `crc` turned by `byte`, as zenoh-pico's turns it
+/// (`vendor/zenoh-pico/src/utils/checksum.c` @
+/// `uint32_t _z_crc32(const uint8_t *message, size_t len) {`).
+fn crc32_step(crc: u32, byte: u8) -> u32 {
+    let mut crc = crc ^ u32::from(byte);
+    for _ in 0..8 {
+        crc = if crc & 1 != 0 {
+            (crc >> 1) ^ 0x04C1_1DB7
+        } else {
+            crc >> 1
+        };
+    }
+    crc
+}
+
 /// The next frame of the bytes a link has read, `acc[..*filled]`, decoded into
 /// `destuffed`: the first span an EOP closes is read as [`decode_frame_in`] reads
 /// it and taken out of the accumulator with its EOP, what follows it moved to the
@@ -768,6 +945,70 @@ mod tests {
             wire,
             vec![0x02, 0x03, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00]
         );
+    }
+
+    /// A frame read through as its bytes arrive, cut anywhere, gives the payload [`decode_frame`]
+    /// gives, told its length before any byte of it, and ends at its end marker; a payload that
+    /// stuffs into a block of 254 bytes and one of zeros are read alike. Turned red by a zero a
+    /// block's stuffing took out written where it was not, or a CRC counted over other bytes.
+    #[test]
+    fn a_frame_read_through_gives_the_payload_its_decoding_gives() {
+        for payload in [
+            alloc::vec![0xAB, 0xCD, 0xEF],
+            alloc::vec![],
+            alloc::vec![0, 7, 0, 0, 9],
+            alloc::vec![0x55; 600],
+        ] {
+            let wire = encode_frame(0x00, &payload).expect("encode");
+            for piece in [1, 5, wire.len()] {
+                let mut region = alloc::vec![0u8; wire.len()];
+                let mut through = FrameThrough::new();
+                let (mut out, mut raw, mut held) = (0, 0, 0);
+                let mut told = None;
+                for part in wire.chunks(piece) {
+                    region[held..held + part.len()].copy_from_slice(part);
+                    held += part.len();
+                    while let Some(len) = through
+                        .read(&mut region[..held], &mut out, &mut raw)
+                        .expect("a frame the encoder wrote")
+                    {
+                        assert_eq!(out, 0, "the length comes before the payload");
+                        told = Some(len);
+                    }
+                }
+                assert!(through.ended(), "pieces of {piece}");
+                assert_eq!(raw, wire.len(), "read to the end marker");
+                assert_eq!(told, Some(payload.len()));
+                assert_eq!(&region[..out], payload.as_slice(), "pieces of {piece}");
+                assert_eq!(through.rest(), 0);
+            }
+        }
+    }
+
+    /// A frame whose payload a byte was changed in is refused at its CRC, one that destuffs to
+    /// more than its fields as malformed, and one cut short by its end marker as well: each as
+    /// [`decode_frame`] refuses it. Turned red by a reading that hands on a frame the decoder
+    /// drops.
+    #[test]
+    fn a_frame_read_through_is_refused_where_its_decoding_is() {
+        let read = |wire: &[u8]| -> Result<bool, SerialFrameError> {
+            let mut region = wire.to_vec();
+            let mut through = FrameThrough::new();
+            let (mut out, mut raw) = (0, 0);
+            while through.read(&mut region, &mut out, &mut raw)?.is_some() {}
+            Ok(through.ended())
+        };
+        let good = encode_frame(0x00, &[0xAB, 0xCD, 0xEF]).expect("encode");
+        assert_eq!(read(&good), Ok(true), "CONTROL");
+        let mut damaged = good.clone();
+        damaged[4] ^= 0xFF;
+        assert_eq!(decode_frame(&damaged), Err(SerialFrameError::CrcMismatch));
+        assert_eq!(read(&damaged), Err(SerialFrameError::CrcMismatch));
+        let short = [&good[..good.len() - 3], &[SERIAL_EOP][..]].concat();
+        assert_eq!(read(&short), Err(SerialFrameError::Malformed));
+        let mut long = good[..good.len() - 1].to_vec();
+        long.extend_from_slice(&[0x02, 0x99, SERIAL_EOP]);
+        assert_eq!(read(&long), Err(SerialFrameError::Malformed));
     }
 
     #[test]

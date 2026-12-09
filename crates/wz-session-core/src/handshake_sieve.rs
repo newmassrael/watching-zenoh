@@ -126,6 +126,18 @@ impl HandshakeSieve {
         self.unread == 0
     }
 
+    /// Count `len` more bytes of the unit still to be handed over: a framing that tells the
+    /// unit's length as it reads it (a WebSocket message frame by frame, a serial frame behind its
+    /// header) makes its sieve of no bytes and tells it each part before it hands the part's bytes
+    /// over. Refused past the bytes a sieve counts.
+    pub fn extend(&mut self, len: usize) -> Result<(), SieveRefused> {
+        self.unread = u16::try_from(len)
+            .ok()
+            .and_then(|len| self.unread.checked_add(len))
+            .ok_or(SieveRefused::TooLong)?;
+        Ok(())
+    }
+
     /// Read the bytes the stream added behind those that stayed: `unit[..kept]` stayed at the
     /// last call (zero at the first), `unit[kept..]` arrived since, all of the unit's. The bytes
     /// passed over are taken out of `unit` where they lie; the answer is how many stay at its
@@ -394,6 +406,34 @@ mod tests {
             Ok(wire.clone()),
             "CONTROL: a room that holds the extension keeps it"
         );
+    }
+
+    /// A unit whose length is told part by part, each part's bytes handed over behind it, is read
+    /// as one told whole: the sieve is done only once every part told was handed over. A count
+    /// past the bytes a sieve holds is refused. Turned red by an `extend` that does not add to
+    /// what is still to come.
+    #[test]
+    fn a_length_told_in_parts_reads_as_one_told_whole() {
+        let wire = joined(&[
+            &init_syn_head(true),
+            &zbuf(0x03, false, true, &[0x5a; 300]),
+            &patch(false),
+        ]);
+        let without = joined(&[&init_syn_head(true), &patch(false)]);
+        let mut sieve = HandshakeSieve::new(0, room(0));
+        let mut held = Vec::new();
+        let mut kept = 0;
+        for part in wire.chunks(41) {
+            sieve.extend(part.len()).expect("a part a sieve counts");
+            held.truncate(kept);
+            held.extend_from_slice(part);
+            kept = sieve.take(&mut held, kept).expect("what stays fits");
+        }
+        assert!(sieve.done());
+        held.truncate(kept);
+        assert_eq!(held, without);
+        let mut full = HandshakeSieve::new(usize::from(u16::MAX), room(0));
+        assert_eq!(full.extend(1), Err(SieveRefused::TooLong));
     }
 
     /// An extension the release does not state on the message is passed over whatever the room;
