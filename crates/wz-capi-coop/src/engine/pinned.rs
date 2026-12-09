@@ -286,6 +286,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
     }
 
+    /// [`Self::publish_to_subscribers`] of a put whose caller hands its buffer of shared memory over
+    /// once the links are done with it: the view the subscribers are handed is made before the
+    /// put's handle is given back, which is before any of them is called, so the view is the
+    /// buffer's one holder unless its owner kept another, as upstream hands the last of its own
+    /// subscribers the put's own payload (`zenoh/src/api/session.rs` @
+    /// `if let Some((cb, key_expr)) = last {`). A buffer that gives no view is handed its bytes.
+    #[cfg(all(feature = "local-subscriber", feature = "transport-shm"))]
+    pub(super) fn publish_handed_to_subscribers(
+        &self,
+        keyexpr: &str,
+        payload: wz_session_core::extshm::ShmSendHandle,
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
+        if !self.local_subscribers || !opts.allowed_destination.allows_local() {
+            return Ok(0);
+        }
+        let view = if opts.kind == wz_session_core::sample_kind::SampleKind::Put {
+            payload.receiver_view()
+        } else {
+            None
+        };
+        let Some(view) = view else {
+            return self.publish_to_subscribers(keyexpr, payload.bytes(), opts, None);
+        };
+        drop(payload);
+        let Some(held) = self.live() else {
+            return Ok(0);
+        };
+        let sample = opts.loopback_record_shared(keyexpr, &view);
+        let mut fan = PinnedFanOut::local(keyexpr);
+        Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
+    }
+
     /// Hand the tokens a lost link's peer declared to the liveliness subscribers, a token at a
     /// time in ascending id, each taken under the session's lock and handed to each row it reaches
     /// once the lock is let go of ([`Self::hand_peer_token`]). A session the loss ended is owed

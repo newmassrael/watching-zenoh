@@ -4675,6 +4675,12 @@ struct PutOn<'a> {
     /// The buffer the payload lies in, which each link whose peer reads it is sent the descriptor
     /// of.
     shm: InShm<'a>,
+    /// Whether the leg to the session's own subscribers is left to the put's caller, which hands
+    /// them its buffer of shared memory once the links are done with it
+    /// (`Session::publish_shm_on_wire_all`): `Some` of what `Session::put_on_links` sets when the
+    /// leg is owed, `None` for a put whose own leg is its sender's.
+    #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
+    own: Option<&'a core::cell::Cell<bool>>,
 }
 
 impl<'a> PutOn<'a> {
@@ -17060,6 +17066,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "local-subscriber")]
         let sent = match put.by {
             PutBy::Options(opts) if opts.target_peer().is_none() => {
+                // A caller that hands its buffer over once the links are done with it is told the
+                // leg is owed: the buffer is lent to this call alone.
+                #[cfg(feature = "transport-shm")]
+                if let Some(owed) = put.own {
+                    owed.set(true);
+                    return FilteredPut::Sent(Ok(sent));
+                }
                 match self.publish_to_subscribers(keyexpr, put.payload, opts, put.shm) {
                     Ok(more) => sent.saturating_add(more),
                     Err(error) => return FilteredPut::Sent(Err(error)),
@@ -23143,6 +23156,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             payload,
             by: PutBy::Options(opts),
             shm: InShm::default(),
+            #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
+            own: None,
         }) {
             FilteredPut::Sent(sent) => sent,
             // A publish no publisher made has no filter to hold it back, and is no plain put.
@@ -23167,6 +23182,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 rides: wz_capi_port::BareWrite::of_plain(params),
             },
             shm: InShm::default(),
+            #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
+            own: None,
         })
     }
 
@@ -23192,6 +23209,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             payload,
             by,
             shm: InShm::default(),
+            #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
+            own: None,
         })
     }
 
@@ -23806,15 +23825,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         payload: wz_session_core::extshm::ShmSendHandle,
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
-        match self.put_on_links(&PutOn {
+        // The leg to the session's own subscribers is this caller's: they are handed the buffer
+        // once the links are done with the put's handle of it, which is then given up first.
+        #[cfg(feature = "local-subscriber")]
+        let owed = core::cell::Cell::new(false);
+        let sent = match self.put_on_links(&PutOn {
             named: PutNamed::Given { keyexpr, wire },
             payload: payload.bytes(),
             by: PutBy::Options(opts),
             shm: Some(&payload),
+            #[cfg(feature = "local-subscriber")]
+            own: Some(&owed),
         }) {
-            FilteredPut::Sent(sent) => sent,
-            FilteredPut::Suppressed | FilteredPut::NotPlain => Ok(0),
+            FilteredPut::Sent(sent) => sent?,
+            FilteredPut::Suppressed | FilteredPut::NotPlain => return Ok(0),
+        };
+        #[cfg(feature = "local-subscriber")]
+        if owed.get() {
+            let more = self.publish_handed_to_subscribers(keyexpr, payload, opts)?;
+            return Ok(sent.saturating_add(more));
         }
+        Ok(sent)
     }
 
     /// The session's [`SessionApi::get_through_filter`].
