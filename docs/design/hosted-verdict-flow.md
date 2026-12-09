@@ -347,6 +347,78 @@ job of the hosted workflows to it; the search still reports a candidate a run ju
 - A quarantined lane's step still fails its hosted job. The readers leave it out of the verdict;
   the job's own conclusion follows when a lane step reads the list.
 
+### 2.7 A hosted run runs only the lanes whose digest moved
+
+Decided (owner, 2026-12-09: no paid runner group and no self-hosted runner; coordinator, the same
+day): the root of the pool's wait is that a hosted run runs every lane whatever moved. A night ran
+its 38 jobs each time and a push run its six, while a landing moves a few lanes. A lane whose digest
+did not move since a hosted run passed it is not run again; its verdict is that run's, said so.
+This supersedes the sandbox condition of 2.6, item 7, for hosted reuse: the declaration a lane is
+keyed by is the one `scripts/verify-once.sh` already trusts to skip a lane, and the residue that
+condition guarded against is held instead by an audit (below). Item 7's other rules stay: an opaque
+lane is never reused, an S lane never, a red never.
+
+**The key.** A lane step's verdict is keyed by K = SHA-256 of a canonical JSON of:
+
+- `D(L, t)`, `lane_digest.digest` at the run's head for the step's unit (`<lane>` or
+  `<lane>:<part>`): its spec (its `lanes.toml` entry, the planner's unit, the env and the
+  provisioning the hosted job gives it, the dispatch script's definitions it runs), its inputs (every
+  tracked file, gitlink and lock entry it reads) and its env (the toolchain pin, the `[tools.*]`
+  tables of `bx.toml`, the oracle pins);
+- what the digest does not hold and a hosted verdict depends on (the hosted part, `H`): the runner
+  image (`ImageOS`, `ImageVersion`), `runner.os` and `runner.arch`; the step's own `env` and the
+  job's matrix values (a shard is its own key); and each `uses:` of the job resolved to the commit
+  its tag names when the plan is made (a moved tag of an action is a new key). An E lane's machine
+  identity is the runner image's, since a hosted runner has none of its own to keep.
+
+The toolchain is an exact channel (`rust-toolchain.toml`, `1.97.0`), so its pin's blob names the
+compiler; the zenohd, zenoh-c and zenoh-pico oracles are named by their pins in `D`. What neither
+names (a package a lane installs from the network at no pinned version) is a lane's own defect: its
+inputs are incomplete, which the audit finds.
+
+**The store.** One rolling manifest in the Actions cache, `lane-verdicts-<run id>-<attempt>`: a JSON
+map from K to the pass it records (`lane`, `unit`, `run`, `attempt`, `job`, `commit`, `at`). A
+publisher restores the newest manifest (the prefix `lane-verdicts-`), adds the passes of the run that
+ended and saves it under the run's key; entries older than `KEEP_DAYS` leave it. Only runs of `main`
+save (push runs, nights and candidates, all on the ref `main`): a cache saved on a pull request's ref
+is not readable by `main`'s runs, so a fork cannot write a pass `main` reads. Two publishers that
+restore the same manifest lose one's additions to the other's save, which costs a run of those lanes
+again and never a false pass. A class in `.github/cache-classes.json` declares it.
+
+Why the cache and not another store: a commit status cannot be found by its key; an artifact
+expires and is found only by listing a run's; a ref of the repository written by a workflow puts a
+writing token on `main`'s runs. The cache is keyed, scoped by ref, and written by the run itself.
+
+**The plan.** Each push run and night starts with a `plan` job (`scripts/lib/lane_verdicts.py
+--plan`): for each lane step of the run's jobs it computes K, and a K the newest manifest holds is
+reused. Its outputs are the lanes reused and the jobs with a lane to run; a job none of whose lanes
+runs is skipped, and a lane step reused is skipped by its `if`. The plan writes its reading as an
+artifact of the run (`lane-plan.json`: each step's lane, unit, K and, when reused, the pass it
+reuses), and for each reused lane a commit status on the head (context `lane <unit>`, state
+`success`, description `reused: run <id> at <commit>, digest <D>`), so a reader of the commit is
+told which run and which commit the verdict is. A plan that cannot compute or read reuses nothing
+and runs every lane: a failure of the plan is a run of everything, never a skip.
+
+**The record.** `hosted_ranges.py` reads a skipped lane step that `lane-plan.json` names reused as a
+pass reused from that run and commit, and says so; a skipped step it does not name stays `masked`.
+The run's summary lists the reused lanes with their sources. The publisher (`push-range-verdict.yml`,
+when a run of CI or Nightly on `main` ends) adds the run's own passes to the manifest, from the
+steps that ran and passed and the K the plan wrote for each.
+
+**Red is never reused.** Only a step that ran and passed enters the manifest; a red, a skipped, a
+cancelled or a timed-out step enters nothing, so a red lane runs again at its next run whatever its
+digest.
+
+**The audit.** A key that leaves out an input the lane reads turns a red into a reused pass. Each
+night runs `AUDIT_SHARE` of the lanes it would reuse anyway, chosen by the key so each lane is
+audited within a bounded number of nights, and a run that fails a lane the manifest holds as a pass
+under the same K is a red of its own: the lane's declaration is incomplete, named with both runs.
+The audited lane's pass is not reused until its declaration is repaired.
+
+**What it costs and what it bounds.** The plan job is one runner for the time `lane_digest` takes
+over the run's lanes, ahead of the run's jobs; the soft-job budget of the push chain carries it. A
+landing that moves one lane runs that lane's job, and a night after a quiet day runs only its audit.
+
 ## 3. What this leaves
 
 - **The pool.** Every hosted verdict of this tree waits on the account's twenty jobs, most of which
