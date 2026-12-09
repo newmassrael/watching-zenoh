@@ -138,7 +138,7 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
 A preset is a defconfig fragment that opens with `# wz-preset: 1`, `# catalog: <version>` and
 `# base: <original>` and then lists only what differs from the defaults. It is resolved by the
 one pinned interpreter (kconfiglib, scripts/requirements-kconfig.txt, provisioned by
-scripts/provision-kconfiglib.sh into target/kconfig-venv): merged onto the generated Kconfig's
+scripts/provision-kconfiglib.sh into the machine's ~/.local/share/kconfiglib/<version>): merged onto the generated Kconfig's
 defaults in the order given, strictly. A symbol the tree does not have, a value its type or
 range refuses, an assignment its dependencies do not allow and a header of another catalogue
 are each an error, not a warning.
@@ -274,8 +274,8 @@ import sys
 import textwrap
 from collections.abc import Callable
 
+# The siblings this module imports where it needs them.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DECL =ROOT / "deploy" / "wz-config.toml"
@@ -284,8 +284,6 @@ KCONFIG_AXES = ROOT / "deploy" / "Kconfig.axes"
 KCONFIG_CAPS = ROOT / "deploy" / "Kconfig.capabilities"
 CONFIGS = ROOT / "configs"
 PROFILES = CONFIGS / "profiles"
-# A product of scripts/provision-kconfiglib.sh, so it is where the artifact root rule puts it.
-KCONFIG_VENV = artifact("target/kconfig-venv")
 # The build fleet's declaration of the tools a machine holds, and the entry of the pinned
 # kconfiglib there (`kconfig_tool_prefix`).
 BX_TOML = ROOT / "bx.toml"
@@ -7366,21 +7364,21 @@ def kconfig_tool_prefix() -> pathlib.Path | None:
 
 
 def kconfiglib_module():
-    """The pinned kconfiglib, from the interpreter, this checkout's venv or bx's tool store
-    (`kconfig_tool_prefix`); None if none holds it.
+    """The pinned kconfiglib, from the interpreter or the machine's venv (`kconfig_tool_prefix`);
+    None if neither holds it.
 
-    scripts/provision-kconfiglib.sh installs it in target/kconfig-venv, or in the tool store's
-    prefix for bx, at the version and hashes scripts/requirements-kconfig.txt pins. kconfiglib is
-    pure Python, so a venv's site-packages serves the interpreter that runs this tool. A venv
-    keeps it in lib/python*/site-packages on Linux and macOS and in Lib/site-packages on Windows.
+    scripts/provision-kconfiglib.sh installs it there, at the version and hashes
+    scripts/requirements-kconfig.txt pins, for every checkout of the machine; bx-provision runs
+    the same script for `[tools.kconfiglib]`. kconfiglib is pure Python, so a venv's site-packages
+    serves the interpreter that runs this tool. A venv keeps it in lib/python*/site-packages on
+    Linux and macOS and in Lib/site-packages on Windows.
     """
     try:
         return importlib.import_module("kconfiglib")
     except ImportError:
         pass
-    for venv in (KCONFIG_VENV, kconfig_tool_prefix()):
-        if venv is None:
-            continue
+    venv = kconfig_tool_prefix()
+    if venv is not None:
         sites = sorted(venv.glob("lib/python*/site-packages")) + sorted(venv.glob("Lib/site-packages"))
         for site in sites:
             sys.path.insert(0, str(site))

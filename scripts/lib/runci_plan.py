@@ -294,11 +294,11 @@ RO_TREE_SANDBOX = "scripts/lib/read-only-tree.sh"
 # namespace with no sudo fallback, which is what the netns sandbox capability tests.
 OFFLINE_BUILD_SANDBOX = "scripts/lib/offline_build.py --build"
 # The pinned Kconfig interpreter's provisioner, and what a lane that runs it asks: the bx tool the
-# same script installs (`[tools.kconfiglib]` of bx.toml). The lane makes its own venv in its
-# checkout and does not import the tool's copy; it asks the tool because the tool's entry carries
-# what making a venv takes, `python3-venv` (Ubuntu's python3 lacks `ensurepip`, measured on a
-# build machine 2026-10-30), so a machine that holds the tool made a venv with this script and
-# can again, and a machine that lacks it is not given the lane. A store tool is keyed by its
+# same script installs (`[tools.kconfiglib]` of bx.toml), at the place the script itself installs
+# to, so on a machine that holds the tool the lane's provisioner finds the copy and installs
+# nothing. The tool's entry also carries what making a venv takes, `python3-venv` (Ubuntu's
+# python3 lacks `ensurepip`, measured on a build machine 2026-10-30), and a machine that lacks the
+# tool is not given the lane. A store tool is keyed by its
 # version and install inputs, so asking it ties the lane to no machine (a class-D lane may ask
 # it, `lanes_gate.py`), where a system package would. Read off the lane's function, a line that
 # runs it and is no comment, so a lane that starts provisioning asks for the tool in the same edit;
