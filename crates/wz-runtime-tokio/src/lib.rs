@@ -3450,11 +3450,17 @@ pub struct UdpDriver {
     /// ([`Self::group_sender`]) trip when a write fails, and what
     /// [`LinkDriver::poll_event`] reports as the link's loss.
     write_latch: udp_pipeline::DatagramWriteLatch,
-    /// A group link's reading of each datagram's destination, and the datagrams it keeps by it:
-    /// another group's on the same port is dropped and counted ([`Self::foreign_datagrams`]).
-    /// `None` for every other driver, and for a host that tells no destination.
+    /// A wildcard-bound group socket's reading of each datagram's destination, and the datagrams
+    /// it keeps by it (a group link's, and a scouting socket's on Windows, which binds no group):
+    /// another group's on the same port, or one sent to an address of the host, is dropped and
+    /// counted ([`Self::foreign_datagrams`]). `None` for every other driver, a scouting socket
+    /// bound to its group, and a host that tells no destination.
     #[cfg(all(
-        feature = "transport-multicast",
+        any(
+            feature = "scouting-active",
+            feature = "scouting-responder",
+            feature = "transport-multicast"
+        ),
         any(
             target_os = "linux",
             target_os = "android",
@@ -3512,7 +3518,11 @@ impl UdpDriver {
             peer: Some(peer),
             write_latch: Default::default(),
             #[cfg(all(
-                feature = "transport-multicast",
+                any(
+                    feature = "scouting-active",
+                    feature = "scouting-responder",
+                    feature = "transport-multicast"
+                ),
                 any(
                     target_os = "linux",
                     target_os = "android",
@@ -3612,7 +3622,11 @@ impl UdpDriver {
             peer,
             write_latch: Default::default(),
             #[cfg(all(
-                feature = "transport-multicast",
+                any(
+                    feature = "scouting-active",
+                    feature = "scouting-responder",
+                    feature = "transport-multicast"
+                ),
                 any(
                     target_os = "linux",
                     target_os = "android",
@@ -3766,6 +3780,10 @@ impl UdpDriver {
     /// `ff12::`) that carries no scope id, so a node configured on one fails its open, as the
     /// real library's does. A multicast LINK ([`Self::bind_multicast`]) binds the wildcard on
     /// purpose, as upstream's `mcast_sock` does, and is unchanged.
+    ///
+    /// Windows binds no multicast address, so there the socket binds its family's wildcard and
+    /// reads each datagram with its destination, keeping those sent to its group alone: what a
+    /// socket bound to the group is handed on every other host.
     #[cfg(any(feature = "scouting-active", feature = "scouting-responder"))]
     pub async fn bind_scouting_group(
         group: impl Into<std::net::IpAddr>,
@@ -3809,7 +3827,11 @@ impl UdpDriver {
             peer: Some(bound.peer),
             write_latch: Default::default(),
             #[cfg(all(
-                feature = "transport-multicast",
+                any(
+                    feature = "scouting-active",
+                    feature = "scouting-responder",
+                    feature = "transport-multicast"
+                ),
                 any(
                     target_os = "linux",
                     target_os = "android",
@@ -3890,7 +3912,11 @@ impl UdpDriver {
             peer: Some(bound.peer),
             write_latch: Default::default(),
             #[cfg(all(
-                feature = "transport-multicast",
+                any(
+                    feature = "scouting-active",
+                    feature = "scouting-responder",
+                    feature = "transport-multicast"
+                ),
                 any(
                     target_os = "linux",
                     target_os = "android",
@@ -3940,7 +3966,11 @@ impl UdpDriver {
             peer: None,
             write_latch: Default::default(),
             #[cfg(all(
-                feature = "transport-multicast",
+                any(
+                    feature = "scouting-active",
+                    feature = "scouting-responder",
+                    feature = "transport-multicast"
+                ),
                 any(
                     target_os = "linux",
                     target_os = "android",
@@ -3968,7 +3998,11 @@ impl UdpDriver {
     /// link on a port another group shares that group's datagrams too; each read past is counted
     /// in `foreign` as it is, so a poll cancelled while it waits for the next loses no count.
     #[cfg(all(
-        feature = "transport-multicast",
+        any(
+            feature = "scouting-active",
+            feature = "scouting-responder",
+            feature = "transport-multicast"
+        ),
         any(
             target_os = "linux",
             target_os = "android",
@@ -4007,7 +4041,11 @@ impl UdpDriver {
 
     /// `socket` as the host names it, for the reading of each datagram's destination.
     #[cfg(all(
-        feature = "transport-multicast",
+        any(
+            feature = "scouting-active",
+            feature = "scouting-responder",
+            feature = "transport-multicast"
+        ),
         unix,
         any(target_os = "linux", target_os = "android", target_os = "macos")
     ))]
@@ -4017,7 +4055,14 @@ impl UdpDriver {
     }
 
     /// `socket` as the host names it, for the reading of each datagram's destination.
-    #[cfg(all(feature = "transport-multicast", windows))]
+    #[cfg(all(
+        any(
+            feature = "scouting-active",
+            feature = "scouting-responder",
+            feature = "transport-multicast"
+        ),
+        windows
+    ))]
     fn raw_socket(socket: &UdpSocket) -> wz_host_net::dgram_dest::RawSocket {
         use std::os::windows::io::AsRawSocket;
         // A `SOCKET` is the handle's own value.
@@ -4205,9 +4250,14 @@ impl LinkDriver for UdpDriver {
                 }
             }
         };
-        // A group link keeps the datagrams sent to its own group alone, by their destination.
+        // A wildcard-bound group socket keeps the datagrams sent to its own groups alone, by their
+        // destination.
         #[cfg(all(
-            feature = "transport-multicast",
+            any(
+                feature = "scouting-active",
+                feature = "scouting-responder",
+                feature = "transport-multicast"
+            ),
             any(
                 target_os = "linux",
                 target_os = "android",
@@ -4226,7 +4276,7 @@ impl LinkDriver for UdpDriver {
                     Err(io::Error::other("a write on this link failed"))
                 }
                 received = async {
-                    #[cfg(all(feature = "transport-multicast", any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
+                    #[cfg(all(any(feature = "scouting-active", feature = "scouting-responder", feature = "transport-multicast"), any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
                     if let Some(told) = told {
                         return Self::receive_told(socket, told, foreign).await;
                     }
@@ -5006,7 +5056,11 @@ mod udp_multicast_config_tests {
             peer: Some(at),
             write_latch: Default::default(),
             #[cfg(all(
-                feature = "transport-multicast",
+                any(
+                    feature = "scouting-active",
+                    feature = "scouting-responder",
+                    feature = "transport-multicast"
+                ),
                 any(
                     target_os = "linux",
                     target_os = "android",

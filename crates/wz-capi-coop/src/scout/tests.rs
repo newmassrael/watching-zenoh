@@ -448,8 +448,13 @@ fn a_dead_ask_member_does_not_end_the_window() {
 #[test]
 fn the_group_socket_asks_when_nothing_else_can() {
     let responder = Responder::start(vec![hello_datagram(0, &[0x66; 4], &["tcp/10.0.0.6:7447"])]);
-    let members =
-        ScoutMembers::asking(Vec::new()).listening_on_group(member_socket(), responder.at);
+    let members = ScoutMembers::asking(Vec::new()).listening_on_group(
+        wz_runtime_posix::multicast::ScoutGroupSocket {
+            socket: member_socket(),
+            peer: responder.at,
+            keeps: wz_runtime_posix::multicast::Destinations::unjudged(),
+        },
+    );
     assert_eq!(
         members.askers(),
         1,

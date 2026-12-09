@@ -15,7 +15,9 @@
 //! socket at all: a second guard, never the basis.
 //!
 //! Both engines' group links read through this crate, so a link keeps the same datagrams
-//! whichever engine runs it. The hosts that tell a destination are Linux, Android, macOS
+//! whichever engine runs it. So do both engines' scouting sockets on a host that binds no group
+//! (Windows): bound to the wildcard, a scouting socket keeps the datagrams sent to its group by the
+//! same rule, and hears what a socket bound to its group hears on every other host. The hosts that tell a destination are Linux, Android, macOS
 //! (`IP_PKTINFO`, `IPV6_RECVPKTINFO`) and Windows (the same messages, read through `WSARecvMsg`,
 //! an extension function `WSAIoctl` hands, so a library imports nothing more from `ws2_32`);
 //! [`GIVES_DESTINATION`] says whether this build's host is one.

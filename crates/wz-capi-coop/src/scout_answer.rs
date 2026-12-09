@@ -26,7 +26,8 @@ use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use wz_runtime_coop::faces::IdleWait;
 use wz_runtime_coop::session_drive::{LinkWait, Locator};
 use wz_runtime_coop::udp_link::DatagramSocket;
-use wz_runtime_posix::multicast::{bind_scout_answer, AnswerOn};
+use wz_runtime_posix::group::MulticastSocket;
+use wz_runtime_posix::multicast::{bind_scout_answer, AnswerOn, Destinations};
 use wz_session_core::scout_responder::{
     answer_scout_from, best_reply_source, ResponderIdentity, ScoutDecision,
 };
@@ -66,12 +67,20 @@ pub struct ScoutAnswerCounts {
     pub ignored: u32,
     /// The Hellos a socket refused to send.
     pub unsent: u32,
+    /// The datagrams the group's socket was handed that were sent to no address of the group,
+    /// read past unanswered: a socket bound to the wildcard (Windows binds no group) is handed
+    /// every datagram of its port the host takes for it, another group's and one sent to an
+    /// address of the host alike.
+    pub foreign: u32,
 }
 
 /// The sockets a session answers Scouts by, and what they counted.
 pub(crate) struct ScoutAnswer {
     /// The socket joined to the group, which the Scouts are read on.
     group: AnswerSocket,
+    /// The datagrams of `group` that are the group's: every one where the socket is bound to the
+    /// group, those sent to it where it is bound to the wildcard.
+    keeps: Destinations,
     /// The sockets a Hello leaves by, each bound to the address of `sources` at its index.
     replies: Vec<AnswerSocket>,
     /// The address each of `replies` is bound to, which the election reads.
@@ -110,9 +119,7 @@ impl ScoutAnswer {
             AnswerOn::Every(&joins)
         };
         let hops = ask.ttl.and_then(|ttl| u8::try_from(ttl).ok());
-        let group = bind_scout_answer::<AnswerSocket>(ask.group, ask.port, on, hops)
-            .ok()?
-            .socket;
+        let joined = bind_scout_answer::<AnswerSocket>(ask.group, ask.port, on, hops).ok()?;
         let (replies, sources) = sources
             .into_iter()
             .filter_map(|source| {
@@ -122,7 +129,8 @@ impl ScoutAnswer {
             })
             .unzip();
         Some(Self {
-            group,
+            group: joined.socket,
+            keeps: joined.keeps,
             replies,
             sources,
             armed: false,
@@ -169,7 +177,11 @@ impl ScoutAnswer {
         let mut identity = Some(identity);
         let mut made: Option<ResponderIdentity> = None;
         // A failed read is a quiet socket here: the next wait finds what is queued.
-        while let Ok(Some(got)) = self.group.try_recv(&mut self.buffer) {
+        while let Ok(Some(arrival)) = self.group.try_recv_to(&mut self.buffer) {
+            let Some(got) = self.keeps.judge(arrival) else {
+                self.counts.foreign = self.counts.foreign.saturating_add(1);
+                continue;
+            };
             // A datagram longer than the buffer is no Scout this answers: none of it is read.
             if got.cut {
                 self.counts.ignored = self.counts.ignored.saturating_add(1);
