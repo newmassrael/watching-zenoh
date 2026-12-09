@@ -785,6 +785,18 @@ or not a listener of the links was declared, of the session's scope and reset by
 the member is written as before.
 '''
 
+[[revision]]
+revision = 48
+major = 1
+records = ["close-keep-open-refuse-pending"]
+summary = '''
+A close that can be finished (the open-declared capability): `zext_close_options_t` appends
+`on_failure` (`ZEXT_CLOSE_CONTINUE`, `ZEXT_CLOSE_KEEP_OPEN`) and `pending`
+(`ZEXT_CLOSE_PENDING_END`, `ZEXT_CLOSE_PENDING_REFUSE`), and `zext.h` names
+`ZEXT_ERR_CLOSE_PENDING`, the refusal of a close while a get waits for its end or a query for
+its Final. A program sized before the members has `z_close`'s behaviour.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

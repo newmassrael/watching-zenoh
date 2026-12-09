@@ -67,7 +67,7 @@ typedef uint8_t zext_get_end_t;
 /* How a get's destination no link reaches is asked (the fallback member of
  * zext_get_options_t): by nobody (0), or of each multicast group whose
  * members include the destination, its replies and final alone taken. Since
- * revision @abi-revision. */
+ * revision 48. */
 #define ZEXT_GET_FALLBACK_NONE ((uint8_t)0)
 #define ZEXT_GET_FALLBACK_GROUP ((uint8_t)1)
 
@@ -283,7 +283,7 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * that member alone: the other members' answers never reach the callback. A
  * link that reaches the destination is asked instead, and no group. A session
  * that joins no group answers ZEXT_ERR_UNSUPPORTED. Since revision
- * @abi-revision. ZEXT_GET_FALLBACK_NONE (0) asks nobody.
+ * 48. ZEXT_GET_FALLBACK_NONE (0) asks nobody.
  *
  * Another fallback, a fallback without a destination or a reserved byte not
  * zero is ZEXT_ERR_UNSUPPORTED. */
