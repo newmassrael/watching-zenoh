@@ -81,6 +81,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1900,6 +1901,13 @@ def merge_base(root: Path) -> str | None:
     return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
 
 
+def versions_at_merge_base(root: Path) -> str | None:
+    """The versions file of the export at the merge base with origin/main; none where there is no
+    such base or the file was not there."""
+    base = merge_base(root)
+    return git_show(root, f"{base}:{REFERENCE_VERSIONS.as_posix()}") if base else None
+
+
 def schema_version_findings(root: Path, base_versions: str | None) -> list[str]:
     """The export's schema keeps its version honest: its `$id` is `EXPORT_SCHEMA`, the versions file
     records the digest of the schema of every version and the newest is this one, the schema read now
@@ -2030,7 +2038,10 @@ def report(findings: list[str], out) -> int:
     return 1
 
 
-def run(argv: list[str], root: Path = ROOT, out=None, err=None) -> int:
+def run(argv: list[str], root: Path = ROOT, out=None, err=None, *,
+        base_versions: Callable[[Path], str | None]) -> int:
+    """The command. `base_versions` reads the versions file the export's schema is held to at its
+    base (`versions_at_merge_base` for the command; a selftest hands its own record)."""
     out = out or sys.stdout
     err = err or sys.stderr
     try:
@@ -2038,9 +2049,7 @@ def run(argv: list[str], root: Path = ROOT, out=None, err=None) -> int:
         if mode == "--selftest":
             return selftest()
         if mode in ("--check", "--export") and directory is None:
-            base = merge_base(root)
-            doc, findings = reference_check(
-                root, git_show(root, f"{base}:{REFERENCE_VERSIONS.as_posix()}") if base else None)
+            doc, findings = reference_check(root, base_versions(root))
             if findings:
                 return report(findings, out)
             if mode == "--export":
@@ -2296,6 +2305,9 @@ def selftest() -> int:
     def has(findings: list[str], *needles: str) -> bool:
         return any(all(n in f for n in needles) for f in findings)
 
+    def no_base(_root: Path) -> str | None:
+        return None
+
     expect("a comment's words lose its stars and keep an indented table",
            comment_text("/* One line\n * two\n *   a  table\n */") == "One line\ntwo\n  a  table")
     expect("the names a statement declares",
@@ -2469,18 +2481,18 @@ def selftest() -> int:
         sink = open(os.devnull, "w", encoding="utf-8")
         with_book = ["--manual", str(book)]
         try:
-            expect("--check of the clean fixture's manual exits 0", run(["--check"] + with_book, root, sink, sink) == 0)
+            expect("--check of the clean fixture's manual exits 0", run(["--check"] + with_book, root, sink, sink, base_versions=no_base) == 0)
             expect("--build writes the file",
-                   run(["--build", str(out_path), "--arm", "multi"] + with_book, root, sink, sink) == 0
+                   run(["--build", str(out_path), "--arm", "multi"] + with_book, root, sink, sink, base_versions=no_base) == 0
                    and out_path.is_file())
             out_path.unlink()
             put(index, FIXTURE_INDEX + "\n" + BT + "zext_nothing" + BT + "\n")
             expect("--build of a broken manual exits 1 and writes nothing",
-                   run(["--build", str(out_path), "--arm", "multi"] + with_book, root, sink, sink) == 1
+                   run(["--build", str(out_path), "--arm", "multi"] + with_book, root, sink, sink, base_versions=no_base) == 1
                    and not out_path.exists())
-            expect("--check of it exits 1", run(["--check"] + with_book, root, sink, sink) == 1)
+            expect("--check of it exits 1", run(["--check"] + with_book, root, sink, sink, base_versions=no_base) == 1)
             expect("--check with no manual judges the reference alone, which a broken page does not move",
-                   run(["--check"], root, sink, sink) == 0)
+                   run(["--check"], root, sink, sink, base_versions=no_base) == 0)
             put(index, FIXTURE_INDEX)
             for argv in (["--build", str(out_path)] + with_book, ["--check", "--arm", "multi"], ["--frob"], [],
                          ["--build", str(out_path), "--arm", "both"] + with_book,
@@ -2488,9 +2500,9 @@ def selftest() -> int:
                          ["--check", "--manual", str(root / "none")],
                          ["--build", str(out_path), "--arm", "multi"], ["--check-translations"],
                          ["--export", str(root / "x.json")] + with_book):
-                expect(f"{argv} is a usage error (2)", run(argv, root, sink, sink) == 2)
+                expect(f"{argv} is a usage error (2)", run(argv, root, sink, sink, base_versions=no_base) == 2)
             exported = root / "out" / "reference.json"
-            expect("--export writes the reference facts", run(["--export", str(exported)], root, sink, sink) == 0
+            expect("--export writes the reference facts", run(["--export", str(exported)], root, sink, sink, base_versions=no_base) == 0
                    and json.loads(exported.read_text(encoding="utf-8"))["schema"] == EXPORT_SCHEMA)
             doc = json.loads(exported.read_text(encoding="utf-8"))
             unit = next(u for h in doc["headers"] if h["page"] == "ref-a" for u in h["units"]
@@ -2523,7 +2535,7 @@ def selftest() -> int:
             changed = schema_version_findings(root, None)
             expect("a schema that changed under its version is a finding, and --check exits 1",
                    has(changed, "a schema that changes takes the next version")
-                   and run(["--check"], root, sink, sink) == 1, changed)
+                   and run(["--check"], root, sink, sink, base_versions=no_base) == 1, changed)
             put(versions, json.dumps({"versions": {"1": sha256(schema_path.read_text(encoding="utf-8"))}}))
             moved = schema_version_findings(root, recorded)
             expect("a recorded version's digest written over is a finding against the merge base",
@@ -2534,6 +2546,10 @@ def selftest() -> int:
                    has(ahead, "the newest version recorded is 2"), ahead)
             put(schema_path, schema_text)
             put(versions, recorded)
+            overwritten = json.dumps({"versions": {"1": "0" * 64}})
+            expect("--check holds the versions file to the record its base reader hands",
+                   run(["--check"], root, sink, sink, base_versions=lambda _root: recorded) == 0
+                   and run(["--check"], root, sink, sink, base_versions=lambda _root: overwritten) == 1)
             errors = error_facts([Header(ERRORS_HEADER, root, "ref-errors", parse_header(
                 "/* The codes. */\n\n/* Gone. */\n#define ZEXT_ERR_GONE (-140)\n#define ZEXT_ERR_LATE (-141) /* late */\n",
                 ERRORS_HEADER, "ref-errors")[0])])
@@ -2542,8 +2558,8 @@ def selftest() -> int:
                    errors)
             (root / PICO_INCLUDE / "zenoh-pico.h").unlink()
             expect("no zenoh-pico header is exit 2 for a manual, not a pass",
-                   run(["--check"] + with_book, root, sink, sink) == 2)
-            expect("the reference is judged without zenoh-pico's headers", run(["--check"], root, sink, sink) == 0)
+                   run(["--check"] + with_book, root, sink, sink, base_versions=no_base) == 2)
+            expect("the reference is judged without zenoh-pico's headers", run(["--check"], root, sink, sink, base_versions=no_base) == 0)
         finally:
             sink.close()
 
@@ -2554,7 +2570,7 @@ def selftest() -> int:
 
 
 def main(argv: list[str]) -> int:
-    return run(argv)
+    return run(argv, base_versions=versions_at_merge_base)
 
 
 if __name__ == "__main__":

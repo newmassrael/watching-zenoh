@@ -1043,10 +1043,16 @@ def reach(line: str) -> None:
             fh.write(line + "\n")
 
 
-def run(repo: Path, target: Path, slots: Path, order: list[Key]) -> int:
+def run(order: list[Key], drive: Callable[[list[Key]], int]) -> int:
+    """Says what this run planned before anything builds, so a shard that owns no key still says 0,
+    then has `drive` (`drive_keys` for the command) build and run the keys; no key drives nothing."""
     reach(f"planned {sum(len(key.legs) for key in order)}")
     if not order:
         return 0
+    return drive(order)
+
+
+def drive_keys(repo: Path, target: Path, slots: Path, order: list[Key]) -> int:
     driver = os.environ.get("WZ_LEGS_DRIVER", "exec")
     if driver not in DRIVERS:
         print(f"nondefault-tests: FAIL -- WZ_LEGS_DRIVER={driver} is none of {', '.join(DRIVERS)}",
@@ -1280,17 +1286,26 @@ def selftest() -> int:
     # The engine's variables are read from what the script prints, and nothing else.
     assert engine_env("ROCKSDB_LIB_DIR=/e/lib\nLD_LIBRARY_PATH=/e/lib:/x\nOTHER=1\nnoise\n") == {
         "ROCKSDB_LIB_DIR": "/e/lib", "LD_LIBRARY_PATH": "/e/lib:/x"}
-    # A run says what it planned before it builds, so a shard that owns no key still says 0; and
-    # a run that no lane asks writes nothing.
+    # A run says what it planned before it builds, so a shard that owns no key still says 0; a
+    # run that no lane asks writes nothing; no key drives nothing, and the keys' drive is the run's.
     held = os.environ.pop(REACH_ENV, None)
     try:
         with tempfile.TemporaryDirectory() as tmp:
             said = Path(tmp) / "reach"
-            assert run(Path(tmp), Path(tmp), Path(tmp), []) == 0 and not said.exists()
+            driven: list[tuple[list[Key], str]] = []
+
+            def drive(order: list[Key]) -> int:
+                driven.append((order, said.read_text(encoding="utf-8") if said.exists() else ""))
+                return 7
+
+            assert run([], drive) == 0 and not said.exists() and driven == []
             os.environ[REACH_ENV] = str(said)
-            assert run(Path(tmp), Path(tmp), Path(tmp), []) == 0
+            assert run([], drive) == 0 and driven == []
             reach(f"ran {legs[0].key}")
             assert said.read_text(encoding="utf-8") == f"planned 0\nran {legs[0].key}\n", said.read_text()
+            said.unlink()
+            assert run([by_first[0]], drive) == 7, driven
+            assert driven == [([by_first[0]], "planned 2\n")], driven
     finally:
         os.environ.pop(REACH_ENV, None)
         if held is not None:
@@ -1356,7 +1371,8 @@ def main(argv: list[str]) -> int:
     if args.mode == "run":
         mine = [k for k in keys if owner[k.id] == args.shard]
         try:
-            return run(args.repo, args.target, args.slots, build_order(mine, weights))
+            return run(build_order(mine, weights),
+                       lambda order: drive_keys(args.repo, args.target, args.slots, order))
         except (OSError, RuntimeError) as err:
             print(f"nondefault-tests: FAIL -- {err}", file=sys.stderr)
             return 1
