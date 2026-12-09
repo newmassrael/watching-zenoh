@@ -169,6 +169,8 @@ impl<'a> WalkedSample<'a> {
     /// The sample over its parts, each in one slice: its key read as text, a part it lacks left
     /// out. Every key a walked sample holds was text where it was read from; one that is not, cut
     /// by a short copy ([`Self::copy_whole`]), reads as the text before its cut.
+    // Out of line: a sample lent whole and one laid from a copy are both read over it.
+    #[inline(never)]
     fn view_over<'s>(
         &'s self,
         keyexpr: &'s [u8],

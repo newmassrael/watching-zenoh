@@ -1489,13 +1489,10 @@ impl Delivery<'_> {
         }
     }
 
-    /// The sample's timestamp, when it carries one.
+    /// The sample's timestamp, when it carries one: read as [`Self::walked`] reads it, so every
+    /// form of a sample has its stamp read once.
     pub fn timestamp_hint(&self) -> Option<wz_session_core::sample::TimestampHint> {
-        match self {
-            Self::Lent(view) => view.timestamp_hint(),
-            Self::Held(sample) => sample.record().timestamp_hint(),
-            Self::Walked(sample) => sample.timestamp_hint(),
-        }
+        self.walked().timestamp_hint()
     }
 
     /// The sample as a value of its own: a lent or walked one is copied out once, a held one
