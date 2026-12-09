@@ -364,18 +364,21 @@ size the one body bought stays), and loses the calls through its adapter that ea
 zenoh-pico's send is the same shape: lock, write into the buffer, count, and flush a batch
 (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_send_n_msg_inner(`).
 
-### 12.2 The eight bodies and where each goes
+### 12.2 The send path's own costs and where each goes
 
-| now (Ir a message, `get` at `9e3dd95d61`) | after |
-|---|---|
-| the session's dispatch reads the gate, the budget and ring, the reassembly bound, the conduit's priority, the lean flag and the deadline's waits (177) | one read of the link's send record behind the gate |
-| the route's write sets the place's budget, ring and frame size each message (119) | set on the place when the record is settled |
-| the place's push calls its adapter for the batch's bytes, capacity, claim, held claim and room (457 with the adapter) | the claimed batch is the place's data: where it lies, how long, how much is written |
-| the link's room, then the claim of its slot: two calls (171 with `frame_room`, `claim`) | one reservation of the frame in the link's ring |
-| the batch's send through `send_batch`, `offer_lent`, `emit_on_link`, `tx_slot_send`, `hand_over` (188) | one hand-over of the reserved frame |
-| the ring's record: a hold to reserve, a hold to hand back (275) | as now, until the hand-over is one call |
-| the frame header's number (106), the encode's frame (76) | as now: the work zenoh-pico does too |
-| the face's lend of its wire (237) | the engine's, the host CPU lane's (`put_on_faces`, its closures) |
+Self instructions of a get's request, `9e3dd95d61` (the trait-object adapter's own calls, `bytes`,
+`began`, `capacity`, cost 24 in all: the adapter is not where the cost lies):
+
+| part | Ir a message | after |
+|---|---:|---|
+| the ring's record of the frame: three holds (reserve: `reserve_clear`, `lend_clear`, `reserved`; lead: `hand_through`; hand-back: `hand_back`, `settle`, `first`, `first_mark`) | ~480 | the frame that leads reserved, written and handed back in the holds it cannot do without |
+| the place's push (`push_within` 224, its claim 85, `send_batch` 83, `offer_lent` 60, `frame_room` 39, `batch_from` 27) | ~520 | the terms read from the link's send record; the room and the slot one reservation |
+| the session's dispatch (177) and the route's write (119): the gate, the budget and ring, the reassembly bound, the conduit's priority, the lean flag, the deadline's waits, the place's budget and frame size set each message | ~300 | one read of the link's send record behind the gate; the place's terms set with it |
+| the encode's frame (`store_tx` 66, `write_parts_in` 58) and the frame header's number (`write_vle_u64` 27) | ~150 | as now: the work zenoh-pico does too |
+| the face's lend of its wire (`lend_on`, `lend_wire`, `LendInto`, `send_to`) | ~240 | the engine's, the host CPU lane's (`put_on_faces`, its closures) |
+
+The place's `push_within` and the dispatch carry no line tables in the measured build, so which of
+their reads costs what is measured on a build with line tables before the step that removes them.
 
 ### 12.3 The record and its contract
 
@@ -393,10 +396,8 @@ gate's refusal, as a `None` of `TxLimits` is now.
 Each a commit, measured with `put`, `get` and `declare-qbl` on the host against the tip before it,
 and the shipped library's text; one that does not lower the instructions is reverted.
 
-1. The claimed batch held as the place's data, the adapter's calls a message makes gone.
-2. The room and the slot asked as one reservation.
-3. The send record settled at establishment and read once a message; the place's terms set with it.
-4. The batch's hand-over as one call.
+1. The send record settled at establishment and read once a message, the place's terms set with it.
+2. The room and the slot asked as one reservation, and the batch's hand-over as one call.
+3. The ring's holds of a frame that leads, as few as its reservation and its hand-back need.
 
-The text is expected to fall with each (adapter methods and per-message reads removed); it is
-measured, not assumed.
+The text is expected to fall with each (per-message reads removed); it is measured, not assumed.
