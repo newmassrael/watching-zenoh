@@ -807,7 +807,11 @@ mod tests {
     ) -> (Consolidated, Vec<Vec<u8>>) {
         let mut forwarded = Vec::new();
         let done = consolidate(mode, &mut hold.of(chain), reply, &mut |reply| {
-            forwarded.push(reply.payload.to_vec())
+            let mut bytes = Vec::with_capacity(reply.payload.len());
+            reply
+                .payload
+                .each(&mut |slice| bytes.extend_from_slice(slice));
+            forwarded.push(bytes)
         });
         (done, forwarded)
     }
