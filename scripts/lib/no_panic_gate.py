@@ -54,13 +54,29 @@ counted apart (`indirect_only`). The one indirect jump read as no call is LLVM's
 independent jump table: `movslq (%B,%I,4),%R` then `add %B,%R` then `jmp *%R`, whose targets
 are offsets inside the function; any other `jmp *` is an unresolved call.
 
-## Panic entries, and what is not one
+## Panic entries, end entries, and what is neither
 
-A PANIC ENTRY is a function that starts a panic or ends the process for one: every function of
-`core::panicking` (the funnel of `panic!`, the bounds, `unwrap` and arithmetic checks),
-`std::panicking`'s `begin_panic`, `panic_with_hook` and handler, `rust_begin_unwind`,
-`std::panic::resume_unwind` and `panic_any`, and the allocation-failure handler
-(`handle_alloc_error`). A path ends at the first one.
+A PANIC ENTRY is a function that starts a panic: every function of `core::panicking` (the funnel
+of `panic!`, the bounds, `unwrap` and arithmetic checks), `std::panicking`'s `begin_panic`,
+`panic_with_hook` and handler, `rust_begin_unwind`, and `std::panic::resume_unwind` and
+`panic_any`. What a panic does depends on the profile: it unwinds to the door's catch, or, built to
+abort, ends the process; that difference is what decision Q5 turns on.
+
+An END ENTRY ends the process whatever the profile: the allocation-failure handler
+(`handle_alloc_error`, the handlers it calls and `std::alloc::rust_oom`) and `std::process::abort`.
+An allocation failure unwinds in no form a shipped library takes, read from the pinned toolchain's
+own libraries (1.97.0):
+
+- with `std`, `rust_oom` calls the allocation-error hook and then `std::process::abort` (the
+  hook is the default one: a program sets another only with an unstable feature);
+- without `std`, over `wz-cdylib-runtime`'s heap, `alloc`'s default handler
+  `__rdl_alloc_error_handler` calls `core::panicking::panic_nounwind_fmt`, a panic that cannot
+  unwind, and that crate's panic handler ends it in an abort;
+- a library with no heap links neither.
+
+So an end entry is counted apart from the panic entries: the abort profile changes nothing on its
+paths, and they are repaid otherwise (an allocation that cannot fail, or one that answers its
+failure). A path ends at the first entry of either kind.
 
 The unwinding CONTINUATIONS are not entries and are not followed: `_Unwind_Resume`,
 `core::panicking::panic_cannot_unwind` and `panic_in_cleanup` (the abort a landing pad of an
@@ -86,16 +102,19 @@ The reading of a case:
   reaching        the doors with a path to a panic entry;
   indirect_only   the doors with no such path that reach an unresolved call;
   sites           the distinct (own function, foreign callee) pairs reached from a door;
+  ending          the doors with a path to an end entry;
+  end_sites       the sites of the end entries, as `sites` are of the panic entries;
   unresolved      the unresolved calls reached from a door (printed, not held).
 
 ## The rule
 
-Each case of the table holds a row `{"reaching": N, "indirect_only": M, "sites": S}`: a
-ratchet. A reading above its row, in any of the three, fails with the sites it names; a reading
-below it prints the tighter row to commit, as the inline copies gate does. A case whose row is
-null is unfilled and fails with the row this run reads; `--measure` prints every row and every
-door's path. The rows only go down, and the decision's end state is every row zero, after which
-the shipped profile aborts (Q5).
+Each case of the table holds a row of the five counts `reaching`, `indirect_only`, `sites`,
+`ending` and `end_sites`: a ratchet. A reading above its row, in any of them, fails with the
+sites it names; a reading below it prints the tighter row to commit, as the inline copies gate
+does. A case whose row is null, or a count of it that is null, is unfilled and fails with the row
+this run reads; `--measure` prints every row and every door's paths. The rows only go down. The
+decision's end state is the panic counts at zero, after which the shipped profile aborts (Q5);
+the end counts go down beside them and do not hold the profile.
 
 A library this reader cannot read (no x86-64 ELF, no symbol table, no door) is exit 2, never a
 pass.
@@ -133,8 +152,8 @@ from dataclasses import dataclass, field
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 TABLE = ROOT / "deploy" / "no_panic_reach.json"
-SCHEMA = 1
-ROW_KEYS = ("reaching", "indirect_only", "sites")
+SCHEMA = 2
+ROW_KEYS = ("reaching", "indirect_only", "sites", "ending", "end_sites")
 TABLE_KEYS = frozenset(("about", "schema", "cases"))
 MEASURE = "python3 scripts/lib/no_panic_gate.py --measure"
 #: Sites printed by --check; --measure and --image print every one.
@@ -150,18 +169,23 @@ MIN_FUNCTIONS = 20
 _SUFFIX = re.compile(r"(?:\.(?:llvm|cold|part|isra|constprop)\.?\d*)+$")
 _LEGACY_HASH = re.compile(r"::h[0-9a-f]{16}$")
 
+#: The namespace the v0 mangling demangles the toolchain's own symbols into
+#: (`__rustc::rust_begin_unwind`); a legacy-mangled library names them bare.
+_RUSTC = r"(?:__rustc::)?"
 ENTRY = re.compile(
     r"^(?:core::panicking::(?!panic_cannot_unwind$|panic_in_cleanup$)"
     r"|std::panicking::(?:begin_panic|panic_with_hook|rust_panic|panic_handler|begin_panic_handler)"
     r"|std::panic::(?:resume_unwind|panic_any)"
-    r"|alloc::alloc::handle_alloc_error|std::alloc::rust_oom"
-    r"|rust_begin_unwind$|__rust_start_panic$|rust_panic$|__rust_alloc_error_handler$"
-    r"|__rg_oom$|__rdl_oom$)"
+    rf"|{_RUSTC}(?:rust_begin_unwind|__rust_start_panic|rust_panic)$)"
+)
+END_ENTRY = re.compile(
+    r"^(?:alloc::alloc::handle_alloc_error|std::alloc::rust_oom|std::process::abort$"
+    rf"|{_RUSTC}(?:__rust_alloc_error_handler|__rg_oom|__rdl_oom|__rdl_alloc_error_handler)$)"
 )
 CONTINUATION = re.compile(
     r"^(?:_Unwind_Resume|core::panicking::panic_(?:cannot_unwind|in_cleanup)$"
     r"|std::panicking::(?:try|catch_unwind)::(?:cleanup|do_catch)"
-    r"|__rust_panic_cleanup$|__rust_drop_panic$|__rust_foreign_exception$|panic_unwind::)"
+    rf"|{_RUSTC}(?:__rust_panic_cleanup|__rust_drop_panic|__rust_foreign_exception)$|panic_unwind::)"
 )
 #: The first segment of an own function's path.
 _OWN_CRATE = re.compile(r"wz_\w*")
@@ -189,6 +213,10 @@ def first_segment(name: str) -> str:
 
 def is_entry(name: str) -> bool:
     return bool(ENTRY.match(name))
+
+
+def is_end(name: str) -> bool:
+    return bool(END_ENTRY.match(name))
 
 
 def is_continuation(name: str) -> bool:
@@ -453,7 +481,7 @@ def build_graph(image: Image) -> Graph:
     for i, f in enumerate(funcs):
         end = funcs[i + 1].start if i + 1 < len(funcs) else 1 << 62
         name = names[f.start]
-        if is_continuation(name) or is_entry(name) or f.name.endswith("@plt"):
+        if is_continuation(name) or is_entry(name) or is_end(name) or f.name.endswith("@plt"):
             for _, raw in f.insns:
                 comment = _COMMENT.search(raw)
                 if comment is not None and _RIP in raw:
@@ -571,10 +599,14 @@ class Reading:
     #: door -> (path of function starts from the door to its nearest site holder, the site), for
     #: each reaching door; and door -> path to its nearest unresolved call, for each indirect one.
     paths: dict[str, tuple[list[int], Site | None]]
+    #: The same three for the end entries: the doors with a path to one, the sites, the paths.
+    ending: list[str] = field(default_factory=list)
+    end_sites: list[Site] = field(default_factory=list)
+    end_paths: dict[str, tuple[list[int], Site | None]] = field(default_factory=dict)
 
     def row(self) -> dict[str, int]:
         return {"reaching": len(self.reaching), "indirect_only": len(self.indirect_only),
-                "sites": len(self.sites)}
+                "sites": len(self.sites), "ending": len(self.ending), "end_sites": len(self.end_sites)}
 
 
 def _reverse(edges: Mapping[int, set[tuple[int, str]]]) -> dict[int, set[int]]:
@@ -623,14 +655,10 @@ def read(graph: Graph) -> Reading:
     """The reading of one library's graph (module doc, "What is reported")."""
     door_names = frozenset(graph.doors)
     names = graph.names
-    entries = {n for n, name in names.items() if is_entry(name)}
     back = _reverse(graph.edges)
 
     def foreign(node: int) -> bool:
         return bool(node & DATA) or not is_own(names.get(node, ""), door_names)
-
-    panicking = _back_closure(entries, back)
-    foreign_hop = _next_hops(entries, back, foreign)
 
     reach = set(graph.doors.values())
     todo = deque(sorted(reach))
@@ -659,45 +687,58 @@ def read(graph: Graph) -> Reading:
             through[region] = sorted(found)
         return through[region]
 
-    sites: dict[tuple[int, int], Site] = {}
-    for own in sorted(n for n in reach if not n & DATA and not foreign(n)):
-        for nxt, kind in sorted(graph.edges.get(own, ())):
-            callees = functions_through(nxt) if nxt & DATA else [nxt]
-            for callee in callees:
-                if foreign(callee) and callee in foreign_hop and (own, callee) not in sites:
-                    chain = [n for n in _follow(callee, foreign_hop) if not n & DATA]
-                    sites[(own, callee)] = Site(own, callee, "data" if nxt & DATA else kind, chain)
-    nearest: dict[int, Site] = {}
-    for key in sorted(sites):
-        nearest.setdefault(sites[key].own, sites[key])
-    site_hop = _next_hops(nearest, back, lambda node: node in panicking)
-    unresolved_hop = _next_hops(graph.unresolved, back)
+    owns = sorted(n for n in reach if not n & DATA and not foreign(n))
 
-    reaching, indirect_only = [], []
-    paths: dict[str, tuple[list[int], Site | None]] = {}
-    for door, start in sorted(graph.doors.items()):
-        if start in panicking:
-            reaching.append(door)
+    def reading_of(entries: set[int]) -> tuple[list[str], list[Site], dict[str, tuple[list[int], Site | None]]]:
+        """The doors with a path to one of `entries`, the sites, and each such door's path. An entry's
+        body is no node's edges (`build_graph`), so a path ends at the first entry of either kind."""
+        closure = _back_closure(entries, back)
+        foreign_hop = _next_hops(entries, back, foreign)
+        sites: dict[tuple[int, int], Site] = {}
+        for own in owns:
+            for nxt, kind in sorted(graph.edges.get(own, ())):
+                callees = functions_through(nxt) if nxt & DATA else [nxt]
+                for callee in callees:
+                    if foreign(callee) and callee in foreign_hop and (own, callee) not in sites:
+                        chain = [n for n in _follow(callee, foreign_hop) if not n & DATA]
+                        sites[(own, callee)] = Site(own, callee, "data" if nxt & DATA else kind, chain)
+        nearest: dict[int, Site] = {}
+        for key in sorted(sites):
+            nearest.setdefault(sites[key].own, sites[key])
+        site_hop = _next_hops(nearest, back, lambda node: node in closure)
+        doors, paths = [], {}
+        for door, start in sorted(graph.doors.items()):
+            if start not in closure:
+                continue
+            doors.append(door)
             if start in site_hop:
                 path = [n for n in _follow(start, site_hop) if not n & DATA]
                 paths[door] = (path, nearest[path[-1]])
             else:
                 paths[door] = ([start], None)
-        elif start in unresolved_hop:
+        return doors, [sites[k] for k in sorted(sites)], paths
+
+    reaching, sites, paths = reading_of({n for n, name in names.items() if is_entry(name)})
+    ending, end_sites, end_paths = reading_of({n for n, name in names.items() if is_end(name)})
+    unresolved_hop = _next_hops(graph.unresolved, back)
+    indirect_only = []
+    for door, start in sorted(graph.doors.items()):
+        if door not in paths and start in unresolved_hop:
             indirect_only.append(door)
             paths[door] = ([n for n in _follow(start, unresolved_hop) if not n & DATA], None)
     unresolved = sum(len(v) for k, v in graph.unresolved.items() if k in reach)
-    return Reading(len(graph.doors), reaching, indirect_only,
-                   [sites[k] for k in sorted(sites)], unresolved, paths)
+    return Reading(len(graph.doors), reaching, indirect_only, sites, unresolved, paths,
+                   ending, end_sites, end_paths)
 
 
 def describe(reading: Reading, graph: Graph, case_id: str, shown: int | None) -> list[str]:
-    """The reading as lines: the counts, then each site with a door that reaches it, then each
-    door's path (all of them when `shown` is None)."""
+    """The reading as lines: the counts, then each site and each end site with a door that reaches
+    it, then each door's paths (all of them when `shown` is None)."""
     name = graph.names.get
     lines = [f"no-panic: {case_id}: {reading.exports} doors, {len(reading.reaching)} reach a panic, "
              f"{len(reading.indirect_only)} more reach an unresolved call, {len(reading.sites)} sites, "
-             f"{reading.unresolved} unresolved calls reached"]
+             f"{reading.unresolved} unresolved calls reached; {len(reading.ending)} reach an end, "
+             f"{len(reading.end_sites)} end sites"]
     # One path from a door to each function, shortest from the first door that reaches it.
     parent: dict[int, int] = {}
     origin: dict[int, str] = {}
@@ -719,26 +760,27 @@ def describe(reading: Reading, graph: Graph, case_id: str, shown: int | None) ->
             path.append(parent[path[-1]])
         return origin[node], [n for n in reversed(path) if not n & DATA]
 
-    witness = {(s.own, s.callee): route_to(s.own) for s in reading.sites if s.own in parent}
-    for i, site in enumerate(reading.sites):
-        if shown is not None and i >= shown:
-            lines.append(f"  ... {len(reading.sites) - shown} more sites ({MEASURE} {case_id})")
-            break
-        chain = " -> ".join(name(n, hex(n)) for n in site.chain)
-        lines.append(f"  site {name(site.own)} =[{site.kind}]=> {chain}")
-        door = witness.get((site.own, site.callee))
-        if door is not None:
-            lines.append(f"    from {door[0]}: " + " -> ".join(name(n, hex(n)) for n in door[1]))
+    for label, sites in (("site", reading.sites), ("end site", reading.end_sites)):
+        for i, site in enumerate(sites):
+            if shown is not None and i >= shown:
+                lines.append(f"  ... {len(sites) - shown} more {label}s ({MEASURE} {case_id})")
+                break
+            chain = " -> ".join(name(n, hex(n)) for n in site.chain)
+            lines.append(f"  {label} {name(site.own)} =[{site.kind}]=> {chain}")
+            if site.own in parent:
+                door, route = route_to(site.own)
+                lines.append(f"    from {door}: " + " -> ".join(name(n, hex(n)) for n in route))
     if shown is None:
-        for door, (path, site) in sorted(reading.paths.items()):
-            route = " -> ".join(name(n, hex(n)) for n in path)
-            if site is None and door in reading.indirect_only:
-                lines.append(f"  door {door}: unresolved call in {route}")
-            elif site is None:
-                lines.append(f"  door {door}: reaches a panic entry through no site: {route}")
-            else:
-                lines.append(f"  door {door}: {route} =[{site.kind}]=> "
-                             + " -> ".join(name(n, hex(n)) for n in site.chain))
+        for verb, door_paths in (("panics", reading.paths), ("ends", reading.end_paths)):
+            for door, (path, site) in sorted(door_paths.items()):
+                route = " -> ".join(name(n, hex(n)) for n in path)
+                if site is None and door in reading.indirect_only:
+                    lines.append(f"  door {door}: unresolved call in {route}")
+                elif site is None:
+                    lines.append(f"  door {door} {verb}: through no site: {route}")
+                else:
+                    lines.append(f"  door {door} {verb}: {route} =[{site.kind}]=> "
+                                 + " -> ".join(name(n, hex(n)) for n in site.chain))
     return lines
 
 
@@ -765,22 +807,29 @@ def table_findings(table: object, known: Iterable[str]) -> list[str]:
         if row is None:
             continue
         if (not isinstance(row, dict) or set(row) != set(ROW_KEYS)
-                or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in row.values())):
-            out.append(f"`cases`: {case_id}'s row is not {{{', '.join(ROW_KEYS)}}} of counts")
+                or not all(v is None or (isinstance(v, int) and not isinstance(v, bool) and v >= 0)
+                           for v in row.values())):
+            out.append(f"`cases`: {case_id}'s row is not {{{', '.join(ROW_KEYS)}}} of counts or nulls")
     return out
 
 
-def grade(case_id: str, got: Mapping[str, int], row: Mapping[str, int] | None) -> tuple[list[str], list[str]]:
+def grade(case_id: str, got: Mapping[str, int],
+          row: Mapping[str, int | None] | None) -> tuple[list[str], list[str]]:
     """The findings of one case's reading against its row, and the notes of a row to tighten."""
-    if row is None:
-        return ([f"{case_id}: the row is unfilled; commit the row this run reads: "
-                 f"{json.dumps(dict(got), sort_keys=False)}"], [])
+    unfilled = list(ROW_KEYS) if row is None else [key for key in ROW_KEYS if row[key] is None]
     findings, notes = [], []
+    if unfilled:
+        findings.append(f"{case_id}: the row is unfilled in {', '.join(unfilled)}; commit the row this "
+                        f"run reads: {json.dumps(dict(got), sort_keys=False)}")
+    if row is None:
+        return findings, notes
     for key in ROW_KEYS:
+        if row[key] is None:
+            continue
         if got[key] > row[key]:
             findings.append(f"{case_id}: {key} {got[key]}, above its row of {row[key]}: a change made "
-                            "a door reach a panic; return an error where it panics, or prove the call "
-                            "unreachable")
+                            "a door reach a panic or an end; return an error where it panics or "
+                            "allocates, or prove the call unreachable")
         elif got[key] < row[key]:
             notes.append(f"{case_id}: {key} {got[key]}, under its row of {row[key]}: lower the row to "
                          f"{got[key]}")
@@ -878,7 +927,10 @@ def cmd_image(lib: str) -> int:
 # nothing else), d_indirect (a call through a register), d_tail (an indirect jump that is no
 # table), d_lea (takes a closure's address), d_vtable (references a vtable whose method panics),
 # d_unwind (a landing pad to the continuations only), d_import (calls the C library through a GOT
-# slot and a PLT entry), d_generic (a foreign generic that calls back an own closure which panics).
+# slot and a PLT entry), d_generic (a foreign generic that calls back an own closure which panics),
+# d_alloc (an own helper calls a foreign function that both panics and fails an allocation), d_oom
+# (an own helper calls a foreign function that only fails an allocation, whose handler calls through
+# a register).
 _SYNTH_DIS = """
 liba.so:     file format elf64-x86-64
 
@@ -930,6 +982,12 @@ Disassembly of section .text:
 00000000000010d0 <d_generic>:
     10d0:\tcall   1200 <core::slice::sort::insertion_sort::<wz_a::Row, wz_a::d_generic::{closure#0}>>
     10d5:\tret
+00000000000010e0 <d_alloc>:
+    10e0:\tcall   1220 <wz_a::reserve>
+    10e5:\tret
+00000000000010f0 <d_oom>:
+    10f0:\tcall   1230 <wz_a::grow>
+    10f5:\tret
 0000000000001100 <wz_a::pick>:
     1100:\tcmp    $0x2,%rsi
     1104:\tja     110a <wz_a::pick+0xa>
@@ -945,12 +1003,27 @@ Disassembly of section .text:
 0000000000001210 <wz_a::d_generic::{closure#0}>:
     1210:\tje     1300 <core::panicking::panic_bounds_check>
     1216:\tret
+0000000000001220 <wz_a::reserve>:
+    1220:\tcall   1360 <alloc::raw_vec::handle_error>
+    1225:\tret
+0000000000001230 <wz_a::grow>:
+    1230:\tcall   1370 <<alloc::raw_vec::RawVec>::grow_one>
+    1235:\tret
 0000000000001300 <core::panicking::panic_bounds_check>:
     1300:\tcall   1400 <core::panicking::panic_fmt>
 0000000000001320 <core::option::unwrap_failed>:
     1320:\tcall   1400 <core::panicking::panic_fmt>
 0000000000001340 <alloc::raw_vec::capacity_overflow>:
     1340:\tcall   1400 <core::panicking::panic_fmt>
+0000000000001360 <alloc::raw_vec::handle_error>:
+    1360:\tje     1340 <alloc::raw_vec::capacity_overflow>
+    1366:\tjmp    1380 <alloc::alloc::handle_alloc_error>
+0000000000001370 <<alloc::raw_vec::RawVec>::grow_one>:
+    1370:\tjmp    1380 <alloc::alloc::handle_alloc_error>
+0000000000001380 <alloc::alloc::handle_alloc_error>:
+    1380:\tcall   1390 <__rustc::__rust_alloc_error_handler>
+0000000000001390 <__rustc::__rust_alloc_error_handler>:
+    1390:\tcall   *%rax
 0000000000001400 <core::panicking::panic_fmt>:
     1400:\tcall   *%rax
 0000000000001450 <core::panicking::panic_in_cleanup>:
@@ -978,7 +1051,7 @@ OFFSET           TYPE              VALUE
 0000000000003020 R_X86_64_JUMP_SLOT  _Unwind_Resume@GCC_3.0
 """
 _SYNTH_DOORS = ["d_clean", "d_bounds", "d_got", "d_table", "d_indirect", "d_tail", "d_lea",
-                "d_vtable", "d_unwind", "d_import", "d_generic"]
+                "d_vtable", "d_unwind", "d_import", "d_generic", "d_alloc", "d_oom"]
 
 
 def _synthetic(dis: str = _SYNTH_DIS, relocs: str = _SYNTH_RELOCS) -> tuple[Graph, Reading]:
@@ -1008,6 +1081,8 @@ pub extern "C" fn np_door(i: usize) -> u32 {
     let v = black_box([1u32, 2, 3]);
     v.get(black_box(i)).copied().unwrap_or(0)
 }
+#[no_mangle]
+pub extern "C" fn np_box(x: u64) -> *mut u64 { Box::into_raw(Box::new(black_box(x))) }
 """
 
 
@@ -1044,15 +1119,24 @@ def cmd_selftest() -> int:
            is_entry("core::panicking::panic_bounds_check") and is_entry("core::panicking::panic_fmt")
            and not is_entry("core::panicking::panic_cannot_unwind")
            and not is_entry("core::panicking::panic_in_cleanup"))
-    expect("std's panic starts and the allocation-failure handler are entries",
+    expect("std's panic starts are panic entries, under either mangling's name",
            is_entry("std::panicking::begin_panic::<&str>") and is_entry("std::panicking::panic_with_hook")
-           and is_entry("alloc::alloc::handle_alloc_error") and is_entry("rust_begin_unwind"))
+           and is_entry("rust_begin_unwind") and is_entry("__rustc::rust_begin_unwind"))
+    ends = ("alloc::alloc::handle_alloc_error", "std::alloc::rust_oom", "std::process::abort",
+            "__rustc::__rust_alloc_error_handler", "__rustc::__rdl_alloc_error_handler", "__rg_oom")
+    expect("the allocation-failure handlers and abort are end entries and no panic entries",
+           all(is_end(x) and not is_entry(x) for x in ends))
+    expect("CONTROL: a capacity overflow is a panic, and what only leads to an allocation failure no end",
+           is_entry("core::panicking::panic_fmt") and not is_end("alloc::raw_vec::capacity_overflow")
+           and not is_end("alloc::raw_vec::handle_error") and not is_end("std::process::abort_internal")
+           and not is_entry("alloc::alloc::handle_alloc_error"))
     expect("CONTROL: a function that only mentions panicking in its generics is no entry",
            not is_entry("core::ptr::drop_glue::<std::sync::RwLockReadGuard<std::panicking::Hook>>"))
     expect("the catch side and the unwinder are continuations",
            is_continuation("std::panicking::catch_unwind::cleanup")
            and is_continuation("std::panicking::try::do_catch::<F, R>")
-           and is_continuation("_Unwind_Resume") and is_continuation("__rust_panic_cleanup"))
+           and is_continuation("_Unwind_Resume") and is_continuation("__rust_panic_cleanup")
+           and is_continuation("__rustc::__rust_panic_cleanup"))
     doors = frozenset({"z_open"})
     expect("a wz crate's function, a trait impl for a wz type and a door are own",
            is_own("wz_a::b::c", doors) and is_own("<wz_a::T as core::fmt::Display>::fmt", doors)
@@ -1100,7 +1184,28 @@ def cmd_selftest() -> int:
                ("wz_a::d_generic::{closure#0}", "core::panicking::panic_bounds_check", "call"),
                ("wz_a::d_lea::{closure#0}", "core::option::unwrap_failed", "call"),
                ("wz_a::pick", "core::panicking::panic_bounds_check", "call"),
+               ("wz_a::reserve", "alloc::raw_vec::handle_error", "call"),
            ]))
+    end_pairs = sorted((graph.names[s.own], graph.names[s.callee], [graph.names[c] for c in s.chain])
+                       for s in reading.end_sites)
+    expect(f"the end sites are where own code hands control to a foreign allocation failure: {end_pairs}",
+           end_pairs == [
+               ("wz_a::grow", "<alloc::raw_vec::RawVec>::grow_one",
+                ["<alloc::raw_vec::RawVec>::grow_one", "alloc::alloc::handle_alloc_error"]),
+               ("wz_a::reserve", "alloc::raw_vec::handle_error",
+                ["alloc::raw_vec::handle_error", "alloc::alloc::handle_alloc_error"]),
+           ])
+    expect("a door whose helper both panics and fails an allocation reaches a panic and an end",
+           "d_alloc" in reading.reaching and "d_alloc" in reading.ending)
+    expect("a door that only fails an allocation reaches an end and no panic",
+           reading.ending == ["d_alloc", "d_oom"] and "d_oom" not in reading.reaching
+           and "d_oom" not in reading.indirect_only)
+    expect("the end entries' own indirect call is not read: a path ends at the first entry",
+           n("__rustc::__rust_alloc_error_handler") not in graph.unresolved
+           and n("alloc::alloc::handle_alloc_error") not in graph.edges)
+    path, site = reading.end_paths.get("d_oom", ([], None))
+    expect("an ending door's path ends at its nearest end site holder",
+           [graph.names[p] for p in path] == ["d_oom", "wz_a::grow"] and site is not None)
     chain = next((s.chain for s in reading.sites if graph.names[s.own] == "wz_a::pick"), [])
     expect("a site's chain runs through foreign functions to the entry",
            [graph.names[c] for c in chain] == ["core::panicking::panic_bounds_check"])
@@ -1108,9 +1213,9 @@ def cmd_selftest() -> int:
     expect("a door's path ends at its nearest site holder",
            [graph.names[p] for p in path] == ["d_bounds", "wz_a::pick"] and site is not None
            and graph.names[site.own] == "wz_a::pick")
-    expect("the reading counts doors, reaching, indirect-only and sites",
+    expect("the reading counts doors, reaching, indirect-only, sites, ending and end sites",
            reading.exports == len(_SYNTH_DOORS)
-           and reading.row() == {"reaching": 5, "indirect_only": 2, "sites": 5})
+           and reading.row() == {"reaching": 6, "indirect_only": 2, "sites": 6, "ending": 2, "end_sites": 2})
     expect("the entry's own indirect call is not read: a path ends at the entry",
            n("core::panicking::panic_fmt") not in graph.unresolved)
     cut = _SYNTH_DIS.replace("    110a:\tcall   1300 <core::panicking::panic_bounds_check>\n", "")
@@ -1119,8 +1224,11 @@ def cmd_selftest() -> int:
            "d_bounds" not in without.reaching and "d_bounds" not in without.indirect_only)
 
     # The table and the rule.
-    row = {"reaching": 3, "indirect_only": 2, "sites": 4}
+    row = {"reaching": 3, "indirect_only": 2, "sites": 4, "ending": 1, "end_sites": 1}
     expect("a reading at its row holds", grade("c", dict(row), row) == ([], []))
+    found, _ = grade("c", {**row, "end_sites": 2}, row)
+    expect("an end count above its row fails as a panic count does",
+           len(found) == 1 and "end_sites 2" in found[0])
     found, _ = grade("c", {**row, "sites": 5}, row)
     expect("a reading above its row in any count fails", len(found) == 1 and "sites 5" in found[0])
     _, notes = grade("c", {**row, "reaching": 1}, row)
@@ -1128,12 +1236,18 @@ def cmd_selftest() -> int:
     found, _ = grade("c", row, None)
     expect("an unfilled row fails with the row this run reads",
            len(found) == 1 and "unfilled" in found[0] and '"sites": 4' in found[0])
-    good = {"about": "x", "schema": SCHEMA, "cases": {"a": row, "b": None}}
-    expect("a well-formed table has no finding", table_findings(good, ["a", "b"]) == [])
+    found, _ = grade("c", {**row, "sites": 5}, {**row, "ending": None})
+    expect("a null count is unfilled, and the counts beside it still hold",
+           len(found) == 2 and any("unfilled in ending" in f and '"ending": 1' in f for f in found)
+           and any("sites 5" in f for f in found))
+    good = {"about": "x", "schema": SCHEMA, "cases": {"a": row, "b": None, "c": {**row, "ending": None}}}
+    expect("a well-formed table has no finding", table_findings(good, ["a", "b", "c"]) == [])
     expect("a case the size gate does not have is refused",
-           any("no size case" in f for f in table_findings(good, ["a"])))
-    expect("a row that is not the three counts is refused",
-           any("row is not" in f for f in table_findings({**good, "cases": {"a": {"reaching": 1}}}, ["a"])))
+           any("no size case" in f for f in table_findings(good, ["a", "b"])))
+    expect("a row that is not the five counts is refused, and so is a count that is no number",
+           any("row is not" in f for f in table_findings({**good, "cases": {"a": {"reaching": 1}}}, ["a"]))
+           and any("row is not" in f
+                   for f in table_findings({**good, "cases": {"a": {**row, "sites": "4"}}}, ["a"])))
     committed = table_findings(json.loads(TABLE.read_text(encoding="utf-8")), _size_case_ids())
     expect("a part that names no shard of the lane is a usage error",
            main(["no_panic_gate.py", "--check", "--part", "shard-2-of-2"]) == 2)
@@ -1160,7 +1274,10 @@ def cmd_selftest() -> int:
         expect(f"the planted panic's site is the door handing control to the bounds check: {named}",
                named == [("np_door", "core::panicking::panic_bounds_check")])
         expect(f"CONTROL: the panic taken out, no door reaches one: {clean_lib.row()}",
-               clean_lib.exports == 2 and clean_lib.row() == {"reaching": 0, "indirect_only": 0, "sites": 0})
+               clean_lib.exports == 3 and clean_lib.reaching == [] and clean_lib.indirect_only == []
+               and clean_lib.sites == [])
+        expect(f"a door that allocates reaches the allocation-failure handler, an end: {clean_lib.ending}",
+               clean_lib.ending == ["np_box"] and len(clean_lib.end_sites) == 1)
     print(f"no-panic selftest: {'FAIL' if failures else 'OK'}")
     return 1 if failures else 0
 
