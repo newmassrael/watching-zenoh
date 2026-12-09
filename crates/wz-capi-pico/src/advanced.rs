@@ -1418,24 +1418,14 @@ unsafe fn hand_adv_sample(context: *mut c_void, sample: Delivery<'_>) {
     // A sample a part of which lies across several of the subscriber's chunks is handed from a
     // copy of it laid whole in one block of the payload pools, held for the call: a C sample is
     // read in one slice a part. Not handed when the pools have no room for the copy.
-    let mut starts = [core::ptr::null::<u8>(); 4];
-    let mut copy = None;
-    let view = match walked.flat() {
-        Some(view) => view,
+    match walked.flat() {
+        Some(view) => crate::pubsub::hand_sample(&kept.sample.closure, &view),
         None => {
-            let Some(block) = crate::bytes::Block::kept_parts(&walked.parts(), &mut starts) else {
-                return;
-            };
-            copy = Some(block);
-            // SAFETY: `kept_parts` wrote every part one after another from the first's start, the
-            // whole sample's bytes, in the block, which `copy` holds until the call returns and
-            // nothing writes meanwhile.
-            let [first, ..] = starts;
-            walked.laid(unsafe { core::slice::from_raw_parts(first, walked.whole_len()) })
+            let _ = crate::bytes::lend_area(walked.whole_len(), |room| {
+                crate::pubsub::hand_sample(&kept.sample.closure, &walked.copy_whole(room));
+            });
         }
-    };
-    crate::pubsub::hand_sample(&kept.sample.closure, &view);
-    drop(copy);
+    }
 }
 
 /// The host let go of the sample callback, after its last call: the C closure is taken out of the

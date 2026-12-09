@@ -24,7 +24,8 @@ pub struct WalkedSample<'a> {
     pub(crate) encoding: Option<(u32, Option<RunRef<'a>>)>,
     pub(crate) attachment: Option<RunRef<'a>>,
     pub(crate) source_info: Option<&'a SourceInfo>,
-    pub(crate) timestamp: Option<TimestampHint>,
+    /// The timestamp's time and id, where the sample's view or record lends them.
+    pub(crate) timestamp: Option<(u64, &'a [u8])>,
     pub(crate) qos: Option<QosLevel>,
     pub(crate) reliability: Reliability,
 }
@@ -49,7 +50,7 @@ impl<'a> WalkedSample<'a> {
                 .or_else(|| sample.attachment_shared.map(|bytes| &**bytes))
                 .map(RunRef::of),
             source_info: sample.source_info,
-            timestamp: sample.timestamp_hint(),
+            timestamp: sample.timestamp,
             qos: sample.qos,
             reliability: sample.reliability,
         }
@@ -78,9 +79,7 @@ impl<'a> WalkedSample<'a> {
                 .attachment
                 .or_else(|| reply.attachment_shared.map(|bytes| RunRef::of(bytes))),
             source_info: reply.source_info,
-            timestamp: reply
-                .timestamp
-                .and_then(|stamp| TimestampHint::new(stamp.time, stamp.zid)),
+            timestamp: reply.timestamp.map(|stamp| (stamp.time, stamp.zid)),
             qos: None,
             reliability: Reliability::default(),
         })
@@ -97,8 +96,12 @@ impl<'a> WalkedSample<'a> {
     }
 
     /// The sample's timestamp, when it carries one.
+    // Out of line: the machine's order, its delivery and its hand-outs each read the stamp, and the
+    // sample lends its parts alone.
+    #[inline(never)]
     pub fn timestamp_hint(&self) -> Option<TimestampHint> {
-        self.timestamp.clone()
+        self.timestamp
+            .and_then(|(time, zid)| TimestampHint::new(time, zid))
     }
 
     /// Put or Del.
@@ -142,24 +145,17 @@ impl<'a> WalkedSample<'a> {
     // body.
     #[inline(never)]
     pub fn copy_whole<'s>(&'s self, into: &'s mut [u8]) -> SampleRef<'s> {
+        let parts = self.parts();
         let mut at = 0usize;
-        for part in self.parts() {
+        for part in &parts {
             at = at.saturating_add(part.copy_into(into.get_mut(at..).unwrap_or_default()));
         }
-        self.laid(into)
-    }
-
-    /// The sample read from `whole`, its parts laid one after another in [`Self::parts`]' order,
-    /// each as long as the sample's, as [`Self::copy_whole`] lays them: a part `whole` ends
-    /// inside of is cut at its end.
-    // Out of line: a whole copy and a host's copy into memory of its own both lay the parts here.
-    #[inline(never)]
-    pub fn laid<'s>(&'s self, whole: &'s [u8]) -> SampleRef<'s> {
+        let into: &'s [u8] = into;
         let mut at = 0usize;
-        let [keyexpr, payload, attachment, schema] = self.parts().map(|part| {
-            let start = at.min(whole.len());
+        let [keyexpr, payload, attachment, schema] = parts.map(|part| {
+            let start = at.min(into.len());
             at = at.saturating_add(part.len());
-            whole.get(start..at.min(whole.len())).unwrap_or_default()
+            into.get(start..at.min(into.len())).unwrap_or_default()
         });
         self.view_over(keyexpr, payload, attachment, schema)
     }
@@ -202,10 +198,7 @@ impl<'a> WalkedSample<'a> {
         SampleRef {
             qos: self.qos,
             attachment: self.attachment.map(|_| attachment),
-            timestamp: self
-                .timestamp
-                .as_ref()
-                .map(|stamp| (stamp.time, stamp.zid_prefix())),
+            timestamp: self.timestamp,
             source_info: self.source_info,
             encoding: self
                 .encoding

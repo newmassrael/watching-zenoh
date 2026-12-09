@@ -167,6 +167,7 @@ impl Held {
     #[inline(never)]
     fn place(&mut self, sample: &WalkedSample<'_>) -> Option<ChunkId> {
         let stream = stream_bytes(sample)?;
+        let timestamp = sample.timestamp_hint();
         let head = self.table().take_chain(0, stream)?;
         let chunks = self.chunks;
         // SAFETY: the chain was taken for this record, its stream whole, and nothing else reaches
@@ -185,7 +186,7 @@ impl Held {
                     encoding: sample.encoding.map(|(packed_id, _)| packed_id),
                     schema: sample.schema().map(|schema| schema.len()),
                     source_info: sample.source_info,
-                    timestamp: sample.timestamp.as_ref(),
+                    timestamp: timestamp.as_ref(),
                     qos: sample.qos,
                     reliability: sample.reliability,
                     shared: false,
@@ -360,7 +361,10 @@ impl HeldRuns<'_> {
                 .map(|packed_id| (packed_id, schema.as_ref().map(ChainRun::run))),
             attachment: attachment.as_ref().map(ChainRun::run),
             source_info: head.source_info.as_ref(),
-            timestamp: head.timestamp.clone(),
+            timestamp: head
+                .timestamp
+                .as_ref()
+                .map(|stamp| (stamp.time, stamp.zid_prefix())),
             qos: head.qos,
             reliability: head.reliability,
         }

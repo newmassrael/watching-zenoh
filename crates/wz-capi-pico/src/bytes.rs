@@ -206,9 +206,10 @@ unsafe fn give_back_block(at: NonNull<u8>, bytes: usize) {
 
 /// Lend `use_area` an area of `len` bytes, zeroed, in a block of the payload pools, given back when
 /// it returns: room for a text whose length is known only once it has been counted
-/// (`wz_session_core::text_out::SliceText`), which no frame of the caller's stack is sized for.
-/// `NoRoom` when there is no block that large.
-#[cfg(feature = "admin-space")]
+/// (`wz_session_core::text_out::SliceText`), or for a sample laid whole for a callback that reads
+/// each part in one slice, which no frame of the caller's stack is sized for. `NoRoom` when there
+/// is no block that large.
+#[cfg(any(feature = "admin-space", feature = "advanced"))]
 pub(crate) fn lend_area<R>(len: usize, use_area: impl FnOnce(&mut [u8]) -> R) -> Result<R, NoRoom> {
     Block::lend_room(len, use_area).ok_or(NoRoom)
 }
@@ -300,7 +301,7 @@ impl Block {
 
     /// Lend `use_area` the first `len` bytes of a new block, zeroed, the block given back when it
     /// returns.
-    #[cfg(feature = "admin-space")]
+    #[cfg(any(feature = "admin-space", feature = "advanced"))]
     fn lend_room<R>(len: usize, use_area: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
         let block = Self::with_room(len)?;
         // SAFETY: a new block, of one holder, with room for `len` bytes of its own, which are
