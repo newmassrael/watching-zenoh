@@ -17,7 +17,16 @@
 //! waits for it to reach a number. What it must keep is that no increment is lost, which every
 //! atomic read-modify-write does at any ordering.
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::Ordering;
+
+// The core's atomic word where the target reads, modifies and writes one in a step, and
+// portable-atomic's where it cannot (`thumbv6m` loads and stores only), each of whose accesses is
+// one critical section, as `runtime_cell::AtomicWord` is such a core's 64-bit word. Every count
+// here is an add, a maximum or an update, none of which that core has as one instruction.
+#[cfg(target_has_atomic = "ptr")]
+use core::sync::atomic::AtomicUsize;
+#[cfg(not(target_has_atomic = "ptr"))]
+use portable_atomic::AtomicUsize;
 
 /// A count that rises, shared between threads without a lock.
 #[derive(Debug, Default)]
