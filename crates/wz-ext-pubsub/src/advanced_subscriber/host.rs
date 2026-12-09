@@ -1933,7 +1933,9 @@ enum KeptAs {
 /// counted by kind against its bound, and whether a walk holds the machine's state now: a walk
 /// made meanwhile is made from inside that one, on its thread, and is kept here for its turn.
 struct Afters {
-    items: [Option<After>; AFTER_ASKS + AFTER_ENTRIES],
+    /// The `len` places from `first` on, around, hold what is kept; no other place is read, so
+    /// none is written before it is kept in, and a subscriber's part is laid without them.
+    items: [MaybeUninit<After>; AFTER_ASKS + AFTER_ENTRIES],
     first: usize,
     len: usize,
     asks: usize,
@@ -1945,7 +1947,7 @@ impl Afters {
     /// None, and no walk under way.
     const fn new() -> Self {
         Self {
-            items: [const { None }; AFTER_ASKS + AFTER_ENTRIES],
+            items: [const { MaybeUninit::uninit() }; AFTER_ASKS + AFTER_ENTRIES],
             first: 0,
             len: 0,
             asks: 0,
@@ -1965,14 +1967,19 @@ impl Afters {
         }
         *count += 1;
         let at = (self.first + self.len) % self.items.len();
-        self.items[at] = Some(after);
+        self.items[at].write(after);
         self.len += 1;
         Ok(())
     }
 
     /// The first thing kept, taken out.
     fn pop(&mut self) -> Option<After> {
-        let after = self.items[self.first].take()?;
+        if self.len == 0 {
+            return None;
+        }
+        // SAFETY: the `len` places from `first` on hold what `push` wrote there, and the first
+        // is read out once, here, as `first` moves past it.
+        let after = unsafe { self.items[self.first].assume_init_read() };
         self.first = (self.first + 1) % self.items.len();
         self.len -= 1;
         match after {
