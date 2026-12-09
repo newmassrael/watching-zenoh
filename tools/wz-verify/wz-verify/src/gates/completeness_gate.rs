@@ -358,13 +358,22 @@ pub fn read_suite(
             .collect();
         let tests = file_tests(stem, &recorded(&layers)?);
         if tests == 0 {
-            let named = if layers.is_empty() {
-                "no layer".to_string()
+            // A record is written only from what a verification run printed, and
+            // `gate_ledger.py` plans a lane whose legs no record holds, so the remedy is that run.
+            let (named, remedy) = if layers.is_empty() {
+                (
+                    "no layer".to_string(),
+                    "no layer runs the file's guard, so no run can record its tests".to_string(),
+                )
             } else {
-                layers.join(", ")
+                let named = layers.join(", ");
+                let remedy = format!(
+                    "`bash scripts/verify-once.sh` runs {named} until a run of it leaves the record"
+                );
+                (named, remedy)
             };
             return Err(format!(
-                "the test record of {named} holds no test of {stem} ({TEST_SETS}): `test_sets.py --bootstrap <layer>` lists them"
+                "the test record of {named} holds no test of {stem} ({TEST_SETS}): {remedy}"
             ));
         }
         if tests != decl.tests() {
