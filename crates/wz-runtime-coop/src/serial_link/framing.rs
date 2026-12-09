@@ -211,7 +211,7 @@ impl SerialFraming {
         };
         let mut room = batch.saturating_add(9);
         while payload_bound(room) < batch {
-            room += 1;
+            room = room.saturating_add(1);
         }
         room
     }

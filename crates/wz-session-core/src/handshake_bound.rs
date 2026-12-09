@@ -38,12 +38,15 @@ const Z64: usize = 1 + VLE_LEN;
 
 /// An extension of a body of `body` bytes: its header, the body's length and the body.
 const fn zbuf(body: usize) -> usize {
-    1 + zint_len(body as u64) + body
+    // Saturating: a bound that cannot be counted holds no buffer.
+    1usize
+        .saturating_add(zint_len(body as u64))
+        .saturating_add(body)
 }
 
 /// A slice of `len` bytes inside a body: its length and its bytes.
 const fn slice(len: usize) -> usize {
-    zint_len(len as u64) + len
+    zint_len(len as u64).saturating_add(len)
 }
 
 /// A `u32` at its widest.
