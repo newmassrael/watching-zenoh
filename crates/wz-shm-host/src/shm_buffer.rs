@@ -101,6 +101,20 @@ pub fn descriptor_of(buffer: &ShmBufInner) -> ShmDescriptor {
     }
 }
 
+/// How many references the header of the buffer `descriptor` names counts now: its owner's, while
+/// the owner still holds one, and one for each receiver that has not let go. `None` once the slot
+/// holds another buffer, or when its header cannot be read. A diagnostic: what a receiver reads to
+/// decide whether it is the buffer's one holder (`ShmBufInner::is_writable`), read here at the
+/// moment a test chooses.
+pub fn holders(descriptor: &ShmDescriptor) -> Option<u32> {
+    let state = zenoh_shm::header_state(&MetadataDescriptor {
+        id: descriptor.metadata_id,
+        index: descriptor.metadata_index,
+    })
+    .ok()?;
+    (state.generation == descriptor.generation).then_some(state.refcount)
+}
+
 /// What a receiver of the session that sends a buffer is handed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReceiverView {

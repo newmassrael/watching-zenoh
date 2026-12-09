@@ -365,6 +365,62 @@ fn a_buffer_put_to_a_peer_that_reads_shared_memory_goes_as_its_descriptor() {
     });
 }
 
+/// A buffer whose owner gave it up to a put reaches its one peer as a buffer that peer holds
+/// alone from the moment the frame is written: the put moves its owner's reference into the frame
+/// rather than taking another and giving its own back after the send, as upstream's sender has let
+/// go of the message that held its buffer before its transport writes the frame
+/// (`io/zenoh-transport/src/common/pipeline.rs` @ `fn try_pull_deep(&mut self) -> Pull {`), so
+/// the peer, which may read the buffer at once, finds it writable
+/// (`commons/zenoh-shm/src/api/buffer/zshmmut.rs` @ `impl TryFrom<&mut zshm> for &mut zshmmut {`).
+/// The header is read after each write the put makes, before it returns; the CONTROL is that the
+/// put wrote its frame inside the call at all. Turned red by a leg that takes a reference of its
+/// own for the peer while the put still holds the owner's (the header then counts two).
+#[test]
+fn a_buffer_given_up_to_one_peer_is_held_by_that_peer_alone_once_its_frame_is_written() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let [listener, client] = link(&sim, offering(), offering());
+        let kept: Kept = Arc::default();
+        Sends::Put.receive(&listener, &kept);
+        let mut issued = IssuedBuffer::alloc(IN_BUFFER.len()).expect("the host gives a buffer");
+        issued.write(IN_BUFFER);
+        let descriptor = issued.descriptor();
+        sim.turns_to_rest();
+        let seen: Rc<RefCell<Vec<Option<u32>>>> = Rc::default();
+        let into = Rc::clone(&seen);
+        sim.beside_stream_writes(move || {
+            into.borrow_mut()
+                .push(wz_shm_host::shm_buffer::holders(&descriptor));
+        });
+        Sends::Put.send(&client, IssuedBuffer::into_send_handle(Arc::new(issued)));
+        sim.stop_beside_stream_writes();
+        let seen = seen.borrow().clone();
+        assert!(
+            !seen.is_empty(),
+            "CONTROL: the put wrote its frame inside the call"
+        );
+        assert_eq!(
+            seen.last(),
+            Some(&Some(1)),
+            "the header the frame's write left, the put's last write; every write: {seen:?}"
+        );
+        sim.turns_until("the listener to be handed the buffer", || {
+            !kept.lock().unwrap().is_empty()
+        });
+        let heard: Vec<Vec<u8>> = kept
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(bytes, _)| bytes.clone())
+            .collect();
+        assert_eq!(heard, vec![IN_BUFFER.to_vec()]);
+        kept.lock().unwrap().clear();
+    });
+}
+
 /// A buffer of shared memory put over a link that did not negotiate it reaches the peer as its
 /// bytes, and its owner holds it alone once the put returned: no descriptor of it was sent. The
 /// CONTROL is the link neither end of which offers it. Turned red by a leg that sends a descriptor
