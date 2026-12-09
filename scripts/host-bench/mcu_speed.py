@@ -1405,11 +1405,11 @@ def cmd_selftest() -> int:
                                     [small] * 3), "st")
     expect("a cell of the image wz lost fails the image's row", row.state == "wz-lost" and "frag-rel" in row.why)
     expect("an image an arm ran no cell of has no row", image_reading(image_cells([both] * 3, []), "st") is None)
-    held_too = [dict(got, **{(HOLD, FRAG_SIZE): 99000.0}) for got in [both] * 3]
+    held_too = [{**got, (HOLD, FRAG_SIZE): 99000.0} for got in [both] * 3]
     row = image_reading(image_cells(held_too, [small] * 3), "st")
     expect("the hold cell is no cell of the image's row",
            row.state == "ratio" and math.isclose(row.point, 61000.0 / 30000.0))
-    found = readings(image_cells(held_too, [dict(got, **{(HOLD, FRAG_SIZE): 90000.0}) for got in [small] * 3]), "m")
+    found = readings(image_cells(held_too, [{**got, (HOLD, FRAG_SIZE): 90000.0} for got in [small] * 3]), "m")
     expect("the hold cell's RAM is held", math.isclose(found[f"m/st/{HOLD}/{FRAG_SIZE}/ram_bytes"].point, 1.1))
     with tempfile.TemporaryDirectory() as tmp:
         images = pathlib.Path(tmp)
