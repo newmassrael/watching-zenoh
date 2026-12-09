@@ -263,20 +263,27 @@ struct SourceJob {
     /// The tag of the source the job was started for, as the machine names it
     /// ([`SourceTag::word`]).
     tag: AtomicU64,
-    /// The job's id, [`NO_JOB`] when none runs.
+    /// The job's id inverted (`!id`), zero when none runs: a table of rows zeroed whole runs no
+    /// job, and an id of `TickerId::MAX` reads as none, which no engine reaches, as each counts
+    /// its jobs' ids up from the bottom.
     id: AtomicU64,
 }
 
-/// The id of no job: every engine counts its jobs' ids up from the bottom.
-const NO_JOB: TickerId = TickerId::MAX;
-
 impl SourceJob {
-    /// A row running no job.
-    fn vacant() -> Self {
-        Self {
-            tag: AtomicU64::new(0),
-            id: AtomicU64::new(NO_JOB),
-        }
+    /// Run the job `id` for the source `word` names in this row: the job it ran before, if one.
+    fn run(&self, word: u64, id: TickerId) -> Option<TickerId> {
+        self.tag.store(word, Ordering::Relaxed);
+        Self::job(self.id.swap(!id, Ordering::SeqCst))
+    }
+
+    /// The job this row runs, taken out of it: the row runs none after.
+    fn take(&self) -> Option<TickerId> {
+        Self::job(self.id.swap(0, Ordering::SeqCst))
+    }
+
+    /// The job an inverted id names, none for zero.
+    fn job(inverted: u64) -> Option<TickerId> {
+        (inverted != 0).then_some(!inverted)
     }
 }
 
@@ -357,7 +364,8 @@ impl<E: SubscriberHost> Shared<E> {
             addr_of_mut!((*at).retention).write(core::time::Duration::ZERO);
             addr_of_mut!((*at).period_ms).write(0);
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
-            addr_of_mut!((*at).source_jobs).write(core::array::from_fn(|_| SourceJob::vacant()));
+            // Zeroed whole: a row of zeroes runs no job.
+            addr_of_mut!((*at).source_jobs).write_bytes(0, 1);
             addr_of_mut!((*at).afters).write(UnsafeCell::new(Afters::new()));
             // The place's own address: the column's let-go drops the part in it and gives it back.
             addr_of_mut!((*at).column_life).write(UnsafeCell::new(ColumnLife::new(
@@ -2481,16 +2489,13 @@ fn start_source_job<E: SubscriberHost>(shared: &Shared<E>, word: u64) -> bool {
     let Ok(id) = engine.start_ticker(shared.period_ms, tick) else {
         return false;
     };
-    job.tag.store(word, Ordering::Relaxed);
-    let before = job.id.swap(id, Ordering::SeqCst);
-    if before != NO_JOB {
+    if let Some(before) = job.run(word, id) {
         engine.stop_ticker(before);
     }
     // The teardown sets `closing` before it takes the jobs, so either it took this one or this
     // reads that it is closing.
     if shared.closing.load(Ordering::SeqCst) {
-        let id = job.id.swap(NO_JOB, Ordering::SeqCst);
-        if id != NO_JOB {
+        if let Some(id) = job.take() {
             engine.stop_ticker(id);
         }
         return false;
@@ -2509,8 +2514,7 @@ fn stop_source_job<E: SubscriberHost>(shared: &Shared<E>, word: u64) {
     if job.tag.load(Ordering::Relaxed) != word {
         return;
     }
-    let id = job.id.swap(NO_JOB, Ordering::SeqCst);
-    if id != NO_JOB {
+    if let Some(id) = job.take() {
         if let Some(engine) = E::upgrade(&shared.engine) {
             engine.stop_ticker(id);
         }
@@ -2522,8 +2526,7 @@ fn stop_source_job<E: SubscriberHost>(shared: &Shared<E>, word: u64) {
 fn stop_source_jobs<E: SubscriberHost>(engine: &E, shared: &Shared<E>) {
     shared.closing.store(true, Ordering::SeqCst);
     for job in &shared.source_jobs {
-        let id = job.id.swap(NO_JOB, Ordering::SeqCst);
-        if id != NO_JOB {
+        if let Some(id) = job.take() {
             engine.stop_ticker(id);
         }
     }

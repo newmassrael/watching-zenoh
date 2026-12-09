@@ -4813,3 +4813,21 @@ fn an_undeclaration_answers_the_first_subscription_not_ended() {
     assert_eq!(super::first_not_ended(Closed, Unknown), Closed);
     assert_eq!(super::first_not_ended(Unknown, Retracted), Unknown);
 }
+
+/// A row of a subscriber's table of sources zeroed whole runs no job, and hands back the job it ran
+/// when it runs another or is taken, the job of id zero as any other. Turned red by a row that
+/// reads zero as a job (`(inverted != 0)` in `SourceJob::job` dropped) or keeps its id as given.
+#[test]
+fn a_source_row_zeroed_runs_no_job_and_hands_back_the_one_it_ran() {
+    let row = super::SourceJob {
+        tag: AtomicU64::new(0),
+        id: AtomicU64::new(0),
+    };
+    assert_eq!(row.take(), None, "a zeroed row runs no job");
+    assert_eq!(row.run(7, 0), None, "a first job replaces none");
+    assert_eq!(row.tag.load(Ordering::Relaxed), 7);
+    assert_eq!(row.run(8, 5), Some(0), "the job of id zero is a job");
+    assert_eq!(row.tag.load(Ordering::Relaxed), 8);
+    assert_eq!(row.take(), Some(5));
+    assert_eq!(row.take(), None, "a taken row runs none");
+}
