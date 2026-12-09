@@ -21221,10 +21221,14 @@ layer_p_throughput_differential() {
         return 0
     fi
     # The test refuses a stale release cdylib, so it is built first.
-    (cd crates && cargo build --release -p wz-capi-c --quiet) || return 1
+    _p_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open P || return 1
+    _runci_leg capi-c-release -- _p_cargo build --release -p wz-capi-c --quiet
     wz_test_args wz-integration-tests zenoh_c_throughput_diff
-    _runci_guarded_test P cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" --quiet -- --ignored --nocapture --test-threads=1 \
-        || return 1
+    _runci_leg throughput-diff --after capi-c-release -- _runci_guarded_test P cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" --quiet -- --ignored --nocapture --test-threads=1
+    _runci_legs_close
 }
 
 # ─── Layer S — the pico C ABI under load, faults, close and reopen ──
