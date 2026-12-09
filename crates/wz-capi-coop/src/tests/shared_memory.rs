@@ -379,6 +379,7 @@ fn a_buffer_put_to_a_peer_that_reads_shared_memory_goes_as_its_descriptor() {
 fn a_buffer_given_up_to_one_peer_is_held_by_that_peer_alone_once_its_frame_is_written() {
     use std::cell::RefCell;
     use std::rc::Rc;
+    use wz_shm_host::shm_buffer::{reference_state, ReferenceState};
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -389,11 +390,10 @@ fn a_buffer_given_up_to_one_peer_is_held_by_that_peer_alone_once_its_frame_is_wr
         issued.write(IN_BUFFER);
         let descriptor = issued.descriptor();
         sim.turns_to_rest();
-        let seen: Rc<RefCell<Vec<Option<u32>>>> = Rc::default();
+        let seen: Rc<RefCell<Vec<Option<ReferenceState>>>> = Rc::default();
         let into = Rc::clone(&seen);
         sim.beside_stream_writes(move || {
-            into.borrow_mut()
-                .push(wz_shm_host::shm_buffer::holders(&descriptor));
+            into.borrow_mut().push(reference_state(&descriptor));
         });
         Sends::Put.send(&client, IssuedBuffer::into_send_handle(Arc::new(issued)));
         sim.stop_beside_stream_writes();
@@ -404,7 +404,7 @@ fn a_buffer_given_up_to_one_peer_is_held_by_that_peer_alone_once_its_frame_is_wr
         );
         assert_eq!(
             seen.last(),
-            Some(&Some(1)),
+            Some(&Some(ReferenceState::Held(1))),
             "the header the frame's write left, the put's last write; every write: {seen:?}"
         );
         sim.turns_until("the listener to be handed the buffer", || {
@@ -419,6 +419,89 @@ fn a_buffer_given_up_to_one_peer_is_held_by_that_peer_alone_once_its_frame_is_wr
         assert_eq!(heard, vec![IN_BUFFER.to_vec()]);
         kept.lock().unwrap().clear();
     });
+}
+
+/// A buffer given up to a put that reaches one peer and a subscriber of the session's own is held
+/// by the two once both are handed it, and by nothing more: the put counts the subscriber under
+/// the take that decides it, so the frame names the buffer with both references taken and the
+/// subscriber's view is handed one of them, and once the subscriber lets go the peer holds the
+/// buffer alone. The CONTROL is the same put with the session's own subscriber on another key,
+/// which the put does not count: its frame leaves the peer the buffer's one holder. Turned red
+/// by a plan that leaves the session's own subscribers out (their view would take a reference
+/// past the plan, which a debug build asserts against), or by one that counts a subscriber the
+/// key does not reach (the CONTROL's frame would leave two).
+#[cfg(feature = "local-subscriber")]
+#[test]
+fn a_buffer_given_up_to_a_peer_and_an_own_subscriber_is_held_by_the_two_alone() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use wz_shm_host::shm_buffer::{reference_state, ReferenceState};
+
+    for (own_key, at_write, own_handed) in [("shm/**", 2, 1), ("other/**", 1, 0)] {
+        let sim = Sim::new(SEEDS[0]);
+        let [listener, client] = link_under(&sim, offering(), offering(), |policy| {
+            policy
+                .select_local_subscriber(wz_session_core::policy::LocalSubscriber::On)
+                .expect("a build carrying local-subscriber admits it on");
+        });
+        let kept: Kept = Arc::default();
+        Sends::Put.receive(&listener, &kept);
+        let own: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let into = own.clone();
+        client
+            .declare_entity_on_wire(
+                own_key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::SessionLocal,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        if sample.payload_shared.is_some() {
+                            into.lock().unwrap().push(sample.payload.to_vec());
+                        }
+                    }),
+                ),
+            )
+            .expect("a session with ids left declares");
+        let mut issued = IssuedBuffer::alloc(IN_BUFFER.len()).expect("the host gives a buffer");
+        issued.write(IN_BUFFER);
+        let descriptor = issued.descriptor();
+        sim.turns_to_rest();
+        let seen: Rc<RefCell<Vec<Option<ReferenceState>>>> = Rc::default();
+        let record = Rc::clone(&seen);
+        sim.beside_stream_writes(move || {
+            record.borrow_mut().push(reference_state(&descriptor));
+        });
+        client
+            .publish_shm_on_wire_all(
+                "shm/rig",
+                &WireKey::literal(),
+                IssuedBuffer::into_send_handle(Arc::new(issued)),
+                &PublishOptions::put(),
+            )
+            .expect("the client puts the buffer");
+        sim.stop_beside_stream_writes();
+        assert_eq!(
+            seen.borrow().last(),
+            Some(&Some(ReferenceState::Held(at_write))),
+            "the header the frame's write left under {own_key}; every write: {:?}",
+            seen.borrow()
+        );
+        assert_eq!(
+            own.lock().unwrap().len(),
+            own_handed,
+            "the session's own subscriber on {own_key} handed the buffer"
+        );
+        assert_eq!(
+            reference_state(&descriptor),
+            Some(ReferenceState::Held(1)),
+            "the peer's frame holds the buffer alone once the put returned under {own_key}"
+        );
+        sim.turns_until("the listener to be handed the buffer", || {
+            !kept.lock().unwrap().is_empty()
+        });
+        kept.lock().unwrap().clear();
+    }
 }
 
 /// A buffer of shared memory put over a link that did not negotiate it reaches the peer as its

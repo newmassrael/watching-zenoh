@@ -650,6 +650,27 @@ pub trait ShmSendBuffer: Send + Sync {
     /// because the frame did not build or the send refused. The reservation owns what it
     /// needs, so it may outlive the handle it was taken from.
     fn reserve_for_receiver(self: alloc::sync::Arc<Self>) -> alloc::boxed::Box<dyn ShmReservation>;
+
+    /// The put that sends this buffer will take at most `uses` references of it: one for each
+    /// remote receiver ([`Self::reserve_for_receiver`]) and one for the session's own
+    /// subscribers ([`Self::receiver_view`]). A buffer whose owner gave it up to the put takes
+    /// all but one of them now, before any frame is written, and hands its owner's reference to
+    /// the last, so a receiver that lets go early never leaves the buffer to its provider while
+    /// a later frame still names it, and the last receiver holds the buffer alone once the put
+    /// is done. Asked once, by the put's first take; a buffer its owner still holds, or a count
+    /// of none, plans nothing, and every reference is then taken as it is needed. The default
+    /// plans nothing.
+    fn plan_receivers(&self, uses: usize) {
+        let _ = uses;
+    }
+
+    /// Whether a plan was made ([`Self::plan_receivers`]) and every reference it took has been
+    /// handed: the put counted no use left, so a receiver that came after the plan is not handed
+    /// the buffer, as a subscriber declared after the put decided its reach is not. The default,
+    /// which plans nothing, never is.
+    fn planned_out(&self) -> bool {
+        false
+    }
 }
 
 /// The reference [`ShmSendBuffer::reserve_for_receiver`] took, and the descriptor naming it.
@@ -694,6 +715,16 @@ impl ShmSendHandle {
     /// [`ShmSendBuffer::reserve_for_receiver`].
     pub fn reserve_for_receiver(&self) -> alloc::boxed::Box<dyn ShmReservation> {
         self.0.clone().reserve_for_receiver()
+    }
+
+    /// Plan the references the put will take; see [`ShmSendBuffer::plan_receivers`].
+    pub fn plan_receivers(&self, uses: usize) {
+        self.0.plan_receivers(uses);
+    }
+
+    /// Whether the plan's references are all handed; see [`ShmSendBuffer::planned_out`].
+    pub fn planned_out(&self) -> bool {
+        self.0.planned_out()
     }
 }
 

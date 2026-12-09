@@ -269,9 +269,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The record lends the put's own key, payload and options: nothing is copied for a
         // subscriber that does not keep the sample.
         #[cfg(feature = "transport-shm")]
-        let view = shm
-            .filter(|_| opts.kind == wz_session_core::sample_kind::SampleKind::Put)
-            .and_then(wz_session_core::extshm::ShmSendHandle::receiver_view);
+        let shm = shm.filter(|_| opts.kind == wz_session_core::sample_kind::SampleKind::Put);
+        // A buffer whose put planned no reference for the session's own subscribers had none
+        // matching when the put was decided: one declared since is not handed it.
+        #[cfg(feature = "transport-shm")]
+        if shm.is_some_and(wz_session_core::extshm::ShmSendHandle::planned_out) {
+            return Ok(0);
+        }
+        #[cfg(feature = "transport-shm")]
+        let view = shm.and_then(wz_session_core::extshm::ShmSendHandle::receiver_view);
         #[cfg(feature = "transport-shm")]
         let sample = match &view {
             Some(view) => opts.loopback_record_shared(keyexpr, view),
@@ -303,6 +309,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Ok(0);
         }
         let view = if opts.kind == wz_session_core::sample_kind::SampleKind::Put {
+            // A put that planned no reference for them had no subscriber of the session matching
+            // when it was decided (`Session::plan_shm_uses`): one declared since is not handed it.
+            if payload.planned_out() {
+                return Ok(0);
+            }
             payload.receiver_view()
         } else {
             None

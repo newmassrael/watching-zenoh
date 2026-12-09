@@ -126,6 +126,45 @@ What crosses a link without a copy, by path (registry = the registry of faces, n
 
 Upstream's own `shm` test file passes 10 of 10 against the patched graph (`docs/z8-expected.tsv`).
 
+### 2.1 The owner's reference of a put that consumes its buffer
+
+A receiver is handed a buffer it may write exactly when the header counts one reference, its own
+(`commons/zenoh-shm/src/lib.rs` @ `fn is_unique(&self) -> bool {`; the conversion,
+`commons/zenoh-shm/src/api/buffer/zshmmut.rs` @ `impl TryFrom<&mut zshm> for &mut zshmmut {`).
+Upstream's codec takes one reference for each frame that names the buffer
+(`commons/zenoh-codec/src/core/zbuf.rs` @ `unsafe { shmb.inc_ref_count() };`), and the
+message that held the owner's is let go of by the application's thread once it is pushed, while
+the transport's own task writes the frame (`io/zenoh-transport/src/common/pipeline.rs` @
+`fn try_pull_deep(&mut self) -> Pull {`). By the time a peer reads the frame the owner's
+reference is almost always gone, and the one peer of a put sees a buffer it may write.
+
+A wz session can write the frame on the sender's own thread, inside the put (a quiet link under a
+paced window, `lease-beside-read`). A put that took one more reference for the frame and gave the
+owner's back after it then leaves the header at two while the peer reads it. So a put whose
+caller gave the buffer up (`IssuedBuffer::into_send_handle` of the owner's last `Arc`) consumes
+it: the owner's reference is moved into a frame rather than copied beside it.
+
+- Under the take that decides the put, the engine counts the references the put's legs may take:
+  each face it reached, each group the session joined, and one for the session's own subscribers
+  when one of them matches the key then (`Session::plan_shm_uses`). The count is an upper bound:
+  a face that does not read shared memory takes none.
+- The buffer takes all but one of them at once, before any frame is written
+  (`ShmSendBuffer::plan_receivers`), and holds them with the owner's. A receiver that lets go
+  early then never brings the header to none while a later frame still names the buffer, which
+  would hand the chunk back to its provider.
+- Each leg is handed one of those references and takes none of its own; a frame not sent gives
+  its reference back to the plan, and the next leg is handed it. The view the session's own
+  subscribers share is handed one in place of its own. When every planned reference is handed,
+  the owner's is among them, and the last receiver holds the buffer alone.
+- What the plan did not hand goes back to the header when the owner's value drops. A value
+  whose owner's reference was handed on drops without giving it back
+  (`ShmBufInner::hand_over_reference`). The record that keeps the provider for the receivers
+  (`Orphan`) holds no reference: it names the buffer and holds the provider, so the move leaves
+  nothing that keeps the buffer alive.
+- A subscriber of the session declared after the put was decided is not handed it once the plan
+  holds nothing for it. A buffer its owner still holds, a put the router speaks for, and a put no
+  take decided plan nothing: each reference is taken as its frame is, as before.
+
 ## 3. The state machine of the establishment, as wz runs it
 
 `ShmAuthDispatch` (`crates/wz-session-core/src/extshm.rs`) is installed on a session that offers

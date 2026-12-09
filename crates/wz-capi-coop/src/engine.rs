@@ -17856,6 +17856,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(group_put) = group_put else {
                 return (Some(Answer::Through(keyexpr)), Ok(0));
             };
+            #[cfg(feature = "transport-shm")]
+            self.plan_shm_uses(&core.0, put, keyexpr, kind, None);
             drop(core);
             return (
                 Some(Answer::Through(keyexpr)),
@@ -17896,6 +17898,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         let reached = self.faces_reached(&core.0, reach);
+        #[cfg(feature = "transport-shm")]
+        self.plan_shm_uses(&core.0, put, keyexpr, kind, Some(&reached));
         if plans {
             Self::keep_plan(&core.0, put, leg.named, deciding);
         }
@@ -17954,6 +17958,63 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // failure would.
         let sent = groups.and(self.legs_unheld(&leg, &reached, drops));
         (Some(Answer::Through(keyexpr)), sent)
+    }
+
+    /// Tell a buffer of shared memory the put sends how many references its legs may take, under
+    /// the take that decided the put (`Self::put_on_faces`): one for each face it reached
+    /// (`faces`, `None` for a put sent to its groups alone), one for each group the session
+    /// joined, and one for the session's own subscribers when one of them matches the put's key
+    /// now. A count no leg exceeds, so a buffer its owner gave up hands the owner's reference on to
+    /// the last receiver with every other reference already taken
+    /// (`ShmSendBuffer::plan_receivers`). A face that does not read shared memory is counted and
+    /// takes none, which only leaves a reference to its owner's drop. A put the router speaks
+    /// for, and one to more faces than the set of places names, plan nothing: their legs take
+    /// references as they go.
+    #[cfg(all(wz_face_places, feature = "transport-shm"))]
+    fn plan_shm_uses(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        put: &PutOn<'_>,
+        keyexpr: &str,
+        kind: SampleKind,
+        faces: Option<&DroppedOn>,
+    ) {
+        let Some(buffer) = put.shm else {
+            return;
+        };
+        #[cfg(feature = "router")]
+        if self.router().is_some() {
+            return;
+        }
+        let mut uses = 0usize;
+        if let Some(faces) = faces {
+            if faces.is_every() {
+                return;
+            }
+            uses = faces.len();
+        }
+        #[cfg(feature = "group")]
+        if self.joins_groups {
+            uses = uses.saturating_add(core.engine.groups.joins().count());
+        }
+        // The session's own subscribers are handed one view, taken once for them all
+        // (`Self::publish_handed_to_subscribers`).
+        #[cfg(feature = "local-subscriber")]
+        if let PutBy::Options(opts) = put.by {
+            if self.local_subscribers
+                && kind == SampleKind::Put
+                && opts.allowed_destination.allows_local()
+                && opts.target_peer().is_none()
+                && tables(&core.app).own_sample_reaches_any(keyexpr)
+            {
+                uses = uses.saturating_add(1);
+            }
+        }
+        #[cfg(not(feature = "local-subscriber"))]
+        let _ = (keyexpr, kind);
+        #[cfg(not(any(feature = "group", feature = "local-subscriber")))]
+        let _ = core;
+        buffer.plan_receivers(uses);
     }
 
     /// The faces' legs of a put whose take read `reached` (`Self::put_on_faces`), dropped

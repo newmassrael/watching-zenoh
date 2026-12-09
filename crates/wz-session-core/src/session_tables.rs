@@ -7427,6 +7427,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         )
     }
 
+    /// Whether a sample of the session's own on `key` reaches some subscriber of these tables, by
+    /// the rule a pin of its fan walks them by ([`PinnedFanOut::local`], [`Self::pin_subscribers`]),
+    /// read without pinning a row: what a put asks of its own subscribers before its first leg,
+    /// when the legs to its peers and the one to the session's own subscribers share what it sends.
+    pub fn own_sample_reaches_any(&self, key: &str) -> bool {
+        let fan = PinnedFanOut::local(key);
+        !fan.reaches_none && self.entity_rows().any(|(_, row)| fan_reaches(&fan, row))
+    }
+
     /// Whether `reach` may reach a row at all: a peer's message is put to the key gate once, at
     /// its walk's first pin ([`Self::fan_admitted`]); a query reaches none in tables that keep
     /// no queryable, and a verdict none in tables that keep no write filter, which keep no
