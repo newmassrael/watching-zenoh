@@ -11776,11 +11776,36 @@ inbound_query_source_info_is_dropped_when_query_source_info_off"
 # R311y314: 32 vs 0. The ON side is `-gt 0`, not an exact count, so adding a reply
 # test does not falsely red this lane; the load-bearing assert is the `= "0"`.
 layer_c1f_cargo_test_reply() {
-    (cd crates \
-        && cargo test -p wz-session-core --features codec-push,codec-response,codec-response-final,pubsub-put,pubsub-delete,query-queryable,pubsub-attachment,pubsub-encoding,query-reply --quiet \
-        && cargo test -p wz-session-core --no-default-features --features alloc,codec-response,codec-response-final,query-reply --quiet \
-        && test "$(cargo test -p wz-session-core --no-default-features --features alloc,codec-response,codec-response-final,query-reply --lib reply::tests -- --list 2>/dev/null | grep -c ': test')" -gt 0 \
-        && test "$(cargo test -p wz-session-core --no-default-features --features alloc,codec-response,codec-response-final --lib reply::tests -- --list 2>/dev/null | grep -c ': test')" = "0")
+    local reply_on=alloc,codec-response,codec-response-final,query-reply
+    _c1f_cargo() {
+        (cd crates && cargo "$@")
+    }
+    # How many `reply::tests` a build lists; a build that does not list is a failure, not a count.
+    _c1f_reply_tests() {
+        local out
+        out="$(_c1f_cargo test -p wz-session-core --no-default-features --features "$1" \
+            --lib reply::tests -- --list 2>/dev/null)" || return 1
+        # `grep -c` prints 0 and exits 1 on no match; the count is the verdict, not the status.
+        grep -c ': test' <<<"$out" || true
+    }
+    _c1f_reply_tests_listed() {
+        local n
+        n="$(_c1f_reply_tests "$reply_on")" || return 1
+        test "$n" -gt 0
+    }
+    _c1f_reply_tests_absent() {
+        local n
+        n="$(_c1f_reply_tests alloc,codec-response,codec-response-final)" || return 1
+        test "$n" = "0"
+    }
+    _runci_legs_open C1f || return 1
+    _runci_leg test-session-core.reply-and-push -- \
+        _c1f_cargo test -p wz-session-core --features codec-push,codec-response,codec-response-final,pubsub-put,pubsub-delete,query-queryable,pubsub-attachment,pubsub-encoding,query-reply --no-fail-fast --quiet
+    _runci_leg test-session-core-nodefault.query-reply -- \
+        _c1f_cargo test -p wz-session-core --no-default-features --features "$reply_on" --no-fail-fast --quiet
+    _runci_leg reply-tests-listed-with-query-reply -- _c1f_reply_tests_listed
+    _runci_leg reply-tests-absent-without-query-reply -- _c1f_reply_tests_absent
+    _runci_legs_close
 }
 
 # ─── Layer C1g — cargo test -p wz-session-core (observer dispatch plane) ─
