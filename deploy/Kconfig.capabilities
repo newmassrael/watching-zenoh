@@ -378,16 +378,16 @@ config WZ_CAP_SESSION_STEP
 	default n
 	select WZ_CAP_MULTI_THREAD
 	help
-	  One step of a session the program runs on its own cycle, and what it left (zext_session_step and its report, wz-own door).
-	  Exported by: pico.
+	  One step of a session the program runs on its own cycle, and what it left (zext_session_step and wz_capi_c_session_step and their reports, wz-own doors).
+	  Exported by: pico, c.
 
 config WZ_CAP_CONFIG_DRIVE
 	bool "config-drive"
 	default n
 	select WZ_CAP_MULTI_THREAD
 	help
-	  A session driven by the application on the thread that opened it, chosen per config (zext_config_set_drive, wz-own door).
-	  Exported by: pico.
+	  A session driven by the application on the thread that opened it, chosen per config (zext_config_set_drive and wz_capi_c_config_drive, wz-own doors).
+	  Exported by: pico, c.
 
 config WZ_CAP_REDECLARE
 	bool "redeclare"
@@ -712,8 +712,8 @@ config WZ_CAP_APP_TRANSPORT
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz-own doors).
-	  Exported by: pico.
+	  A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz_capi_c_transport_* and wz_capi_c_config_transport, wz-own doors).
+	  Exported by: pico, c.
 
 config WZ_CAP_TIME_BASE
 	bool "time-base"

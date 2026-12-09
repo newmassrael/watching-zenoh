@@ -128,6 +128,32 @@ pub const WZ_CAPI_C_E_NOT_OPEN: ZResult = -103;
 /// were let go, by the pico ABI's `zext_object_pool_release` in a process that links both, and
 /// before a next config opened them again. Nothing was written or read.
 pub const WZ_CAPI_C_E_RELEASED: ZResult = -104;
+/// What this build does not have (`wz_capi_c`'s own code, for the reason the codes above are): a
+/// member of a struct the program sized set past this build's (`struct_size` longer and a byte of
+/// its tail not zero), a reserved member that is not zero, a step of a session whose engine runs
+/// it on a thread of its own, or an open over the program's transport that would scout on the
+/// system's sockets. The pico ABI's `ZEXT_ERR_UNSUPPORTED`.
+pub const WZ_CAPI_C_E_UNSUPPORTED: ZResult = -105;
+/// A link the program's transport does not hold: a handle it never gave, or a link the session let
+/// go whose close on the program has returned (`wz_capi_c_transport_*`).
+pub const WZ_CAPI_C_E_LINK_UNKNOWN: ZResult = -106;
+/// A link of the program's transport that is not up yet.
+pub const WZ_CAPI_C_E_LINK_NOT_OPEN: ZResult = -107;
+/// A link of the program's transport that is closing or closed and still held.
+pub const WZ_CAPI_C_E_LINK_CLOSED: ZResult = -108;
+/// A call for a kind of link it does not apply to: bytes handed in on a listener, a stream
+/// accepted on a link that is not a listener.
+pub const WZ_CAPI_C_E_LINK_KIND: ZResult = -109;
+/// A link of the program's transport whose queue cannot take the bytes now: nothing was taken,
+/// and the program hands them in again once its `drained` is called.
+pub const WZ_CAPI_C_E_LINK_FULL: ZResult = -110;
+/// A step of a session whose read task runs (`wz_capi_c_session_step`).
+pub const WZ_CAPI_C_E_READ_TASK_RUNS: ZResult = -111;
+/// A call whose work is the drive's own (a step, the close) made off the drive thread of a session
+/// the application drives, or an open of such a session over a transport another thread drives.
+pub const WZ_CAPI_C_E_NOT_DRIVE_THREAD: ZResult = -112;
+/// A step made from inside a step, or from inside a call into the program's transport.
+pub const WZ_CAPI_C_E_STEP_REENTERED: ZResult = -113;
 /// An unclassified failure (`Z_EGENERIC` = `INT8_MIN`). zenoh-c spells its
 /// catch-all as the type's minimum rather than as another small negative, so the
 /// value is transcribed rather than chosen.
@@ -157,6 +183,15 @@ mod tests {
             WZ_CAPI_C_E_POLICY_OFF,
             WZ_CAPI_C_E_NOT_OPEN,
             WZ_CAPI_C_E_RELEASED,
+            WZ_CAPI_C_E_UNSUPPORTED,
+            WZ_CAPI_C_E_LINK_UNKNOWN,
+            WZ_CAPI_C_E_LINK_NOT_OPEN,
+            WZ_CAPI_C_E_LINK_CLOSED,
+            WZ_CAPI_C_E_LINK_KIND,
+            WZ_CAPI_C_E_LINK_FULL,
+            WZ_CAPI_C_E_READ_TASK_RUNS,
+            WZ_CAPI_C_E_NOT_DRIVE_THREAD,
+            WZ_CAPI_C_E_STEP_REENTERED,
             Z_EGENERIC,
         ];
         for (i, a) in errs.iter().enumerate() {

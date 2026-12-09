@@ -122,6 +122,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/acl_verdict.rs` | S8 | |
 | `crates/wz-capi-c/src/advanced.rs` | S8 | |
 | `crates/wz-capi-c/src/advanced_plane.rs` | S8 | |
+| `crates/wz-capi-c/src/app_transport.rs` | S8 | |
 | `crates/wz-capi-c/src/bytes.rs` | S8 | |
 | `crates/wz-capi-c/src/cancellation.rs` | S8 | |
 | `crates/wz-capi-c/src/clock_source.rs` | S8 | |
@@ -129,6 +130,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/config_verdict.rs` | S8 | |
 | `crates/wz-capi-c/src/config_verdict_rows.rs` | S8 | |
 | `crates/wz-capi-c/src/conformance.rs` | S8 | |
+| `crates/wz-capi-c/src/drive_mode.rs` | S8 | |
 | `crates/wz-capi-c/src/e2e_sender.rs` | S8 | |
 | `crates/wz-capi-c/src/encoding.rs` | S8 | |
 | `crates/wz-capi-c/src/entity.rs` | S8 | |
@@ -170,7 +172,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/session/coop_engine/tests/one_transport.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/quiet_peer.rs` | excluded: test | The quiet session the doors' unit tests declare on, reached only by `#[cfg(all(test, feature = "peer"))] mod quiet_peer` (`session.rs:63`). |
 | `crates/wz-capi-c/src/session/tokio_engine.rs` | S8 | |
+| `crates/wz-capi-c/src/session_step.rs` | S8 | |
 | `crates/wz-capi-c/src/shm.rs` | S8 | |
+| `crates/wz-capi-c/src/sized.rs` | S8 | |
 | `crates/wz-capi-c/src/slice.rs` | S8 | |
 | `crates/wz-capi-c/src/snapshot.rs` | S8 | |
 | `crates/wz-capi-c/src/source_info.rs` | S8 | |
