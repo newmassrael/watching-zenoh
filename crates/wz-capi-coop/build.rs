@@ -12,12 +12,19 @@
 //! for each step of a link and lets it go only while it hands a record out, and every send is made
 //! under it, as zenoh-pico's read task reads under its executor's lock.
 //!
+//! A session that takes faces past the dial role's (`listen`, `group`) is given the face's locks
+//! only where `face-send-places` is named: without it every face shares one send place, as
+//! zenoh-pico sends to every peer of its transport under one transmit lock, and with `threads`
+//! that place is the session's one lock (docs/design/session-pico-preset.md, stage 1), whatever
+//! the target gives. The dial role's face alone keeps its own place apart from the session's lock,
+//! which is that one transport's transmit lock already.
+//!
 //! The environment may withhold the face's locks from a build whose target would give them
 //! (`WZ_COOP_VALUE_LOCKS=off`): the one-lock form of a `threads` image is then built on a host,
-//! whose tests have `std` and the lockset check. No feature can say it, since the target is what
-//! gives the locks; a leg of the non-default tests gate builds the crate's tests so. A build whose
-//! faces join a second link to their peer (`transport-multilink` with `listen`, the cfg
-//! `wz_face_joins`) keeps the form its target gives: the rows of a face's links share the face's
+//! whose tests have `std` and the lockset check, whatever the build names; a leg of the
+//! non-default tests gate builds the crate's tests so. A build whose faces join a second link to
+//! their peer (`transport-multilink` with `listen`, the cfg `wz_face_joins`) keeps the form its
+//! target and `face-send-places` give it: the rows of a face's links share the face's
 //! kernel, whose values a joined row's read reaches only as its handshake's, before the join, and a
 //! joined link goes under the send place of the face it joined, which the face's sends on it hold
 //! (the cfg `wz_joins_apart`, where those places are locks other threads wait on;
@@ -26,11 +33,10 @@
 //!
 //! And of how the direct form's sends hold the faces they send on, where the read takes faces
 //! past the dial role's (`listen`, `group`): each face's send place apart, taken before the
-//! session's lock, as the cfg `wz_face_places` reads it, where `face-send-places` is named or a
-//! read task beside the program's calls sends from another thread under the face's locks; else one
-//! place for every face, the session's lock, as the cfg `wz_one_send_place` reads it: the one
-//! thread of a form without `threads`, and the one-lock form, whose places are flags no thread
-//! takes but under the session's lock. A build whose only face is the dial role's has neither.
+//! session's lock, as the cfg `wz_face_places` reads it, where `face-send-places` is named and the
+//! build is not in the one-lock form; else one place for every face, the session's lock, as the cfg
+//! `wz_one_send_place` reads it: the one thread of a form without `threads`, and the one-lock
+//! form, whose places are flags no thread takes but under the session's lock. A build whose only face is the dial role's has neither.
 //! A hold of every face's send place kept across the program's calls (`transmit-hold`) is built,
 //! as the cfg `wz_transmit_hold` reads it, where those places are locks a read task beside the
 //! program's calls waits on: a `threads` build with the face's locks.
@@ -170,7 +176,10 @@ fn main() {
     println!("cargo:rerun-if-env-changed={VALUE_LOCKS}");
     // Read whatever the target, so a word the script refuses is refused on every build.
     let withheld = withheld();
-    let face_locks = face_locks() && !withheld;
+    // A session that takes faces past the dial role's has the face's locks only where each face
+    // keeps a send place of its own; the dial role's face alone keeps its place either way.
+    let face_locks =
+        face_locks() && !withheld && (!takes_faces || set("CARGO_FEATURE_FACE_SEND_PLACES"));
     let threads = set("CARGO_FEATURE_THREADS");
     // A second link to a peer a face is up to joins that face where the session holds faces beside
     // the dial role's: the rows of the link and of the face share the face's kernel.
@@ -195,8 +204,7 @@ fn main() {
     }
     // A face's place is a lock of its own only where the face's locks are made: in the one-lock
     // form it is a flag the session's lock keeps, so every face shares that one place.
-    let face_places =
-        takes_faces && !one_lock && (threads || set("CARGO_FEATURE_FACE_SEND_PLACES"));
+    let face_places = takes_faces && !one_lock && set("CARGO_FEATURE_FACE_SEND_PLACES");
     if takes_faces {
         if face_places {
             println!("cargo:rustc-cfg=wz_face_places");

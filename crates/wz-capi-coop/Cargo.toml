@@ -483,6 +483,9 @@ router = [
     "std",
     "threads",
     "listen",
+    # The router writes through the faces' own send places with nothing of the session held, so
+    # its faces keep their locks (`src/engine.rs`).
+    "face-send-places",
     "timestamping",
     "dep:wz-router-core",
     "dep:wz-routing-graph",
@@ -770,10 +773,13 @@ accept-cookie = ["wz-session-core/accept-cookie", "wz-runtime-coop/accept-cookie
 # face, the session's lock, under which an operation runs in its caller and a publish's one leg
 # reaches every face, each send lending its face's link by a try of the face's place; the held
 # operations, the walk that holds every face and each face's leg are not compiled (`build.rs`,
-# `wz_one_send_place`). A build with `threads` keeps each face's place whatever is named: its
-# form of one place, a send lock of the session's own that the read's waits on a place go under
-# too, is argued in docs/c-abi-migration/feat-peer.md (W6) and not built. Nothing the receive does
-# for a message changes.
+# `wz_one_send_place`). A build with `threads` without it takes the one-lock form
+# (`wz_one_lock`): the session's lock is the one send place and the read steps each link under
+# it, zenoh-pico's transmit lock and session lock as one (docs/design/session-pico-preset.md,
+# stage 1), and the face's locks, the plans and the Finals kept in their rows are not compiled. A
+# send lock of the session's own apart from its lock (docs/c-abi-migration/feat-peer.md, W6) is
+# not built. A build whose only face is the dial role's keeps its form either way. Nothing the
+# receive does for a message changes.
 face-send-places = []
 # A transport the program supplies: the session shell's links over the program's own network
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
@@ -1100,8 +1106,9 @@ declarations-synced-event = []
 # held. Kept where each link's send place is a lock of its own beside a read task (`threads` with
 # the host's value locks): a build of one thread has no other thread to hold the place against, and
 # the one-lock form's sends hold the session's lock, which no hold of the program may keep.
-# Elsewhere the drive answers the port's refusal.
-transmit-hold = []
+# Elsewhere the drive answers the port's refusal. It names `face-send-places`, without which a
+# `threads` build that takes faces past the dial role's is in the one-lock form.
+transmit-hold = ["face-send-places"]
 # The lend-only send (`wz-session-core`'s `tx-lend-only`): every frame is encoded into a slot the
 # link lends from the session's arena, and a send that finds every slot out is refused and counted
 # (`SessionLinkActions::tx_refusals`), never built on the heap. A SELECTOR, off by default, named by

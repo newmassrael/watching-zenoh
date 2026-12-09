@@ -447,9 +447,9 @@ pub(crate) mod gossip;
 mod router_role;
 // The router writes the legs of a face's records through the other faces' send places with
 // nothing of the session held (section 2.4 of docs/design/t5-router-on-coop.md); the one-lock
-// form keeps every place under the session's lock, which its read holds across a step. No
-// feature takes that form beside `router` (`build.rs`): only a target without the faces' locks,
-// or the environment withholding them, does.
+// form keeps every place under the session's lock, which its read holds across a step. `router`
+// names `face-send-places`, so no feature takes that form beside it (`build.rs`): only a target
+// without the faces' locks, or the environment withholding them, does.
 #[cfg(all(feature = "router", wz_one_lock))]
 compile_error!(
     "the `router` role needs the faces' own locks: a unix or windows host, with WZ_COOP_VALUE_LOCKS unset"

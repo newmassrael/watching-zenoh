@@ -2890,14 +2890,15 @@ default = "off"
 # `_z_transport_tx_mutex_lock(`), so a put to one peer waits behind a send to another. It changes
 # when a send waits and is off in that preset all the same, the preset's contract being
 # zenoh-pico's. A behaviour of the cooperative engine (wz-capi-coop's feature of the same name),
-# never of the receive: a single-threaded library without it runs every send under the session's
-# lock, which is its one send place, and a multi-threaded one keeps each face's place whatever is
-# named. The tokio engine's runtime sends on each link apart whatever is named.
+# never of the receive: a library without it runs every send under the session's lock, which is
+# its one send place, and a multi-threaded one reads each link under that lock too (the engine's
+# one-lock form, docs/design/session-pico-preset.md). The tokio engine's runtime sends on each
+# link apart whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["peer"]
-help = "Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, in the single-threaded library, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone. The multi-threaded library keeps each face's place either way."
+help = "Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone; the multi-threaded library's read task steps each link under that lock too."
 
 [[capability]]
 id = "concurrent-reads"

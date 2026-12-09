@@ -33,13 +33,13 @@
 //!
 //! Where the read takes faces past the dial role's, each face may keep a send place of its own, so
 //! a send to one face waits behind no send on another (`wz_face_places`, `build.rs`: named by
-//! `face-send-places`, and every build with `threads`): a publish holds each face's place alone
+//! `face-send-places`, outside the one-lock form): a publish holds each face's place alone
 //! for that face's leg, and an operation holds none across faces. With `threads` it decides into
 //! a plan under the session's lock and writes each face's leg under that face's place after the
 //! lock (`plan`); on one thread, where no one waits behind the lock, it sends to each face under
-//! the lock by a try of that face's place, one at a time. A build of one thread without it has one
-//! send place for every face, the session's lock (`wz_one_send_place`), as zenoh-pico has one
-//! transmit lock for all its peers: an operation runs under that lock in its caller, a publish is
+//! the lock by a try of that face's place, one at a time. A build without it has one send place for
+//! every face, the session's lock (`wz_one_send_place`; with `threads`, the one-lock form), as
+//! zenoh-pico has one transmit lock for all its peers: an operation runs under that lock in its caller, a publish is
 //! one leg that reaches every face, and each send lends its face's link by a try of the face's
 //! place, which no other holder has while the one thread holds the session.
 //!

@@ -888,7 +888,8 @@ fn a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks() {
             any(unix, windows),
             target_has_atomic = "8",
             target_has_atomic = "64"
-        ));
+        ))
+        && cfg!(feature = "face-send-places");
     assert_eq!(
         cfg!(wz_one_lock),
         cfg!(feature = "threads") && !face_locks,
@@ -896,7 +897,7 @@ fn a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks() {
     );
     assert_eq!(
         cfg!(wz_face_places),
-        !cfg!(wz_one_lock) && cfg!(any(feature = "threads", feature = "face-send-places")),
+        !cfg!(wz_one_lock) && cfg!(feature = "face-send-places"),
         "a build that joins links keeps each face's place apart outside the one-lock form"
     );
     let remote = || PublishOptions::put().with_locality(Locality::Remote);
