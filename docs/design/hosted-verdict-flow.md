@@ -420,15 +420,18 @@ artifact (each unit's K and, when reused, the run and commit it reuses), puts th
 their runs in the step summary, and sets one commit status on the head (context `lane reuse
 (<workflow>)`). A plan that cannot compute or read reuses nothing and names every job: a failure of
 the plan is a run of everything, never a skip. `lane_verdicts.py --check` holds every job to the
-plan's guard and every lane step to its own. Two jobs do not wait for the plan: ci.yml's
-`nightly-verdict` (bookkeeping) and `pico-dll-windows`, whose 60 minutes leave no room in the push's
-60 for a plan in front; it runs on every push.
+plan's guard and every lane step to its own. One job does not wait for the plan: ci.yml's
+`nightly-verdict` (bookkeeping). The plan keys only the units of the jobs its run's event runs (a
+night's jobs on a dispatched night, the push's on every other run) and analyses only their lanes;
+it prints its seconds by phase, and `--profile` its costliest calls. It stands in front of every
+push job, so its 8 minutes and `pico-dll-windows`'s 52 (the longest of its measured runs, with
+room) hold the push's 60.
 
 **The record.** `lane-verdicts.yml`, when a run of those workflows on `main` ends, reads the run's
 `lane-plan` artifact and its jobs: a unit that ran and passed enters the manifest under the K of the
-image its own job ran on; a unit that ran and did not pass leaves it. `hosted_ranges.py` still reads
-a reused step as skipped, no verdict (`masked`): its culprit search does not yet take a reuse for
-the pass it is.
+image its own job ran on; a unit that ran and did not pass leaves it. `hosted_ranges.py` reads the
+same artifact: a step or a job the plan skipped for a reused pass is that pass, named with the run
+and the commit it is from, never `masked`.
 
 **Red is never reused.** Only a unit that ran and passed enters the manifest; a red, a skipped, a
 cancelled or a timed-out one enters nothing and takes the pass its key held out, so a red unit runs
