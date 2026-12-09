@@ -513,6 +513,21 @@ struct Seen {
     /// queryable is complete, in the order they arrived (`tests::link_interest` reads it).
     #[cfg(all(feature = "listen", feature = "interest-answer", feature = "queryable"))]
     queryable_answers: Vec<(u64, bool)>,
+    /// Each token declaration the router was told: the Interest it answers (`None` for none) and
+    /// its id, in the order they arrived (`tests::link_interest` reads it).
+    #[cfg(all(
+        feature = "listen",
+        feature = "interest-answer",
+        feature = "liveliness"
+    ))]
+    tokens_told: Vec<(Option<u64>, u64)>,
+    /// The id of each token the router was told went, in the order the retractions arrived.
+    #[cfg(all(
+        feature = "listen",
+        feature = "interest-answer",
+        feature = "liveliness"
+    ))]
+    undeclared_tokens: Vec<u64>,
     pushes: usize,
     /// The key each subscriber declaration names whole on the wire, in the order they arrived
     /// (`tests::namespace` reads what a namespace put the keys under, `tests::aggregation` what
@@ -1077,6 +1092,23 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
                                 seen.undeclared_keyexprs.push(gone.id);
+                            }
+                            #[cfg(all(
+                                feature = "listen",
+                                feature = "interest-answer",
+                                feature = "liveliness"
+                            ))]
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclToken(token) => {
+                                seen.tokens_told
+                                    .push((declare.interest_id.as_option().copied(), token.id));
+                            }
+                            #[cfg(all(
+                                feature = "listen",
+                                feature = "interest-answer",
+                                feature = "liveliness"
+                            ))]
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclToken(gone) => {
+                                seen.undeclared_tokens.push(gone.id);
                             }
                             _ => {}
                         }
