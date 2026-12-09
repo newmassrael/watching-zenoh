@@ -209,12 +209,18 @@ link (`wz_one_send_place`). An operation and a put run in their caller as in the
 put is one leg that reaches every face, and a send that waits for room waits with nothing held
 (`engine/room_wait.rs`).
 
-What is coarser than zenoh-pico, stated rather than hidden: a send holds the session's lock and the
-send lock together while it writes, where zenoh-pico decides under the session's lock and writes
-under the transmit lock after it (`src/net/primitives.c:583-621`, the query: `_z_session_mutex_unlock`
-before `_z_send_n_msg`). A read's step that needs the session's lock waits for a write in progress
-in wz and not in zenoh-pico. The follow-up is a send written after the session's lock is let go,
-one leg under the send lock alone, sized by the performance lane; not the per-face form.
+A put decides under both locks and writes under the send lock alone, as zenoh-pico decides under
+the session's lock and writes under the transmit lock after it (`src/net/primitives.c:583-621`,
+`_z_session_mutex_unlock` before `_z_send_n_msg`): its take reads the faces it reaches and the
+groups, lets the session's lock go and keeps the send lock, and writes each face and group row
+waiting for its place (`Session::fan_out_after_take`, `legs_after_take`,
+`put_on_group_rows_after_take`). A read's step that needs the session's lock does not wait for
+that write. The invariant this rests on: every lend of a face's link for a send, and every read of
+a link's state by the session, holds the send lock (`Session::live_to_send`), so a place found
+held under the session's lock is a bug; a debug build on `std` fails such a send at once
+(`found_held`, `SendHere`). Still under both locks: the operations other than a put (declare,
+get, reply), the step's own sends and the batch window's flush; a batch window of a session none of
+whose faces is awake takes neither lock, as zenoh-pico's multicast batch takes no session lock.
 
 The dial role's face alone (a client) keeps its form: its send place apart from the session's lock
 is already zenoh-pico's one transport with one transmit lock, and `pico-client-coop-nostd` does not
@@ -223,7 +229,7 @@ move.
 Not compiled in a preset build with `threads` that takes faces (whole bodies of the case, every
 job they lie in, 24,669 B [measured]): `write_leg` 4,875, `send_answers_owed` 3,838, `told_of` 3,471,
 `write_plan` 3,041, `Told::delta` 2,375, `OwedAnswers` and `Held::release` 2,052, `send_owed` 1,163,
-`legs_unheld` 915, `send_owed_before` 833, `group_leg_held` 547, `try_leg` 500, `begin_plan` 426,
+`legs_unheld` 915, `send_owed_before` 833, `try_leg` 500, `begin_plan` 426,
 `lap_on_its_place` 417 and the plan's own 211, beside the plan region the open reserves. With them
 go the parts of the plan form inlined into the bodies that
 stay (`declare_row`, `put_on_faces`, `get_on`). The send-lock form compiles parts of its own: the
@@ -235,7 +241,10 @@ room on (`HandedTable`, `DroppedOn` of `src/arena.rs`) and their walk. Expected:
 Held by `tests::the_send_lock_form_is_kept_by_exactly_the_threads_builds_whose_faces_share_one_place`
 and `tests::the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_locks` (the
 rules above, every build), `tests::send_lock::an_operation_waits_for_the_send_lock_and_the_session_lock_stays_free`
-(an operation waits for the send lock and the session's lock is free beside it), and the crate's
+(an operation waits for the send lock and the session's lock is free beside it),
+`tests::send_lock::listener` and `tests::send_lock::group` (a listener and a group member answer
+a peer while their program puts, bounded by a stall), `tests::group::a_put_on_a_group_is_written_with_the_session_free`
+(a group's put written after the take), and the crate's
 whole suite and the pico ABI's suites in the send-lock form, which a build without the switch
 reaches by its features.
 
