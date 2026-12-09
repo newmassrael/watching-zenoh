@@ -208,11 +208,15 @@ sequence count (a seqlock) by the take that finds the row's plan standing (`Sess
 (`Declarations::publish_verdicts`), which is every hold that moved what a plan, a verdict, a row's way or
 its node stands on. No epoch word of its own: the slot's count and the row handle it keeps are what a put
 checks. A bare put (`Session::put_prepared`) reads the slot with nothing taken and sends to the faces the
-keeping take marked up (`DirectFace::up_at_take`), each under its own send place, as that take's legs are
-sent. Only where each face's leg is sent apart (`wz_face_places`); a session that joins a group, a put by
+keeping take reached, each under its own send place, as that take's legs are sent. Those faces are the take's
+own set (`Session::faces_reached`, a `FaceSlots` of the session's places with the mark it was read at), which
+the slot keeps as words beside the head (`FaceSlots::to_words`, read back by `FaceSlots::of_words`): a face
+whose link was placed after that mark is no face of the set (`FaceSlots::names`), as for the take's own legs,
+and a link placed or gone moves the links' count a plan stands on, so its hold forgets every slot. Only where each face's leg is sent apart (`wz_face_places`); a session that joins a group, a put by
 options and a put that brings its own facts go by the take as before. After a hold that moved anything, the
 first two bare puts take the session (the one that plans, the one that prepares); the puts after them take
-nothing. Size: 48 bytes a filter row on a 64-bit host, in `wz_face_places` builds alone. It names no `L`,
+nothing. Size: 64 bytes a filter row on a 64-bit host where a set of faces is one word, in `wz_face_places`
+builds alone. It names no `L`,
 `C` or `Abi` and adds no column to a row, so it crosses neither the control plane's boundary
 (`control-plane-one-body.md` 3.5 to 3.7) nor T-ROWS; the plane's `publish_verdicts` gains one call. Its
 effect on the cells is not measured yet.
