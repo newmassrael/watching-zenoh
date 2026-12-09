@@ -173,9 +173,19 @@ impl ChunkPool {
     // each chunk of an unrolled walk.
     #[inline(never)]
     fn free_after(&self, at: u32) -> u32 {
-        // SAFETY: a free chunk holds the distance to the next free one past the chunk after it, in
-        // its first bytes, at whatever alignment its size leaves it.
-        let past = unsafe { self.chunk(at).cast::<u32>().as_ptr().read_unaligned() };
+        // SAFETY: the chunk is free chunk `at` of the pool.
+        unsafe { Self::next_free(self.chunk(at), at) }
+    }
+
+    /// The free chunk after free chunk `at`, whose first byte is `chunk`, as
+    /// [`Self::free_after`] reads it: what a take reads off the chunk it has placed already.
+    ///
+    /// # Safety
+    /// `chunk` is the first byte of free chunk `at` of the pool.
+    unsafe fn next_free(chunk: NonNull<u8>, at: u32) -> u32 {
+        // SAFETY: the caller's: a free chunk holds the distance to the next free one past the
+        // chunk after it, in its first bytes, at whatever alignment its size leaves it.
+        let past = unsafe { chunk.cast::<u32>().as_ptr().read_unaligned() };
         at.wrapping_add(1).wrapping_add(past)
     }
 
@@ -200,9 +210,11 @@ impl ChunkPool {
         if at >= self.count {
             return None;
         }
-        self.vacant = self.free_after(at);
+        let chunk = self.chunk(at);
+        // SAFETY: `at` is the head of the free list, below the count.
+        self.vacant = unsafe { Self::next_free(chunk, at) };
         self.held = self.held.wrapping_add(1);
-        Some((at, self.chunk(at)))
+        Some((at, chunk))
     }
 
     /// Put chunk `at`, which its holder gives up, at the head of the free list; `false`, changing
@@ -768,9 +780,7 @@ const fn add_class(class: &ChunkClass, total: usize, chunks: usize) -> Option<(u
     Some((total, all))
 }
 
-/// Lay a pool for each of `planned` from `base`, and keep the index of its first chunk: one body
-/// for every table.
-#[inline(never)]
+/// Lay a pool for each of `planned` from `base`, and keep the index of its first chunk.
 fn lay_pools(base: NonNull<u8>, planned: &[Planned], pools: &mut [ChunkPool], firsts: &mut [u32]) {
     for ((class, pool), first) in planned.iter().zip(pools).zip(firsts) {
         // SAFETY: the plan lays the class `start` bytes into the span (`ChunkPlan::of`).
