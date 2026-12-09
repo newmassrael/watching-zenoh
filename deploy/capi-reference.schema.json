@@ -1,0 +1,304 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "wz-capi-reference/1",
+  "title": "The reference facts of the pico C ABI library",
+  "description": "What scripts/lib/capi_manual.py --export writes: the facts a manual of the library is made from, derived from its shipped headers, its ABI register, its configuration declaration and the schema of a message catalog, of one version of the library. Every text carries the hash a translation of it is keyed by (the first 16 hex digits of the SHA-256 of its UTF-8), so a translation kept beside a manual is judged against the export it was made from. A change of this schema takes the next version: its $id and the export's schema field move together, and deploy/capi-reference-versions.json records the digest of every version's schema.",
+  "type": "object",
+  "required": [
+    "schema",
+    "version",
+    "headers",
+    "errors",
+    "capabilities",
+    "revisions",
+    "config",
+    "catalog"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "wz-capi-reference/1"
+    },
+    "version": {
+      "description": "The library the facts are of: the workspace's version, the ABI family, its newest revision and that revision's major, and the majors released.",
+      "type": "object",
+      "required": [
+        "workspace",
+        "family",
+        "revision",
+        "major",
+        "released_majors"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "workspace": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "family": {
+          "type": "string"
+        },
+        "revision": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "major": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "released_majors": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "headers": {
+      "description": "Each header a package ships, by the path a program includes it by, with the id of its reference page and its units in order.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "page",
+          "units"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "page": {
+            "type": "string"
+          },
+          "units": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/unit"
+            }
+          }
+        }
+      }
+    },
+    "errors": {
+      "description": "The codes the errors header names by a value of its own, each with the unit whose text says what it is.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "value",
+          "unit"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "integer"
+          },
+          "unit": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "capabilities": {
+      "description": "The capability rows of the ABI register, as it states them.",
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "revisions": {
+      "description": "Every revision of the ABI, its corrections applied, with what it says to a reader.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "revision",
+          "major",
+          "summary",
+          "hash"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer"
+          },
+          "major": {
+            "type": "integer"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "hash": {
+            "$ref": "#/$defs/hash"
+          }
+        }
+      }
+    },
+    "config": {
+      "description": "The limits and policies of the configuration declaration, with the help text of each.",
+      "type": "object",
+      "required": [
+        "limits",
+        "policies"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "limits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/setting"
+          }
+        },
+        "policies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/setting"
+          }
+        }
+      }
+    },
+    "catalog": {
+      "description": "The schema of a message catalog, as the library reads it.",
+      "type": "object",
+      "required": [
+        "path",
+        "hash",
+        "schema"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "schema": {
+          "type": "object"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "hash": {
+      "type": "string"
+    },
+    "unit": {
+      "description": "A unit of a header: its opening (intro), a section, a note under no declaration, or a block of declarations with the comment over it.",
+      "type": "object",
+      "required": [
+        "kind",
+        "uid",
+        "line",
+        "title",
+        "text",
+        "hash",
+        "under_section",
+        "declarations"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "intro",
+            "section",
+            "note",
+            "decls"
+          ]
+        },
+        "uid": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "under_section": {
+          "type": "boolean"
+        },
+        "declarations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "names",
+              "code",
+              "line",
+              "trailing",
+              "guard"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "names": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "code": {
+                "type": "string"
+              },
+              "line": {
+                "type": "integer"
+              },
+              "trailing": {
+                "type": "boolean"
+              },
+              "guard": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "setting": {
+      "description": "A limit or a policy: the keys the declaration states of it, its help text and that text's hash.",
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "default",
+        "help",
+        "hash"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "help": {
+          "type": "string"
+        },
+        "hash": {
+          "$ref": "#/$defs/hash"
+        }
+      }
+    }
+  }
+}

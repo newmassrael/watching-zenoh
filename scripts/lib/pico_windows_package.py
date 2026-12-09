@@ -7,7 +7,7 @@ width of Windows: x64 and x86.
 
     pico_windows_package.py --build OUT --profile ID [--arch x64|x86] [--form single|split]
                             [--library NAME] [--crate PACKAGE] [--manifest-path CARGO_TOML]
-                            [--ext-header NAME] [--ext-library NAME] [--manual-extra DIR ...]
+                            [--ext-header NAME] [--ext-library NAME] [--manual DIR]
                             --license-file PATH [--license-file PATH ...] --notice-name NAME
                             --spdx-id EXPRESSION --copyright TEXT
     pico_windows_package.py --build OUT --profile-file PATH [the options of --profile ID]
@@ -33,8 +33,9 @@ registered profile (`configs/profiles/<ID>.conf`, resolved strictly by the pinne
 interpreter, as `wz_config.py --resolve-features pico` resolves it) for each width `--arch` names,
 both when it names none: the DLL of the release build and its import library, the
 headers a program compiles against, the examples, a configuration sample, the
-usage notes, the manual (`manual.html`, with a product's chapters from each `--manual-extra`
-directory) and release notes, the licence of the library and the notices of everything it links,
+usage notes, the manual (`manual.html`, built from the manual `--manual` names, its pages, its
+translation and its assets, with the reference of the headers; no package of a build that names no
+manual carries one) and release notes, the licence of the library and the notices of everything it links,
 and `manifest.json`, the size and SHA-256 of every other file. For each width it writes
 `OUT/<name>/`, `OUT/<name>.zip` and `OUT/<name>.zip.sha256`, the width in `<name>` and the Rust
 target in the manifest's `target`. The symbols of the DLL (its PDB) are not in the package:
@@ -250,7 +251,10 @@ exactly one package of every library a release ships (`RELEASE_PROFILES`: the re
 of zenoh-pico's two threading arms), every width and every form a release carries (`RELEASE_FORMS`),
 and none of another, each zip matching its `.zip.sha256` and its manifest, each of an ABI major the
 commit records as released (`released_majors`), each package of the arm its profile is, each built
-from `HEAD` with no change uncommitted and named as `--build` names it, all of one version, and `TAG` naming that version (`v<version>` or `v<version>-<suffix>`). Then
+from `HEAD` with no change uncommitted and named as `--build` names it, all of one version, and `TAG` naming that version (`v<version>` or `v<version>-<suffix>`),
+and each passing every judgement of `RELEASE_JUDGEMENTS`, which a criterion of the release proof
+cites by its name, and each manual a package carries showing no translation pending
+(`manual_findings`: a package's maker gives the manual and judges its translation). Then
 it writes `DIR/SHA256SUMS`, the `.zip.sha256` lines of every zip in name order; nothing is written
 on a finding.
 
@@ -782,12 +786,12 @@ SHIPPED_TEXT_DIRS = ("include", "config")
 # under the name the package gives it.
 README = PACKAGE_DOCS / "README.md"
 # The manual, one HTML file of the threading arm's, built by `capi_manual.py` from the headers, the
-# register and the pages under crates/wz-capi-pico/package/manual, in the package's names.
+# register and the manual `MANUAL_OPTION` names, in the package's names.
 MANUAL_HTML = "manual.html"
-# The option of `--build` that adds a product's own chapters to the manual: a directory holding a
-# `manual.toml` whose sections name the slots the core manual declares (`capi_manual.py`), once
-# for each such directory.
-MANUAL_OPTION = "--manual-extra"
+# The option of `--build` that names the manual a package carries: a directory of `capi_manual.py`'s
+# shape (its `manual.toml`, `en/`, `ko/`, `ko/reference/` and assets), the package's maker's own,
+# as the library's name is. A build that names none carries no manual.
+MANUAL_OPTION = "--manual"
 CATALOG_SAMPLE = "config/message-catalog.sample.json5"
 
 # A file a package ships that states its licence, copyright or notices, by its name.
@@ -1055,11 +1059,11 @@ def licensed_notes(text: str, licensing: Licensing) -> str:
     return out
 
 
-def manual_selection(options: list[str]) -> tuple[list[str], tuple[pathlib.Path, ...]]:
-    """`--build`'s options without `MANUAL_OPTION`, and the directories it names, in the order
-    given. A directory that is not there is refused."""
+def manual_selection(options: list[str]) -> tuple[list[str], pathlib.Path | None]:
+    """`--build`'s options without `MANUAL_OPTION`, and the manual directory it names, or None. A
+    directory that is not there, or the option twice, is refused."""
     rest: list[str] = []
-    extras: list[pathlib.Path] = []
+    manual: pathlib.Path | None = None
     words = list(options)
     while words:
         word = words.pop(0)
@@ -1067,19 +1071,20 @@ def manual_selection(options: list[str]) -> tuple[list[str], tuple[pathlib.Path,
             rest.append(word)
             continue
         if not words:
-            raise Refusal(f"`{MANUAL_OPTION}` is given with the directory of a manual's chapters")
-        directory = pathlib.Path(words.pop(0)).resolve()
-        if not directory.is_dir():
-            raise Refusal(f"`{MANUAL_OPTION} {directory}` names no directory")
-        extras.append(directory)
-    return rest, tuple(extras)
+            raise Refusal(f"`{MANUAL_OPTION}` is given with the directory of a manual")
+        if manual is not None:
+            raise Refusal(f"`{MANUAL_OPTION}` is given once: a package carries one manual")
+        manual = pathlib.Path(words.pop(0)).resolve()
+        if not (manual / "manual.toml").is_file():
+            raise Refusal(f"`{MANUAL_OPTION} {manual}` names no manual (no manual.toml)")
+    return rest, manual
 
 
-def manual_text(multi: bool, naming: Naming, extras: tuple[pathlib.Path, ...] = ()) -> str:
-    """The manual of the threading arm `multi`, with the chapters of `extras`, in `naming`'s
-    names (`named_text`). A manual `capi_manual.py --check` refuses is refused here."""
+def manual_text(multi: bool, naming: Naming, manual: pathlib.Path) -> str:
+    """The manual in `manual` of the threading arm `multi`, in `naming`'s names (`named_text`). A
+    manual `capi_manual.py --check` refuses is refused here."""
     try:
-        text = capi_manual.build_html("multi" if multi else "single", extras, ROOT)
+        text = capi_manual.build_html("multi" if multi else "single", manual, (), ROOT)
     except capi_manual.Findings as err:
         raise Refusal(f"the manual does not hold ({len(err.findings)} finding(s); "
                       f"capi_manual.py --check): {'; '.join(err.findings[:3])}") from err
@@ -2795,6 +2800,17 @@ def resolve_build(decl: dict, option: str, name: str, with_features: tuple[str, 
     return resolve_preset(decl, name, with_features)
 
 
+def build_digest(build: dict, stdlib: str = "nostd") -> str:
+    """The digest of what a build compiles: its resolved features, the environment of its limits and
+    policies, and its standard library, and nothing of the route that named it, so a build made with
+    flags beside these (an instrumented one) is the release library's own exactly when its digest is
+    that of the profile's `resolve_profile`. A build of the features alone (no limit or policy set)
+    is another digest."""
+    body = {"features": sorted(set(build["features"])), "env": dict(sorted(build["env"].items())),
+            "stdlib": stdlib}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def arm_header(decl: dict, features: list[str], env: dict[str, str], platform: str) -> str:
     """zenoh-pico's config.h of the build of exactly `features`, with the limits `env` states,
     rendered for `platform` (a declared platform's id; `wz_config.pico_config_header`): a header
@@ -2969,12 +2985,12 @@ def renamed_away(naming: Naming) -> tuple[str, ...]:
 
 
 def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing, multi: bool,
-                       manual_extras: tuple[pathlib.Path, ...] = ()) -> None:
+                       manual: pathlib.Path | None = None) -> None:
     """The texts a package ships that are its source's and no build's, written under `stage` as
     the package ships them, in `naming`'s names and with `licensing`'s licence tags: zenoh-pico's
     headers, wz's own (`EXT_HEADER`, `SPI_HEADER`, the headers of `EXT_DIR`), the configuration
-    documents (`FIXED_FILES`), and the usage notes, the manual (with the chapters of `manual_extras`)
-    and the examples of the threading arm `multi`.
+    documents (`FIXED_FILES`), and the usage notes, the manual in `manual` when one is given, and the
+    examples of the threading arm `multi`.
     What a build adds (its `config.h`, the libraries, the notices, the facts of the release notes)
     is `build`'s; `--check` stages these alone, with no build."""
     stage_pico_headers(PICO_TREE, stage / "include")
@@ -2987,7 +3003,8 @@ def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing
     (stage / "README.md").write_text(
         licensed_notes(named_text(arm_text(README.read_text(encoding="utf-8"), multi), naming), licensing),
         encoding="utf-8", newline="\n")
-    (stage / MANUAL_HTML).write_text(manual_text(multi, naming, manual_extras), encoding="utf-8", newline="\n")
+    if manual is not None:
+        (stage / MANUAL_HTML).write_text(manual_text(multi, naming, manual), encoding="utf-8", newline="\n")
     for src in package_examples(multi):
         copy_named(src, stage / "examples" / src.name, naming.ext_header, licensing)
 
@@ -3462,7 +3479,7 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
 
 def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
           with_features: tuple[str, ...] = (), naming: Naming = Naming(), *,
-          licensing: Licensing, manual_extras: tuple[pathlib.Path, ...] = ()) -> pathlib.Path:
+          licensing: Licensing, manual: pathlib.Path | None = None) -> pathlib.Path:
     """The package of the build `option` and `name` give (`resolve_build`, with the features `--with` adds
     to a preset) for `arch` in `form`, named as `naming` says, under the licence `licensing` gives,
     written to `out`; its zip."""
@@ -3549,7 +3566,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
 
     # The texts of the source are the same for either width (a width is the compiler's, and the
     # config.h of the build's switches, rendered above for the width's platform, is written below).
-    stage_source_texts(stage, naming, licensing, multi, manual_extras)
+    stage_source_texts(stage, naming, licensing, multi, manual)
     (stage / "include" / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
     for src in licensing.files:
         copy(src, stage / src.name)
@@ -4596,6 +4613,29 @@ def sha256_line(archive: pathlib.Path) -> str:
     return f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n"
 
 
+def manual_findings(package: pathlib.Path) -> list[str]:
+    """What keeps the manual the extracted `package` carries off a release: a page or an entry of its
+    Korean shown as its English, its translation pending. A build carries such a page so that a
+    build waits on no translation; a release is where the translation is judged. A package of a
+    build that named no manual carries none, and has nothing of it to judge."""
+    manual = package / MANUAL_HTML
+    if not manual.is_file():
+        return []
+    pending = capi_manual.pending_marks(manual.read_text(encoding="utf-8"))
+    if pending:
+        return [f"{MANUAL_HTML} shows {pending} translation(s) pending in its Korean "
+                "(capi_manual.py --check-translations on the release's commit names them)"]
+    return []
+
+
+# The judgements `--release` holds every package it is about to attach to, beyond its files, its
+# build, its arm and its manual, each by the name the criterion of docs/release-proof-pico-windows.md
+# that it proves cites (release judgement `<name>`); release_proof_ledger_gate.py reads this table,
+# and a criterion naming a judgement not in it proves nothing. The manual is the package maker's, and
+# so is the proof of its translation: `manual_findings` runs on every package that carries one.
+RELEASE_JUDGEMENTS: tuple = ()
+
+
 def release_findings(directory: pathlib.Path, commit: str, tag: str, *,
                      released: tuple[int, ...]) -> tuple[list[str], str]:
     """What keeps the packages in `directory` off the release cut at `tag` from `commit`, and the
@@ -4629,6 +4669,8 @@ def release_findings(directory: pathlib.Path, commit: str, tag: str, *,
             findings += [f"{archive.name}: {finding}" for finding in verified]
             if verified:
                 continue
+            for judge in (manual_findings, *(judge for _, judge in RELEASE_JUDGEMENTS)):
+                findings += [f"{archive.name}: {finding}" for finding in judge(package)]
             manifest = json.loads((package / MANIFEST).read_text(encoding="utf-8"))
             statement = package_statement(package, manifest)
         try:
@@ -4764,6 +4806,12 @@ def selftest() -> int:
             expect(f"a statement whose multi-thread row is not one true or false is refused ({word})", False)
         except Refusal as err:
             expect(f"the refusal of a statement's multi-thread row says so ({word}: {err})", word in str(err))
+    digest_of = {"features": ["b", "a"], "env": {"WZ_LIMIT_A": "3"}}
+    expect("a build's digest is of its features as a set, its environment and its standard library",
+           build_digest(digest_of) == build_digest({"features": ["a", "b", "a"], "env": {"WZ_LIMIT_A": "3"}})
+           and build_digest(digest_of) != build_digest({**digest_of, "features": ["a", "b", "c"]})
+           and build_digest(digest_of) != build_digest({**digest_of, "env": {}})
+           and build_digest(digest_of) != build_digest(digest_of, "std"))
     expect("env lines read as a mapping", parse_env_lines(["WZ_LIMIT_A=3", "WZ_POLICY_B=x=y"])
            == {"WZ_LIMIT_A": "3", "WZ_POLICY_B": "x=y"})
     expect("a git reading turns long paths on, before the repository it reads",
@@ -5368,25 +5416,38 @@ def selftest() -> int:
            and "LicenseRef-pinned OR MIT" in readme and "watching" not in readme.lower()
            and "LICENSE-COMMERCIAL" not in readme)
     with tempfile.TemporaryDirectory() as chapters:
-        expect("a product's manual chapters are taken from each --manual-extra directory, in order",
-               manual_selection(["--arch", "x64", MANUAL_OPTION, chapters, MANUAL_OPTION, chapters])
-               == (["--arch", "x64"], (pathlib.Path(chapters).resolve(),) * 2)
-               and manual_selection(["--arch", "x64"]) == (["--arch", "x64"], ()))
+        (pathlib.Path(chapters) / "manual.toml").write_text('schema = "wz-manual/1"\n', encoding="utf-8")
+        expect("the manual a package carries is the directory --manual names, and a build that names none "
+               "carries none",
+               manual_selection(["--arch", "x64", MANUAL_OPTION, chapters])
+               == (["--arch", "x64"], pathlib.Path(chapters).resolve())
+               and manual_selection(["--arch", "x64"]) == (["--arch", "x64"], None))
         for words, why in (([MANUAL_OPTION], "is given with the directory"),
-                           ([MANUAL_OPTION, str(pathlib.Path(chapters) / "none")], "names no directory")):
+                           ([MANUAL_OPTION, chapters, MANUAL_OPTION, chapters], "is given once"),
+                           ([MANUAL_OPTION, str(pathlib.Path(chapters) / "none")], "names no manual")):
             try:
                 manual_selection(words)
                 expect(f"{words!r} is refused", False)
             except Refusal as err:
                 expect(f"{words!r} is refused, saying why ({err})", why in str(err))
-    for multi in (True, False):
-        shipped = manual_text(multi, Naming(library="pinned_pico", ext_header="pinned_ext.h",
-                                            ext_library="pinned_more"))
-        expect(f"the manual of the {THREAD_WORDS[multi]} arm is one page in the package's names, which "
-               "names neither the core's library nor its header by their default names",
-               shipped.startswith("<!DOCTYPE html>") and "pinned_ext.h" in shipped
-               and LIBRARY not in shipped and DEFAULT_EXT_HEADER not in shipped
-               and shipped_names.core_names(shipped, ("pinned_pico", "pinned_more", "pinned_ext.h")) == [])
+    with tempfile.TemporaryDirectory() as book_dir:
+        book = pathlib.Path(book_dir)
+        (book / "en").mkdir()
+        (book / "manual.toml").write_text(
+            'schema = "wz-manual/1"\n\n[title]\nen = "Library"\nko = "Library"\n\n[[section]]\nid = "start"\n'
+            'en = "Start"\nko = "Start"\npages = ["index"]\n\n[[section]]\nid = "reference"\nen = "Reference"\n'
+            'ko = "Reference"\ngenerate = "reference"\n', encoding="utf-8")
+        (book / "en" / "index.md").write_text("# Overview\n\nThe library.\n", encoding="utf-8")
+        for asset in capi_manual.ASSETS:
+            (book / asset).write_text("\n", encoding="utf-8")
+        for multi in (True, False):
+            shipped = manual_text(multi, Naming(library="pinned_pico", ext_header="pinned_ext.h",
+                                                ext_library="pinned_more"), book)
+            expect(f"the manual of the {THREAD_WORDS[multi]} arm is one page in the package's names, which "
+                   "names neither the core's library nor its header by their default names",
+                   shipped.startswith("<!DOCTYPE html>") and "pinned_ext.h" in shipped
+                   and LIBRARY not in shipped and DEFAULT_EXT_HEADER not in shipped
+                   and shipped_names.core_names(shipped, ("pinned_pico", "pinned_more", "pinned_ext.h")) == [])
     expect("a text of wz's own names the core when a package would ship it so, in either naming, and "
            "not for the library's default name, which a package renames",
            shipped_core_names("with wz's doors, wz's own, and `WZ_CAPI_PICO_RELEASED_MAJORS`") == ["wz", "WZ"]
@@ -6951,6 +7012,9 @@ def selftest() -> int:
                 stage = pathlib.Path(tempfile.mkdtemp(dir=tmp)) / name
                 (stage / "include" / "zenoh-pico").mkdir(parents=True)
                 (stage / "README.md").write_text("r\n", encoding="utf-8")
+                manual = differs.get("manual", "<p>m</p>\n")
+                if manual is not None:
+                    (stage / MANUAL_HTML).write_text(manual, encoding="utf-8")
                 (stage / "include" / "zenoh-pico" / "config.h").write_text(
                     f"#define {THREAD_MACRO} {int(multi)}\n", encoding="utf-8")
                 features = ["query", "os-host", *([THREAD_SWITCH] if multi else [])]
@@ -7024,6 +7088,17 @@ def selftest() -> int:
                sums == "".join(p.read_text(encoding="ascii") for p in sorted(good.glob("*.zip.sha256")))
                and len(sums.splitlines()) == len(every))
         expect("a tag with a suffix names the version", release_in_major(good, commit, "v0.1.0-rc1")[0] == [])
+        pending = capi_manual.pending_mark("ko")
+        judged, _ = release_in_major(release_dir([(every[0][0], every[0][1], {
+            **every[0][2], "manual": f"<p>{pending} m</p><p>{pending} n</p>\n"}), *every[1:]]), commit, "v0.1.0")
+        expect(f"a package whose manual shows a translation pending is kept off the release, alone ({judged})",
+               len(judged) == 1 and f"{MANUAL_HTML} shows 2 translation(s) pending" in judged[0])
+        judged, _ = release_in_major(release_dir([(every[0][0], every[0][1], {**every[0][2], "manual": None}),
+                                                  *every[1:]]), commit, "v0.1.0")
+        expect(f"a package that carries no manual has none to judge ({judged})", judged == [])
+        expect("the release runs no judgement of its own beside the manual's, which runs on a package that "
+               "carries one",
+               RELEASE_JUDGEMENTS == () and manual_findings(pathlib.Path(tmp)) == [])
         unrecorded, _ = release_findings(good, commit, "v0.1.0", released=())
         expect("a package of a major the release's commit does not record as released is a finding, "
                "one for each package",
@@ -7305,7 +7380,7 @@ def main(argv: list[str]) -> int:
             options, added = with_selection(argv[5:])
             options, naming = naming_selection(options)
             options, licensing = licensing_selection(options)
-            options, manual_extras = manual_selection(options)
+            options, manual = manual_selection(options)
             if argv[3] == "--preset" and naming != Naming():
                 raise Refusal("a preset's package is wz's own library, which takes no other name")
             arches, forms = build_selection(options, RELEASE_FORMS if argv[3] == "--preset" else tuple(FORMS))
@@ -7314,7 +7389,7 @@ def main(argv: list[str]) -> int:
             for arch in arches:
                 for form in forms:
                     build(out, argv[3], argv[4], arch, form, added, naming, licensing=licensing,
-                          manual_extras=manual_extras)
+                          manual=manual)
             return 0
         if len(argv) >= 3 and argv[1] == "--type-check":
             names, arches, forms = type_check_selection(argv[2:])
