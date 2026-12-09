@@ -1,0 +1,240 @@
+# The API twin over the peer: what its planes add, and the excess each adds
+
+Status: a reading, 2026-12-10. Nothing was built or measured for this note. It reads the API twin
+(`pico-api-coop-nostd`) the way `session-job-closure.md` read the cooperative peer
+(`pico-peer-coop`), and splits what the twin carries beyond the peer into what zenoh-pico also
+pays for the same planes (the planes' cost) and what wz pays on top (the structural excess). Two
+readings, each named where it is used:
+
+- **R1**: the hosted C1cs job's size ledger tables of main `74b76f7324` (2026-12-09), both cases
+  from one commit and one build: the twin 603,359 B against zenoh-pico 304,140 B, the peer 263,092 B
+  against 181,719 B.
+- **R2**: `size_ledger_gate.py --explain --bodies .` of the twin at `6926c04ffb` (126 commits on
+  `74b76f7324`) and of the peer at `99eaca8f46` (main's line, 646 commits later): the twin
+  597,604 B against 302,040 B, the peer 261,193 B against 180,663 B. R2 compares two commits; its
+  totals agree with R1's within 1% on both sides, and R1, of one commit, is the reading every job
+  figure below is checked against.
+
+The coordinator's latest reading of the twin is 579,922 B against 302,040 B (1.92x). The split below
+is of the readings named, and is not moved by that later total.
+
+## 1. The gap in two parts
+
+| | wz | zenoh-pico | wz over zenoh-pico |
+|---|---:|---:|---:|
+| the peer (R1) | 263,092 | 181,719 | +81,373 |
+| the twin (R1) | 603,359 | 304,140 | +299,219 |
+| what the twin adds over the peer | +340,267 | +122,421 | **+217,846** |
+
+Of the twin's excess over zenoh-pico, 73% (217,846 B) is in what its planes add over the peer;
+27% (81,373 B) is the peer's own excess, which `session-job-closure.md` and its steps (B1, S1 to
+S3) read. This note is about the 217,846 B.
+
+## 2. By job (R1)
+
+The planes' cost is zenoh-pico's increment from its peer build to its API build; the structural
+excess is wz's increment less that.
+
+| job | twin wz | twin pico | peer wz | peer pico | wz added | pico added | excess added |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| session | 212,485 | 55,165 | 76,756 | 27,917 | +135,729 | +27,248 | **+108,481** |
+| multicast | 41,958 | 10,764 | 1,363 | 85 | +40,595 | +10,679 | +29,916 |
+| codec | 57,854 | 36,613 | 32,493 | 35,532 | +25,361 | +1,081 | +24,280 |
+| advanced | 48,059 | 29,762 | 56 | 2,368 | +48,003 | +27,394 | +20,609 |
+| system | 19,322 | 4,222 | 6,749 | 2,952 | +12,573 | +1,270 | +11,303 |
+| text | 22,054 | 10,433 | 15,241 | 9,735 | +6,813 | +698 | +6,115 |
+| doors | 56,274 | 40,300 | 28,950 | 18,766 | +27,324 | +21,534 | +5,790 |
+| unicast | 23,762 | 18,001 | 16,095 | 14,149 | +7,667 | +3,852 | +3,815 |
+| links | 25,027 | 6,641 | 21,907 | 6,519 | +3,120 | +122 | +2,998 |
+| other, heap, machines | 8,211 | 1,420 | 3,764 | 1,420 | +4,447 | 0 | +4,447 |
+| tasks | 25,576 | 10,437 | 19,284 | 5,890 | +6,292 | +4,547 | +1,745 |
+| collections | 35,450 | 51,778 | 21,811 | 39,172 | +13,639 | +12,606 | +1,033 |
+| keyexpr | 10,060 | 14,877 | 9,294 | 13,929 | +766 | +948 | -182 |
+| scouting | 9,296 | 3,093 | 9,329 | 3,093 | -33 | 0 | -33 |
+| connectivity | 7,971 | 10,634 | 0 | 192 | +7,971 | +10,442 | -2,471 |
+
+The session job is half of the excess the planes add. The codec row is read at the twin's level
+and not by its increment: zenoh-pico's peer build already links its whole codec, so its increment
+is near zero by construction, and the twin's codec excess is 21,241 B (57,854 against 36,613), of
+which R2 places 15,570 B of wz's increment in the query messages' forms (section 4.2).
+
+## 3. By plane (R2)
+
+Each byte of each body is given to a plane by its owner module, then by its body's name and its
+self type, in this order: advanced, admin space, connectivity, liveliness, query (get, queryable,
+querier, reply), multicast, the threaded write (plans, held legs, the room's waits, the host
+locks), and the rest (`common`). zenoh-pico's bytes are placed by their file, then their
+function's name, with the same planes. The rules are names, not lines: a plane's arm inlined into
+a shared body counts as `common` (section 4.1), and the split of a plane is good to a few KB. The
+`ze_` serializer doors match the advanced rule on zenoh-pico's side in both builds (5,608 B in the
+peer), so they cancel in the increment.
+
+| plane | twin wz | peer wz | wz added | twin pico | peer pico | pico added (the plane's cost) | excess added |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| common | 329,895 | 243,075 | +86,820 | 162,531 | 153,582 | +8,949 | **+77,871** |
+| query | 72,497 | 1,587 | +70,910 | 26,405 | 6,615 | +19,790 | **+51,120** |
+| multicast | 68,435 | 8,328 | +60,107 | 15,435 | 2,260 | +13,175 | **+46,932** |
+| advanced | 60,370 | 1,466 | +58,904 | 35,558 | 5,608 | +29,950 | +28,954 |
+| threaded write | 29,256 | 6,278 | +22,978 | 17,735 | 10,682 | +7,053 | +15,925 |
+| connectivity | 23,440 | 439 | +23,001 | 12,740 | 0 | +12,740 | +10,261 |
+| liveliness | 6,051 | 20 | +6,031 | 11,686 | 1,916 | +9,770 | -3,739 |
+| admin space | 7,660 | 0 | +7,660 | 19,950 | 0 | +19,950 | -12,290 |
+| total | 597,604 | 261,193 | +336,411 | 302,040 | 180,663 | +121,377 | +215,034 |
+
+### 3.1 The bodies only the twin has
+
+By body (self type and name, generics left out), what the twin links that the peer does not:
+
+| | wz | zenoh-pico |
+|---|---:|---:|
+| bodies only the twin links | 303,202 B in 809 | 110,774 B in 649 |
+| bodies both link: their growth | +45,113 (249,289 to 294,402) | +13,711 (177,555 to 191,266) |
+| bodies only the peer links | 11,904 B in 53 | 3,108 B in 10 |
+
+The twin's own bodies, by plane: query 68,140, advanced 58,842, multicast 58,657, connectivity
+21,600, threaded write 20,719, admin space 7,648, liveliness 5,643, and 61,953 B of `common`
+bodies (section 4.1). zenoh-pico's: advanced 29,950, admin space 19,950, query 19,371,
+connectivity 12,740, liveliness 9,449, multicast 7,479, threaded 4,701, common 7,134.
+
+The twin links no router (`reassembly-router` is off in it) and no storage plane: neither is a
+cost of it. Its admin space (7,660 B against 19,950) and its liveliness (6,051 against 11,686) are
+already under zenoh-pico's. The bodies only the twin links are 303 KB, of which the query plane is
+the largest at 68 KB, against zenoh-pico's 19 KB for the same doors.
+
+## 4. The three largest excesses, as steps
+
+In order of size: the shared turn bodies (`common`, +77.9 KB), the query plane (+51.1 KB) and
+the multicast plane (+46.9 KB). The multicast plane is read and owned (section 4.3); the first two
+have no reading of their own yet. The threaded write (+15.9 KB, with the put's share of `common`)
+is named after them as AX-4, as it is one of the turn's arms with a clear zenoh-pico counterpart.
+
+### 4.1 AX-1: the session's turn bodies carry every plane's arm (common, +77.9 KB)
+
+In the session job (R2), `common` adds 53,450 B: the shared bodies grow by 30,153 B, bodies
+only the twin has add 33,732 B, and bodies only the peer has take 10,435 B back. The shared
+bodies that grow most (the session job's bytes of each, twin against peer):
+
+| body | twin | peer | added |
+|---|---:|---:|---:|
+| `Session::open_links` | 5,990 | 2,487 | +3,503 |
+| `Session::pump` | 4,152 | 859 | +3,293 |
+| `Session::declare_row` | 7,464 | 4,733 | +2,731 |
+| `Session::session_turn` | 4,762 | 2,356 | +2,406 |
+| `Session::close` | 2,546 | 517 | +2,029 |
+| `Session::declare_entity` | 2,403 | 1,024 | +1,379 |
+| `SessionState::look` | 3,255 | 1,908 | +1,347 |
+| `Session::look` | 3,105 | 2,160 | +945 |
+
+Each of these is one body with every plane's arm in it: the group's join, step and leave, the
+threaded form's plan, the connectivity plane's telling, the get's expiry. zenoh-pico's session has
+one dispatch, and a plane's work is a function its one case calls
+(`vendor/zenoh-pico/src/session/rx.c` @ `z_result_t _z_handle_network_message(`); the
+multicast transport hands its messages to that same dispatch
+(`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `_Z_RETURN_IF_ERR(_z_handle_network_message(`).
+Enabling a plane in zenoh-pico adds that plane's functions; enabling one in wz also grows each turn
+body it has an arm in. The new `common` bodies are of the same kind: `Session::put_on_faces`
+(7,097 B whole, section 4.4) and `DirectSink`'s `record`, `declare`, `request` and
+`response` arms, out of line in the twin because the group and the link both call them.
+
+- **AX-1a, a reading.** The eight bodies above by `--lines` on the twin, each line given to the
+  plane whose arm it is. Without it no estimate of AX-1 can be stated; its bound is the 30,153 B of
+  growth plus the share of the 33,732 B of new bodies the lines place in arms.
+- **AX-1b, the structure.** The turn is E2x's one read turn (`api-one-body-per-job.md` 3.7): each
+  plane a row of due work that the one turn steps, its body its own, so a plane adds its rows and
+  its bodies and no arm to a shared body. AX-1b is E2x applied plane by plane on AX-1a's reading,
+  not a step beside it.
+
+### 4.2 AX-2: the query plane (+51.1 KB)
+
+The twin's query plane (R2, 72,497 B, of which the peer has 1,587) by what the bytes do:
+
+| part | wz | largest bodies |
+|---|---:|---|
+| a reply that cannot be sent now, held | 17,320 | `Session::send_answers_owed` 3,820, `OwedAnswers::next_place` 1,204, `send_owed` 1,163, `Replying::stage_reply` 1,132, `registry::admit_to` 1,069, `HeldReply::fill` 970, `GroupNotes::write_answer` 988, `send_owed_before` 833, `StageReplies::offer` 871 |
+| the get, from its call to its end | 15,974 | `Session::get_on` 7,826, `hand_ended_gets` 2,243, `retire_gets_by` 1,965, `call_pinned` 1,728, `make_get_call` 753 |
+| the query messages' forms | 15,714 | `RequestWriter::write_layout` 4,434, `network_message::read_response` 2,354, `network_message::read_request` 1,414, `ResponseWriter` 2,394, `QueryExtEntryView` 1,792, `reply::in_place` 1,108 |
+| the doors | 14,139 | `get::get_family` 3,365, `z_owned_query_t::keep_copy` 1,394, `query::send_reply` 1,199, `QueryMarshal::reply` 1,110 |
+| the rest | 9,350 | `DirectSink::request` and `response` 2,427, `selector_params` 564 |
+
+zenoh-pico's whole query plane in the twin is 26,405 B: `_z_trigger_queryables` 2,508,
+`_z_query` 1,186, `_z_query_encode` 777, `_z_trigger_query_reply_partial_inner` 741,
+`_z_send_reply` 566. Three structures make the difference:
+
+- **Three holders of a reply not sent yet.** wz's reader never waits for room, so a reply a
+  callback makes on a link with no room is held whole (`engine::owed`,
+  `docs/design/reader-stops-for-room.md`), a held reply of a get is kept by
+  `reply_hold::HeldReply`, and a group's replies are staged by `StageReplies`: 17,320 B.
+  zenoh-pico holds none: its reply is written under the transmit lock and waits
+  (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_send_reply(`, which sends with
+  `Z_CONGESTION_CONTROL_BLOCK`). The reader that never waits is a guarantee stronger than the
+  preset's; by the ruling of 2026-12-02 (a preset's contract is exactly its upstream's, a stronger
+  guarantee a switch off in the preset) the twin should not carry it. **AX-2a**: the owed store a
+  switch, off in the twin, the reply written under its face's send place as the preset writes it;
+  the held reply of a get and the group's stage the one holder that remains. Estimate -7,000 to
+  -12,000 B (of 17,320, less the waiting write). It needs the coordinator's confirmation that the
+  ruling covers the reader's no-wait contract before any code.
+- **Three forms of each query message.** A Request and a Response are written by a lent layout
+  writer (`RequestWriter`, `ResponseWriter`), read by `network_message`'s readers, read again by
+  the codec's views (`QueryView`, `ReplyView`, `QueryExtEntryView`) and projected in place
+  (`query::in_place`, `reply::in_place`). zenoh-pico has one encoder and one decoder for each.
+  **AX-2b**: one form a message, the codec's view the only reader and the layout the only writer;
+  `network_message`'s query readers and the in-place projections go. Estimate -5,000 to -9,000 B
+  (of 15,714). Most of the codec job's increment (24,280 B over zenoh-pico's in R1) is these forms.
+- **The get as several holders.** `get_on`, the ended-gets walk and the retire walk are A4 and H3
+  of `api-one-body-per-job.md` (U6's get row): no new step, owned there.
+
+### 4.3 AX-3: the multicast plane (+46.9 KB): read and owned
+
+`docs/c-abi-migration/arch-api-mcast.md` (2026-12-09) read this plane by body (wz 61,452 against
+13,010) and gave MC-1 to MC-3; `api-one-body-per-job.md` 3.4 gives S-D D1 to D5 and
+`d2-multicast-one-transport.md` the transport common. This reading adds two things to those:
+11,048 B of the plane's increment lie in the session job (the group's look, step and join in the
+engine), and the group's arms inside the turn bodies of section 4.1 are counted under AX-1, not
+here, so AX-1a's reading will move bytes into this plane. No new step.
+
+### 4.4 AX-4: one write path for every form (threaded write and the put, about +14 KB)
+
+The put's bodies:
+
+| | peer | twin |
+|---|---:|---:|
+| wz | 5,139: `put_on_links` 2,411, `decide_put` 1,324, `send_on_links` 1,020, `leg_of` 384 | 19,298: `put_on_faces` 7,097, `write_leg` 3,407, `hold_leg` 3,163, `write_plan` 3,041, `decide_put` 1,316, `put_on_group_rows` 750, `put_on_links` 524 |
+| zenoh-pico | 3,469 | 3,732 |
+
+zenoh-pico's put is one path in both builds: `_z_write` to `_z_send_n_msg` to the transport's
+transmit, the threaded build adding only the lock it takes
+(`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_write(`;
+`vendor/zenoh-pico/src/transport/common/tx.c` @ `z_result_t _z_send_n_msg(`). wz's has one path
+for each form: the single-threaded form writes each link in the call, the threaded form decides a
+plan under the session's lock and writes each leg after it (`engine::plan`), holding a leg that
+finds no room, and the group has its own rows. `write_leg`, `hold_leg` and `write_plan` serve
+every operation's plan, not the put's alone, so the put's own excess is below the 14,159 B the
+table shows. **AX-4**: the plan the only write path, the single-threaded form a plan written at
+once; with S3-1's one put record (`s3-1-one-put-record.md`) the decision is the plan's entry.
+It is A3 (the put decided once, L3P P2) and SP1 to SP3 of `api-one-body-per-job.md` 3.7 joined with
+S3-1; no estimate is stated beyond theirs until AX-1a's lines place `put_on_faces`'s arms.
+
+## 5. The overlap map
+
+| step | bodies | lanes with unlanded work on them (2026-12-10) | waits on |
+|---|---|---|---|
+| AX-1a | the eight turn bodies | none: a reading | the coordinator's `--lines` run of the twin |
+| AX-1b | the same | E2 and E2x (one read turn), A1 (`declare_row`, L3P E1 and E2), A5 (`assemble`, U1 R1); branches hostcpu-1209, opcost-1209, nrt-size (engine and direct), demand-1209 (replay, group), this lane's B1 and S1-4 | AX-1a, E2 |
+| AX-2a | `engine::owed`, `reply_hold`, `StageReplies` | redc1cc-1209 (engine), nrt-size (replay's Final), opcost-1209 (engine) | the coordinator on the contract |
+| AX-2b | `lent_request`, `lent_response`, `network_message`, `query::in_place`, `reply::in_place` | codecone-k3a (one layout for every message), m2b2-1209 (lent_response, network_message, the reply's marshal), handlegen2-1209 (get and query doors) | codecone-k3a and m2b2-1209 landed |
+| (A4, H3) | `get_on`, `hand_ended_gets`, `retire_gets_by` | U6 | as `api-one-body-per-job.md` states |
+| (MC, S-D, D2) | the group's open, walk, look and send | mcumem-s2-1209 (group), demand-1209 (group), nr-c1bzr2-1209 and winscout-1209 (the POSIX group socket) | as those notes state |
+| AX-4 | `put_on_faces`, `write_plan`, `write_leg`, `hold_leg` | opcost-1209 (send place, put), nrt-size (plan), sp-1206's SP1 to SP3, S3-1 of this lane | S3-1, SP1 to SP3, AX-1a |
+| (AV) | the advanced plane | m2b2-1209 (AV-1) | `arch-api-adv.md` |
+| (system, +11.3 KB) | the host locks | D6, AD-4, O1 | as those notes state |
+
+AX-1a is the one step nothing waits on and that every other step here reads: it is first.
+
+## 6. What this note does not claim
+
+- No figure here was measured by this lane. R2 compares two commits 646 apart; a body renamed
+  between them reads as one only the twin has and one only the peer has, which is why the tables
+  are checked against R1's totals of one commit.
+- The planes are placed by names. A plane's arm inlined into a shared body is `common` until
+  AX-1a's lines place it; the planes' figures are lower bounds and `common` an upper one.
+- The estimates of AX-2a and AX-2b are from the bodies named, not from a build.
