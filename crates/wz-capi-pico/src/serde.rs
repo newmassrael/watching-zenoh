@@ -56,7 +56,6 @@ use crate::bytes::{
 use crate::codec::{decode_zint, encode_zint_into, VLE_LEN};
 use crate::ffi::{guard_val, guarded};
 use crate::object_slot::{Kind, Slot};
-use crate::prelude::*;
 #[cfg(feature = "serialize-quota")]
 use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
 use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
