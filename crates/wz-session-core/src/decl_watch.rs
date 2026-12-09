@@ -32,9 +32,10 @@ use crate::session_zid::SessionZid;
 /// (an ABI's entity row).
 pub type DeclWatchId = u64;
 
-// An ABI's place of a watch is laid out at the open with the id in it, so the id keeps its width.
-const _: () =
-    assert!(core::mem::size_of::<DeclWatchId>() == 8 && core::mem::align_of::<DeclWatchId>() == 8);
+// An ABI's row word carries the id under its two tag bits, so the id keeps its 64 bits on every
+// target. Its alignment is the target's for a 64-bit integer, 4 on i386's System V ABI, and the
+// places the open lays out take it from the type.
+const _: () = assert!(core::mem::size_of::<DeclWatchId>() == 8);
 
 /// Which kind of a peer's declarations a watch is told of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
