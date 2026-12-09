@@ -25,7 +25,7 @@ use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_runtime_coop::faces::IdleWait;
 use wz_runtime_coop::session_drive::{LinkWait, Locator};
-use wz_runtime_coop::udp_link::{DatagramSocket, UDP_RX_CAPACITY};
+use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_runtime_posix::multicast::{bind_scout_answer, AnswerOn};
 use wz_session_core::scout_responder::{
     answer_scout_from, best_reply_source, ResponderIdentity, ScoutDecision,
@@ -126,7 +126,7 @@ impl ScoutAnswer {
             replies,
             sources,
             armed: false,
-            buffer: vec![0; UDP_RX_CAPACITY],
+            buffer: vec![0; crate::scout::DATAGRAM_BYTES],
             counts: ScoutAnswerCounts::default(),
         })
     }

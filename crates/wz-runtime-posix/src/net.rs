@@ -1682,6 +1682,33 @@ mod tests {
         );
     }
 
+    /// A datagram one byte past the zenoh preset's MTU, read into the buffer a link of that preset
+    /// receives into, is told cut, so the link refuses it, a handshake message as any other; one of
+    /// exactly the MTU is whole (the CONTROL). Linux alone: a macOS socket sends no datagram past
+    /// its `net.inet.udp.maxdgram` of 9,216 bytes. Turned red by a buffer other than the MTU, or
+    /// an MTU other than zenoh's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_datagram_past_the_zenoh_mtu_is_told_cut_and_one_of_it_is_whole() {
+        let mtu = usize::from(wz_session_core::link::UDP_MAX_MTU);
+        let (a, b) = pair();
+        let mut buf = std::vec![0u8; wz_runtime_coop::udp_link::UDP_RX_CAPACITY];
+        a.send_to(b.local(), &std::vec![7u8; mtu + 1])
+            .expect("a datagram an IPv4 socket carries");
+        assert_eq!(
+            b.recv_waiting(&mut buf),
+            Ok(Some(Received::cut_to(mtu, a.local()))),
+            "past the MTU"
+        );
+        a.send_to(b.local(), &std::vec![8u8; mtu])
+            .expect("CONTROL: a datagram of the MTU");
+        assert_eq!(
+            b.recv_waiting(&mut buf),
+            Ok(Some(Received::whole(mtu, a.local()))),
+            "CONTROL: the MTU's own length"
+        );
+    }
+
     #[test]
     fn binding_a_port_that_is_taken_is_a_bind_error() {
         let first = PosixUdpSocket::bind(LOOPBACK).expect("a socket");

@@ -72,9 +72,11 @@ use crate::session_drive::SessionDatagramLink;
 #[cfg(doc)]
 use wz_session_core::link::BoxedLinkDriver;
 
-/// The largest UDP payload the session receives in one datagram: the transport's own ceiling, so a
-/// whole batch always fits.
-pub const UDP_RX_CAPACITY: usize = 65_535;
+/// The receive buffer of a datagram link no preset sizes: the zenoh preset's, its link's declared
+/// MTU ([`UDP_MAX_MTU`](wz_session_core::link::UDP_MAX_MTU)). A datagram longer than a link's
+/// buffer is told cut by the receive ([`Received::cut`]) and refused whole; a preset that declares
+/// another size gives it to the links it opens (`IpLinks::with_rx_capacity`).
+pub const UDP_RX_CAPACITY: usize = wz_session_core::link::UDP_MAX_MTU as usize;
 
 /// How long one pass of the drive loop waits for its link's socket to have a datagram. It bounds
 /// the loop's timers (the lease, the keep-alive, the retransmissions), which are looked at once
@@ -686,9 +688,9 @@ impl<P> DatagramFlow<P> {
 
     /// An acceptor's link whose receive buffer holds `rx_capacity` bytes: what a
     /// node that runs several links at once sizes to the batch it negotiates,
-    /// rather than to the largest datagram UDP can carry ([`UDP_RX_CAPACITY`]).
-    /// A datagram longer than that is truncated by the stack, which the session
-    /// reads as a bad frame. It lends its session the slots it needs, each of the
+    /// rather than to the zenoh preset's MTU ([`UDP_RX_CAPACITY`]).
+    /// A datagram longer than that is told cut by the socket and refused whole
+    /// ([`ForeignCounts::cut`]). It lends its session the slots it needs, each of the
     /// receive buffer's length ([`TxRegion::for_link`]).
     pub fn acceptor_with_capacity<S: DatagramSocket + 'static>(
         socket: S,
@@ -4347,6 +4349,26 @@ mod tests {
                 cut: 1
             }
         );
+    }
+
+    /// An `InitSyn` one byte past the zenoh preset's MTU, at an accepting link of that preset's
+    /// buffer, is refused as cut and binds nothing, as zenoh's listener reads none of it past its
+    /// MTU; the `InitSyn` after it binds the link (the CONTROL). Turned red by an acceptor whose
+    /// buffer is not the MTU, or one that judges the head of a datagram cut to it.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_handshake_past_the_zenoh_mtu_is_refused_as_zenoh_refuses_it() {
+        let link: DatagramFlow = DatagramFlow::acceptor(Loop::default());
+        assert_eq!(link.link_rx_capacity(), UDP_RX_CAPACITY);
+        let mut long = SYN.to_vec();
+        long.resize(UDP_RX_CAPACITY + 1, 0);
+        queued(link.looped(), &long);
+        assert_eq!(received(&link), None, "none of it is read");
+        assert_eq!(link.peer(), None, "and it binds nothing");
+        assert_eq!(link.foreign().cut, 1);
+        queued(link.looped(), SYN);
+        assert_eq!(received(&link).as_deref(), Some(SYN));
+        assert_eq!(link.peer(), Some(PEER));
     }
 
     /// The peer's datagram longer than the buffer is passed over in the receive that took it,

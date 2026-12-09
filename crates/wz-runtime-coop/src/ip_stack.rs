@@ -94,6 +94,8 @@ use crate::udp_link::UDP_RX_CAPACITY;
 use crate::udp_link::{bind_refused, datagram_ends_fit, dial_bind, DatagramFlow};
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use crate::udp_link::{LinkSocket, PortPeer, UdpPort};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_session_core::link::DEFAULT_LINK_MTU;
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -784,11 +786,12 @@ where
     /// datagram: the batch the sessions advertise, which no peer's batch exceeds once the two
     /// have negotiated, as zenoh-pico's UDP link reads into a buffer of its own batch size. A node
     /// with a small heap pays its batch a link and not 64 KiB. The figure is taken between one byte
-    /// and the largest datagram; a stream link keeps the largest batch with its length, which its
-    /// framing needs before the batch is known.
+    /// and the largest batch ([`DEFAULT_LINK_MTU`]), which a preset may state past the zenoh
+    /// preset's MTU ([`UDP_RX_CAPACITY`]) as zenoh-pico's batch of 65,535 bytes does; a stream link
+    /// keeps the largest batch with its length, which its framing needs before the batch is known.
     #[must_use]
     pub fn with_rx_capacity(mut self, bytes: usize) -> Self {
-        self.shape.datagram_rx = bytes.clamp(1, UDP_RX_CAPACITY);
+        self.shape.datagram_rx = bytes.clamp(1, DEFAULT_LINK_MTU);
         self
     }
 
@@ -3541,8 +3544,19 @@ mod tests {
             IpLinks::<Datagrams, Dial>::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), Dial)
                 .with_rx_capacity(usize::MAX)
                 .datagram_rx_capacity(),
-            UDP_RX_CAPACITY,
-            "and none is larger than the largest datagram"
+            DEFAULT_LINK_MTU,
+            "and none is larger than the largest batch"
+        );
+        assert_eq!(
+            IpLinks::<Datagrams, Dial>::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), Dial)
+                .with_rx_capacity(DEFAULT_LINK_MTU)
+                .datagram_rx_capacity(),
+            DEFAULT_LINK_MTU,
+            "a preset's batch past the zenoh preset's MTU is its own"
+        );
+        assert_eq!(
+            UDP_RX_CAPACITY, 65_487,
+            "the zenoh preset's is zenoh's UDP_MAX_MTU"
         );
     }
 

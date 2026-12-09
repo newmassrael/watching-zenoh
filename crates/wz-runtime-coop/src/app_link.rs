@@ -80,7 +80,7 @@ use wz_session_core::app_link_table::{
 use wz_session_core::app_transport::{AppTransport, SessionTransport};
 use wz_session_core::byte_cells::{ByteBuf, CellFlag};
 use wz_session_core::group_locator::GroupLocator;
-use wz_session_core::link::LostCause;
+use wz_session_core::link::{LostCause, DEFAULT_LINK_MTU};
 use wz_session_core::text_out::FixedText;
 
 use crate::datagram_loss::DatagramLoss;
@@ -1931,7 +1931,7 @@ impl<N: CountKind, P> AppLinks<N, P> {
     /// [`IpLinks::with_rx_capacity`](crate::ip_stack::IpLinks::with_rx_capacity) states it.
     #[must_use]
     pub fn with_rx_capacity(mut self, bytes: usize) -> Self {
-        self.datagram_rx = bytes.clamp(1, UDP_RX_CAPACITY);
+        self.datagram_rx = bytes.clamp(1, DEFAULT_LINK_MTU);
         self
     }
 
