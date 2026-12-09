@@ -1808,67 +1808,58 @@ mod stalled_link {
         }
     }
 
-    /// A blocking get whose link has no room for its request waits for that room with nothing of
-    /// the session held, as a blocking publish does (`Session::until_room`): inside the wait
-    /// another thread takes the session's lock and lets it go at once, and the room given there
-    /// for one write takes the waiting request, so the get is issued and its peer reads it once the
-    /// link has room again. CONTROL: blocking publishes filled the link's queue first. Turned red by
-    /// a get whose request waits for its link's room under the session's lock, in its own send:
-    /// the wait is spent there, the get refused with its link's expiry, and any other thread's
-    /// take of the session waits it out.
-    #[cfg(feature = "query")]
-    #[test]
-    fn a_get_waits_for_its_links_room_with_the_session_free() {
-        use std::time::{Duration, Instant};
-
-        use super::super::get::{ask, remote_get};
-
-        each_seed(|seed| {
-            let sim = Sim::new(seed);
-            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-            let asker = sim.open_ip(CoopConfig {
-                zid: config_zid(0xbd),
-                tx_queue: keeping(zenohs()),
-                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-                ..sim.config()
+    /// Fill the link of `sender`, whose room is withheld, with blocking publishes until one waits
+    /// for room, which the link gives it for that one write: the next send finds none. CONTROL:
+    /// a blocking publish waited for room within [`FILL_AT_MOST`].
+    fn fill_until_a_send_waits(sim: &Sim, sender: &EngineHold<IpEngine>, seed: u64) {
+        let filled = Rc::new(std::cell::Cell::new(false));
+        {
+            let filled = Rc::clone(&filled);
+            sim.beside_withheld_room(move || {
+                filled.set(true);
+                super::super::sim::room_for_one_write(STAND_IN_AT);
             });
-            sim.rest(&asker);
-            sim.withhold_room(STAND_IN_AT);
-            // Blocking publishes fill the link's queue until one waits for room, which the link
-            // gives it for that one write: the get's request then finds none.
-            let filled = Rc::new(std::cell::Cell::new(false));
-            {
-                let filled = Rc::clone(&filled);
-                sim.beside_withheld_room(move || {
-                    filled.set(true);
-                    super::super::sim::room_for_one_write(STAND_IN_AT);
-                });
-            }
-            for _ in 0..FILL_AT_MOST {
-                let _ = asker.publish_on_wire_all(
-                    "demo/stall",
-                    &WireKey::literal(),
-                    b"blocking",
-                    &publish(CongestionControl::Block),
-                );
-                if filled.get() {
-                    break;
-                }
-            }
-            assert!(
-                filled.get(),
-                "CONTROL: a blocking publish waited for room within {FILL_AT_MOST} (seed {seed:#x})"
+        }
+        for _ in 0..FILL_AT_MOST {
+            let _ = sender.publish_on_wire_all(
+                "demo/stall",
+                &WireKey::literal(),
+                b"blocking",
+                &publish(CongestionControl::Block),
             );
-            // Whether the other thread's hold of the session ended within its bound, once the
-            // wait ran it, and the thread, joined once the get returned.
+            if filled.get() {
+                break;
+            }
+        }
+        assert!(
+            filled.get(),
+            "CONTROL: a blocking publish waited for room within {FILL_AT_MOST} (seed {seed:#x})"
+        );
+    }
+
+    /// Another thread's take of a session's lock, made inside the next wait for room on its link.
+    struct TakenInTheWait {
+        /// Whether that take ended within its bound, once the wait ran it.
+        free: Rc<std::cell::Cell<Option<bool>>>,
+        /// The thread, joined once the send that waited returned.
+        taking: Rc<RefCell<Option<std::thread::JoinHandle<()>>>>,
+    }
+
+    impl TakenInTheWait {
+        /// Inside the next wait for room on the link of `sender`, another thread takes the
+        /// session's lock and lets it go at once; the wait gives room for one write once that
+        /// take ended or its five seconds did.
+        fn arm(sim: &Sim, sender: &EngineHold<IpEngine>) -> Self {
+            use std::time::{Duration, Instant};
+
             let free = Rc::new(std::cell::Cell::new(None));
             let taking = Rc::new(RefCell::new(None));
             {
                 let free = Rc::clone(&free);
                 let taking = Rc::clone(&taking);
-                let asker = EngineHold::clone(&asker);
+                let sender = EngineHold::clone(sender);
                 sim.beside_withheld_room(move || {
-                    let other = EngineHold::clone(&asker);
+                    let other = EngineHold::clone(&sender);
                     let take = std::thread::spawn(move || {
                         let _ = other.services();
                     });
@@ -1881,13 +1872,86 @@ mod stalled_link {
                     super::super::sim::room_for_one_write(STAND_IN_AT);
                 });
             }
+            Self { free, taking }
+        }
+
+        /// Whether the session's lock was free inside the wait, `None` where no wait ran.
+        fn joined(self) -> Option<bool> {
+            if let Some(take) = self.taking.borrow_mut().take() {
+                take.join().expect("the other thread's hold ends");
+            }
+            self.free.get()
+        }
+    }
+
+    /// Whether `sender` is still open, its link given room and the session rested where it is.
+    fn rested_with_room(sim: &Sim, sender: &EngineHold<IpEngine>) -> bool {
+        let open = !SessionDrive::is_closed(&**sender);
+        sim.give_room(STAND_IN_AT);
+        if open {
+            sim.rest(sender);
+        }
+        open
+    }
+
+    /// A session of a client that sends each message as it is made, its link to the stand-in
+    /// rested.
+    fn opened_on_a_stalling_link(sim: &Sim, zid: u8) -> EngineHold<IpEngine> {
+        let sender = sim.open_ip(CoopConfig {
+            zid: config_zid(zid),
+            tx_queue: keeping(zenohs()),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        sim.rest(&sender);
+        sender
+    }
+
+    /// A subscriber on `keyexpr` declared on the wire, which hears nothing the test reads.
+    fn subscribe(
+        sender: &EngineHold<IpEngine>,
+        keyexpr: &str,
+    ) -> Result<wz_capi_port::EntityRow, wz_capi_port::Refusal> {
+        sender
+            .declare_entity_on_wire(
+                keyexpr,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    wz_capi_port::SubscriberSink::shared(
+                        |_: &wz_session_core::sink::SampleRef<'_>| {},
+                    ),
+                ),
+            )
+            .map(|declared| declared.id)
+    }
+
+    /// A blocking get whose link has no room for its request waits for that room with nothing of
+    /// the session held, as a blocking publish does (`Session::until_room`): inside the wait
+    /// another thread takes the session's lock and lets it go at once, and the room given there
+    /// for one write takes the waiting request, so the get is issued and its peer reads it once the
+    /// link has room again. CONTROL: blocking publishes filled the link's queue first. Turned red by
+    /// a get whose request waits for its link's room under the session's lock, in its own send:
+    /// the wait is spent there, the get refused with its link's expiry, and any other thread's
+    /// take of the session waits it out.
+    #[cfg(feature = "query")]
+    #[test]
+    fn a_get_waits_for_its_links_room_with_the_session_free() {
+        use super::super::get::{ask, remote_get};
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let asker = opened_on_a_stalling_link(&sim, 0xbd);
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &asker, seed);
+            let taken = TakenInTheWait::arm(&sim, &asker);
             let queries = peer.seen(|seen| seen.queries);
             // A get that may not be dropped, as zenoh-pico's default get options make it.
             let blocking = remote_get().with_congestion_control(CongestionControl::Block);
             let asked = ask(&asker, "demo/stall/q", &blocking, None).0;
-            if let Some(take) = taking.borrow_mut().take() {
-                take.join().expect("the other thread's hold ends");
-            }
+            let free = taken.joined();
             assert_eq!(
                 asked,
                 Ok(1),
@@ -1895,19 +1959,96 @@ mod stalled_link {
                  wait: the get is issued (seed {seed:#x})"
             );
             assert_eq!(
-                free.get(),
+                free,
                 Some(true),
                 "the session's lock is free while the get waits for room (seed {seed:#x})"
             );
-            let open = !SessionDrive::is_closed(&*asker);
-            sim.give_room(STAND_IN_AT);
-            if open {
-                sim.rest(&asker);
-            }
+            let open = rested_with_room(&sim, &asker);
             let reached = peer.seen(|seen| seen.queries) - queries;
             assert_eq!(
                 reached, 1,
                 "the issued get's request reaches the peer (seed {seed:#x})"
+            );
+            assert!(open, "the session is kept (seed {seed:#x})");
+        });
+    }
+
+    /// A declaration whose link has no room for it waits for that room with nothing of the
+    /// session held, as a blocking publish and a get do: inside the wait another thread takes the
+    /// session's lock and lets it go at once, the room given there for one write takes the
+    /// declaration, and the peer reads it once the link has room again. CONTROL: blocking
+    /// publishes filled the link's queue first. Turned red by a declaration told to its link
+    /// under the session's lock, where its wait for room holds every other take of the session.
+    #[test]
+    fn a_declaration_waits_for_its_links_room_with_the_session_free() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xbe);
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let taken = TakenInTheWait::arm(&sim, &sender);
+            let before = peer.seen(|seen| seen.subscribers.len());
+            let declared = subscribe(&sender, "demo/stall/s");
+            let free = taken.joined();
+            assert!(
+                declared.is_ok(),
+                "the subscriber is declared: {declared:?} (seed {seed:#x})"
+            );
+            assert_eq!(
+                free,
+                Some(true),
+                "the session's lock is free while the declaration waits for room (seed {seed:#x})"
+            );
+            let open = rested_with_room(&sim, &sender);
+            assert_eq!(
+                peer.seen(|seen| seen.subscribers.len()) - before,
+                1,
+                "the declaration reaches the peer (seed {seed:#x})"
+            );
+            assert!(open, "the session is kept (seed {seed:#x})");
+        });
+    }
+
+    /// A retraction whose link has no room for it waits for that room with nothing of the
+    /// session held, as a declaration does: the subscriber declared while the link had room is
+    /// retracted inside a wait in which another thread takes the session's lock, and the peer
+    /// reads the retraction once the link has room again. CONTROL: the declaration reached the
+    /// peer, and blocking publishes filled the link's queue. Turned red by a retraction told to
+    /// its link under the session's lock.
+    #[test]
+    fn a_retraction_waits_for_its_links_room_with_the_session_free() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xbf);
+            let row = subscribe(&sender, "demo/stall/r").expect("CONTROL: the subscriber");
+            sim.rest(&sender);
+            assert_eq!(
+                peer.seen(|seen| seen.subscribers.len()),
+                1,
+                "CONTROL: the declaration reached the peer (seed {seed:#x})"
+            );
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let taken = TakenInTheWait::arm(&sim, &sender);
+            let retracted = sender.undeclare_entity(row);
+            let free = taken.joined();
+            assert_eq!(
+                retracted,
+                wz_capi_port::Retraction::Retracted,
+                "the subscriber is retracted (seed {seed:#x})"
+            );
+            assert_eq!(
+                free,
+                Some(true),
+                "the session's lock is free while the retraction waits for room (seed {seed:#x})"
+            );
+            let open = rested_with_room(&sim, &sender);
+            assert_eq!(
+                peer.seen(|seen| seen.undeclared_subscribers.len()),
+                1,
+                "the retraction reaches the peer (seed {seed:#x})"
             );
             assert!(open, "the session is kept (seed {seed:#x})");
         });
