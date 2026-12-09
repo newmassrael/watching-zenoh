@@ -4983,15 +4983,17 @@ def matching_bodies(pieces: Iterable[Piece], demangled: Mapping[str, str],
     return rows
 
 
-def body_line_bytes(body: Body, spans: list[Span],
-                    starts: list[int]) -> dict[tuple[str | None, int | None], int]:
+def body_line_bytes(body: Body, spans: list[Span], starts: list[int]
+                    ) -> dict[tuple[str | None, int | None, str | None], int]:
     """The bytes of `body` by the file and line the spans of a reading with lines give them
     (`dwarf_reading`), walked as `attribute` walks them, so each file's lines add up to the
     bytes `attribute` gives that file: a file with no line holds bytes of no source line its
-    frame's file holds, or runtime code inlined at a call no line states; (None, None) the bytes
-    no span gives a source, which `attribute` places by the body's symbols."""
+    frame's file holds, or runtime code inlined at a call no line states; (None, None, None) the
+    bytes no span gives a source, which `attribute` places by the body's symbols. The third part
+    is the language runtime module of bytes inlined at the line (`runtime_label`), None for the
+    line's own, so a line's runtime code is told apart from what it writes itself."""
     low, high = body.address, body.address + body.size
-    out: dict[tuple[str | None, int | None], int] = {}
+    out: dict[tuple[str | None, int | None, str | None], int] = {}
     covered = 0
     at = max(bisect.bisect_right(starts, low) - 1, 0)
     while at < len(spans) and spans[at].start < high:
@@ -5001,10 +5003,12 @@ def body_line_bytes(body: Body, spans: list[Span],
         if count <= 0:
             continue
         covered += count
-        key = (span.source, span.line) if span.source is not None else (None, None)
+        runtime = runtime_label(span.inlined) if span.inlined is not None else None
+        key = ((span.source, span.line, runtime) if span.source is not None
+               else (None, None, None))
         out[key] = out.get(key, 0) + count
     if body.size > covered:
-        out[(None, None)] = out.get((None, None), 0) + body.size - covered
+        out[(None, None, None)] = out.get((None, None, None), 0) + body.size - covered
     return out
 
 
@@ -5026,13 +5030,15 @@ def line_lines(side: str, pattern: re.Pattern[str], pieces: Iterable[Piece], spa
     for body, name in held:
         lines.append(f"    {body.size:>8} B  {name}")
         rows = sorted(body_line_bytes(body, spans, starts).items(),
-                      key=lambda kv: (-kv[1], kv[0][0] or "", kv[0][1] or 0))
-        for (source, line), size in rows:
+                      key=lambda kv: (-kv[1], kv[0][0] or "", kv[0][1] or 0, kv[0][2] or ""))
+        for (source, line, runtime), size in rows:
             if source is None:
                 lines.append(f"      {size:>8}  (no source line or frame: by the body's symbols)")
                 continue
             owner = sources.get(source, (None, None))[0] or NO_OWNER
-            lines.append(f"      {size:>8}  {owner}  {source}:{'-' if line is None else line}")
+            inlined = "" if runtime is None else f"  [{runtime}]"
+            lines.append(f"      {size:>8}  {owner}  {source}:{'-' if line is None else line}"
+                         f"{inlined}")
     return lines
 
 
@@ -7952,7 +7958,7 @@ def cmd_selftest() -> int:
     lpieces_, _ = attribute(lbodies_, lspans_, lsources_, lrules_, ["x"])
     by_line_ = body_line_bytes(lbodies_[0], lspans_, [s.start for s in lspans_])
     by_file_: dict[str | None, int] = {}
-    for (source_, _), size_ in by_line_.items():
+    for (source_, _, _), size_ in by_line_.items():
         by_file_[source_] = by_file_.get(source_, 0) + size_
     by_piece_: dict[str | None, int] = {}
     for piece_ in lpieces_:
@@ -7962,8 +7968,9 @@ def cmd_selftest() -> int:
     expect("--lines gives a body's bytes by file and line, runtime code inlined at its call's "
            "line, bytes of no line its frame holds the file alone, and each file's lines add up "
            "to the bytes its owner is given",
-           by_line_ == {(wz_rs, 5): 12, (wz_rs, 7): 8, (wz_rs, 8): 8, (wz_rs, None): 20,
-                        (None, None): 4}
+           by_line_ == {(wz_rs, 5, None): 12, (wz_rs, 7, None): 8, (wz_rs, 8, "core::ptr"): 8,
+                        (wz_rs, None, None): 20, (None, None, None): 4}
+           and f"             8  wz_x::lib  {wz_rs}:8  [core::ptr]" in shown_lines_
            and by_file_ == by_piece_ == {wz_rs: 48, None: 4}
            and shown_lines_[1] == "          52 B  wz_x::lib::run"
            and shown_lines_[2] == f"            20  wz_x::lib  {wz_rs}:-"
