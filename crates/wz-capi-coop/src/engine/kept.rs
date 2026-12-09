@@ -156,6 +156,12 @@ pub(crate) struct KeptChanges {
 }
 
 impl KeptChanges {
+    /// The changes the keep has room for now beside those it holds: what a test fills it by.
+    #[cfg(all(test, feature = "std"))]
+    pub(super) fn room(&self) -> usize {
+        KEPT_CHANGES.saturating_sub(self.len)
+    }
+
     /// Write an empty keep at `at`: its entries and its text are read only up to what was written.
     ///
     /// # Safety

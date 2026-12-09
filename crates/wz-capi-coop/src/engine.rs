@@ -15044,6 +15044,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.lock().0.excluded_faces()
     }
 
+    /// The changes the keep of changes that wait for their links' room has room for now: what a
+    /// test fills it by.
+    #[cfg(all(test, feature = "std", wz_send_lock))]
+    pub(crate) fn kept_room(&self) -> usize {
+        self.send_held().kept().room()
+    }
+
     /// What the session's key arena holds now, closed or not.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn key_counts(&self) -> wz_session_core::key_arena::KeyCounts {
