@@ -46,6 +46,47 @@ fn a_client_that_presents_a_user_of_the_dictionary_exchanges_puts() {
     two_sessions_exchange_puts(asking, || presenting(b"secret"), false);
 }
 
+/// A listener that asks for a long user and a client that presents it, each advertising a batch far
+/// shorter than its handshake with the user, reach each other: each link's buffers hold the
+/// widest handshake message with the user's extension, counted at the open from the user's length
+/// (`arena::PlanShape::of`), so the client's OpenSyn with the user and its HMAC is sent and read
+/// whole. The CONTROL is the same pair at the default batch. Turned red by buffers that hold the
+/// build's handshake alone, which the OpenSyn of this user overruns.
+#[test]
+fn a_long_user_reaches_its_listener_over_a_batch_shorter_than_its_handshake() {
+    let user = vec![b'u'; 300];
+    let asking = |batch_size: u16| CoopConfig {
+        batch_size,
+        usrpwd: Some(SessionUsrPwd::default().asking(vec![(user.clone(), b"secret".to_vec())])),
+        ..client_config()
+    };
+    let presenting = |batch_size: u16| CoopConfig {
+        batch_size,
+        usrpwd: Some(SessionUsrPwd::default().presenting(user.clone(), b"secret".to_vec())),
+        ..client_config()
+    };
+    assert!(
+        presenting(64)
+            .usrpwd
+            .as_ref()
+            .map(|usrpwd| usrpwd.handshake_chains().widest_message())
+            > Some(crate::arena::LINK_HANDSHAKE_BYTES),
+        "CONTROL: the user's OpenSyn is wider than the build's handshake"
+    );
+    each_seed(|seed| {
+        let control = client_config().batch_size;
+        assert_eq!(
+            dial_one_that_must_reach(seed, asking(control), presenting(control)),
+            (true, 1),
+            "CONTROL: the default batch"
+        );
+        assert_eq!(
+            dial_one_that_must_reach(seed, asking(64), presenting(64)),
+            (true, 1)
+        );
+    });
+}
+
 /// A listener that asks for a user admits no client that presents a wrong password or none: the
 /// client's open, which must reach it, is refused, and the listener holds no face of it. The
 /// CONTROL is the same open presenting the right password, which reaches the listener. Turned red

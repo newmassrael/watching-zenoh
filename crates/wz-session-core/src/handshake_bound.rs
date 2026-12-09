@@ -19,10 +19,11 @@
 //! The cookie is the one a session of fixed storage keeps, `HANDSHAKE_COOKIE_BYTES`: a longer one
 //! is refused where it is read, so no message this bound leaves out is one a session would take.
 //!
-//! The authentication extension is left out: its bytes are the credentials a deployment
-//! configures, a user name and an RSA key of the size it chose, which no codec bounds. A
-//! deployment that authenticates over a batch smaller than these messages and its credentials
-//! states a batch that holds them.
+//! The authentication extension is left out of these constants: its bytes are the credentials a
+//! deployment configures, a user name and an RSA key of the size it chose, which no codec bounds.
+//! A session counts it from its own credentials when it opens ([`AuthChains`]), each method
+//! stating what its sub-extension adds to each message, and holds its links' buffers at the
+//! widest message with it ([`AuthChains::widest_message`]).
 
 use wz_codecs::vle::{zint_len, VLE_LEN};
 
@@ -123,6 +124,86 @@ pub const HANDSHAKE_MESSAGE_MAX_BYTES: usize = widest(
     widest(OPEN_SYN_MAX_BYTES, OPEN_ACK_MAX_BYTES),
 );
 
+/// A sub-extension of the authentication extension with no body, a method's marker.
+pub const AUTH_UNIT_BYTES: usize = UNIT;
+
+/// A sub-extension of the authentication extension holding a `u64` at its widest, a challenge.
+pub const AUTH_Z64_BYTES: usize = Z64;
+
+/// A sub-extension of the authentication extension holding a body of `body` bytes.
+pub const fn auth_zbuf_bytes(body: usize) -> usize {
+    zbuf(body)
+}
+
+/// A slice of `len` bytes inside a sub-extension's body: its length and its bytes, as a method
+/// writes a user name, a digest, a key's number or a ciphertext.
+pub const fn slice_bytes(len: usize) -> usize {
+    slice(len)
+}
+
+/// The bytes the sub-extensions of a session's authentication methods take in the chain of the
+/// authentication extension of each handshake message, the widest a link of the session sends or
+/// reads: the extension wraps the chain in a body of its own
+/// (`io/zenoh-transport/src/unicast/establishment/ext/auth/mod.rs` @
+/// `let output = (!buff.is_empty()).then_some(init::ext::Auth::new(buff.into()));`), and a message
+/// whose chain is empty carries none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AuthChains {
+    /// The chain of the InitSyn.
+    pub init_syn: usize,
+    /// The chain of the InitAck.
+    pub init_ack: usize,
+    /// The chain of the OpenSyn.
+    pub open_syn: usize,
+    /// The chain of the OpenAck.
+    pub open_ack: usize,
+}
+
+impl AuthChains {
+    /// No method: no message carries the extension.
+    pub const NONE: Self = Self {
+        init_syn: 0,
+        init_ack: 0,
+        open_syn: 0,
+        open_ack: 0,
+    };
+
+    /// These methods' sub-extensions and `other`'s in one chain of each message.
+    #[must_use]
+    pub const fn and(self, other: Self) -> Self {
+        Self {
+            init_syn: self.init_syn.saturating_add(other.init_syn),
+            init_ack: self.init_ack.saturating_add(other.init_ack),
+            open_syn: self.open_syn.saturating_add(other.open_syn),
+            open_ack: self.open_ack.saturating_add(other.open_ack),
+        }
+    }
+
+    /// The most bytes one handshake message takes with these chains: each message at its widest
+    /// with its own extension, the widest of the four.
+    pub const fn widest_message(self) -> usize {
+        widest(
+            widest(
+                with_auth(INIT_SYN_MAX_BYTES, self.init_syn),
+                with_auth(INIT_ACK_MAX_BYTES, self.init_ack),
+            ),
+            widest(
+                with_auth(OPEN_SYN_MAX_BYTES, self.open_syn),
+                with_auth(OPEN_ACK_MAX_BYTES, self.open_ack),
+            ),
+        )
+    }
+}
+
+/// A message of `message` bytes with an authentication extension around a chain of `chain` bytes.
+const fn with_auth(message: usize, chain: usize) -> usize {
+    if chain == 0 {
+        message
+    } else {
+        message.saturating_add(zbuf(chain))
+    }
+}
+
 const fn widest(a: usize, b: usize) -> usize {
     if a > b {
         a
@@ -164,6 +245,45 @@ mod tests {
             slice(176),
             178,
             "the default cookie behind its two length bytes"
+        );
+    }
+
+    /// No method leaves every message as the build counts it; a chain adds its extension, a
+    /// header, the chain's length and the chain, to its own message alone, and two methods' chains
+    /// are one chain of their sum. Turned red by a message counted with a chain it does not carry,
+    /// an extension counted without its header or length, or an empty chain counted as one.
+    #[test]
+    fn a_chain_adds_its_extension_to_its_own_message_alone() {
+        assert_eq!(
+            AuthChains::NONE.widest_message(),
+            HANDSHAKE_MESSAGE_MAX_BYTES,
+            "CONTROL: no method"
+        );
+        let open_syn = AuthChains {
+            open_syn: 200,
+            ..AuthChains::NONE
+        };
+        assert_eq!(
+            open_syn.widest_message(),
+            widest(INIT_ACK_MAX_BYTES, OPEN_SYN_MAX_BYTES + 1 + 2 + 200)
+        );
+        let init_ack = AuthChains {
+            init_ack: AUTH_Z64_BYTES,
+            ..AuthChains::NONE
+        };
+        assert_eq!(init_ack.widest_message(), INIT_ACK_MAX_BYTES + 1 + 1 + 10);
+        assert_eq!(
+            open_syn.and(init_ack),
+            AuthChains {
+                init_ack: AUTH_Z64_BYTES,
+                open_syn: 200,
+                ..AuthChains::NONE
+            }
+        );
+        assert_eq!(open_syn.and(open_syn).open_syn, 400);
+        assert_eq!(
+            (auth_zbuf_bytes(127), auth_zbuf_bytes(128), slice_bytes(32)),
+            (129, 131, 33)
         );
     }
 }

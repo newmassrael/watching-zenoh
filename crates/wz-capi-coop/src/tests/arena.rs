@@ -500,6 +500,71 @@ fn a_batch_under_the_handshakes_room_holds_its_buffers_at_the_room() {
     );
 }
 
+/// A session whose links present a user holds its links' buffers at the room of its widest
+/// handshake message with the user's extension, counted at the open from the user's length; a
+/// region laid out for a session that authenticates nothing admits it while the region's batch
+/// holds that room and refuses it, laying out no row, once it does not. Turned red by buffers
+/// sized at the build's handshake alone, whose OpenSyn with a long user overruns them, or by a
+/// region that admits a session whose handshake its buffers do not hold.
+#[cfg(feature = "auth-usrpwd")]
+#[test]
+fn a_users_extension_widens_the_buffers_of_a_session_that_presents_it() {
+    use crate::arena::{PlanShape, LINK_HANDSHAKE_BYTES};
+    use crate::SessionUsrPwd;
+    use wz_runtime_coop::link_storage::room_for_message;
+    use wz_session_core::handshake_bound::HANDSHAKE_MESSAGE_MAX_BYTES;
+
+    let presenting = |user: usize, config: CoopConfig| CoopConfig {
+        usrpwd: Some(SessionUsrPwd::default().presenting(vec![b'u'; user], b"secret".to_vec())),
+        ..config
+    };
+    let widest = |user: usize| {
+        SessionUsrPwd::default()
+            .presenting(vec![b'u'; user], b"secret".to_vec())
+            .handshake_chains()
+            .widest_message()
+    };
+    assert!(
+        widest(300) > HANDSHAKE_MESSAGE_MAX_BYTES,
+        "CONTROL: the user widens the OpenSyn"
+    );
+    let small = || CoopConfig {
+        batch_size: 64,
+        ..client_config()
+    };
+    assert_eq!(
+        PlanShape::of(&presenting(300, client_config())).handshake,
+        widest(300)
+    );
+    assert_eq!(
+        ArenaPlan::of(&presenting(300, small()), &SessionLimits::defaults())
+            .map(|plan| plan.link_bytes()),
+        Ok(room_for_message(widest(300)))
+    );
+    assert_eq!(
+        ArenaPlan::of(&small(), &SessionLimits::defaults()).map(|plan| plan.link_bytes()),
+        Ok(LINK_HANDSHAKE_BYTES),
+        "CONTROL: no user"
+    );
+
+    let lay_out = |config: &CoopConfig| {
+        let mut plan = ArenaPlan::vacant();
+        DIALER_REGION.lay_out_on(&mut plan, config).map(|()| plan)
+    };
+    let laid = lay_out(&dialer_client(1));
+    assert!(laid.is_ok(), "CONTROL: the region lays its own client out");
+    assert!(room_for_message(widest(300)) <= usize::from(dialer_client(1).batch_size));
+    assert_eq!(lay_out(&presenting(300, dialer_client(1))), laid);
+    assert!(room_for_message(widest(900)) > usize::from(dialer_client(1).batch_size));
+    assert_eq!(
+        lay_out(&presenting(900, dialer_client(1))),
+        Err(ArenaRefused::Limit {
+            limit: ArenaLimit::ShapeDiffersFromBuild,
+            why: UnlentRows::NoCeiling,
+        })
+    );
+}
+
 /// A batch the session's limits state over the build's refuses the plan whatever the config
 /// advertises: the build fixes the most a link's buffers take.
 #[test]

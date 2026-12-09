@@ -171,6 +171,7 @@ const _: () = assert!(LentByteCells::RECORD_BYTES % ARENA_ALIGN == 0);
 #[cfg(not(wz_on_use))]
 use wz_session_core::byte_cells::{CountedByteCells, CELL_HEAD};
 use wz_session_core::caps;
+use wz_session_core::handshake_bound::HANDSHAKE_MESSAGE_MAX_BYTES;
 use wz_session_core::limit_binding::{Quota, UnlentRows};
 use wz_session_core::limits::SessionLimits;
 #[cfg(not(wz_on_use))]
@@ -756,11 +757,22 @@ fn admit_shape(laid: &PlanShape, shape: PlanShape) -> Result<(), ArenaRefused> {
             why: UnlentRows::NoCeiling,
         });
     }
+    // A region whose links' buffers hold the config's handshake, its credentials' extension
+    // with it, holds them for a config whose handshake is shorter; the batch is compared below.
+    #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+    if capacity(shape.batch, shape.handshake) > capacity(laid.batch, laid.handshake) {
+        return Err(ArenaRefused::Limit {
+            limit: ArenaLimit::ShapeDiffersFromBuild,
+            why: UnlentRows::NoCeiling,
+        });
+    }
     let undialled = PlanShape {
         dials: laid.dials,
         accept_pending,
         #[cfg(wz_gossip_rows)]
         gossips: laid.gossips,
+        #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+        handshake: laid.handshake,
         ..shape
     };
     if undialled != *laid {
@@ -2171,7 +2183,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // A buffer and a slot hold a whole batch of either link, a stream link's length counted
         // inside the batch it negotiates (`STREAM_BATCH_LENGTH_BYTES`), and the handshake that
         // comes before any batch is negotiated.
-        let link_bytes = tried!(link_capacity(shape.batch, limits));
+        let link_bytes = tried!(link_capacity(shape.batch, shape.handshake_bytes(), limits));
         self.transport = TransportRows {
             links,
             #[cfg(not(wz_on_use))]
@@ -3078,16 +3090,18 @@ pub struct LinkBuffers {
     pub chains: usize,
 }
 
-/// The buffers of the links of a session that holds `links` links at most and advertises `batch`
-/// under `limits`: what its plan lays out for them, from the same reckoning
-/// ([`ArenaPlan::lay_out`]), so a report of the session's memory reads what its open reserves.
-/// Refused as the plan refuses the batch or a pool's limit.
+/// The buffers of the links of a session that holds `links` links at most, advertises `batch` and
+/// authenticates nothing, under `limits`: what its plan lays out for them, from the same reckoning
+/// ([`ArenaPlan::lay_out`]), so a report of the session's memory reads what its open reserves. A
+/// session whose links authenticate holds buffers as long as its handshake with the credentials
+/// where that is wider, which its open counts from them ([`PlanShape::of`]). Refused as the plan
+/// refuses the batch or a pool's limit.
 pub const fn link_buffers(
     links: usize,
     batch: u16,
     limits: &SessionLimits,
 ) -> Result<LinkBuffers, ArenaRefused> {
-    let bytes = tried!(link_capacity(batch, limits));
+    let bytes = tried!(link_capacity(batch, HANDSHAKE_MESSAGE_MAX_BYTES, limits));
     let receive = tried!(receive_buffers(links, limits));
     let chains = tried!(reassembly_pool(limits));
     Ok(LinkBuffers {
@@ -3132,20 +3146,24 @@ const fn receive_buffers(links: usize, limits: &SessionLimits) -> Result<usize, 
 /// negotiated, each message a batch of its own, as zenoh frames it in a batch of the link's MTU
 /// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @ `let mtu = link.get_mtu();`), so
 /// buffers that held a small advertised batch alone could neither send an InitAck with its cookie
-/// nor read the peer's. The build's own handshake extensions are within it; a deployment's
-/// credentials are not (`wz_session_core::handshake_bound`).
-pub const LINK_HANDSHAKE_BYTES: usize = wz_runtime_coop::link_storage::room_for_message(
-    wz_session_core::handshake_bound::HANDSHAKE_MESSAGE_MAX_BYTES,
-);
+/// nor read the peer's. The build's own handshake extensions are within it; a session whose links
+/// authenticate adds the extension its credentials make when it opens ([`PlanShape::of`]).
+pub const LINK_HANDSHAKE_BYTES: usize =
+    wz_runtime_coop::link_storage::room_for_message(HANDSHAKE_MESSAGE_MAX_BYTES);
 
 /// The length of each link's receive buffer and of each of its slots: the batch `batch` a session
 /// advertises, which is the most a peer sends once the two have negotiated, held to the batch the
-/// session's `limits` state (`PICO_UNICAST_BATCH_BYTES`) under the build's, or the handshake's
-/// room ([`LINK_HANDSHAKE_BYTES`]) where that is wider. A batch over the limit is refused, as a
-/// stage after the build only lowers the memory the build fixes: the buffers of a session are then
-/// never longer than the larger of the build's batch and the handshake's room. The batch alone is
-/// what the session advertises and frames its sends by.
-const fn link_capacity(batch: u16, limits: &SessionLimits) -> Result<usize, ArenaRefused> {
+/// session's `limits` state (`PICO_UNICAST_BATCH_BYTES`) under the build's, or the room of its
+/// widest handshake message of `handshake` bytes where that is wider ([`LINK_HANDSHAKE_BYTES`]
+/// for a session that authenticates nothing). A batch over the limit is refused, as a stage after
+/// the build only lowers the memory the build fixes: the buffers of a session are then never
+/// longer than the larger of the build's batch and its handshake's room. The batch alone is what
+/// the session advertises and frames its sends by.
+const fn link_capacity(
+    batch: u16,
+    handshake: usize,
+    limits: &SessionLimits,
+) -> Result<usize, ArenaRefused> {
     let ceiling = tried!(lent::<{ caps::PICO_UNICAST_BATCH_BYTES }>(
         ArenaLimit::PicoUnicastBatchBytes,
         Quota::at_most(limits.pico_unicast_batch_bytes()),
@@ -3160,7 +3178,34 @@ const fn link_capacity(batch: u16, limits: &SessionLimits) -> Result<usize, Aren
             },
         });
     }
-    Ok(most(advertised, LINK_HANDSHAKE_BYTES))
+    Ok(capacity(batch, handshake))
+}
+
+/// The bytes of a link's buffers that hold a batch of `batch` bytes and a handshake message of
+/// `handshake`, on every framing the build carries.
+const fn capacity(batch: u16, handshake: usize) -> usize {
+    most(
+        batch as usize,
+        wz_runtime_coop::link_storage::room_for_message(handshake),
+    )
+}
+
+/// The most bytes one handshake message of a session of `config` takes: the build's own with the
+/// authentication extension of the methods its config states, counted from its credentials.
+#[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+fn handshake_of<E: EndpointList>(config: &CoopConfig<E>) -> usize {
+    let chains = wz_session_core::handshake_bound::AuthChains::NONE;
+    #[cfg(feature = "auth-usrpwd")]
+    let chains = config
+        .usrpwd
+        .as_ref()
+        .map_or(chains, |usrpwd| chains.and(usrpwd.handshake_chains()));
+    #[cfg(feature = "auth-pubkey")]
+    let chains = config
+        .pubkey
+        .as_ref()
+        .map_or(chains, |pubkey| chains.and(pubkey.handshake_chains()));
+    chains.widest_message()
 }
 
 /// The rows of each table of the engine's record of the session's declarations, under `limits`.
@@ -3732,6 +3777,12 @@ pub struct PlanShape {
     /// that may admits one that does not ([`Self::gossiping`]).
     #[cfg(wz_gossip_rows)]
     pub gossips: bool,
+    /// The most bytes one handshake message of its links takes: the build's own
+    /// ([`HANDSHAKE_MESSAGE_MAX_BYTES`]) with the authentication extension its credentials make
+    /// (`AuthChains::widest_message`), which its links' buffers hold before any batch is
+    /// negotiated. A build without an authentication method counts the build's alone.
+    #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+    pub handshake: usize,
 }
 
 impl PlanShape {
@@ -3757,7 +3808,18 @@ impl PlanShape {
             keeps_handed: keeps_handed(crate::engine::resolve_policy(config).held_publish_drop()),
             #[cfg(wz_gossip_rows)]
             gossips: config.gossips(),
+            #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+            handshake: handshake_of(config),
         }
+    }
+
+    /// The most bytes one handshake message of its links takes: the build's own with its
+    /// credentials' extension.
+    const fn handshake_bytes(&self) -> usize {
+        #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+        return self.handshake;
+        #[cfg(not(any(feature = "auth-usrpwd", feature = "auth-pubkey")))]
+        HANDSHAKE_MESSAGE_MAX_BYTES
     }
 
     /// A session that dials `dials` endpoints, advertises `batch`, listens on nothing, joins no
@@ -3786,6 +3848,8 @@ impl PlanShape {
             keeps_handed: keeps_handed(policy.held_publish_drop()),
             #[cfg(wz_gossip_rows)]
             gossips: false,
+            #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+            handshake: HANDSHAKE_MESSAGE_MAX_BYTES,
         }
     }
 
