@@ -370,6 +370,10 @@ def install(cache=None):
           % (ap["version"], ", ".join(APALACHE_MODULES), release))
 
 
+class _CutShort(http.client.HTTPException):
+    """A read the host cut short, as `http.client` raises it (`IncompleteRead`), for the selftest."""
+
+
 class _Answer:
     """A release host's answer as `urlopen` gives it, for the selftest."""
 
@@ -412,7 +416,7 @@ def _selftest_fetch():
         fails.append("fetch does not ask again after a passing failure, waiting 2 s then twice it")
     # Red if a host that keeps failing is asked more than `tries` times, or its failure is lost.
     waits = []
-    opener, asked = host([status(502), status(429), http.client.IncompleteRead(b"j"), TimeoutError("t")])
+    opener, asked = host([status(502), status(429), _CutShort("read cut short"), TimeoutError("t")])
     try:
         fetch("u:x", tries=4, first_wait=2.0, opener=opener, sleep=waits.append)
         fails.append("fetch returned from a host that failed every ask")
