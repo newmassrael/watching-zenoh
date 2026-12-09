@@ -338,6 +338,8 @@ impl<P: Storage> HeldReply<P> {
     }
 
     /// The bytes of the row from `start`, `len` long; none past what the row holds.
+    // Out of line: a row's key, payload, schema and attachment are each cut through this one body.
+    #[inline(never)]
     fn part(&self, start: usize, len: usize) -> &[u8] {
         start
             .checked_add(len)

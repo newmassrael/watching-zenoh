@@ -88,14 +88,21 @@ fn escape_body(s: &str, out: &mut dyn PieceOut) {
             }
             _ => continue,
         };
-        // Each bound is a character's start or the end, so `get` never refuses here; an index
-        // would link the panic of a cut inside a character, whose message `core::fmt` writes.
-        out.put(s.get(plain..at).unwrap_or_default());
+        put_plain(out, s, plain, at);
         out.put(escape);
         // The escaped byte is one of `s`'s, so the sum is at most its length.
         plain = at.saturating_add(1);
     }
-    out.put(s.get(plain..).unwrap_or_default());
+    put_plain(out, s, plain, s.len());
+}
+
+/// Write the bytes of `s` from `from` to `to` as one piece, which need no escape.
+// Out of line: the pieces before each escape and after the last share this one body of the cut.
+#[inline(never)]
+fn put_plain(out: &mut dyn PieceOut, s: &str, from: usize, to: usize) {
+    // Each bound is a character's start or the end, so `get` never refuses here; an index would
+    // link the panic of a cut inside a character, whose message `core::fmt` writes.
+    out.put(s.get(from..to).unwrap_or_default());
 }
 
 /// A [`TextOut`] seen as the [`PieceOut`] the one escaper writes into.
