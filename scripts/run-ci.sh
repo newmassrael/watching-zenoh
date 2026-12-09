@@ -24138,22 +24138,26 @@ layer_e5_router_forward() {
 # and Layer Z's build carries `routing-routes` too, so whichever of the three
 # wrote the path last, the binary holds every key this lane's fixture reads.
 layer_e5z_router_query_target() {
-    (cd crates && cargo build -p wz-ap-demo --features routing-routes --quiet) || return 1
+    _e5z_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E5z || return 1
+    _runci_leg demo -- _e5z_cargo build -p wz-ap-demo --features routing-routes --quiet
     local core_examples_dir="${WZ_ZENOH_CORE_EXAMPLES_DIR:-$WZ_ARTIFACTS/target/zenohd}"
     local missing_core_example=""
     for ex in zenoh_z_queryable zenoh_z_get; do
         [[ -x "$core_examples_dir/$ex" ]] || missing_core_example="$ex"
     done
     if [[ -n "$missing_core_example" ]]; then
-        _z_unavailable "zenoh core example oracle not built \
-($core_examples_dir/$missing_core_example; run: bash scripts/build-zenohd.sh)" || return 1
-        return 0
+        _runci_leg zenoh-core-examples -- _z_unavailable "zenoh core example oracle not built \
+($core_examples_dir/$missing_core_example; run: bash scripts/build-zenohd.sh)"
+    else
+        wz_test_args wz-integration-tests wz_router_query_target_zenoh_interop
+        _runci_leg query-target-zenoh-interop --after demo -- _runci_guarded_test E5z env WZ_ZENOH_CORE_EXAMPLES_DIR="$core_examples_dir" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     fi
-    wz_test_args wz-integration-tests wz_router_query_target_zenoh_interop
-    _runci_guarded_test E5z env WZ_ZENOH_CORE_EXAMPLES_DIR="$core_examples_dir" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        || return 1
+    _runci_legs_close
 }
 
 # ─── Layer E5u — router data-plane FORWARDING e2e OVER UNIXPIPE (R311y395) ──
