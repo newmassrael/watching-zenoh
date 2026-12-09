@@ -698,6 +698,20 @@ mod tests {
             original_default("held-replies-at-deadline", Original::ZenohC),
             None
         );
+        // zenoh-pico sends a key's declaration whenever its program declares the key; zenoh counts
+        // one more holder and sends nothing, and zenoh-c's declaration is zenoh's.
+        assert_eq!(
+            original_default("redeclared-key-announce", Original::ZenohPico),
+            Some("again")
+        );
+        assert_eq!(
+            original_default("redeclared-key-announce", Original::Zenoh),
+            None
+        );
+        assert_eq!(
+            original_default("redeclared-key-announce", Original::ZenohC),
+            None
+        );
         assert_eq!(
             original_default("no-such-policy", Original::ZenohPico),
             None
@@ -800,6 +814,12 @@ mod tests {
                     HeldRepliesAtDeadline::STATED,
                 ))
                 .expect("inside the domain");
+            build
+                .select_redeclared_key_announce(own_or_build(
+                    original,
+                    RedeclaredKeyAnnounce::STATED,
+                ))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -830,6 +850,7 @@ mod tests {
                     "declare-qos-ext",
                     "aggregate-filter-match",
                     "held-replies-at-deadline",
+                    "redeclared-key-announce",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
@@ -880,6 +901,14 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).aggregate_filter_match(),
                     AggregateFilterMatch::Equals
+                );
+            }
+            if !RedeclaredKeyAnnounce::STATED && !RedeclaredKeyAnnounce::own_allowance_stated(pico)
+            {
+                assert!(RedeclaredKeyAnnounce::DOMAIN.contains(RedeclaredKeyAnnounce::Again));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).redeclared_key_announce(),
+                    RedeclaredKeyAnnounce::Again
                 );
             }
         }

@@ -757,6 +757,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> Result<usize, wz_capi_port::RedeclareRefusal>;
 
+    /// Tell the declaration `declared` names again, as the program declared what it declares once
+    /// more: to each face [`Self::reannounce`] tells, and to each group its links reach, in the
+    /// group's own words, as [`Self::announce`] tells a new one. A refusal is that link's: the
+    /// declaration stands where it was told before.
+    fn announce_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>);
+
     /// The write filter whose place among the Interests was `rank`, read while it stood, went,
     /// with `interest`, the Interest it held last, and `asked_groups`, the id it asked the groups
     /// by, told through the faces `links` (its set, read while it stood) admits: tell each face
@@ -1090,6 +1096,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 })
                 .filter(|told| *told)
                 .count())
+        }
+    }
+
+    fn announce_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
+        // The row was held once more under the lock this runs in, so it stands.
+        let _ = self.reannounce(declared, legs);
+        #[cfg(feature = "group")]
+        {
+            let tables = super::tables(&self.app);
+            if let Some(value) = declared_value(tables, declared, None) {
+                let mut entry = None;
+                self.tell_groups(
+                    &value,
+                    Some(declared),
+                    tables.links_of(declared),
+                    legs,
+                    &mut entry,
+                );
+            }
         }
     }
 

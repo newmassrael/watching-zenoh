@@ -4614,7 +4614,8 @@ mod tests {
 mod build_default_tests {
     use super::PolicyStatements;
     use wz_session_core::policy::{
-        ConcurrentReads, HandshakeCookie, Original, SessionPolicy, TxExpiryKeepsSession,
+        ConcurrentReads, HandshakeCookie, Original, RedeclaredKeyAnnounce, SessionPolicy,
+        TxExpiryKeepsSession,
     };
     use wz_session_core::policy_binding::PolicyValue;
 
@@ -4640,6 +4641,18 @@ mod build_default_tests {
         assert!(build
             .select_declare_qos_ext(opened.declare_qos_ext())
             .is_ok());
+        // zenoh-pico sends a key's declaration whenever its program declares the key.
+        assert!(build
+            .select_redeclared_key_announce(opened.redeclared_key_announce())
+            .is_ok());
+        if RedeclaredKeyAnnounce::DOMAIN.contains(RedeclaredKeyAnnounce::Again)
+            && !RedeclaredKeyAnnounce::STATED
+        {
+            assert_eq!(
+                opened.redeclared_key_announce(),
+                RedeclaredKeyAnnounce::Again
+            );
+        }
         assert_eq!(opened, build, "every other policy is the build's");
         if HandshakeCookie::DOMAIN.contains(HandshakeCookie::Fixed) && !HandshakeCookie::STATED {
             assert_eq!(opened.handshake_cookie(), HandshakeCookie::Fixed);
