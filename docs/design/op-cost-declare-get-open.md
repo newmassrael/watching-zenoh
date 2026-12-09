@@ -241,3 +241,37 @@ finding that no other is ended, each a fresh take.
    next leg's, so a get of F faces walks them F + 1 times, not 2F + 1.
 
 Measured with `get` on the host, against the tip before it.
+
+## 9. Step 5: an options default is one copy of an image the compiler composed
+
+### 9.1 Measured basis
+
+`z_get_options_default` costs 322 instructions a get on `2a1fa7235c` (the 1,200 and 200 get runs),
+320 of them in the one writer (`option_defaults::write_defaults`); zenoh-pico's costs 38, its fields
+written by name (`vendor/zenoh-pico/src/api/api.c` @
+`void z_get_options_default(z_get_options_t *options) {`). Every `*_options_default` door pays the
+same writer, so the querier's (322) and a put's are the same shape.
+
+### 9.2 What makes the difference
+
+A row is a list of the fields whose default is a value of their own; the writer zeroes the struct
+and then walks the list at every call, one copy of a width it reads at run time (a `memcpy` call)
+for each field, eight for a get, after the walk of the embedded structs' lists. What the defaults
+are is known when the crate is compiled: the walk composes, at every call, bytes that never change.
+
+### 9.3 The target structure
+
+1. **A row holds its struct's default bytes**, composed when the crate is compiled (`image!`): zero,
+   the set of each embedded struct laid at its offset, then the struct's own set over them, as far as
+   the last byte a default lays. The presets stay the source: each still held to its field's type and
+   offset, and a set still shared by the structs that embed it; only the composing moves from the call
+   to the compiler.
+2. **The writer copies the image once and zeroes the rest**: two calls of a fixed shape whatever the
+   row sets; for a struct the program sizes, no further than its `struct_size`, which it keeps. A
+   struct grows only at its end, so a program's struct ends where a field of this build's does and the
+   image cut there lays no field in part.
+3. **The size is stated beside the change**: the images replace the preset lists (twelve bytes a
+   field) and the writer's walk; the shipped library's text and rodata before and after are in the
+   commit.
+
+Measured with `get` on the host, against the tip before it.
