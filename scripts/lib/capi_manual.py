@@ -36,23 +36,23 @@ pages, one Markdown file a page and a language under 'en/' and 'ko/', the Korean
 under 'ko/reference/' (a catalog a header, '<page>.toml', whose entries are keyed by the declaration
 and carry the hash of the English they translate), and its assets ('style.css', 'manual.js'). The
 reference pages are made from the facts above, all but the revision history: a manual carries none
-(owner, 2026-12-09), so what a revision says reaches the export alone. '--build' renders one HTML file that opens with no
-network: a table of contents, a search, a light and a dark theme, and English and Korean behind one
-switch (English by default).
+(owner, 2026-12-09), so what a revision says reaches the export alone. The maker renders the manual
+it ships with a renderer of its own, from the export.
 
 '--check --manual DIR' judges the English of that manual: every 'zext_*' and 'ZEXT_*' a page names
 is in the headers, and every 'z_*', 'zp_*' and 'Z_*' in zenoh-pico's headers
 ('vendor/zenoh-pico/include'); a name ending in '*' is a prefix that must name something;
 'manual.toml' lists every page there is and no page that is not; every link reaches a page and a
-heading of it, every picture is there, every arm passage is closed.
+heading of it, every picture is there, every arm passage is closed; and the manual renders, in each
+threading arm, as one HTML file that opens with no network (a table of contents, a search, a light
+and a dark theme, English and Korean behind one switch).
 
 '--check-translations --manual DIR' is the judgement of a release candidate: every page has its
 Korean, made from the English as it is now (the hash of the English page its first comment states),
 with the headings of the English and names and links that hold; every comment of the reference has
 its catalog entry made from the comment as it is now, and no entry translates what is gone. A page
 or an entry that is missing or stale is shown in the Korean manual as the English with a mark that
-its translation is pending, so a build never waits on a translation; 'pico_windows_package.py
---release' refuses a package whose manual shows any such mark ('pending_marks').
+its translation is pending, so a manual never waits on a translation.
 
 '--extra DIR' adds the pages of another directory of the same shape (its 'manual.toml', 'en/',
 'ko/', 'img/'), each of its sections in a slot the manual's 'manual.toml' declares, in the order of
@@ -64,13 +64,12 @@ the file holds those names, so the renaming leaves every link working.
   python3 scripts/lib/capi_manual.py --export OUT.json
   python3 scripts/lib/capi_manual.py --check --manual DIR [--extra DIR]...
   python3 scripts/lib/capi_manual.py --check-translations --manual DIR [--extra DIR]...
-  python3 scripts/lib/capi_manual.py --build OUT.html --arm multi|single --manual DIR [--extra DIR]...
   python3 scripts/lib/capi_manual.py --source-hash PAGE --manual DIR [--extra DIR]...
   python3 scripts/lib/capi_manual.py --translation-skeleton PAGE --manual DIR
   python3 scripts/lib/capi_manual.py --selftest
 
-Exit codes: 0 the facts or the manual hold (or were written); 1 findings, one a line, and '--build'
-and '--export' write nothing; 2 usage, or a source the judgement needs and cannot read (zenoh-pico's
+Exit codes: 0 the facts or the manual hold (or were written); 1 findings, one a line, and '--export'
+writes nothing; 2 usage, or a source the judgement needs and cannot read (zenoh-pico's
 headers in a clone whose submodules were not checked out, for a manual): not a pass.
 """
 
@@ -167,14 +166,6 @@ UI = {
 
 class Refusal(Exception):
     """The judgement cannot be made: a usage error or a source it cannot read (exit 2)."""
-
-
-class Findings(Exception):
-    """The manual does not hold; '--build' writes nothing."""
-
-    def __init__(self, findings: list[str]):
-        super().__init__(f"{len(findings)} finding(s)")
-        self.findings = findings
 
 
 def sha256(text: str) -> str:
@@ -1509,7 +1500,7 @@ def badges(manual: Manual, guard: list[str], lang: str) -> str:
 
 
 # How a page or an entry shown as its English instead of its Korean opens its mark (`pending_mark`):
-# what a release reads off a package's manual (`pending_marks`). Every other `<` of a page is its
+# what a reader of a built manual counts (`pending_marks`). Every other `<` of a page is its
 # markup or escaped text, so nothing else of the manual writes it.
 PENDING_OPEN = '<span class="pending">'
 
@@ -1714,22 +1705,9 @@ def json_text(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True).replace("</", "<\\/")
 
 
-def build_html(arm: str, directory: Path, extras: list | tuple = (), root: Path = ROOT) -> str:
-    """The manual in `directory` of the threading arm 'arm' ('multi' or 'single') as one HTML file,
-    in the core's default names. Findings of '--check' refuse it (Findings); a source it cannot
-    read, Refusal."""
-    if arm not in ARMS:
-        raise Refusal(f"--arm is one of {', '.join(ARMS)}, not {arm!r}")
-    manual = load(root, directory, extras)
-    findings = english_findings(manual)
-    if findings:
-        raise Findings(findings)
-    return render_site(manual, arm)
-
-
 def write_atomically(path: Path, text: str) -> None:
     if path.is_dir():
-        raise Refusal(f"{path} is a directory; --build writes one file")
+        raise Refusal(f"{path} is a directory; --export writes one file")
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(prefix=".manual-", dir=str(path.parent))
     try:
@@ -1969,17 +1947,16 @@ def reference_check(root: Path, base_versions: str | None) -> tuple[dict, list[s
 # ---------------------------------------------------------------------------
 
 USAGE = ("usage: capi_manual.py --check [--manual DIR [--extra DIR]...] | --export OUT | "
-         "--check-translations --manual DIR | --build OUT --arm multi|single --manual DIR | "
+         "--check-translations --manual DIR | "
          "--source-hash PAGE --manual DIR | --translation-skeleton PAGE --manual DIR | --selftest; "
          "--extra DIR... goes with --manual")
 # The modes that read a manual, which --manual names: the reference facts alone are this tree's.
-NEEDS_MANUAL = ("--check-translations", "--build", "--source-hash", "--translation-skeleton")
+NEEDS_MANUAL = ("--check-translations", "--source-hash", "--translation-skeleton")
 
 
-def parse_args(argv: list[str]) -> tuple[str, str | None, str | None, Path | None, list[Path]]:
+def parse_args(argv: list[str]) -> tuple[str, str | None, Path | None, list[Path]]:
     mode: str | None = None
     value: str | None = None
-    arm: str | None = None
     manual: Path | None = None
     extras: list[Path] = []
     i = 0
@@ -1991,15 +1968,11 @@ def parse_args(argv: list[str]) -> tuple[str, str | None, str | None, Path | Non
             mode = word
             i += 1
             continue
-        if word in ("--build", "--export", "--source-hash", "--translation-skeleton", "--arm", "--extra", "--manual"):
+        if word in ("--export", "--source-hash", "--translation-skeleton", "--extra", "--manual"):
             if i + 1 >= len(argv):
                 raise Refusal(f"{word} takes a value. {USAGE}")
             given = argv[i + 1]
-            if word == "--arm":
-                if arm is not None:
-                    raise Refusal("--arm is given once")
-                arm = given
-            elif word == "--manual":
+            if word == "--manual":
                 if manual is not None:
                     raise Refusal("--manual is given once")
                 manual = Path(given)
@@ -2014,10 +1987,6 @@ def parse_args(argv: list[str]) -> tuple[str, str | None, str | None, Path | Non
         raise Refusal(f"{word} is no option. {USAGE}")
     if mode is None:
         raise Refusal(USAGE)
-    if (mode == "--build") != (arm is not None):
-        raise Refusal("--arm goes with --build, and --build with --arm")
-    if arm is not None and arm not in ARMS:
-        raise Refusal(f"--arm is one of {', '.join(ARMS)}, not {arm!r}")
     if mode in NEEDS_MANUAL and manual is None:
         raise Refusal(f"{mode} reads a manual: name its directory with --manual DIR")
     if manual is not None and mode in ("--selftest", "--export"):
@@ -2026,7 +1995,7 @@ def parse_args(argv: list[str]) -> tuple[str, str | None, str | None, Path | Non
         raise Refusal("--extra adds to a manual: name it with --manual DIR")
     if extras and mode == "--translation-skeleton":
         raise Refusal(f"--extra does not go with {mode}")
-    return mode, value, arm, manual, extras
+    return mode, value, manual, extras
 
 
 def report(findings: list[str], out) -> int:
@@ -2043,7 +2012,7 @@ def run(argv: list[str], root: Path = ROOT, out=None, err=None, *,
     out = out or sys.stdout
     err = err or sys.stderr
     try:
-        mode, value, arm, directory, extras = parse_args(argv)
+        mode, value, directory, extras = parse_args(argv)
         if mode == "--selftest":
             return selftest()
         if mode in ("--check", "--export") and directory is None:
@@ -2078,13 +2047,6 @@ def run(argv: list[str], root: Path = ROOT, out=None, err=None, *,
                 return report(findings, out)
             print(f"capi_manual: every page and every comment has its Korean ({len(manual.order)} pages)",
                   file=out)
-            return 0
-        if mode == "--build":
-            findings = english_findings(manual)
-            if findings:
-                return report(findings, out)
-            write_atomically(Path(value), render_site(manual, arm))
-            print(f"capi_manual: wrote {value} ({arm}-threaded arm)", file=out)
             return 0
         if mode == "--source-hash":
             src = manual.pages.get(value)
@@ -2484,23 +2446,18 @@ def selftest() -> int:
         with_book = ["--manual", str(book)]
         try:
             expect("--check of the clean fixture's manual exits 0", run(["--check"] + with_book, root, sink, sink, base_versions=no_base) == 0)
-            expect("--build writes the file",
-                   run(["--build", str(out_path), "--arm", "multi"] + with_book, root, sink, sink, base_versions=no_base) == 0
-                   and out_path.is_file())
-            out_path.unlink()
-            put(index, FIXTURE_INDEX + "\n" + BT + "zext_nothing" + BT + "\n")
-            expect("--build of a broken manual exits 1 and writes nothing",
-                   run(["--build", str(out_path), "--arm", "multi"] + with_book, root, sink, sink, base_versions=no_base) == 1
+            expect("--build is no option: the maker renders the manual it ships, and nothing is written",
+                   run(["--build", str(out_path), "--arm", "multi"] + with_book, root, sink, sink, base_versions=no_base) == 2
                    and not out_path.exists())
+            put(index, FIXTURE_INDEX + "\n" + BT + "zext_nothing" + BT + "\n")
             expect("--check of it exits 1", run(["--check"] + with_book, root, sink, sink, base_versions=no_base) == 1)
             expect("--check with no manual judges the reference alone, which a broken page does not move",
                    run(["--check"], root, sink, sink, base_versions=no_base) == 0)
             put(index, FIXTURE_INDEX)
-            for argv in (["--build", str(out_path)] + with_book, ["--check", "--arm", "multi"], ["--frob"], [],
-                         ["--build", str(out_path), "--arm", "both"] + with_book,
+            for argv in (["--check", "--arm", "multi"], ["--frob"], [],
                          ["--check", "--extra", str(root / "none")],
                          ["--check", "--manual", str(root / "none")],
-                         ["--build", str(out_path), "--arm", "multi"], ["--check-translations"],
+                         ["--check-translations"],
                          ["--export", str(root / "x.json")] + with_book):
                 expect(f"{argv} is a usage error (2)", run(argv, root, sink, sink, base_versions=no_base) == 2)
             exported = root / "out" / "reference.json"
