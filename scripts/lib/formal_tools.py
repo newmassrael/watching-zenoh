@@ -5,7 +5,6 @@
 
     formal_tools.py --install [--cache DIR]
     formal_tools.py --store java|tlc --prefix DIR
-    formal_tools.py --check
     formal_tools.py --selftest
 
 One supply path for every reader of a TLA+ module in this tree that is not SCE's judge
@@ -28,12 +27,12 @@ runtime: `~/.local/jre/<version>` (the release's tree, `bin/java`) and `~/.local
 (`tla2tools.jar`, and `bin/tlc`, which answers `--version` by itself and runs the jar on that
 runtime). `--store` installs one of them into the directory the store gives it, by the pins of
 `scripts/formal-tools.json`: bx reads a tool's version from a file of this repository, and the
-toolchain is a file of the SCE submodule, so those two entries are copied there and `--check` holds
-each to the toolchain's. Java is taken from an option, JAVA or JAVA_HOME, else the store's runtime,
+toolchain is a file of the SCE submodule, so those two entries are copied there, and
+`sce_pin_copies.py --check` holds each to the toolchain's. Java is taken from an option, JAVA or JAVA_HOME, else the store's runtime,
 else the machine's; TLC from an option or TLA2TOOLS_JAR, else the store's, else the cache.
 
 `--selftest` reads the toolchain, and checks the admission, the unpacking, the store's
-installations and the copied pins on literals.
+installations on literals.
 """
 
 import argparse
@@ -282,22 +281,6 @@ def store_install(name, prefix, pins, get):
     print("formal_tools: %s %s installed at %s" % (name, entry["version"], prefix))
 
 
-def pin_findings(pins=STORE_PINS, chain=TOOLCHAIN):
-    """The copied pins against the toolchain's: each store tool's entry is the toolchain's whole."""
-    out = []
-    copied = toolchain(pins)
-    pinned_by_sce = toolchain(chain)
-    for name in STORE_TOOLS:
-        if copied.get(name) != pinned_by_sce.get(name):
-            out.append("%s pins %s as %r, and the toolchain SCE pins it as %r: copy the "
-                       "toolchain's entry" % (os.path.relpath(pins, REPO), name, copied.get(name),
-                                              pinned_by_sce.get(name)))
-    extra = sorted(set(copied) - set(STORE_TOOLS))
-    if extra:
-        out.append("%s pins %s, which no store tool is" % (os.path.relpath(pins, REPO), extra))
-    return out
-
-
 def install(cache=None):
     """Fetch and admit what the cache lacks; the lines it prints say what it did."""
     root = cache_dir(cache)
@@ -327,7 +310,7 @@ def install(cache=None):
 
 
 def _selftest_store(work):
-    """The store's installations and the copied pins, on literals: no network and no process."""
+    """The store's installations, on literals: no network and no process."""
     fails = []
     jar_bytes = b"tla2tools"
     runtime = io.BytesIO()
@@ -341,7 +324,6 @@ def _selftest_store(work):
         tar.addfile(link)
     runtime = runtime.getvalue()
     pins = os.path.join(work, "pins.json")
-    chain = os.path.join(work, "toolchain.json")
 
     def write_pins(path, java_sha):
         with open(path, "w", encoding="utf-8") as f:
@@ -395,14 +377,6 @@ def _selftest_store(work):
         fails.append("a runtime whose link leaves its tree is installed")
     except Missing:
         pass
-    write_pins(chain, hashlib.sha256(runtime).hexdigest())
-    write_pins(pins, hashlib.sha256(runtime).hexdigest())
-    if pin_findings(pins, chain):
-        fails.append("pins copied whole are a finding: %s" % pin_findings(pins, chain))
-    write_pins(pins, "0" * 64)
-    moved = pin_findings(pins, chain)
-    if len(moved) != 1 or "pins java" not in moved[0]:
-        fails.append("a copied pin that differs is not the one finding: %s" % moved)
     return fails
 
 
@@ -474,7 +448,6 @@ def main(argv=None):
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--install", action="store_true")
     mode.add_argument("--store", choices=STORE_TOOLS)
-    mode.add_argument("--check", action="store_true")
     mode.add_argument("--selftest", action="store_true")
     ap.add_argument("--cache", help="the cache directory (default SCE_FORMAL_CACHE, else %s)"
                     % DEFAULT_CACHE)
@@ -482,18 +455,6 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
-    if args.check:
-        try:
-            found = pin_findings()
-        except Missing as e:
-            print("formal_tools: no verdict: %s" % e, file=sys.stderr)
-            return 2
-        for f in found:
-            print("formal_tools: FAIL %s" % f, file=sys.stderr)
-        if not found:
-            print("formal_tools: %s pins %s as the toolchain does"
-                  % (os.path.relpath(STORE_PINS, REPO), ", ".join(STORE_TOOLS)))
-        return 1 if found else 0
     if args.store and not args.prefix:
         ap.error("--store takes --prefix DIR")
     try:
