@@ -788,9 +788,9 @@ pub struct StreamWriteDriver {
     /// shapes this half at Established ([`Self::settling_rx`]). `None` for a write half
     /// with no read half of its own to settle.
     rx_settler: Option<LinkArenaSettler>,
-    /// The link's MTU, the largest batch it reads and sends ([`Self::with_link_mtu`]): the
-    /// widest batch unless the constructing pipeline sized its connection otherwise.
-    link_mtu: usize,
+    /// The TCP connection the link runs over ([`Self::over_tcp`]), read by the constructing
+    /// pipeline off its socket; `None` for a link over none.
+    tcp: Option<wz_session_core::session_init_params::TcpConnection>,
 }
 
 /// The buffers lent for outbound frames, by slot number: an occupied entry is a
@@ -882,17 +882,20 @@ impl StreamWriteDriver {
             endpoints,
             lent: Mutex::new(LentFrames::default()),
             rx_settler: None,
-            link_mtu: wz_session_core::link::DEFAULT_LINK_MTU,
+            tcp: None,
         }
     }
 
-    /// This write half over a connection of `mtu` bytes: the session advertises no wider a
-    /// batch, sends none wider, and the read half's pool divides by it when it is narrower
-    /// than the negotiated batch, as upstream's link sizes all three by its MTU
+    /// This write half over the TCP connection `connection`: the session bounds the batch it
+    /// advertises by the MTU its rule gives the connection, so the batch it negotiates, sends
+    /// and pools its reads by is no wider, as upstream's link sizes all three by its MTU
     /// (`io/zenoh-transport/src/unicast/link.rs` @
     /// `config.batch.mtu = link.get_mtu().min(config.batch.mtu);`).
-    pub(crate) fn with_link_mtu(mut self, mtu: usize) -> Self {
-        self.link_mtu = mtu;
+    pub(crate) fn over_tcp(
+        mut self,
+        connection: wz_session_core::session_init_params::TcpConnection,
+    ) -> Self {
+        self.tcp = Some(connection);
         self
     }
 
@@ -1045,14 +1048,10 @@ impl BoxedLinkDriver for StreamWriteDriver {
             .map(wz_session_core::link::KeptLinkEnds::ends)
     }
 
-    // The connection's MTU bounds both what the session sends and what it invites a peer
-    // to send ([`StreamWriteDriver::with_link_mtu`]).
-    fn link_mtu(&self) -> usize {
-        self.link_mtu
-    }
-
-    fn link_rx_capacity(&self) -> usize {
-        self.link_mtu
+    // The session bounds its batch by the connection under its own rule
+    // ([`StreamWriteDriver::over_tcp`]).
+    fn tcp_connection(&self) -> Option<wz_session_core::session_init_params::TcpConnection> {
+        self.tcp
     }
 
     // Every batch this link writes goes behind the `StreamEnvelope` length, and the
