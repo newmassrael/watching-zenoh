@@ -1777,6 +1777,18 @@ def cmd_selftest() -> int:
                             cell_args(plan, "rtt", 64), log=pathlib.Path("/r/c.qemu-trace"))
     expect("a traced cell logs every block it runs, before its image",
            traced_argv[-6:] == ["-d", "in_asm,exec,nochain", "-D", "/r/c.qemu-trace", "-kernel", "/i.elf"])
+    # A traced cell is read only where the guest's network took every frame the host sent it.
+    net = {"bytes_received": 1, "ipv4_recv": 1, "ipv4_drop": 0, "udp_recv": 1, "udp_drop": 0, "processing_error": 3}
+    expect("a traced cell whose guest's network refused frames is invalid",
+           "3 frame" in (traced_cell_error("exec", net) or ""))
+    expect("an untraced cell is judged as before", traced_cell_error("", net) is None)
+    expect("a traced cell whose network refused nothing is read",
+           traced_cell_error("alloc", dict(net, processing_error=0)) is None)
+    expect("a traced cell with no network line is invalid", traced_cell_error("exec", None) is not None)
+    expect("a traced run is offered the traced rate unless it states one",
+           offer_rate_of(0, "exec") == TRACED_OFFER_RATE and offer_rate_of(300, "exec") == 300)
+    expect("an untraced run is offered the matrix's rate unless it states one",
+           offer_rate_of(0, "") == OFFER_RATE and offer_rate_of(300, "") == 300)
     expect("a put cell carries its puts", cell_args(plan, "put", 8)[4:] == ["2000", "0", "0"])
     expect("a sub cell carries its window and warm-up", cell_args(plan, "sub", 8)[4:] == ["2000", "500", "0"])
     expect("the hold cell runs the image's sub workload at the fragmenting size, holding the promise first",

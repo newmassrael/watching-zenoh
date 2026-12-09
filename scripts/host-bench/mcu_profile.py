@@ -695,6 +695,12 @@ def selftest() -> int:
     ops, busy = operations(console, "sub")
     expect("the sub cell's operations are the samples received", ops == 4 and abs(busy - 100000) < 1e-6)
     refused("a console without the workload's RESULT is refused", lambda: operations(console, "put"))
+    net_line = ("MCU-SPEED NET bytes_received=1 ipv4_recv=1 ipv4_drop=0 udp_recv=1 udp_drop=0 "
+                "processing_error=3\r\n")
+    refused("a window over frames the guest's network refused is refused",
+            lambda: operations(console + net_line, "sub"))
+    expect("a window over a network that refused nothing is read",
+           operations(console + net_line.replace("processing_error=3", "processing_error=0"), "sub")[0] == 4)
     expect("generics folded", short("<wz_capi_coop::engine::Session<A, B<C>>>::read") == "<..>::read")
 
     with tempfile.TemporaryDirectory() as tmp:
