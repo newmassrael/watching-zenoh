@@ -68,11 +68,14 @@ nothing.
 
 Hosted CI runs every lane on each push to main and each layer prints its block there as it does in
 the fleet, so a record is gathered from that run rather than from running the lanes again:
-`--harvest RUN` reads the logs of the run's passing jobs (`gh api`), judges and pends them as
-`--pend` does, and commits the pending files, each with a line and the commit naming the run, its
-workflow and its commit. A run is read only when it is a completed push or schedule run of main
-(a dispatched run may have checked out a candidate) whose commit is an ancestor of `--base`; a
-job whose log lost part of a block is left out by the rule `--unjudged` applies to a unit.
+`--harvest RUN` reads the logs of the run's jobs (`gh api`), takes the rows of each layer that
+passed, judges and pends them as `--pend` does, and commits the pending files, each with a line
+and the commit naming the run, its workflow and its commit. The unit is the layer, not the job: a
+job that failed holds the layers before its red, passed. A layer is taken when its block is whole
+and closed (the rule `--unjudged` reads a unit by) and its log holds the line `run_layer` prints
+after the last reading that can refuse the pass (`PASSED`). A run is read only when it is a
+completed push or schedule run of main (a dispatched run may have checked out a candidate) whose
+commit is an ancestor of `--base`.
 
 ## Timings
 
@@ -109,6 +112,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -333,12 +337,10 @@ def removed_names(table: dict[str, str], layer: str) -> set[str]:
 
 
 def pend_logs(texts: list[str], records: pathlib.Path,
-              pending: pathlib.Path, note: str = "") -> tuple[list[str], list[pathlib.Path]]:
+              pending: pathlib.Path) -> tuple[list[str], list[pathlib.Path]]:
     """Judge the rows each layer the logs printed against its record, and write what the landing
-    files: the grown rows and the gone ones, with the rows an earlier run's pending files hold of
-    the labels this one did not run, and the timings. (findings, files written)."""
+    files (`pend_blocks`). (findings, files written)."""
     blocks: dict[str, set[str]] = {}
-    findings: list[str] = []
     times: dict[str, dict[str, str]] = {}
     for text in texts:
         got, _ = judge_report(text)
@@ -346,6 +348,15 @@ def pend_logs(texts: list[str], records: pathlib.Path,
             blocks.setdefault(layer, set()).update(rows)
         for layer, table in times_from_log(text).items():
             times[layer] = fold_times(times.get(layer, {}), table)
+    return pend_blocks(blocks, times, records, pending)
+
+
+def pend_blocks(blocks: dict[str, set[str]], times: dict[str, dict[str, str]], records: pathlib.Path,
+                pending: pathlib.Path, note: str = "") -> tuple[list[str], list[pathlib.Path]]:
+    """Judge the rows each layer ran against its record, and write what the landing files: the
+    grown rows and the gone ones, with the rows an earlier run's pending files hold of the labels
+    this one did not run, and the timings; `note` heads each file. (findings, files written)."""
+    findings: list[str] = []
     removed_path = records / "removed.toml"
     removed = row_table.parse(removed_path.read_text(encoding="utf-8")).values() \
         if removed_path.is_file() else {}
@@ -372,42 +383,69 @@ def pend_logs(texts: list[str], records: pathlib.Path,
 # --harvest: the tests a hosted run on main printed
 # ---------------------------------------------------------------------------
 
+#: What `run_layer` of scripts/run-ci.sh prints when a layer passed, after the last reading that
+#: can refuse the pass (`Layer <X> pass` comes before it): `test-sets passed: <layer>`.
+PASSED = "test-sets passed"
+
+
+def layer_passes(text: str) -> tuple[dict[str, set[str]], dict[str, str]]:
+    """The rows of each layer a log shows passed, and why each other layer that printed rows is
+    not taken. A layer is taken when its block is whole and closed (the rule `--unjudged` reads a
+    unit by) and the log holds its `PASSED` line; a failed layer of the same run is not taken."""
+    lines = text.splitlines()
+    blocks, partial, _ = _blocks(lines)
+    marker = f"{PASSED}: "
+    passed = {line[line.find(marker) + len(marker):].strip() for line in lines if marker in line}
+    taken = {layer: rows for layer, rows in blocks.items() if layer in passed and layer not in partial}
+    refused = {layer: "its block lost a line or never closed" for layer in partial}
+    refused.update({layer: "no line says it passed after its last reading"
+                    for layer in blocks if layer not in passed and layer not in partial})
+    return taken, refused
+
+
 #: The events of a hosted run whose jobs ran the commit the run names. A dispatched run may check
 #: out a candidate its inputs name (`night_dispatch`), which the run's record does not say.
 HARVESTED_EVENTS = ("push", "schedule")
 
 
-def hosted_logs(run: dict, jobs: list[dict], logs: dict[int, str],
-                on_main: bool) -> tuple[list[str], list[str], str | None]:
-    """The logs of a hosted run's jobs to pend, what was left out and why, and why the whole run is
-    refused (None when it is not). Only a completed run of main's own commit is read, and only when
-    that commit is an ancestor of the target; of its jobs, those that passed, and of those, a log
-    whose blocks are whole (`judge_report`, the rule `--unjudged` reads a verification run by)."""
+class Harvest(NamedTuple):
+    """What a hosted run's logs give the records."""
+
+    blocks: dict[str, set[str]]           # the rows of each layer some job shows passed
+    times: dict[str, dict[str, str]]      # the timings those layers printed
+    said: list[str]                       # each layer or job left out, and why
+    refused: str | None                   # why the whole run is not read; None when it is
+
+
+def hosted_blocks(run: dict, jobs: list[dict], logs: dict[int, str], on_main: bool) -> Harvest:
+    """The rows and timings of the layers a hosted run's jobs show passed (`layer_passes`), the
+    unit of a verdict being the layer and not its job: a job that failed holds the layers before
+    its red, passed. Only a completed push or schedule run of main is read, and only when its
+    commit is an ancestor of the target."""
     sha = str(run.get("head_sha") or "")
     if run.get("status") != "completed":
-        return [], [], f"run {run.get('id')} has not completed"
+        return Harvest({}, {}, [], f"run {run.get('id')} has not completed")
     if run.get("head_branch") != "main" or run.get("event") not in HARVESTED_EVENTS:
-        return [], [], (f"run {run.get('id')} is a {run.get('event')} run of {run.get('head_branch')}: "
-                        f"only a {' or '.join(HARVESTED_EVENTS)} run of main ran the commit it names")
+        return Harvest({}, {}, [], (f"run {run.get('id')} is a {run.get('event')} run of "
+                                    f"{run.get('head_branch')}: only a {' or '.join(HARVESTED_EVENTS)} "
+                                    "run of main ran the commit it names"))
     if not on_main:
-        return [], [], f"its commit {sha} is not an ancestor of the target"
-    texts: list[str] = []
+        return Harvest({}, {}, [], f"its commit {sha} is not an ancestor of the target")
+    blocks: dict[str, set[str]] = {}
+    times: dict[str, dict[str, str]] = {}
     said: list[str] = []
     for job in sorted(jobs, key=lambda j: j["id"]):
-        name = job.get("name")
-        if job.get("conclusion") != "success":
-            said.append(f"job {name}: {job.get('conclusion')}, not read")
-            continue
         text = logs.get(job["id"])
         if text is None:
-            said.append(f"job {name}: no log")
             continue
-        unjudged = judge_report(text)[1]
-        if unjudged:
-            said.append(f"job {name}: not read, {'; '.join(sorted(unjudged.values()))}")
-            continue
-        texts.append(text)
-    return texts, said, None
+        taken, refused = layer_passes(text)
+        for layer, rows in taken.items():
+            blocks.setdefault(layer, set()).update(rows)
+        for layer, table in times_from_log(text).items():
+            if layer in taken:
+                times[layer] = fold_times(times.get(layer, {}), table)
+        said += [f"job {job.get('name')}: layer {layer} not read, {why}" for layer, why in sorted(refused.items())]
+    return Harvest(blocks, times, said, None)
 
 
 def _gh(*args: str) -> str:
@@ -429,25 +467,26 @@ def harvest(run_id: str, base: str, pending: pathlib.Path) -> int:
         run = json.loads(_gh(f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}"))
         jobs = [json.loads(line) for line in _gh(
             "--paginate", f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?per_page=100",
-            "--jq", ".jobs[] | {id, name, conclusion}").splitlines() if line.strip()]
+            "--jq", ".jobs[] | {id, name, status, conclusion}").splitlines() if line.strip()]
         sha = str(run.get("head_sha") or "")
         ancestry = git("merge-base", "--is-ancestor", sha, base).returncode if sha else 2
         if ancestry not in (0, 1):
             print(f"test-sets: {sha or 'no commit'} is not in this clone; fetch {base} first", file=sys.stderr)
             return 2
+        # A skipped job ran nothing; any other completed one may hold layers that passed.
         logs = {job["id"]: _gh(f"repos/{{owner}}/{{repo}}/actions/jobs/{job['id']}/logs")
-                for job in jobs if job.get("conclusion") == "success"}
+                for job in jobs if job.get("status") == "completed" and job.get("conclusion") != "skipped"}
     except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError) as err:
         print(f"test-sets: the run could not be read from the hosted API: {err}", file=sys.stderr)
         return 2
-    texts, said, refused = hosted_logs(run, jobs, logs, ancestry == 0)
-    if refused is not None:
-        print(f"test-sets: FAIL run {run_id} is not read: {refused}", file=sys.stderr)
+    got = hosted_blocks(run, jobs, logs, ancestry == 0)
+    if got.refused is not None:
+        print(f"test-sets: FAIL run {run_id} is not read: {got.refused}", file=sys.stderr)
         return 1
     workflow = pathlib.PurePath(str(run.get("path") or "?")).name
     note = f"# Pended from hosted run {run_id} ({workflow}, {run.get('event')}) at {sha}."
-    findings, written = pend_logs(texts, RECORD_DIR, pending, note)
-    for line in said:
+    findings, written = pend_blocks(got.blocks, got.times, RECORD_DIR, pending, note)
+    for line in got.said:
         print(f"test-sets: {line}")
     for path in written:
         print(f"test-sets: pending {path}")
@@ -457,7 +496,7 @@ def harvest(run_id: str, base: str, pending: pathlib.Path) -> int:
         message = (f"chore(ci): Pend the tests hosted run {run_id} printed\n\n"
                    f"- run {run_id} of {workflow} ({run.get('event')}) on main\n"
                    f"- at {sha}, an ancestor of {base}\n"
-                   f"- {len(texts)} passing job log(s) read, {len(said)} left out\n")
+                   f"- {len(got.blocks)} passed layer(s) read, {len(got.said)} left out\n")
         added = git("add", "--", str(pending))
         done = added if added.returncode else subprocess.run(
             ["git", "commit", "-q", "-F", "-", "--", str(pending)], cwd=ROOT, input=message, text=True)
@@ -1368,33 +1407,42 @@ def selftest() -> int:
                and "'n'" in found[2], found)
 
     stamp = "2026-12-09T07:00:00.1234567Z "
-    hosted = "".join(stamp + line + "\n" for line in
-                     ran_lines("C1h", {"h one": {"p|src/lib.rs|a"}}).splitlines())
-    cut = "".join(stamp + line + "\n" for line in
-                  ran_lines("C1h", {"h one": {"p|src/lib.rs|a", "p|src/lib.rs|b"}}).splitlines()[1:])
+
+    def hosted(*parts: str) -> str:
+        return "".join(stamp + line + "\n" for part in parts for line in part.splitlines())
+
+    passed_h = ran_lines("C1h", {"h one": {"p|src/lib.rs|a"}}) + f"{PASSED}: C1h\n"
+    refused_r = ran_lines("C1r", {"r one": {"p|src/lib.rs|r"}})
+    cut_c = "".join(ran_lines("C1c", {"c one": {"p|src/lib.rs|a", "p|src/lib.rs|b"}}).splitlines(True)[1:]) \
+        + f"{PASSED}: C1c\n"
     run = {"id": 7, "status": "completed", "head_branch": "main", "event": "push", "head_sha": "ab"}
-    jobs = [{"id": 2, "name": "two", "conclusion": "failure"}, {"id": 1, "name": "one", "conclusion": "success"},
-            {"id": 3, "name": "three", "conclusion": "success"}]
-    texts, said, refused = hosted_logs(run, jobs, {1: hosted, 2: hosted, 3: cut}, True)
-    expect("a hosted run's passing jobs whose blocks are whole are read, its lines' stamps and all",
-           texts == [hosted] and refused is None and len(said) == 2 and "two: failure" in said[0]
-           and "three: not read" in said[1] and judge_report(hosted)[0] == {"C1h": {row_key("h one", "p|src/lib.rs|a")}},
-           (texts, said, refused))
-    refusals = [hosted_logs(dict(run, event="workflow_dispatch"), jobs, {1: hosted}, True)[2],
-                hosted_logs(dict(run, head_branch="other"), jobs, {1: hosted}, True)[2],
-                hosted_logs(dict(run, status="in_progress"), jobs, {1: hosted}, True)[2],
-                hosted_logs(run, jobs, {1: hosted}, False)[2]]
+    jobs = [{"id": 2, "name": "two", "conclusion": "failure"}, {"id": 1, "name": "one", "conclusion": "success"}]
+    got = hosted_blocks(run, jobs, {1: hosted(cut_c), 2: hosted(passed_h, refused_r)}, True)
+    expect("a layer that passed in a failed job is taken, its lines' stamps and all; a layer its last "
+           "reading refused and one whose block lost a line are not",
+           got.refused is None and got.blocks == {"C1h": {row_key("h one", "p|src/lib.rs|a")}}
+           and len(got.said) == 2 and "layer C1c not read" in got.said[0]
+           and "layer C1r not read, no line says it passed" in got.said[1], got)
+    refusals = [hosted_blocks(dict(run, event="workflow_dispatch"), jobs, {}, True).refused,
+                hosted_blocks(dict(run, head_branch="other"), jobs, {}, True).refused,
+                hosted_blocks(dict(run, status="in_progress"), jobs, {}, True).refused,
+                hosted_blocks(run, jobs, {}, False).refused]
     expect("a dispatched run, a run of another branch, an unfinished run and a commit main does not "
            "hold are refused whole",
-           all(refusals) and "workflow_dispatch" in refusals[0] and "other" in refusals[1]
-           and "not completed" in refusals[2] and "not an ancestor" in refusals[3], refusals)
+           all(refusals) and "workflow_dispatch" in str(refusals[0]) and "other" in str(refusals[1])
+           and "not completed" in str(refusals[2]) and "not an ancestor" in str(refusals[3]), refusals)
     with tempfile.TemporaryDirectory() as scratch:
         base = pathlib.Path(scratch)
-        _, written = pend_logs([hosted], base / "records", base / "pending", "# Pended from hosted run 7.")
+        _, written = pend_blocks(got.blocks, got.times, base / "records", base / "pending",
+                                 "# Pended from hosted run 7.")
         expect("a pending file says the run its rows came from",
                len(written) == 1 and "# Pended from hosted run 7." in written[0].read_text()
                and record_rows(written[0].read_text()) == {row_key("h one", "p|src/lib.rs|a")},
                [p.read_text() for p in written])
+    runci_text = (ROOT / RUNCI).read_text(encoding="utf-8")
+    expect("run_layer prints the line a harvest takes a layer's rows beside, after its last reading",
+           re.search(r'_runci_read_lane "\$name" \|\| return 1\n(?:.*\n){1,6}?\s*echo "' + PASSED
+                     + r': \$name"', runci_text) is not None)
 
     print(f"  test-sets selftest: {ok}/{ok + bad} arm(s) pass")
     return 1 if bad else 0

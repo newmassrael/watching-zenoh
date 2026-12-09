@@ -1684,6 +1684,11 @@ run_layer() {
         # cannot carry an unevidenced pass forward.
         _runci_read_lane "$name" || return 1
         _ckpt_mark "$name"
+        # The layer's verdict after the last reading that can refuse it: `Layer $name pass` above
+        # is printed before that reading, which reads the lane's output up to it. A reader of a
+        # log that takes the rows the layer ran as verified takes them beside this line only
+        # (scripts/lib/test_sets.py, PASSED).
+        echo "test-sets passed: $name"
         return 0
     else
         local rc=$?
