@@ -29157,158 +29157,86 @@ _qz_west_build() {
     return 1
 }
 
-layer_qz_zephyr_boot() {
-    local rc
-    _qz_toolchain thumbv7m-none-eabi qemu && rc=0 || rc=$?
-    [[ "$rc" -eq 10 ]] && return 0
-    [[ "$rc" -ne 0 ]] && return 1
-
-    # R3441 (one Kconfig interpreter, pinned) -- the Kconfig interpreter the host
-    # tools pin and the one this Zephyr tree runs give the same configuration from the same
-    # tree and inputs (the defaults and every registered profile). This lane is where a Zephyr
-    # tree is: it provisions the pinned one, and a job that arms the lane arms both.
-    bash scripts/provision-kconfiglib.sh || return 1
+# The Kconfig interpreter the host tools pin and the one this Zephyr tree runs, held to
+# the same configuration (`wz_config.py --check-equivalence`); required wherever Qz is.
+_qz_kconfig_equivalence() {
     WZ_KCONFIG_REQUIRE="${WZ_QZ_REQUIRE:-}" WZ_ZEPHYR_KCONFIG_REQUIRE="${WZ_QZ_REQUIRE:-}" \
-        WZ_ZEPHYR_BASE="$_QZ_BASE" python3 scripts/lib/wz_config.py --check-equivalence || return 1
+        WZ_ZEPHYR_BASE="$_QZ_BASE" python3 scripts/lib/wz_config.py --check-equivalence
+}
 
-    local build_dir elf qlog qpid fail=0
-    build_dir="$(mktemp -d)/zbuild"
-    elf="$build_dir/zephyr/zephyr.elf"
-
-    if ! _qz_west_build Qz deploy/zephyr-app mps2/an385 "$build_dir" qz-west-build.log; then
-        rm -rf "$(dirname "$build_dir")"
+# _qz_boot_sentinel <app dir> <build dir> <sentinel> <backstop s> <polls>
+#
+# Boots the image `_qz_west_build` left in <build dir> on mps2-an385 and reads its
+# verdict, the line `<sentinel> PASS`; the build directory goes when the verdict is read.
+#
+# Boot + console-sentinel verdict. scripts/qemu-arm.sh gives the closed guest a
+# clock that counts instructions (-icount, sleep=off), so its timeline is the
+# same on every run; kill qemu as soon as the verdict line appears (the image
+# idles after, no semihosting exit) with a wall-clock backstop the caller names.
+#
+# The early-break pattern (for zephyr-app `^ZEPHYR-WZ `) is a deliberate line-anchored PREFIX
+# of BOTH the C main's outcome lines (`ZEPHYR-WZ PASS` / `ZEPHYR-WZ FAIL …`,
+# main.c) — it only ENDS the wait once either verdict is fully printed; the
+# narrow anchored grep below is what DECIDES. Both greps are `-E '^…'`
+# start-anchored so a mid-write partial line or an interleaved log line cannot
+# produce a false verdict; the verdict grep ends with `[[:space:]]*$` (NOT a
+# bare `$`) because the QEMU serial console emits CRLF — the line is
+# `ZEPHYR-WZ PASS\r`, so a bare `$` would FALSE-FAIL on the trailing \r. If
+# the C sentinel prefix is ever renamed, update BOTH patterns in lockstep.
+# Each caller's poll stays inside its backstop (zephyr-app: 350×0.1s inside
+# 40s); the loopback round trip completes in well under a second of
+# guest time, so the margin is large even on a slow/loaded runner.
+#
+# Each image's sentinel is its own (`ZEPHYR-WZ`, `ZEPHYR-WZ-TLS`, `ZEPHYR-WZ-ADMIN-TLS`) and
+# the wait pattern is the sentinel and a space, so no image's verdict can end another's wait.
+_qz_boot_sentinel() {
+    local app="$1" build_dir="$2" sentinel="$3" backstop="$4" polls="$5"
+    local qlog qpid rc=0
+    if ! qlog="$(_runci_lane_mktemp)"; then
+        rm -rf "$build_dir"
         return 1
     fi
-
-    # Boot + console-sentinel verdict. scripts/qemu-arm.sh gives the closed guest a
-    # clock that counts instructions (-icount, sleep=off), so its timeline is the
-    # same on every run; kill qemu as soon as the verdict line appears (the image
-    # idles after, no semihosting exit) with a 40s wall-clock backstop.
-    #
-    # The early-break pattern `^ZEPHYR-WZ ` is a deliberate line-anchored PREFIX
-    # of BOTH the C main's outcome lines (`ZEPHYR-WZ PASS` / `ZEPHYR-WZ FAIL …`,
-    # main.c) — it only ENDS the wait once either verdict is fully printed; the
-    # narrow anchored grep below is what DECIDES. Both greps are `-E '^…'`
-    # start-anchored so a mid-write partial line or an interleaved log line cannot
-    # produce a false verdict; the verdict grep ends with `[[:space:]]*$` (NOT a
-    # bare `$`) because the QEMU serial console emits CRLF — the line is
-    # `ZEPHYR-WZ PASS\r`, so a bare `$` would FALSE-FAIL on the trailing \r. If
-    # the C sentinel prefix is ever renamed, update BOTH patterns in lockstep.
-    # The 350×0.1s (35s) poll stays inside the 40s
-    # qemu backstop; the loopback round trip completes in well under a second of
-    # guest time, so the margin is large even on a slow/loaded runner.
-    qlog="$(mktemp)"
-    timeout 40 scripts/qemu-arm.sh -cpu cortex-m3 -machine mps2-an385 -nographic \
-        -net none -kernel "$elf" >"$qlog" 2>&1 &
+    timeout "$backstop" scripts/qemu-arm.sh -cpu cortex-m3 -machine mps2-an385 -nographic \
+        -net none -kernel "$build_dir/zephyr/zephyr.elf" >"$qlog" 2>&1 &
     qpid=$!
-    for _ in $(seq 1 350); do
-        grep -qE '^ZEPHYR-WZ ' "$qlog" 2>/dev/null && break
+    for _ in $(seq 1 "$polls"); do
+        grep -qE "^$sentinel " "$qlog" 2>/dev/null && break
         kill -0 "$qpid" 2>/dev/null || break
         sleep 0.1
     done
     kill "$qpid" 2>/dev/null
     wait "$qpid" 2>/dev/null
-
-    if grep -qE '^ZEPHYR-WZ PASS[[:space:]]*$' "$qlog"; then
-        echo "  Qz run deploy/zephyr-app via mps2/an385 (mps2-an385) PASS"
+    if grep -qE "^$sentinel PASS[[:space:]]*$" "$qlog"; then
+        echo "  Qz run $app via mps2/an385 (mps2-an385) PASS"
     else
-        echo "  Qz run deploy/zephyr-app FAIL (no 'ZEPHYR-WZ PASS' console sentinel)" >&2
+        echo "  Qz run $app FAIL (no '$sentinel PASS' console sentinel)" >&2
         echo "  ── Qz: captured qemu output ──" >&2
         sed 's/^/    | /' "$qlog" >&2
-        fail=1
+        rc=1
     fi
     rm -f "$qlog"
-    rm -rf "$(dirname "$build_dir")"
+    rm -rf "$build_dir"
+    return "$rc"
+}
 
-    # The secure-listener witness (decision D12 of docs/session-lifecycle-intent.md): the same
-    # toolchain and the same board, a second image. A node on Zephyr's own sockets listens, drops
-    # a peer that is no secure channel, completes the handshake with one that is, and each end
-    # names the zid of the other end's key; a message then crosses the channel each way. Its
-    # sentinel is `ZEPHYR-WZ-TLS`, which the pattern above (`^ZEPHYR-WZ `, a space after) does not
-    # match, so neither image's verdict can end the other's wait. The handshake of two roles in
-    # software takes longer than the loopback round trip above, hence the longer backstop.
-    local tls_dir tls_elf tls_log tls_pid
-    tls_dir="$(mktemp -d)/zbuild"
-    tls_elf="$tls_dir/zephyr/zephyr.elf"
-    if ! _qz_west_build Qz deploy/zephyr-tls-loopback mps2/an385 "$tls_dir" qz-tls-loopback-west-build.log; then
-        rm -rf "$(dirname "$tls_dir")"
+# _qz_admin_node_probe <build dir>
+#
+# The product image of that node (decision D12, step 4): deploy/zephyr-admin-node as the fixed-memory
+# admin node over Zephyr's sockets, built as the board is built (overlays/qemu_admin_fixed_tls.conf),
+# with no allocator and its commanders stated by the build. A stock TLS 1.3 client (OpenSSL through
+# Python, scripts/lib/admin_tls_probe.py) dials the port QEMU forwards to it, presents a certificate
+# of its own, completes the mutual handshake, and checks that the certificate the node presented is
+# the key its READY line names. The witness above holds the verbs and the commander lists; this
+# holds the image that ships and a TLS stack that is not wz's.
+_qz_admin_node_probe() {
+    local build_dir="$1" prod_log prod_pid prod_ready="" prod_port=17448 rc=0
+    if ! prod_log="$(_runci_lane_mktemp)"; then
+        rm -rf "$build_dir"
         return 1
     fi
-    tls_log="$(mktemp)"
-    timeout 120 scripts/qemu-arm.sh -cpu cortex-m3 -machine mps2-an385 -nographic \
-        -net none -kernel "$tls_elf" >"$tls_log" 2>&1 &
-    tls_pid=$!
-    for _ in $(seq 1 1100); do
-        grep -qE '^ZEPHYR-WZ-TLS ' "$tls_log" 2>/dev/null && break
-        kill -0 "$tls_pid" 2>/dev/null || break
-        sleep 0.1
-    done
-    kill "$tls_pid" 2>/dev/null
-    wait "$tls_pid" 2>/dev/null
-    if grep -qE '^ZEPHYR-WZ-TLS PASS[[:space:]]*$' "$tls_log"; then
-        echo "  Qz run deploy/zephyr-tls-loopback via mps2/an385 (mps2-an385) PASS"
-    else
-        echo "  Qz run deploy/zephyr-tls-loopback FAIL (no 'ZEPHYR-WZ-TLS PASS' console sentinel)" >&2
-        echo "  ── Qz: captured qemu output ──" >&2
-        sed 's/^/    | /' "$tls_log" >&2
-        fail=1
-    fi
-    rm -f "$tls_log"
-    rm -rf "$(dirname "$tls_dir")"
-
-    # The admin node over Zephyr's sockets (decision D12, steps 3 and 4): the node of the slot
-    # profile with no allocator takes a secure channel from a client on the same loopback
-    # interface, learns the zid of the key the client proved, and decides its lifecycle verbs by
-    # it (a commander listed for `status` is answered for it, refused `close`, and a zid nobody
-    # listed is refused). Its sentinel is `ZEPHYR-WZ-ADMIN-TLS`, which neither pattern above matches.
-    local adm_dir adm_elf adm_log adm_pid
-    adm_dir="$(mktemp -d)/zbuild"
-    adm_elf="$adm_dir/zephyr/zephyr.elf"
-    if ! _qz_west_build Qz deploy/zephyr-admin-loopback mps2/an385 "$adm_dir" qz-admin-loopback-west-build.log; then
-        rm -rf "$(dirname "$adm_dir")"
-        return 1
-    fi
-    adm_log="$(mktemp)"
-    timeout 300 scripts/qemu-arm.sh -cpu cortex-m3 -machine mps2-an385 -nographic \
-        -net none -kernel "$adm_elf" >"$adm_log" 2>&1 &
-    adm_pid=$!
-    for _ in $(seq 1 2900); do
-        grep -qE '^ZEPHYR-WZ-ADMIN-TLS ' "$adm_log" 2>/dev/null && break
-        kill -0 "$adm_pid" 2>/dev/null || break
-        sleep 0.1
-    done
-    kill "$adm_pid" 2>/dev/null
-    wait "$adm_pid" 2>/dev/null
-    if grep -qE '^ZEPHYR-WZ-ADMIN-TLS PASS[[:space:]]*$' "$adm_log"; then
-        echo "  Qz run deploy/zephyr-admin-loopback via mps2/an385 (mps2-an385) PASS"
-    else
-        echo "  Qz run deploy/zephyr-admin-loopback FAIL (no 'ZEPHYR-WZ-ADMIN-TLS PASS' console sentinel)" >&2
-        echo "  ── Qz: captured qemu output ──" >&2
-        sed 's/^/    | /' "$adm_log" >&2
-        fail=1
-    fi
-    rm -f "$adm_log"
-    rm -rf "$(dirname "$adm_dir")"
-
-    # The product image of that node (decision D12, step 4): deploy/zephyr-admin-node as the fixed-memory
-    # admin node over Zephyr's sockets, built as the board is built (overlays/qemu_admin_fixed_tls.conf),
-    # with no allocator and its commanders stated by the build. A stock TLS 1.3 client (OpenSSL through
-    # Python, scripts/lib/admin_tls_probe.py) dials the port QEMU forwards to it, presents a certificate
-    # of its own, completes the mutual handshake, and checks that the certificate the node presented is
-    # the key its READY line names. The witness above holds the verbs and the commander lists; this
-    # holds the image that ships and a TLS stack that is not wz's.
-    local prod_dir prod_elf prod_log prod_pid prod_ready="" prod_port=17448
-    prod_dir="$(mktemp -d)/zbuild"
-    prod_elf="$prod_dir/zephyr/zephyr.elf"
-    if ! _qz_west_build Qz deploy/zephyr-admin-node mps2/an385 "$prod_dir" qz-admin-node-fixed-tls-west-build.log \
-        -- -DEXTRA_CONF_FILE=overlays/qemu_admin_fixed_tls.conf; then
-        rm -rf "$(dirname "$prod_dir")"
-        return 1
-    fi
-    prod_log="$(mktemp)"
     timeout 400 scripts/qemu-arm.sh -cpu cortex-m3 -machine mps2-an385 -nographic -monitor none -serial stdio \
         -nic "user,model=lan9118,mac=52:54:00:aa:bb:cc,hostfwd=tcp:127.0.0.1:${prod_port}-10.0.2.15:7448" \
-        -kernel "$prod_elf" >"$prod_log" 2>&1 &
+        -kernel "$build_dir/zephyr/zephyr.elf" >"$prod_log" 2>&1 &
     prod_pid=$!
     for _ in $(seq 1 1800); do
         prod_ready="$(tr -d '\r' <"$prod_log" | grep -E '^ZEPHYR-WZ-ADMIN READY ' | head -n 1)"
@@ -29322,13 +29250,61 @@ layer_qz_zephyr_boot() {
         echo "  Qz run deploy/zephyr-admin-node (fixed-memory admin over sockets, secure channel) FAIL (no READY line, or the probe's verdict above)" >&2
         echo "  ── Qz: captured qemu output ──" >&2
         sed 's/^/    | /' "$prod_log" >&2
-        fail=1
+        rc=1
     fi
     kill "$prod_pid" 2>/dev/null
     wait "$prod_pid" 2>/dev/null
     rm -f "$prod_log"
-    rm -rf "$(dirname "$prod_dir")"
-    return "$fail"
+    rm -rf "$build_dir"
+    return "$rc"
+}
+
+layer_qz_zephyr_boot() {
+    local rc qz
+    _qz_toolchain thumbv7m-none-eabi qemu && rc=0 || rc=$?
+    [[ "$rc" -eq 10 ]] && return 0
+    [[ "$rc" -ne 0 ]] && return 1
+    qz="$(_runci_lane_mktemp -d)" || return 1
+
+    _runci_legs_open Qz || return 1
+    # R3441 (one Kconfig interpreter, pinned) -- the Kconfig interpreter the host
+    # tools pin and the one this Zephyr tree runs give the same configuration from the same
+    # tree and inputs (the defaults and every registered profile). This lane is where a Zephyr
+    # tree is: it provisions the pinned one, and a job that arms the lane arms both.
+    _runci_leg kconfiglib -- bash scripts/provision-kconfiglib.sh
+    _runci_leg kconfig-equivalence --after kconfiglib -- _qz_kconfig_equivalence
+
+    _runci_leg app.build -- _qz_west_build Qz deploy/zephyr-app mps2/an385 "$qz/app" qz-west-build.log
+    _runci_leg app.boot --after app.build -- _qz_boot_sentinel deploy/zephyr-app "$qz/app" ZEPHYR-WZ 40 350
+
+    # The secure-listener witness (decision D12 of docs/session-lifecycle-intent.md): the same
+    # toolchain and the same board, a second image. A node on Zephyr's own sockets listens, drops
+    # a peer that is no secure channel, completes the handshake with one that is, and each end
+    # names the zid of the other end's key; a message then crosses the channel each way. Its
+    # sentinel is `ZEPHYR-WZ-TLS`, which the pattern above (`^ZEPHYR-WZ `, a space after) does not
+    # match, so neither image's verdict can end the other's wait. The handshake of two roles in
+    # software takes longer than the loopback round trip above, hence the longer backstop.
+    _runci_leg tls.build -- \
+        _qz_west_build Qz deploy/zephyr-tls-loopback mps2/an385 "$qz/tls" qz-tls-loopback-west-build.log
+    _runci_leg tls.boot --after tls.build -- \
+        _qz_boot_sentinel deploy/zephyr-tls-loopback "$qz/tls" ZEPHYR-WZ-TLS 120 1100
+
+    # The admin node over Zephyr's sockets (decision D12, steps 3 and 4): the node of the slot
+    # profile with no allocator takes a secure channel from a client on the same loopback
+    # interface, learns the zid of the key the client proved, and decides its lifecycle verbs by
+    # it (a commander listed for `status` is answered for it, refused `close`, and a zid nobody
+    # listed is refused). Its sentinel is `ZEPHYR-WZ-ADMIN-TLS`, which neither pattern above matches.
+    _runci_leg admin-loopback.build -- _qz_west_build Qz deploy/zephyr-admin-loopback mps2/an385 \
+        "$qz/admin-loopback" qz-admin-loopback-west-build.log
+    _runci_leg admin-loopback.boot --after admin-loopback.build -- \
+        _qz_boot_sentinel deploy/zephyr-admin-loopback "$qz/admin-loopback" ZEPHYR-WZ-ADMIN-TLS 300 2900
+
+    # The product image of that node, probed by a stock TLS 1.3 client (`_qz_admin_node_probe`).
+    _runci_leg admin-node.build -- _qz_west_build Qz deploy/zephyr-admin-node mps2/an385 \
+        "$qz/admin-node" qz-admin-node-fixed-tls-west-build.log \
+        -- -DEXTRA_CONF_FILE=overlays/qemu_admin_fixed_tls.conf
+    _runci_leg admin-node.probe --after admin-node.build -- _qz_admin_node_probe "$qz/admin-node"
+    _runci_legs_close
 }
 
 # ─── Layer Qza — a stock zenohd reconfigures the ZEPHYR admin node ───
