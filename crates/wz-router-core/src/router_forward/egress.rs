@@ -552,7 +552,8 @@ impl<L: RouterLocks> Queues<L> {
 ///    one destination's takes the data queue first and the control queue second;
 /// 2. [`holding`](Self::holding), a leaf under a queue;
 /// 3. [`gated`](Self::gated), which no thread holds while it takes a queue: a pass that has to read
-///    the queues reads them first and takes `gated` after.
+///    the queues reads them first and takes `gated` after;
+/// 4. [`held_copy`](Self::held_copy), a leaf, taken under a queue only to be let go of.
 ///
 /// The counts are gauges and counters (`Relaxed`, see [`crate::counter`]): they are read for the
 /// capacity report and for a gate that every message that finds a budget reached asserts again, so a
@@ -577,6 +578,10 @@ pub(super) struct Credit<L: RouterEngine> {
     abandoned: Counter,
     /// Destinations closed for not taking a held message within `wait_before_close`.
     closed: Counter,
+    /// The counted copy of the bytes of the last fan-out a face held the Put of, under that
+    /// fan-out's number, and the payload bytes it is counted at ([`OnTables::held_share`]): kept
+    /// for the faces of the fan-out held after the first, and let go of once nothing is held.
+    held_copy: L::Lock<Option<(u64, Arc<EncodedPush>, usize)>>,
     /// Told, with a stored permit, when a link the router holds messages for has room, so that
     /// the loop sends them then and not at its next tick ([`RouterInbound::wake_signal`](crate::router_inbound::RouterInbound::wake_signal)).
     loop_wake: Arc<L::Wake>,
@@ -623,6 +628,7 @@ impl<L: RouterEngine> Default for Credit<L> {
             released: Counter::new(),
             abandoned: Counter::new(),
             closed: Counter::new(),
+            held_copy: L::mutex(None),
             loop_wake,
             room_waker,
             #[cfg(test)]
@@ -831,6 +837,31 @@ impl<
         C: TablesHold<Tables<F, L>>,
     > OnTables<'_, T, F, L, C>
 {
+    /// The bytes of `carrier`'s fan-out, `encoded`, as a destination that holds its Put shares
+    /// them: one counted copy for every face of the fan-out that holds it, made for the first, and
+    /// the payload bytes the Put is counted at ([`wz_session_core::encoded_push::RelayPush::payload_len`]). The copy is kept with
+    /// the credit under the fan-out's number ([`SharedCarrier::held_id`]) and not on the carrier,
+    /// so a fan-out no face holds carries and drops nothing for it; one is kept, the last fan-out's,
+    /// since a fan-out holds its faces one after another.
+    fn held_share(
+        &self,
+        carrier: &SharedCarrier<'_>,
+        encoded: &EncodedPush,
+    ) -> (Arc<EncodedPush>, usize) {
+        let id = carrier.held_id();
+        L::with(&self.credit.held_copy, |kept| {
+            if let Some((kept_id, bytes, payload)) = kept.as_ref() {
+                if *kept_id == id {
+                    return (Arc::clone(bytes), *payload);
+                }
+            }
+            let bytes = Arc::new(encoded.clone());
+            let payload = carrier.relay().payload_len();
+            *kept = Some((id, Arc::clone(&bytes), payload));
+            (bytes, payload)
+        })
+    }
+
     /// Send `msg` to destination `dest` without waiting, or hold it for when there is room.
     pub(super) fn credited_send(
         &self,
@@ -910,7 +941,9 @@ impl<
         let spliced = carrier.spliced_to(encoded, face.runtime, || self.note_named_head());
         if behind_held(face, Lane::Data) && !self.offered_room(dest, face, Lane::Data) {
             let body = match spliced {
-                Some(spliced) => HeldBody::Shared(HeldShare::of(carrier.counted(), spliced)),
+                Some(spliced) => {
+                    HeldBody::Shared(HeldShare::of(self.held_share(carrier, encoded), spliced))
+                }
                 None => {
                     let Some(msg) = message() else {
                         return Credited::Refused;
@@ -938,7 +971,7 @@ impl<
         match unsent {
             // Held as the bytes every face of the fan-out shares, not as a message of its own.
             UnsentShared::NoRoom => {
-                let share = HeldShare::of(carrier.counted(), spliced);
+                let share = HeldShare::of(self.held_share(carrier, encoded), spliced);
                 self.hold_and_recheck(
                     dest,
                     face,
@@ -1273,7 +1306,13 @@ impl<
                 id.0,
                 peer_label(face.peer_zid)
             );
-            L::with(&self.credit.holding, |holding| holding.remove(&id));
+            let none_held = L::with(&self.credit.holding, |holding| {
+                holding.remove(&id);
+                holding.is_empty()
+            });
+            if none_held {
+                L::with(&self.credit.held_copy, |kept| *kept = None);
+            }
             // Nothing held, so nothing to be told: the writer stops paying for the call.
             face.runtime.actions.watch_link_room(None);
         }
@@ -1589,6 +1628,15 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             ),
         }
         self
+    }
+
+    /// How many keep the counted copy the credit keeps of the last held fan-out's bytes: the credit
+    /// and each held entry that shares it; `None` while it keeps none.
+    #[cfg(test)]
+    pub(super) fn egress_held_copy_keepers(&self) -> Option<usize> {
+        L::with(&self.credit.held_copy, |kept| {
+            kept.as_ref().map(|(_, bytes, _)| Arc::strong_count(bytes))
+        })
     }
 
     /// What the held messages cost together, in bytes: the pool [`EgressBudget::pool_bytes`]

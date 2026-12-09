@@ -21,7 +21,8 @@
 
 use crate::face_io::FaceIo;
 use crate::router_engine::RouterEngine;
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
+use std::sync::atomic::AtomicU64;
 use std::sync::Weak;
 
 #[cfg(feature = "shared-key-ids")]
@@ -148,7 +149,7 @@ impl<'a> LiteralPush<'a> {
 pub(super) struct SharedCarrier<'a> {
     relay: RelayPush<'a>,
     copy: OnceCell<Option<LiteralPush<'static>>>,
-    encoded: OnceCell<FanoutBytes>,
+    encoded: OnceCell<EncodedPush>,
     /// Whether the faces are sent the shared bytes, per channel (best effort, reliable).
     shared: [OnceCell<bool>; 2],
     /// Whether the faces no lane holds the Put for are sent the shared bytes all the same.
@@ -157,15 +158,14 @@ pub(super) struct SharedCarrier<'a> {
     /// it, made for the first of them.
     #[cfg(feature = "shared-key-ids")]
     named: OnceCell<NamedHead>,
+    /// The number the fan-out is known by to the faces that hold its Put ([`Self::held_id`]), 0
+    /// until the first of them asks. A number and not the held copy itself, so that a fan-out no
+    /// face holds drops what it dropped before faces held a share of it.
+    held_id: Cell<u64>,
 }
 
-/// A fan-out's bytes and, kept with them, their counted copy and the Put's payload bytes, made
-/// for the first face that holds the Put ([`SharedCarrier::counted`]). Kept in the one cell the
-/// encoding is made in, so a fan-out no face holds drops no more than its bytes.
-struct FanoutBytes {
-    encoded: EncodedPush,
-    counted: OnceCell<(Arc<EncodedPush>, usize)>,
-}
+/// The numbers [`SharedCarrier::held_id`] gives, one a fan-out that a face holds the Put of.
+static NEXT_HELD_ID: AtomicU64 = AtomicU64::new(1);
 
 impl<'a> SharedCarrier<'a> {
     /// The fan-out of `leaf`, the received Put as a leaf is sent it.
@@ -178,7 +178,18 @@ impl<'a> SharedCarrier<'a> {
             unheld: OnceCell::new(),
             #[cfg(feature = "shared-key-ids")]
             named: OnceCell::new(),
+            held_id: Cell::new(0),
         }
+    }
+
+    /// The number no other fan-out of this process is known by, given on the first call: what a
+    /// face that holds the Put finds the fan-out's shared copy under ([`OnTables::held_share`]).
+    pub(super) fn held_id(&self) -> u64 {
+        if self.held_id.get() == 0 {
+            self.held_id
+                .set(NEXT_HELD_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        }
+        self.held_id.get()
     }
 
     /// What a send reads of the carrier besides its bytes: its QoS, whether its payload may name
@@ -225,30 +236,10 @@ impl<'a> SharedCarrier<'a> {
 
     /// The carrier's bytes, encoded on the first call; `on_encode` runs then and on no other call.
     pub(super) fn encoded(&self, on_encode: impl FnOnce()) -> &EncodedPush {
-        &self.bytes(on_encode).encoded
-    }
-
-    fn bytes(&self, on_encode: impl FnOnce()) -> &FanoutBytes {
         self.encoded.get_or_init(|| {
             on_encode();
-            FanoutBytes {
-                encoded: self.relay.encode(),
-                counted: OnceCell::new(),
-            }
+            self.relay.encode()
         })
-    }
-
-    /// The carrier's bytes ([`Self::encoded`]) in one counted buffer, for a face that holds the
-    /// Put until its link has room, and the payload bytes the Put is counted at
-    /// ([`RelayPush::payload_len`]): made once for the fan-out, on the first face that holds it,
-    /// and shared by every later one. A fan-out no face holds makes and reads neither, so the path
-    /// where every link has room asks for nothing more than the encoding.
-    pub(super) fn counted(&self) -> (Arc<EncodedPush>, usize) {
-        let bytes = self.bytes(|| {});
-        let (shared, payload) = bytes
-            .counted
-            .get_or_init(|| (Arc::new(bytes.encoded.clone()), self.relay.payload_len()));
-        (Arc::clone(shared), *payload)
     }
 
     /// `encoded`, the carrier's bytes, as the face of `runtime` is sent them: under the head of
@@ -545,23 +536,17 @@ mod tests {
         assert_eq!(encodes.get(), 1, "one encode for three asks");
     }
 
-    /// Every face that holds a fan-out's Put shares one counted copy of its bytes, counted at the
-    /// Put's payload, and a delete at none. Turned red by a copy made per face, or a payload read
-    /// off the encoding rather than the Put.
+    /// A fan-out is given its number once, on the first ask, and no other fan-out is given it.
+    /// Turned red by a number given again on each ask, or one two fan-outs share.
     #[test]
-    fn a_held_fan_out_shares_one_counted_copy_at_its_payload() {
-        let push = build_push_literal("demo/a", b"payload").expect("build literal push");
+    fn a_fan_out_is_numbered_once_and_alone() {
+        let push = build_push_literal("demo/a", b"x").expect("build literal push");
         let carrier = SharedCarrier::new(RelayPush::leaf(&push, "demo/a").expect("a literal key"));
-        let encoded = carrier.encoded(|| {});
-        let (first, payload) = carrier.counted();
-        let (second, again) = carrier.counted();
-        assert!(Arc::ptr_eq(&first, &second), "one copy for every face");
-        assert_eq!(first.as_bytes(), encoded.as_bytes());
-        assert_eq!((payload, again), (b"payload".len(), b"payload".len()));
-
-        let del = wz_session_core::push_build::build_push_del_literal("demo/a").expect("a delete");
-        let carrier = SharedCarrier::new(RelayPush::leaf(&del, "demo/a").expect("a literal key"));
-        assert_eq!(carrier.counted().1, 0, "a delete carries no payload");
+        let other = SharedCarrier::new(RelayPush::leaf(&push, "demo/a").expect("a literal key"));
+        let id = carrier.held_id();
+        assert_ne!(id, 0, "0 is the number of a fan-out no face holds");
+        assert_eq!(carrier.held_id(), id, "asked again, the same number");
+        assert_ne!(other.held_id(), id, "another fan-out, another number");
     }
 
     /// A carrier asks whether its faces share its bytes once per channel however many faces ask,
