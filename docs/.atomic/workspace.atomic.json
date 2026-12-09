@@ -14505,6 +14505,28 @@
         "Read the first C1 hosted run's time against the job's 1800 s.",
         "Fourteen pending tests wait for clock and link injection."
       ]
+    },
+    "Round 4990": {
+      "decision_summary": "Two lane branches land as one batch on main.\nThree push-tier lanes keep going after a red leg and report every leg.\nThe S1 and S4 rows of the size budget are read again on the landed code.",
+      "changes_bullets": [
+        "legs-push-a-1209: C1i, C1ca and C1bv run their checks as ledger legs.",
+        "legs-push-a-1209: only the C1bv host leg waits for the cdylib leg.",
+        "sdecl-1209: win-budget S1 and S4 rows rewritten from cae3e0e06 readings."
+      ],
+      "verification_bullets": [
+        "legs-push-a-1209: shellcheck of run-ci.sh and fifteen static gates pass.",
+        "sdecl-1209: thirteen static gates pass on the docs commit.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "P2b and P2c move the remaining push-tier lanes onto ledger legs.",
+        "The size closure table for C01 is in progress."
+      ]
     }
   },
   "inventory_entries": {
