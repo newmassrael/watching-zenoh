@@ -4563,6 +4563,18 @@ pub mod common {
         /// the handshake agreed it; the Init and the Open go before, and their cookie can be wider
         /// than a small batch (zenoh-pico writes its OpenSyn whole over a batch of 64), so a leg
         /// that holds a sender to the negotiated size reads these.
+        ///
+        /// Both upstreams draw that line. zenoh runs the handshake at the link's own bound
+        /// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+        /// `let mtu = link.get_mtu();`) and sizes the established link to the batch only after
+        /// the Open (same file @ `mtu: state.transport.batch_size,`); zenoh-pico writes each
+        /// handshake message into a buffer of its default unicast batch
+        /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+        /// `uint16_t mtu = (zl->_mtu < Z_BATCH_UNICAST_SIZE) ? zl->_mtu : Z_BATCH_UNICAST_SIZE;`)
+        /// and gives the open transport buffers of the agreed batch
+        /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+        /// `size_t zbuf_size = param->_batch_size;`). On the open link the batch is both the
+        /// sender's bound and the receiver's buffer.
         pub fn session_batch_lengths(&self, side: Side) -> Vec<usize> {
             self.recording
                 .lock()
