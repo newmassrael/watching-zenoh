@@ -445,6 +445,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map_err(ArenaRefused::Lend)
     }
 
+    /// The tables of the ports the config lists, a row of each for each port, lent by the arena as
+    /// the plan laid them out (`crate::arena::ArenaPlan::lay_port_rows`).
+    #[cfg(feature = "listen")]
+    pub(in crate::engine) fn port_tables(
+        &mut self,
+    ) -> Result<PortTables<ListenerOf<L>, crate::StatePolicy>, ArenaRefused> {
+        let rows = self.endpoints().listens();
+        PortTables::lent(self.arena().arena_mut(), rows).map_err(ArenaRefused::Lend)
+    }
+
     /// The session's runtime and its local set, made with `tables` over `clock` in the span the
     /// lend lent the runtime: nothing of them is of the heap. The span is taken by the first ask;
     /// a span short of the runtime, or one taken already, is what the arena had left.

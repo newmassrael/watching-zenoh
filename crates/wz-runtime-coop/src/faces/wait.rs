@@ -213,8 +213,12 @@ impl WaitRoom {
     }
 }
 
-impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: CountKind>
-    LinkSupervisor<L, F, N>
+impl<
+        L: SessionLinks<N>,
+        F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>,
+        N: CountKind,
+        S: SeqsGrow,
+    > LinkSupervisor<L, F, N, S>
 {
     /// What a read waits for, for at most `most` milliseconds: the input of every link that
     /// holds none already and gives a wait, a connection on every port that gives one, and

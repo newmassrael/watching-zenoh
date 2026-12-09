@@ -24,7 +24,9 @@ use core::ops::Deref;
 use core::task::Waker;
 
 use wz_session_core::bounded::Static;
-use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, Storage};
+use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, SeqsGrow, Storage};
+#[cfg(feature = "listen")]
+use wz_session_core::bounded::{Arena, LendRefused, TableLender};
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::driver_loop::DriverOutcome;
@@ -2699,6 +2701,98 @@ struct Unbound {
     at_us: u64,
 }
 
+/// The rows a session's ports are kept in ([`LinkSupervisor::init_at`]), a row for each port the
+/// configuration lists, and where the open listens again behind it (`listen-in-background`), a row
+/// for each such port to listen on again: of the storage `P` of the session's own state, as its
+/// endpoints' texts are ([`EndpointTexts`]). Rows the open lent ([`Lent`], [`Self::lent`]),
+/// laid out with its plan, so a port the session listens on takes nothing of the allocator; or,
+/// where the session's tables take their memory on use ([`OnUse`]), rows of the allocator counted
+/// to the ports it lists and taken at the first ([`Self::counted`]). `Default` is a table of no
+/// row lent, or one counted to the build's bound, [`ENDPOINT_TEXT_ROWS`].
+#[cfg(feature = "listen")]
+pub struct PortTables<T, P: Storage = OnUse> {
+    listeners: BoundedVec<Listening<T>, ENDPOINT_TEXT_ROWS, P>,
+    #[cfg(feature = "listen-in-background")]
+    unbound: BoundedVec<Unbound, ENDPOINT_TEXT_ROWS, P>,
+}
+
+#[cfg(feature = "listen")]
+impl<T, P: Storage> Default for PortTables<T, P> {
+    fn default() -> Self {
+        Self {
+            listeners: BoundedVec::default(),
+            #[cfg(feature = "listen-in-background")]
+            unbound: BoundedVec::default(),
+        }
+    }
+}
+
+#[cfg(feature = "listen")]
+impl<T> PortTables<T, OnUse> {
+    /// The rows of `rows` ports, taken of the allocator at the first port kept in either table.
+    pub const fn counted(rows: usize) -> Self {
+        Self {
+            listeners: BoundedVec::counted(rows),
+            #[cfg(feature = "listen-in-background")]
+            unbound: BoundedVec::counted(rows),
+        }
+    }
+}
+
+/// The bytes the tables of `rows` ports whose rows of each table take `row_bytes` take in an
+/// arena, as [`PortTables::lent`] lends them: a span of each table, none for a row of no bytes.
+/// What a plan that knows the rows' bytes and not their type lays out. `None` past the address
+/// space.
+#[cfg(feature = "listen")]
+pub const fn lent_port_bytes(rows: usize, row_bytes: [usize; 2]) -> Option<usize> {
+    let [listening, unbound] = row_bytes;
+    let listening = match Arena::stride_bytes(rows, listening) {
+        Some(bytes) => bytes,
+        None => return None,
+    };
+    if unbound == 0 {
+        return Some(listening);
+    }
+    match Arena::stride_bytes(rows, unbound) {
+        Some(bytes) => listening.checked_add(bytes),
+        None => None,
+    }
+}
+
+/// The bytes of a row of the ports to listen on again (`listen-in-background`); none in a build
+/// that listens on none again.
+#[cfg(feature = "listen-in-background")]
+const UNBOUND_ROW_BYTES: usize = core::mem::size_of::<Unbound>();
+#[cfg(all(feature = "listen", not(feature = "listen-in-background")))]
+const UNBOUND_ROW_BYTES: usize = 0;
+
+#[cfg(feature = "listen")]
+impl<T> PortTables<T, Lent> {
+    /// The bytes of one port's row of each table, in the order [`Self::lent`] lends them: what
+    /// a plan lays a table of out for each port, a table of rows of no bytes laid out as none.
+    pub const ROW_BYTES: [usize; 2] = [core::mem::size_of::<Listening<T>>(), UNBOUND_ROW_BYTES];
+
+    /// The bytes the tables of `rows` ports take in an arena ([`lent_port_bytes`] of
+    /// [`Self::ROW_BYTES`]). `None` past the address space.
+    pub const fn lent_bytes(rows: usize) -> Option<usize> {
+        lent_port_bytes(rows, Self::ROW_BYTES)
+    }
+
+    /// The tables of `rows` ports, lent by `arena` as [`Self::lent_bytes`] counts them, the
+    /// listening ports' first: refused past what the arena has left.
+    pub fn lent(arena: &mut Arena, rows: usize) -> Result<Self, LendRefused> {
+        let mut lend = TableLender::new(arena);
+        let listeners = lend.table(rows);
+        #[cfg(feature = "listen-in-background")]
+        let unbound = lend.table(rows);
+        lend.finish().map(|()| Self {
+            listeners,
+            #[cfg(feature = "listen-in-background")]
+            unbound,
+        })
+    }
+}
+
 /// Where a port the session holds stands ([`Listening::state`]).
 #[cfg(feature = "listen")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3193,12 +3287,12 @@ where
 /// A session's faces, dials and ports over the network `L`, each face kept as the session's
 /// record `F` at a place of its own in the table `P`. The first place is the dial role's face's,
 /// which is never taken out.
-pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
+pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask, S: Storage = OnUse> {
     links: L,
-    /// The ports the session listens on, one row for each endpoint the configuration lists
-    /// ([`Self::count_ports`]), taken of the allocator at the first port and never grown.
+    /// The ports the session listens on, one row for each endpoint the configuration lists, of
+    /// the storage `S` of the session's own state ([`PortTables`]): never grown.
     #[cfg(feature = "listen")]
-    listeners: BoundedVec<Listening<L::Listener>, ENDPOINT_TEXT_ROWS, OnUse>,
+    listeners: BoundedVec<Listening<L::Listener>, ENDPOINT_TEXT_ROWS, S>,
     /// Whether the ports are held ([`Self::hold_ports`]): no connection is taken off them and no
     /// wait names them, so a connection that arrives meanwhile waits on its port.
     #[cfg(feature = "listen")]
@@ -3212,7 +3306,7 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
     /// The ports the open could not listen on and listens on again behind it, each with no
     /// listener until one opens ([`Self::listen_again_at`]).
     #[cfg(feature = "listen-in-background")]
-    unbound: BoundedVec<Unbound, ENDPOINT_TEXT_ROWS, OnUse>,
+    unbound: BoundedVec<Unbound, ENDPOINT_TEXT_ROWS, S>,
     next_face: FaceId,
     /// How often a face or a port was reached to be changed, or a port came to be asked: what a
     /// session that moved its links on compares, to move them again only once one may have
@@ -3244,9 +3338,10 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
     /// it, which each step makes, does not count. Wraps; only its change is read.
     generation: u64,
     /// The record each face is kept as, which the session's table of its faces holds and each
-    /// method that reads a face is handed ([`FacePlaces`]), and how its links' handles are counted
-    /// (`N`), which a build without `listen` names in no field: the supervisor names both.
-    records: core::marker::PhantomData<fn() -> (F, N)>,
+    /// method that reads a face is handed ([`FacePlaces`]), how its links' handles are counted
+    /// (`N`) and the storage of its ports' rows (`S`), which a build without `listen` names in no
+    /// field: the supervisor names all three.
+    records: core::marker::PhantomData<fn() -> (F, N, S)>,
     /// `resource-snapshot` — what the links let go of had counted when they went, retired in the
     /// step that lets each go, so the session's reading never falls when a link does
     /// ([`Self::message_reading`]).
@@ -3255,23 +3350,51 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
 }
 
 impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: CountKind>
-    LinkSupervisor<L, F, N>
+    LinkSupervisor<L, F, N, OnUse>
+{
+    /// Hold a row for each of the `rows` ports a session whose tables take their memory on use
+    /// lists, before it listens on the first; until then the build's bound,
+    /// [`ENDPOINT_TEXT_ROWS`]. A supervisor that listens already keeps its rows.
+    #[cfg(feature = "listen")]
+    pub fn count_ports(&mut self, rows: usize) {
+        if self.listeners.is_empty() {
+            self.listeners = BoundedVec::counted(rows);
+        }
+    }
+}
+
+impl<
+        L: SessionLinks<N>,
+        F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>,
+        N: CountKind,
+        S: SeqsGrow,
+    > LinkSupervisor<L, F, N, S>
 {
     /// The supervisor of a session's faces over `links`. The faces are the session's table's,
-    /// handed to each method that reads them; the ports are the open's, taken as it listens
-    /// (`listen`); the buffer a read gathers its waits in is the reader's ([`WaitRoom`]). Faces
-    /// taken after the dial role's are numbered from 1.
+    /// handed to each method that reads them; the ports' rows are none lent, or, where the tables
+    /// take their memory on use, a row for each of the build's endpoints, until the open gives its
+    /// own ([`Self::init_at`], `listen`); the buffer a read gathers its waits in is the reader's
+    /// ([`WaitRoom`]). Faces taken after the dial role's are numbered from 1.
     pub fn new(links: L) -> Self {
+        Self::over(
+            links,
+            #[cfg(feature = "listen")]
+            PortTables::default(),
+        )
+    }
+
+    /// The supervisor of [`Self::new`], its ports kept in `ports`.
+    fn over(links: L, #[cfg(feature = "listen")] ports: PortTables<L::Listener, S>) -> Self {
         Self {
             links,
             #[cfg(feature = "listen")]
-            listeners: BoundedVec::counted(ENDPOINT_TEXT_ROWS),
+            listeners: ports.listeners,
             #[cfg(feature = "listen")]
             ports_held: false,
             #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
             port_waker: None,
             #[cfg(feature = "listen-in-background")]
-            unbound: BoundedVec::counted(ENDPOINT_TEXT_ROWS),
+            unbound: ports.unbound,
             next_face: 1,
             moves: 0,
             generation: 0,
@@ -3289,15 +3412,26 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         }
     }
 
-    /// [`Self::new`] written at `place`, where it stays.
+    /// [`Self::new`] written at `place`, where it stays, its ports kept in `ports`: the rows the
+    /// open lent, or counted to the ports it lists (`listen`).
     ///
     /// # Safety
     /// `place` is aligned and valid for writes of a supervisor, and reached by nothing else during
     /// the call.
-    pub unsafe fn init_at(place: *mut Self, links: L) {
+    pub unsafe fn init_at(
+        place: *mut Self,
+        links: L,
+        #[cfg(feature = "listen")] ports: PortTables<L::Listener, S>,
+    ) {
         // SAFETY: the caller's contract: the place is aligned and valid for writes of a whole
         // supervisor, written once.
-        unsafe { place.write(Self::new(links)) }
+        unsafe {
+            place.write(Self::over(
+                links,
+                #[cfg(feature = "listen")]
+                ports,
+            ))
+        }
     }
 
     /// The network the links are opened on.
@@ -3533,21 +3667,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         self.links.begin_dial_on(peer, carrier)
     }
 
-    /// Hold a row for each of the `rows` ports the session's configuration lists, as the open
-    /// counts them before it listens on the first; until then the build's bound,
-    /// [`ENDPOINT_TEXT_ROWS`]. A supervisor that listens already keeps its rows.
-    #[cfg(feature = "listen")]
-    pub fn count_ports(&mut self, rows: usize) {
-        if self.listeners.is_empty() {
-            self.listeners = BoundedVec::counted(rows);
-        }
-    }
-
     /// Listen on `at`, read from `text`, the port in `row` of the list the session listens on,
     /// whose links are stated for the endpoint in row `endpoint` of the session's texts when the
     /// session states one. The stack is handed the text (`SessionLinks::open_listener_for`).
-    /// [`LinkOpenError::Exhausted`], the stack not asked, when every row the ports were counted
-    /// ([`Self::count_ports`]) holds one, or the allocator has no room for the rows.
+    /// [`LinkOpenError::Exhausted`], the stack not asked, when every row the ports were given
+    /// ([`PortTables`]) holds one, or the allocator has no room for the rows.
     #[cfg(feature = "listen")]
     pub fn listen(
         &mut self,
@@ -3582,7 +3706,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     }
 
     /// Whether the port in `row` has a row to be kept in: the row it already holds where it is
-    /// listened on again, or a new one the ports were counted ([`Self::count_ports`]).
+    /// listened on again, or a new one of the rows the ports were given ([`PortTables`]).
     #[cfg(feature = "listen")]
     fn room_for_port(&mut self, row: usize) -> bool {
         self.listeners.iter().any(|listening| listening.row == row) || self.listeners.make_room()
@@ -11461,6 +11585,66 @@ mod tests {
             "a third port has no row"
         );
         assert_eq!(faces.links.listening().count(), 2, "the two ports stay");
+    }
+
+    /// The ports' rows a session's open lends are the arena's, as many as it lent and of the bytes
+    /// its plan lays out for them (`PortTables::lent_bytes`): a port past them is refused, the
+    /// stack not asked, and the ports listened on stay; an arena short of those bytes refuses the
+    /// lend. CONTROL: each port the rows hold is listened on. Turned red by tables lent other than
+    /// as the plan counts them (`PortTables::lent`, `lent_port_bytes`), or a supervisor of lent
+    /// rows that keeps a port past them.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_port_past_the_rows_the_open_lent_is_refused() {
+        use core::ptr::NonNull;
+
+        #[repr(C, align(16))]
+        struct Memory([u8; 1024]);
+
+        let bytes = PortTables::<Empty, Lent>::lent_bytes(2).expect("two rows' bytes");
+        assert!(
+            bytes > 0 && bytes <= 1024,
+            "CONTROL: the rows fit the memory"
+        );
+        let mut memory = Memory([0; 1024]);
+        let at = || Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)));
+        {
+            // SAFETY: the memory is aligned as an arena's spans start, 1024 bytes long, used by
+            // nothing else, and outlives the arena and the supervisor, dropped at this block's end.
+            let mut arena = unsafe { Arena::over(NonNull::from(&mut memory).cast::<u8>(), 1024) };
+            let ports =
+                PortTables::<Empty, Lent>::lent(&mut arena, 2).expect("the memory holds them");
+            assert_eq!(
+                arena.high_water(),
+                bytes,
+                "the lend takes what the plan lays out"
+            );
+            let mut links: LinkSupervisor<Ports, TestFace, OneTask, Lent> =
+                LinkSupervisor::over(Ports(Rc::new(Cell::new(0)), true), ports);
+            assert_eq!(
+                links.listen(at(), "", 0, None),
+                Ok(()),
+                "CONTROL: the first port"
+            );
+            assert_eq!(
+                links.listen(at(), "", 1, None),
+                Ok(()),
+                "CONTROL: the second port"
+            );
+            assert_eq!(
+                links.listen(at(), "", 2, None),
+                Err(LinkOpenError::Exhausted),
+                "a third port has no row"
+            );
+            assert_eq!(links.listening().count(), 2, "the two ports stay");
+        }
+        // SAFETY: as above, the supervisor of the first lend dropped; the arena is one byte short
+        // of the rows.
+        let mut short = unsafe { Arena::over(NonNull::from(&mut memory).cast::<u8>(), bytes - 1) };
+        assert!(
+            PortTables::<Empty, Lent>::lent(&mut short, 2).is_err(),
+            "an arena short of the rows refuses them"
+        );
     }
 
     /// A port asked only when ready is asked for a connection once a read bounded at nothing found
