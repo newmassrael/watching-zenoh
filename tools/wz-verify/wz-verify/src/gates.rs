@@ -11,6 +11,7 @@ mod tests {
     use super::{ALL, FILES};
     use crate::gate::{Origin, Reads, COMMAND};
     use regex::Regex;
+    use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
     fn every_gate_is_named_by_its_file_and_its_python_module() {
@@ -94,6 +95,104 @@ mod tests {
                 .collect()
         };
         Some((&found[1] == "true", items(2), items(3), items(4)))
+    }
+
+    /// A source of the crates, read in no run of a gate.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reads the crates' own sources, in no run of a gate"
+    )]
+    fn read(path: std::path::PathBuf) -> String {
+        std::fs::read_to_string(path).expect("a source of the crates")
+    }
+
+    /// The `&str` constants a source declares, by name.
+    fn str_consts(text: &str) -> BTreeMap<String, String> {
+        let form = Regex::new(r#"\bconst ([A-Z][A-Z0-9_]*): &(?:'static )?str =\s*"([^"\\\n]*)";"#)
+            .expect("a constant's form");
+        form.captures_iter(text)
+            .map(|c| (c[1].to_string(), c[2].to_string()))
+            .collect()
+    }
+
+    /// What a source names to its tracer as read outside the tree (`outside(<what>)`,
+    /// `elsewhere(<root>, <what>)`), each a string literal or a constant of `own`, else of
+    /// `shared`; a name spelt otherwise (a variable) is left to the hold of the gate's runs.
+    fn outside_names(
+        text: &str,
+        own: &BTreeMap<String, String>,
+        shared: &BTreeMap<String, Option<String>>,
+    ) -> BTreeSet<String> {
+        let call = Regex::new(
+            r#"(?:\.outside\(|\belsewhere\([^,()]+,)\s*([A-Za-z_][A-Za-z0-9_:]*|"[^"\\\n]*")\s*\)"#,
+        )
+        .expect("a call's form");
+        call.captures_iter(text)
+            .filter_map(|c| {
+                let what = &c[1];
+                if let Some(literal) = what.strip_prefix('"') {
+                    return Some(literal.trim_end_matches('"').to_string());
+                }
+                let name = what.rsplit("::").next().unwrap_or(what);
+                own.get(name)
+                    .cloned()
+                    .or_else(|| shared.get(name).cloned().flatten())
+            })
+            .collect()
+    }
+
+    /// A run that reads outside the tree what its port's READS does not name fails, so a form of
+    /// a gate no lane's hold runs (a flag naming a file, another tree) would fail at its first
+    /// use: every name a port's own file reads outside the tree is in its READS.
+    #[test]
+    fn every_name_a_port_reads_outside_the_tree_is_declared() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let texts: Vec<String> = FILES
+            .iter()
+            .map(|file| read(manifest.join(format!("src/gates/{file}.rs"))))
+            .collect();
+        // A constant two sources spell apart names nothing here.
+        let mut shared: BTreeMap<String, Option<String>> = BTreeMap::new();
+        let trace = read(manifest.join("../wz-corpus/src/trace.rs"));
+        for text in texts.iter().chain([&trace]) {
+            for (name, value) in str_consts(text) {
+                let entry = shared.entry(name).or_insert_with(|| Some(value.clone()));
+                if entry.as_deref() != Some(value.as_str()) {
+                    *entry = None;
+                }
+            }
+        }
+        let mut undeclared = Vec::new();
+        for ((gate, file), text) in ALL.iter().zip(FILES).zip(&texts) {
+            let Some(declared) = gate.reads() else {
+                continue;
+            };
+            for what in outside_names(text, &str_consts(text), &shared) {
+                if !declared.outside.contains(&what.as_str()) {
+                    undeclared.push(format!("{file}: {what}"));
+                }
+            }
+        }
+        // Red when a port reads outside the tree under a name its READS leaves out.
+        assert_eq!(undeclared, Vec::<String>::new());
+        let given = "const GIVEN: &str = \"the file --file names\";\n\
+                     fn f(cx: &Context) { cx.tracer().outside(GIVEN).read(p); }\n\
+                     fn g(cx: &Context) { cx.elsewhere(root, \"another tree\"); }\n\
+                     fn h(cx: &Context) { cx.tracer().outside(wz_corpus::trace::LOCATION); }\n\
+                     fn i(cx: &Context, what: &str) { cx.tracer().outside(what); }\n";
+        let names: Vec<String> = outside_names(given, &str_consts(given), &shared)
+            .into_iter()
+            .collect();
+        // Red when a constant, a literal or a shared constant goes unread, or a variable is read
+        // as a name.
+        assert_eq!(
+            names,
+            [
+                "another tree",
+                "the file --file names",
+                "the location of the tree"
+            ]
+        );
     }
 
     #[test]

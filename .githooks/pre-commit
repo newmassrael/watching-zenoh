@@ -225,27 +225,8 @@ if [[ -n "$staged_rs" ]]; then
         exit 1
     fi
     wz_fmt_scope_load ':' 'pre-commit' || exit 1
-    fmt_bad=""
-    fmt_nl=$'\n'
-    while IFS= read -r path; do
-        [[ -n "$path" ]] || continue
-        place="$(wz_fmt_place "$path")"
-        [[ -n "$place" ]] || continue
-        IFS=$'\t' read -r fmt_pkg fmt_ws <<<"$place"
-        if ! edition="$(wz_fmt_edition ':' "$fmt_pkg" "$fmt_ws")"; then
-            echo "pre-commit: cannot resolve the Rust edition for ${path} from" >&2
-            echo "  the index: $(wz_fmt_manifest_of "$fmt_pkg") inherits one that" >&2
-            echo "  $(wz_fmt_manifest_of "$fmt_ws") does not state, or a manifest" >&2
-            echo "  cannot be read. A guessed edition formats differently, so" >&2
-            echo "  this refuses rather than assumes." >&2
-            exit 1
-        fi
-        [[ "$edition" != - ]] || continue
-        if ! fmt_out="$(git show ":${path}" | rustfmt --check --edition "$edition" 2>&1)" \
-            || [[ -n "$fmt_out" ]]; then
-            fmt_bad="${fmt_bad}${fmt_bad:+$fmt_nl}${path} (edition ${edition})"
-        fi
-    done <<< "$staged_rs"
+    wz_fmt_grade ':' 'pre-commit' rustfmt <<<"$staged_rs" || exit 1
+    fmt_bad="${WZ_FMT_UNFORMATTED%$'\n'}"
     if [[ -n "$fmt_bad" ]]; then
         echo "" >&2
         echo "pre-commit: rustfmt FAIL on the bytes this commit would carry" >&2
