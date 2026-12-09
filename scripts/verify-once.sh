@@ -11,7 +11,9 @@
 #                                            from its merge base with origin/main and that
 #                                            have no pass at that digest here
 #   bash scripts/verify-once.sh --only-red   only the lanes whose latest verdict at their
-#                                            current digest is a failure
+#                                            current digest is a failure, or that this line of
+#                                            history judged at other inputs and that have no
+#                                            verdict at their current digest (a repaired lane)
 #   bash scripts/verify-once.sh --all --reason '<why>'
 #                                            every lane; refused without a reason when the
 #                                            store already judged their inputs
@@ -75,7 +77,7 @@ preflight=0
 tier="presubmit"
 
 usage() {
-    sed -n '5,32p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '5,34p' "$0" | sed 's/^# \{0,1\}//'
 }
 set_mode() {
     if [[ "$mode" != "changed" ]]; then
