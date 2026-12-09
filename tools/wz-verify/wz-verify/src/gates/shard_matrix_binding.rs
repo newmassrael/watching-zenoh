@@ -16,6 +16,13 @@
 //! least 2; a `WZ_<X>_SHARD` with no count beside it is an incomplete pair. A matrix that loses an
 //! entry would otherwise leave every job green and a shard run by nobody.
 //!
+//! A sharded job whose shards leave a part of the lane to a job of its own names that part in
+//! `WZ_<X>_SHARDS_LEAVE` (words split on blanks), and exactly one job of the same workflow runs it,
+//! with `WZ_<X>_PART` set to the part and no count of shards. A part the shards leave that no job
+//! runs is rows no job runs, as a shard left out of the matrix is; the lane's own script refuses a
+//! shard whose leave list does not name what its shards do not run, so the two together hold the
+//! job that runs it. A `WZ_<X>_SHARDS_LEAVE` with no count beside it is an incomplete pair.
+//!
 //! # Differences from the script
 //!
 //! 1. The workflow is read from the corpus (README, case 12); Python reads the working tree.
@@ -25,6 +32,8 @@
 //! 3. A count is digits ASCII `0` to `9`; Python's `str.isdigit` also takes other scripts' digits.
 //! 4. A failed selftest assertion prints `AssertionError` on stderr and exits 1 where Python
 //!    prints a traceback.
+//! 5. The parts a sharded job leaves (`WZ_<X>_SHARDS_LEAVE`) are the port's alone; the script
+//!    knew no such key.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -51,6 +60,11 @@ pub const READS: Reads = Reads {
 const MATRIX_REF: &str = "${{ matrix.shard }}";
 
 static SHARDS: LazyLock<Re> = LazyLock::new(|| Re::new(r"^(WZ_[A-Z0-9_]+)_SHARDS$", pyre::NONE));
+
+static LEAVES: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"^(WZ_[A-Z0-9_]+)_SHARDS_LEAVE$", pyre::NONE));
+
+static PART: LazyLock<Re> = LazyLock::new(|| Re::new(r"^(WZ_[A-Z0-9_]+)_PART$", pyre::NONE));
 
 /// `repr(value)`.
 fn repr(value: Option<&Y>) -> String {
@@ -92,8 +106,31 @@ fn range_repr(count: u64) -> String {
     format!("[{}]", items.join(", "))
 }
 
+/// The jobs of `workflow` that run a part of a lane: `(stem, part, job name, sharded)` for each
+/// `WZ_<X>_PART` a job's env sets.
+fn part_jobs(workflow: &Y) -> Vec<(String, String, String, bool)> {
+    let mut out = Vec::new();
+    for (name, job) in map_items(get(Some(workflow), "jobs")) {
+        if !matches!(job, Y::Map(_)) {
+            continue;
+        }
+        let env = map_items(get(Some(job), "env"));
+        let sharded = env
+            .iter()
+            .any(|(k, _)| k.as_str().is_some_and(|k| SHARDS.match_(k).is_some()));
+        for (key, value) in env {
+            let Some(stem) = key.as_str().and_then(|k| PART.match_(k).map(|m| m.g(1))) else {
+                continue;
+            };
+            out.push((stem.to_string(), value.py_str(), name.py_str(), sharded));
+        }
+    }
+    out
+}
+
 fn findings(workflow: &Y) -> Vec<String> {
     let mut out = Vec::new();
+    let parts = part_jobs(workflow);
     for (name, job) in map_items(get(Some(workflow), "jobs")) {
         if !matches!(job, Y::Map(_)) {
             continue;
@@ -117,6 +154,45 @@ fn findings(workflow: &Y) -> Vec<String> {
             out.push(format!(
                 "job `{name}` sets {stem}_SHARD with no {stem}_SHARDS beside it"
             ));
+        }
+        let leaving: BTreeSet<&str> = keys
+            .iter()
+            .filter_map(|k| LEAVES.match_(k).map(|m| m.g(1)))
+            .collect();
+        for stem in leaving.difference(&counted) {
+            out.push(format!(
+                "job `{name}` sets {stem}_SHARDS_LEAVE with no {stem}_SHARDS beside it"
+            ));
+        }
+        for stem in leaving.intersection(&counted) {
+            let left = get(env, &format!("{stem}_SHARDS_LEAVE")).map_or(String::new(), Y::py_str);
+            for part in left.split_whitespace() {
+                let runners: Vec<&(String, String, String, bool)> = parts
+                    .iter()
+                    .filter(|(of, named, _, _)| of == stem && named == part)
+                    .collect();
+                match runners.as_slice() {
+                    [] => out.push(format!(
+                        "job `{name}`: its shards leave the part `{part}` ({stem}_SHARDS_LEAVE), \
+                         and no job sets {stem}_PART to it, so the rows of that part run in no job"
+                    )),
+                    [(_, _, runner, true)] => out.push(format!(
+                        "job `{name}`: the part `{part}` its shards leave is run by `{runner}`, \
+                         which is sharded itself, so its shards each run the part"
+                    )),
+                    [_] => {}
+                    _ => out.push(format!(
+                        "job `{name}`: the part `{part}` its shards leave is run by {} jobs ({}), \
+                         not one",
+                        runners.len(),
+                        runners
+                            .iter()
+                            .map(|(_, _, runner, _)| format!("`{runner}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                }
+            }
         }
         for stem in &counted {
             let count_text =
@@ -254,6 +330,39 @@ fn jobs(items: Vec<(&str, Y)>) -> Y {
     map(vec![("jobs", map(items))])
 }
 
+/// `job` with `key` set to `value` in its env, made if it has none.
+fn with_env(mut job: Y, key: &str, value: &str) -> Y {
+    if let Y::Map(items) = &mut job {
+        if !items.iter().any(|(k, _)| k.as_str() == Some("env")) {
+            items.push((s("env"), Y::Map(Vec::new())));
+        }
+        for (k, v) in items.iter_mut() {
+            if let (Some("env"), Y::Map(env)) = (k.as_str(), v) {
+                env.push((s(key), s(value)));
+            }
+        }
+    }
+    job
+}
+
+/// A sharded job of `WZ_A` that leaves `leave`, and the jobs of `WZ_A_PART` given.
+fn leaving(leave: &str, part_jobs: &[(&'static str, Y)]) -> Y {
+    let mut items = vec![(
+        "shards",
+        with_env(
+            job("2", Some(MATRIX_REF), &[0, 1], "WZ_A"),
+            "WZ_A_SHARDS_LEAVE",
+            leave,
+        ),
+    )];
+    items.extend(part_jobs.iter().cloned());
+    jobs(items)
+}
+
+fn part_job(part: &str) -> Y {
+    with_env(map(vec![]), "WZ_A_PART", part)
+}
+
 macro_rules! ensure {
     ($cond:expr) => {
         if !$cond {
@@ -305,6 +414,41 @@ fn selftest_assertions() -> Result<(), String> {
     ensure!(any(
         jobs(vec![("a", job("two", r, &[0, 1], "WZ_A"))]),
         "count of 2 or more"
+    ));
+    ensure!(findings(&leaving("examples", &[("ex", part_job("examples"))])).is_empty());
+    ensure!(findings(&leaving(
+        "examples docs",
+        &[("ex", part_job("examples")), ("docs", part_job("docs"))]
+    ))
+    .is_empty());
+    ensure!(any(leaving("examples", &[]), "no job sets WZ_A_PART"));
+    ensure!(any(
+        leaving("examples", &[("ex", part_job("other"))]),
+        "no job sets WZ_A_PART"
+    ));
+    ensure!(any(
+        leaving(
+            "examples",
+            &[("ex", part_job("examples")), ("ex2", part_job("examples"))]
+        ),
+        "not one"
+    ));
+    ensure!(any(
+        leaving(
+            "examples",
+            &[(
+                "ex",
+                with_env(job("2", r, &[0, 1], "WZ_A"), "WZ_A_PART", "examples")
+            )]
+        ),
+        "sharded itself"
+    ));
+    ensure!(any(
+        jobs(vec![
+            ("a", part_job("x")),
+            ("b", with_env(map(vec![]), "WZ_A_SHARDS_LEAVE", "x"))
+        ]),
+        "no WZ_A_SHARDS beside it"
     ));
     Ok(())
 }
@@ -386,6 +530,28 @@ mod tests {
             found,
             ["job `a`: WZ_A_SHARDS=3 but its matrix lists [0, 1], not [0, 1, 2]; the shards left out run in no job"]
         );
+    }
+
+    /// Turned red by a gate that reads no leave list, or that reads a part job of another stem.
+    #[test]
+    fn shard_matrix_binding_words_a_part_its_shards_leave_to_no_job() {
+        assert_eq!(
+            findings(&leaving("examples", &[])),
+            ["job `shards`: its shards leave the part `examples` (WZ_A_SHARDS_LEAVE), and no job \
+              sets WZ_A_PART to it, so the rows of that part run in no job"]
+        );
+        let other_stem = jobs(vec![
+            (
+                "shards",
+                with_env(
+                    job("2", Some(MATRIX_REF), &[0, 1], "WZ_A"),
+                    "WZ_A_SHARDS_LEAVE",
+                    "examples",
+                ),
+            ),
+            ("ex", with_env(map(vec![]), "WZ_B_PART", "examples")),
+        ]);
+        assert_eq!(findings(&other_stem).len(), 1);
     }
 
     #[test]
