@@ -28059,26 +28059,31 @@ layer_e14_apfull_dynamic_volume_pico() {
 }
 
 layer_e13_apfull_storage_plane_pico() {
-    (cd crates && cargo build -p wz-ap-demo --no-default-features \
-        --features preset-ap-full --quiet) || return 1
+    _e13_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E13 || return 1
+    _runci_leg demo -- _e13_cargo build -p wz-ap-demo --no-default-features \
+        --features preset-ap-full --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
-        _pico_cli_unavailable "Layer E13" || return 1
-        return 0
+        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E13"
+    else
+        # Named `--exact` one per invocation, like E9/E11/E12: a rename or a silently
+        # dropped test then fails the lane instead of shrinking it quietly.
+        for leg in \
+            apfull_storage_plane_serves_a_pico_write_to_a_later_pico_read \
+            apfull_storage_plane_survives_a_host_restart_on_a_durable_volume \
+            apfull_storage_plane_is_volatile_across_a_restart_without_the_durable_volume \
+            apfull_storage_del_stops_serving_a_real_pico_get \
+            apfull_storage_gc_sweeps_a_wildcard_update_a_real_pico_registered; do
+            wz_test_args wz-integration-tests apfull_storage_plane_pico_interop
+            _runci_leg "storage-plane.${leg//_/-}" --after demo -- _runci_guarded_test "E13 storage plane $leg" \
+                cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+                --exact "${WZ_TEST_PREFIX}$leg"
+        done
     fi
-    # Named `--exact` one per invocation, like E9/E11/E12: a rename or a silently
-    # dropped test then fails the lane instead of shrinking it quietly.
-    for leg in \
-        apfull_storage_plane_serves_a_pico_write_to_a_later_pico_read \
-        apfull_storage_plane_survives_a_host_restart_on_a_durable_volume \
-        apfull_storage_plane_is_volatile_across_a_restart_without_the_durable_volume \
-        apfull_storage_del_stops_serving_a_real_pico_get \
-        apfull_storage_gc_sweeps_a_wildcard_update_a_real_pico_registered; do
-        wz_test_args wz-integration-tests apfull_storage_plane_pico_interop
-        _runci_guarded_test "E13 storage plane $leg" \
-            cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" || return 1
-    done
+    _runci_legs_close
 }
 
 # ─── Layer E13c — the storage plane on the cooperative engine against a real zenoh-pico ───
