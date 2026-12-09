@@ -22335,6 +22335,10 @@ PY
     _runci_leg group-links-on-one-port-read-their-own-groups -- _runci_guarded_test "M group links on one port read their own groups" \
         cargo test -p wz-runtime-posix --features host-multicast,group-destinations \
         --lib multicast::tests:: -- --ignored --test-threads=1
+    # The host's multicast seam (`wz_runtime_posix::group`): a datagram one member sends reaches
+    # another with the sender's own port, both members bound to one shared port of the group.
+    _runci_leg a-member-s-datagram-reaches-another-from-its-own-port -- _runci_guarded_test "M a member's datagram reaches another from its own port" \
+        cargo test -p wz-runtime-posix --lib group::tests:: -- --ignored --test-threads=1
     # The same groups in the form of one thread (no `threads`): no read task, each session opened,
     # called and read on a thread of its own.
     _runci_leg cooperative-groups-on-the-host-s-sockets-one-thread -- _runci_guarded_test "M cooperative groups on the host's sockets, one thread" \

@@ -220,7 +220,9 @@ scouting socket to the wildcard, or leaving the option on, turns its arm red.
 | multicast-locator-flag-installs-its-memberships | wz_multicast_locator_flag_installs_its_memberships | multicast-loopback (IPv6 groups) |
 | pico-to-wz-join-across-a-namespace, scout-fan-out-reaches-a-second-interface, datagram-link-lost-at-a-failed-write, multicast-ttl-on-the-wire-vs-zenohd, group-session-re-joins-a-re-attached-device | the five `*_netns*` tests | multicast-loopback+pairs (they already build a `NetnsPair`; today the lane wraps them in the sandbox) |
 | pico-raweth-scenario-on-wz, pico-open-failure-codes-on-wz | pico_raweth_on_wz_capi, pico_open_failure_on_wz_capi | raw-ethernet (today `reth_wrap` in the lane) |
-| a-c-abi-session-scouts-and-is-found, a-scout-carries-the-configured-multicast-ttl, autoconnect-decides-…, cooperative-groups-on-the-host-s-sockets(-one-thread), group-links-on-one-port-read-their-own-groups | scouting_open, scouting_ttl, scouting_autoconnect (wz-capi-c) | multicast-loopback |
+| a-c-abi-session-scouts-and-is-found, a-scout-carries-the-configured-multicast-ttl, autoconnect-decides-… | scouting_open, scouting_ttl, scouting_autoconnect (wz-capi-c) | multicast-loopback |
+| cooperative-groups-on-the-host-s-sockets(-one-thread) | `host_group::` unit tests of the library and of its test module (wz-capi-coop) | multicast-loopback |
+| group-links-on-one-port-read-their-own-groups, a-member-s-datagram-reaches-another-from-its-own-port | `multicast::tests::` and `group::tests::` unit tests (wz-runtime-posix) | multicast-loopback |
 | a-pico-c-abi-session-joins-the-group-its-connect-names | connect_group_roundtrip (wz-capi-pico) | multicast-loopback |
 | sessions-scout-role | sessions_driver_scout_binary (wz-ap-demo) | multicast-loopback |
 | clippy.*, demo.*, group-package(.dir), pico.coop-reference, admin-probe.* | builds and checks | none |
@@ -240,11 +242,12 @@ not kept by hand.
    including the `IP_MULTICAST_ALL` arm, and pass in it.
 3. **N3** (done for these rows, measured by name). The multicast-loopback rows of wz-runtime-tokio,
    wz-integration-tests (each listing the store fixtures it reads), wz-capi-c's scouting tests,
-   wz-capi-pico's `connect_group_roundtrip` and wz-ap-demo's scout role. Their Layer M legs stay
-   as they are, because the test does the entering. Left in this step: the cooperative groups of
-   wz-capi-coop (`host_group::`) and wz-runtime-posix's `multicast::tests::`, unit tests of their
-   crates' libraries, which enter the same way once their crates take wz-codegen-build as a
-   development dependency.
+   wz-capi-pico's `connect_group_roundtrip` and wz-ap-demo's scout role, and the library unit
+   tests of wz-capi-coop (`host_group::`) and wz-runtime-posix (`multicast::tests::`,
+   `group::tests::`), whose crates take wz-codegen-build as a development dependency. Their
+   Layer M legs stay as they are, because the test does the entering. The ignored test of
+   `group::tests::` had no leg; it has one now. The Windows host's group test
+   (`windows/group.rs`) enters none: the profile is a Linux network namespace.
 4. **N4.** The `+pairs` rows. Layer M's `netns_wrap`, the `netns.probe` leg and its decline
    go away.
 5. **N5.** `raw-ethernet`. Layer M's `reth_wrap` and its decline go away.
