@@ -705,6 +705,11 @@ mod tests {
         world.turns_until("the world at rest", || world.rests());
         world.fall_silent();
         let still = world.now_ns();
+        world.pass();
+        let one = world.reading();
+        world.pass();
+        let two = world.reading();
+        assert!(world.rests(), "EXPERIMENT: after silence {one} / {two}");
         for _ in 0..TURNS {
             world.pass();
         }
