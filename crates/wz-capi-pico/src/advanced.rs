@@ -1335,6 +1335,9 @@ impl PlainEntities {
 }
 
 impl Declarer<EngineHold> for PlainEntities {
+    // Out of line: each entity of a subscriber, its token's included, is declared through this one
+    // body.
+    #[inline(never)]
     fn entity(
         &self,
         engine: &EngineHold,
