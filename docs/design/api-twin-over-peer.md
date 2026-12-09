@@ -246,9 +246,10 @@ zenoh-pico's whole query plane in the twin is 26,405 B: `_z_trigger_queryables` 
   - *Steps*, each measured against one base and reverted if it does not shrink: AX-2a'-1 the log in
     place of the two byte stores, the writers as they are; AX-2a'-2 the Finals as entries
     (`RowSend::refused` and the `Unsent` stage go); AX-2a'-3 the one writer. The send lock's keep
-    (`KeptChanges`, sixteen changes and four keys) is a fifth bounded store of things a face is
-    written later; the log's head form leaves room for it as one more kind, and whether it joins
-    is the coordinator's after AX-2a'-3 is read.
+    (`KeptChanges`, sixteen changes and four keys) does not join the log (the coordinator,
+    2026-12-10): nr-tests' S2-0 keeps a declaration's state in its row (told, owes), a face is due
+    when it owes a read's debt or a row owes it, and one due turn writes the read's debts and then
+    the rows' owed declarations. The log's head form has no kind for a change.
   - Estimate -3,000 to -5,000 B of the 8,342 (whole bodies at R2, before `KeptRequests` existed):
     one writer for four and one store layout for two. It is read again on the reader-stops lane's
     tip, whose bodies R2 does not hold, before any code. R2 read the plan form; R3, the send-lock
