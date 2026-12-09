@@ -2253,8 +2253,8 @@ unsafe impl Sync for FaceGate {}
 #[cfg(any(wz_plans, wz_finals_kept))]
 impl FaceGate {
     /// The generation of the face's link, the low bits a plan's leg keeps (`plan::Leg::is_on`)
-    /// and a Request kept while its link owed answers is held by: the face's one count of its links, which moves as the read retires a link and as the next
-    /// is placed.
+    /// and a Request kept while its link owed answers is held by: the face's one count of its
+    /// links, which moves as the read retires a link and as the next is placed.
     fn link(&self) -> u16 {
         self.0.generation() as u16
     }
