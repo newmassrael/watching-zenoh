@@ -1112,6 +1112,12 @@ link-admission = [
 # session's configured cookie, empty, as zenoh-pico's does; nothing is drawn for a cookie or its
 # key, and the library links no cookie codec and no MAC.
 accept-cookie = ["peer", "wz-capi-coop?/accept-cookie"]
+# `interface-list-no-heap`: on Linux the host's interface list read from the kernel's routing socket
+# into a buffer of the walk's own (`wz-runtime-posix`'s feature of the same name), so a link made
+# after a session opens takes nothing from any heap. Off, as zenoh-pico's link, the walk reads
+# `getifaddrs`' list from the C library's heap. A build without the host's sockets has no walk, so
+# the forward is weak.
+interface-list-no-heap = ["wz-runtime-posix?/interface-list-no-heap"]
 # `transport-qos`: the engine's QoS transport (`wz-capi-coop`'s feature of the same name), each
 # link offering a conduit for each priority where its session asks for one. The zenoh-pico door
 # states no QoS mode, so its sessions ask for none, and off as zenoh-pico has none; it is here for
@@ -1481,6 +1487,7 @@ pinning-lock = [
     "interest-future",
     "link-admission",
     "accept-cookie",
+    "interface-list-no-heap",
     "transport-qos",
     "face-send-places",
     "concurrent-reads",

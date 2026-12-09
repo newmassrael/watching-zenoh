@@ -1061,6 +1061,13 @@ config WZ_CAP_ACCEPT_COOKIE
 	  The stateless acceptor, upstream zenoh's: the InitAck carries what the handshake negotiated, sealed (HMAC-SHA256) under a key drawn for each attempt and bound to it by a nonce, the acceptor holds nothing of the accept until the OpenSyn, and only an OpenSyn that echoes that cookie is admitted. Off, each accept is held by its link's session until the OpenSyn, as under handshake-cookie = fixed whatever that policy states, and the InitAck carries the session's configured cookie, empty unless one is stated, as zenoh-pico's acceptor answers with an empty cookie; nothing is drawn for it and no cookie codec is linked.
 	  Exported by: pico.
 
+config WZ_CAP_INTERFACE_LIST_NO_HEAP
+	bool "interface-list-no-heap"
+	default n
+	help
+	  On Linux the host's interface list is read from the kernel's routing socket into a buffer of the walk's own, so a link made after a session opens takes nothing from any heap (wz-own). Off, the walk reads getifaddrs' list, which the C library takes from its heap and is given back, as zenoh-pico's link reads it: a link made after the open allocates there. Other hosts read their own lists either way.
+	  Exported by: pico.
+
 config WZ_CAP_FACE_SEND_PLACES
 	bool "face-send-places"
 	default n

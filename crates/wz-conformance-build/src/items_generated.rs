@@ -151,6 +151,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("udp-listen", &["core", "pico"]),
     ("link-admission", &["core", "pico", "c"]),
     ("accept-cookie", &["core", "pico"]),
+    ("interface-list-no-heap", &["core", "pico"]),
     ("face-send-places", &["core", "pico"]),
     ("concurrent-reads", &["core", "pico", "c"]),
     ("reassembly-router", &["core", "pico"]),

@@ -4828,10 +4828,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let key_len =
             <P::KeyLen as KeyLength>::of(key.len()).ok_or(RegisterError::KeyexprTooLong)?;
         let table = self.address();
-        let kept = match lookup.into_kept() {
-            Some(kept) => kept,
-            None => KeyMaker::key(&self.keys, key).map_err(unkept)?,
-        };
+        let kept = KeyMaker::key_found(&self.keys, lookup).map_err(unkept)?;
         let id = self.mint_expr(usable).ok_or(RegisterError::IdsExhausted)?;
         // The first hold is taken on the row where it is put, with no second look at the table.
         let lend = self.keyexprs_lend();
