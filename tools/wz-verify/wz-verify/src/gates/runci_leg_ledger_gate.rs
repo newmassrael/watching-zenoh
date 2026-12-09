@@ -458,7 +458,7 @@ static FUNCTION_OPEN: LazyLock<Re> =
 /// The functions of the script that run `cargo` with their own arguments, each named by the
 /// definition that holds its forwarding line: that line's own, or the nearest one above it opened
 /// at a smaller indent.
-fn cargo_wrappers(lines: &[&str]) -> BTreeSet<String> {
+pub(crate) fn cargo_wrappers(lines: &[&str]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for (i, line) in lines.iter().enumerate() {
         if !simple_commands(line).iter().any(|w| forwards_to_cargo(w)) {
