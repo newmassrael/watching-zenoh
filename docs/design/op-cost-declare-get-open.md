@@ -275,3 +275,69 @@ are is known when the crate is compiled: the walk composes, at every call, bytes
    commit.
 
 Measured with `get` on the host, against the tip before it.
+
+## 10. What is left of the get, measured at `9e3dd95d61`
+
+### 10.1 Measured basis
+
+The get costs W 14,884 and P 11,825 instructions an operation (`get`, the 1,200 and 200 runs,
+`9e3dd95d61`). The caller's thread spends W 6,288 and P 4,202 (`op_get`), the read thread W 8,435
+and P 7,461 (`Session::pump` against `_z_background_executor_inner_run_forever`). By stage:
+
+| stage | W | P | W - P |
+|---|---:|---:|---:|
+| the request's send: frame, encode, hand-over to the socket | 2,833 | 2,150 | +683 |
+| the door: options read, closure adopted, key and session read | 743 | 170 | +573 |
+| the issue around the send: plan, legs, faces, the hold's let-go | 1,401 | 865 | +536 |
+| the get's place: its row and its key (`hold_leg`) | 783 | 471 | +312 |
+| the read of the two frames: socket, frame walk, record pull | 2,670 | ~2,150 | ~+500 |
+| the decode of the reply and the Final | 1,849 | 1,595 | +254 |
+| the reply and the Final handed to the program (`record`) | 3,605 | 3,306 | +299 |
+
+The encode itself is the cheaper on W (`write_layout` 832 against `_z_network_message_encode`
+1,186): what the send costs beyond it is W ~1,900 against P ~760. zenoh-pico locks its transmit
+mutex, writes the frame header where no frame is open, encodes, flushes and unlocks in one body
+(`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_send_n_msg_inner(`).
+W crosses eight bodies, each deciding again what the message is and where it goes:
+
+| body | Ir |
+|---|---:|
+| the face's lend of its wire (`lend_on`, `lend_wire`, `LendInto`, `GetSend::send_to`) | 237 |
+| the session's dispatch (`SessionLinkActions::dispatch_network_message_in`) | 177 |
+| the route's write (`TxRoute::write`) | 119 |
+| the place's push (`PlaceState::push_within`, `IoOf`, `batch_from`) | 457 |
+| the link's room and slot for the frame (`wait_for_room_lent`) | 171 |
+| the frame header's number (`write_vle_u64`) | 106 |
+| the encode's own frame (`store_tx`, `multicast_tx_request`) | 76 |
+| the batch's send (`send_batch`, `emit_on_link`, `hand_over`) | 188 |
+| the ring's record of the frame (`hand_through` less the socket's 97) | 275 |
+
+The same path carries every put and every declaration, and the attribution of the put's growth
+since `e359527c85` (the host CPU lane's) lays it in the same bodies.
+
+### 10.2 What makes the difference
+
+1. **A message crosses the send path's layers one at a time**: each is entered through a trait
+   object or a generic of its own (`dyn WireWrite`, `dyn PushIo`, `BoxedLinkDriver`), and each
+   reads again what the message is (conduit, reliability, deadline, window, reservation) and where it
+   goes (the conduit's link, its terms), all of which are settled for the link before the message.
+   The bodies were joined into one each for the size of the build (one body for every place),
+   which is what a call through them pays for.
+2. **The door builds the get twice before the engine reads it**: the options into a shape, the
+   shape and the key into a source, the source into a request, each moved by value.
+3. **The get's place** copies its key into a block of its own (`key`, 248) where zenoh-pico keeps
+   the declared key's alias.
+
+### 10.3 The target structure and the decision it needs
+
+The send path is the largest and is every operation's: a link's send body that holds the link's
+terms (its conduit's lane, numbers and room) from the link's establishment, entered once with the
+message's encoder, which reserves the frame in the link's ring, writes the header and the message
+there and hands the frame over, with no layer between the session's dispatch and the ring. It
+replaces the one-body-for-every-place form the size lane chose, so a host build carries a body per
+link kind where it carries one; its text is the size lane's to judge before it is written. The door
+and the place follow it: the door reads its options and key once into the request the engine
+takes, and the place keeps the key's alias as zenoh-pico does.
+
+Measured with `get`, `put` and `declare-qbl` on the host and the MCU put, against the tip before
+each step.
