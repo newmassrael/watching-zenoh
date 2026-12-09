@@ -505,11 +505,14 @@ alone_starve_cycles = 4
 # The router fan-out lane (docs/design/router-congested-fanout.md): the AP matrix's fan-out cells and the
 # throughput cells beside them, to judge a step of that lane against the base it was taken on, one tree
 # then the other on one machine (`bx --command ap-fanout-m1 --host <alias>` in each tree). It names no CPUs,
-# so the sides are the ones ap_matrix.py chooses on that machine and states in the reading. A run placed on
+# so the sides are the ones ap_matrix.py derives on that machine (cpu_layout.py, a fan-out's subscribers' side
+# in proportion to its subscribers) and states in the reading. Both commands first ask `ap_matrix.py plan`
+# whether that machine holds the 16-subscriber cell, by the same derivation, and end with its reason when it
+# does not, before anything is built: a cell the machine cannot hold reads its subscribers. A run placed on
 # a build machine leaves its files there, so each of these commands prints what it read into its log: the
 # reading here, the report and the annotations below. It holds the machine as the measurements above do.
 [commands.ap-fanout-m1]
-run = "R=target/ap-matrix/fanout-m1/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/*,router/thr/r1/8,api/thr/p2p/8,api/thr/r1/8' --reps 5 --run $R; rc=$? && cat $R/reading.json && exit $rc"
+run = "python3 -I scripts/host-bench/ap_matrix.py plan --cells 'router/fanout/r1/16' && R=target/ap-matrix/fanout-m1/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/*,router/thr/r1/8,api/thr/p2p/8,api/thr/r1/8' --reps 5 --run $R; rc=$? && cat $R/reading.json && exit $rc"
 alone = true
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -519,11 +522,12 @@ alone_starve_cycles = 4
 
 # Where the time goes at 16 subscribers: the programs built and measured once at one subscriber, then the
 # 16-subscriber cell again with those programs under `perf record` of the whole machine, so the build is
-# not in the profile and no CPU of the sides need be known before the run, and the report sorted by
+# not in the profile and no CPU of the sides need be known before the run (three repetitions to build: a
+# run reads three at the least), and the report sorted by
 # program so the router's share reads apart from the subscribers'. It needs a machine whose
 # `perf_event_paranoid` lets `perf` record every CPU (0 or less).
 [commands.ap-fanout-m2]
-run = "R=target/ap-matrix/fanout-m2/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/1' --reps 1 --run $R/build && perf record -g -a -o $R/fanout16.data -- python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/16' --reps 3 --bin-dir $R/build/bin --run $R/prof && perf report --no-children --sort comm,dso,sym --percent-limit 0.2 --stdio -i $R/fanout16.data"
+run = "python3 -I scripts/host-bench/ap_matrix.py plan --cells 'router/fanout/r1/16' && R=target/ap-matrix/fanout-m2/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/1' --reps 3 --run $R/build && perf record -g -a -o $R/fanout16.data -- python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/16' --reps 3 --bin-dir $R/build/bin --run $R/prof && perf report --no-children --sort comm,dso,sym --percent-limit 0.2 --stdio -i $R/fanout16.data"
 alone = true
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
