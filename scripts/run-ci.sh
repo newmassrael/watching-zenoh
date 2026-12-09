@@ -15278,117 +15278,85 @@ layer_c1bw_analyze_cli() {
 # have one witness, and a round that dropped any of them would leave that half
 # ungated while the suite stayed green.
 layer_c1by_replay_engine() {
-    # `name` is LOCAL. Measured: without it the loop variable leaked into the
-    # caller's scope and run-ci announced the layer under the last test's name.
-    local listing missing name
-    # The pacing and the mutation the engine plays are the workload's (`wz-workload`), where the
-    # definitions moved with their byte vectors: the crate's clippy and tests are this lane's, and
-    # its tests are pinned as a SET like the engine's, so a round that dropped the vectors would
-    # leave the contract unheld while the suite stayed green.
-    (cd crates && cargo clippy -p wz-workload --all-targets --quiet -- -D warnings) || return 1
-    (cd crates && cargo test -p wz-workload --quiet) || {
-        echo "  C1by FAIL: wz-workload does not pass in isolation"; return 1; }
-    # Without `alloc` too: the forms a fixed-memory interpreter plays (`fill_into`, `apply_into`,
-    # the arrivals) are the same definitions, and the slot publisher builds the crate this way.
-    (cd crates && cargo clippy -p wz-workload --no-default-features --all-targets --quiet -- -D warnings) \
-        || return 1
-    (cd crates && cargo test -p wz-workload --no-default-features --quiet) || {
-        echo "  C1by FAIL: wz-workload without alloc does not pass in isolation"; return 1; }
-    listing="$(cd crates && cargo test -p wz-workload --lib -- --list 2>/dev/null)" \
-        || { echo "  C1by FAIL: the workload tests did not list"; return 1; }
-    missing=0
-    for name in \
-        mutation::tests::the_generator_is_splitmix64 \
-        mutation::tests::the_mutations_are_these_bytes \
-        mutation::tests::a_buffer_too_short_is_refused_and_its_need_stated \
-        mutation::tests::the_allocating_form_gives_the_same_bytes \
-        pacing::tests::the_rounding_is_the_standard_one \
-        pacing::tests::the_downstream_vectors_hold \
-        pacing::tests::a_speed_that_cannot_be_played_is_refused \
-        arrivals::tests::a_decimal_is_its_digits \
-        arrivals::tests::a_rate_gives_its_gap_exactly \
-        arrivals::tests::the_schedule_keeps_absolute_deadlines \
-        arrivals::tests::a_burst_is_sent_back_to_back \
-        arrivals::tests::a_poisson_process_draws_its_gaps_from_the_seed \
-        payload::tests::the_fills_are_these_bytes \
-        payload::tests::the_fills_without_an_allocator \
-        payload::tests::hex_is_two_digits_a_byte
-    do
-        grep -qF "$name: test" <<<"$listing" || {
-            echo "  C1by FAIL: $name is absent from the wz-workload lib target"
-            missing=1
-        }
-    done
-    [[ $missing -eq 0 ]] || return 1
-    (cd crates && cargo clippy -p wz-replay --all-targets --quiet -- -D warnings) || return 1
-    (cd crates && cargo build -p wz-replay --bins --quiet) || {
-        echo "  C1by FAIL: the wz-replay binary does not build"; return 1; }
-    (cd crates && cargo test -p wz-replay --quiet) || {
-        echo "  C1by FAIL: wz-replay does not pass in isolation"; return 1; }
-
-    # R311y702 — the OTHER build, BY NAME. `live` carries the session runtime,
-    # and with it off `--connect` must REFUSE rather than print a plan and exit
-    # zero. That refusal exists in no other build, so a lane that only ran the
-    # default one would be checking a population of zero -- the shape R311y668
-    # measured. The difference is one test that asserts BOTH halves
-    # (`the_connect_flag_dials_where_live_is_on_and_is_refused_where_it_is_off`),
-    # so each build checks the leg that is real in it.
-    (cd crates && cargo build -p wz-replay --no-default-features --bins --quiet) || {
-        echo "  C1by FAIL: wz-replay does not build without the live feature"
-        return 1; }
-    (cd crates && cargo test -p wz-replay --no-default-features --quiet) || {
-        echo "  C1by FAIL: wz-replay does not pass without the live feature"
-        return 1; }
-    (cd crates && cargo clippy -p wz-replay --no-default-features --all-targets \
-        --quiet -- -D warnings) || return 1
-
-    listing="$(cd crates && cargo test -p wz-replay --lib -- --list 2>/dev/null)" \
-        || { echo "  C1by FAIL: the engine tests did not list"; return 1; }
-    missing=0
-    for name in \
-        tests::a_plan_reaches_the_sink_in_order_and_unchanged \
-        tests::the_speed_control_scales_the_gaps_and_never_the_first_one \
-        tests::a_speed_that_cannot_be_played_is_refused_rather_than_clamped \
-        tests::every_mutation_changes_the_payload_and_reports_whether_it_did \
-        tests::a_mutation_that_could_not_apply_says_so \
-        tests::a_seeded_mutation_repeats_and_two_seeds_differ \
-        tests::a_selector_narrows_the_plan_by_zenohs_keyexpr_dialect \
-        tests::a_plan_says_what_the_capture_held_and_it_will_not_send \
-        tests::a_refusal_stops_the_replay_at_the_emission_that_failed \
-        tests::a_capture_timed_schedule_uses_the_recorded_interval_and_names_the_pairs_it_could_not \
-        tests::a_selector_that_drops_a_sample_widens_the_gap_the_capture_recorded \
-        tests::a_clock_that_steps_backwards_is_a_zero_gap_and_not_an_eternity \
-        tests::a_plan_over_the_whole_run_ceiling_is_refused_and_says_what_to_change \
-        tests::a_capture_paced_plan_says_the_clock_is_the_taps_and_not_the_senders
-    do
-        grep -qF "$name: test" <<<"$listing" || {
-            echo "  C1by FAIL: $name is absent from the wz-replay lib target"
-            missing=1
-        }
-    done
-    [[ $missing -eq 0 ]] || return 1
-
-    listing="$(cd crates && cargo test -p wz-replay --test binary -- --list 2>/dev/null)" \
-        || { echo "  C1by FAIL: the binary tests did not list"; return 1; }
-    for name in \
-        a_capture_yields_a_plan_naming_its_keyexpr_and_its_payload_length \
-        the_speed_and_gap_options_reach_the_plan \
-        the_fuzz_option_mutates_the_payload_and_the_plan_says_so \
-        a_speed_of_zero_is_refused_at_the_command_line \
-        a_datagram_capture_yields_its_samples \
-        the_side_selector_takes_one_half_of_the_conversation_and_says_what_it_left \
-        the_connect_flag_dials_where_live_is_on_and_is_refused_where_it_is_off \
-        the_timing_option_replays_the_pace_the_capture_recorded \
-        the_max_total_option_refuses_a_plan_that_would_run_too_long \
-        a_declaration_moves_a_message_out_of_the_floor_and_into_the_plan
-    do
-        grep -qF "$name: test" <<<"$listing" || {
-            echo "  C1by FAIL: $name is absent from the wz-replay binary target"
-            missing=1
-        }
-    done
-    [[ $missing -eq 0 ]] || return 1
-
+    _c1by_cargo() {
+        (cd crates && cargo "$@")
+    }
+    # Runs a check and, when it fails, says which with the reason given first.
+    _c1by_said() {
+        local why="$1"
+        shift
+        "$@" || { echo "  C1by FAIL: $why"; return 1; }
+    }
+    # Each pinned set lists its target and requires every name in it, so a round that dropped a
+    # vector or a witness reds even while the suite that holds the rest stays green.
+    _c1by_pinned() {
+        local listing="$1" absent="$2" name missing=0
+        shift 2
+        for name in "$@"; do
+            grep -qF "$name: test" <<<"$listing" || {
+                echo "  C1by FAIL: $name is absent $absent"
+                missing=1
+            }
+        done
+        [[ $missing -eq 0 ]]
+    }
+    _c1by_workload_set() {
+        local listing
+        listing="$(_c1by_cargo test -p wz-workload --lib -- --list 2>/dev/null)" \
+            || { echo "  C1by FAIL: the workload tests did not list"; return 1; }
+        _c1by_pinned "$listing" "from the wz-workload lib target" \
+            mutation::tests::the_generator_is_splitmix64 \
+            mutation::tests::the_mutations_are_these_bytes \
+            mutation::tests::a_buffer_too_short_is_refused_and_its_need_stated \
+            mutation::tests::the_allocating_form_gives_the_same_bytes \
+            pacing::tests::the_rounding_is_the_standard_one \
+            pacing::tests::the_downstream_vectors_hold \
+            pacing::tests::a_speed_that_cannot_be_played_is_refused \
+            arrivals::tests::a_decimal_is_its_digits \
+            arrivals::tests::a_rate_gives_its_gap_exactly \
+            arrivals::tests::the_schedule_keeps_absolute_deadlines \
+            arrivals::tests::a_burst_is_sent_back_to_back \
+            arrivals::tests::a_poisson_process_draws_its_gaps_from_the_seed \
+            payload::tests::the_fills_are_these_bytes \
+            payload::tests::the_fills_without_an_allocator \
+            payload::tests::hex_is_two_digits_a_byte
+    }
+    _c1by_engine_set() {
+        local listing
+        listing="$(_c1by_cargo test -p wz-replay --lib -- --list 2>/dev/null)" \
+            || { echo "  C1by FAIL: the engine tests did not list"; return 1; }
+        _c1by_pinned "$listing" "from the wz-replay lib target" \
+            tests::a_plan_reaches_the_sink_in_order_and_unchanged \
+            tests::the_speed_control_scales_the_gaps_and_never_the_first_one \
+            tests::a_speed_that_cannot_be_played_is_refused_rather_than_clamped \
+            tests::every_mutation_changes_the_payload_and_reports_whether_it_did \
+            tests::a_mutation_that_could_not_apply_says_so \
+            tests::a_seeded_mutation_repeats_and_two_seeds_differ \
+            tests::a_selector_narrows_the_plan_by_zenohs_keyexpr_dialect \
+            tests::a_plan_says_what_the_capture_held_and_it_will_not_send \
+            tests::a_refusal_stops_the_replay_at_the_emission_that_failed \
+            tests::a_capture_timed_schedule_uses_the_recorded_interval_and_names_the_pairs_it_could_not \
+            tests::a_selector_that_drops_a_sample_widens_the_gap_the_capture_recorded \
+            tests::a_clock_that_steps_backwards_is_a_zero_gap_and_not_an_eternity \
+            tests::a_plan_over_the_whole_run_ceiling_is_refused_and_says_what_to_change \
+            tests::a_capture_paced_plan_says_the_clock_is_the_taps_and_not_the_senders
+    }
+    _c1by_binary_set() {
+        local listing
+        listing="$(_c1by_cargo test -p wz-replay --test binary -- --list 2>/dev/null)" \
+            || { echo "  C1by FAIL: the binary tests did not list"; return 1; }
+        _c1by_pinned "$listing" "from the wz-replay binary target" \
+            a_capture_yields_a_plan_naming_its_keyexpr_and_its_payload_length \
+            the_speed_and_gap_options_reach_the_plan \
+            the_fuzz_option_mutates_the_payload_and_the_plan_says_so \
+            a_speed_of_zero_is_refused_at_the_command_line \
+            a_datagram_capture_yields_its_samples \
+            the_side_selector_takes_one_half_of_the_conversation_and_says_what_it_left \
+            the_connect_flag_dials_where_live_is_on_and_is_refused_where_it_is_off \
+            the_timing_option_replays_the_pace_the_capture_recorded \
+            the_max_total_option_refuses_a_plan_that_would_run_too_long \
+            a_declaration_moves_a_message_out_of_the_floor_and_into_the_plan
+    }
     # R311y702 — the LIVE leg's own target, pinned as a SET like every other.
     # This is the only test in the workspace that puts an application Push on a
     # real socket from a tool a person runs, so a round that dropped it would
@@ -15398,15 +15366,55 @@ layer_c1by_replay_engine() {
     # says so (SC2043) and it was RIGHT, which is how this reached hosted CI as
     # a red. Written this way the reader is not asked to see a set that is not
     # there, and a second live test joins as a loop when there is a second.
-    listing="$(cd crates && cargo test -p wz-replay --test live -- --list 2>/dev/null)" \
-        || { echo "  C1by FAIL: the live tests did not list"; return 1; }
-    name=the_binary_dials_a_peer_and_that_peer_decodes_the_captured_samples
-    grep -qF "$name: test" <<<"$listing" || {
-        echo "  C1by FAIL: $name is absent from the wz-replay live target"
-        return 1
+    _c1by_live_one() {
+        local listing name
+        listing="$(_c1by_cargo test -p wz-replay --test live -- --list 2>/dev/null)" \
+            || { echo "  C1by FAIL: the live tests did not list"; return 1; }
+        name=the_binary_dials_a_peer_and_that_peer_decodes_the_captured_samples
+        grep -qF "$name: test" <<<"$listing" || {
+            echo "  C1by FAIL: $name is absent from the wz-replay live target"
+            return 1
+        }
     }
-
-    echo "  C1by: the replay plan is gated, a real capture feeds it, and a real peer receives it"
+    _runci_legs_open C1by || return 1
+    # The pacing and the mutation the engine plays are the workload's (`wz-workload`), where the
+    # definitions moved with their byte vectors: the crate's clippy and tests are this lane's, and
+    # its tests are pinned as a SET like the engine's, so a round that dropped the vectors would
+    # leave the contract unheld while the suite stayed green.
+    _runci_leg clippy-workload-alltargets -- \
+        _c1by_cargo clippy -p wz-workload --all-targets --quiet -- -D warnings
+    _runci_leg test-workload -- _c1by_said "wz-workload does not pass in isolation" \
+        _c1by_cargo test -p wz-workload --no-fail-fast --quiet
+    # Without `alloc` too: the forms a fixed-memory interpreter plays (`fill_into`, `apply_into`,
+    # the arrivals) are the same definitions, and the slot publisher builds the crate this way.
+    _runci_leg clippy-workload-nodefault-alltargets -- \
+        _c1by_cargo clippy -p wz-workload --no-default-features --all-targets --quiet -- -D warnings
+    _runci_leg test-workload-nodefault -- _c1by_said "wz-workload without alloc does not pass in isolation" \
+        _c1by_cargo test -p wz-workload --no-default-features --no-fail-fast --quiet
+    _runci_leg workload-set -- _c1by_workload_set
+    _runci_leg clippy-replay-alltargets -- \
+        _c1by_cargo clippy -p wz-replay --all-targets --quiet -- -D warnings
+    _runci_leg build-replay-bins -- _c1by_said "the wz-replay binary does not build" \
+        _c1by_cargo build -p wz-replay --bins --quiet
+    _runci_leg test-replay -- _c1by_said "wz-replay does not pass in isolation" \
+        _c1by_cargo test -p wz-replay --no-fail-fast --quiet
+    # R311y702 — the OTHER build, BY NAME. `live` carries the session runtime,
+    # and with it off `--connect` must REFUSE rather than print a plan and exit
+    # zero. That refusal exists in no other build, so a lane that only ran the
+    # default one would be checking a population of zero -- the shape R311y668
+    # measured. The difference is one test that asserts BOTH halves
+    # (`the_connect_flag_dials_where_live_is_on_and_is_refused_where_it_is_off`),
+    # so each build checks the leg that is real in it.
+    _runci_leg build-replay-nodefault-bins -- _c1by_said "wz-replay does not build without the live feature" \
+        _c1by_cargo build -p wz-replay --no-default-features --bins --quiet
+    _runci_leg test-replay-nodefault -- _c1by_said "wz-replay does not pass without the live feature" \
+        _c1by_cargo test -p wz-replay --no-default-features --no-fail-fast --quiet
+    _runci_leg clippy-replay-nodefault-alltargets -- \
+        _c1by_cargo clippy -p wz-replay --no-default-features --all-targets --quiet -- -D warnings
+    _runci_leg engine-set -- _c1by_engine_set
+    _runci_leg binary-set -- _c1by_binary_set
+    _runci_leg live-target -- _c1by_live_one
+    _runci_legs_close
 }
 
 # ── R311y668 (§1.2a) — Layer C1bx: the TLS DECRYPTOR's oracle suite.
