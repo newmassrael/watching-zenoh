@@ -10113,9 +10113,13 @@ layer_c1be_cargo_test_query_value() {
 # header deferred "they need the reorder buffer"; it lands WITH the active flip.
 # Then clippy-gates the recovery surface + validates the facade forward target.
 layer_c1at_cargo_test_ext_pubsub_advanced_recovery() {
-    _runci_guarded_test "C1at advanced_subscriber" \
+    _c1at_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1at || return 1
+    _runci_leg advanced-subscriber -- _runci_guarded_test "C1at advanced_subscriber" \
         cargo test -p wz-runtime-tokio --features ext-pubsub-advanced-recovery,ext-pubsub-advanced-publisher,pubsub-allow-loop \
-        --lib advanced_subscriber --quiet || return 1
+        --lib advanced_subscriber --quiet
     # R311y836 — the SAME 22 cases again, with `query-consolidation` composed on
     # top. Not a re-run for its own sake: `ext-pubsub-advanced-recovery` does not
     # pull `query-consolidation`, so in the leg above the three
@@ -10135,14 +10139,14 @@ layer_c1at_cargo_test_ext_pubsub_advanced_recovery() {
     # being INCIDENTAL: C1 has it only because some other workspace member
     # happens to enable the feature, so a Cargo.toml edit elsewhere could retire
     # it silently. Here it is named.
-    _runci_guarded_test "C1at advanced_subscriber (query-consolidation)" \
+    _runci_leg advanced-subscriber-query-consolidation -- _runci_guarded_test "C1at advanced_subscriber (query-consolidation)" \
         cargo test -p wz-runtime-tokio --features ext-pubsub-advanced-recovery,ext-pubsub-advanced-publisher,pubsub-allow-loop,query-consolidation \
-        --lib advanced_subscriber --quiet || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets \
-            --features ext-pubsub-advanced-recovery,ext-pubsub-advanced-publisher,pubsub-allow-loop \
-            --quiet -- -D warnings \
-        && cargo build -p wz --features ext-pubsub-advanced-recovery --quiet)
+        --lib advanced_subscriber --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.ext-pubsub-advanced-recovery.ext-pubsub-advanced-publisher.pubsub-allow-loop -- \
+        _c1at_cargo clippy -p wz-runtime-tokio --all-targets --features ext-pubsub-advanced-recovery,ext-pubsub-advanced-publisher,pubsub-allow-loop --quiet -- -D warnings
+    _runci_leg build-wz.ext-pubsub-advanced-recovery -- \
+        _c1at_cargo build -p wz --features ext-pubsub-advanced-recovery --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1au — ext-pubsub-sample-miss-detection §5.25: heartbeat PRODUCER ─
