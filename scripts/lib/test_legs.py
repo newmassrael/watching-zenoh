@@ -24,7 +24,8 @@ binary a name belongs to. Both outputs are read per test binary (`Running <targe
 listed, none failed, at least one test is listed and at least one passed. A filter that matches
 nothing, a binary whose tests all cfg out, a test the run skipped and a test that failed are each
 red, named. The names the leg ran are left in the run's directory of sets (`--sets`), one file a
-leg. A leg whose label another command of the same layer already ran under is red too: the layer
+leg. A red leg ran none as listed (`--ran`), whether its test failed or its filter selected
+none; how many tests the listing selected (`--listed`) tells the two apart. A leg whose label another command of the same layer already ran under is red too: the layer
 reads its legs back by label, and its record judges only the labels that ran.
 
 A name is `<package>|<target>|<test path>`: the package the command names (`-p`, `--package`,
@@ -225,14 +226,26 @@ def summed(text: str) -> tuple[int, int]:
 # the verdict of a leg
 # ---------------------------------------------------------------------------
 
+def _single_binary(argv: list[str]) -> str | None:
+    """The key of the one binary a command with no cargo runs; none for a cargo command."""
+    if any(pathlib.PurePath(w).name in ("cargo", "cargo.exe") for w in argv):
+        return None
+    return binary_key(argv)
+
+
+def selected(list_text: str, argv: list[str]) -> int:
+    """How many tests a leg's listing selects, over every binary: what tells a filter that matched
+    nothing from a test that ran and failed, which the verdict reads alike."""
+    return sum(len(listed(lines)) for lines in binaries(list_text, _single_binary(argv)).values())
+
+
 def judge(list_text: str, run_text: str, rc: int, argv: list[str]) -> tuple[list[str], list[str]]:
     """The findings of one leg and the names it ran (`<package>|<target>|<test path>`)."""
     findings: list[str] = []
     if rc != 0:
         findings.append(f"the command exited {rc}")
     package = package_of(argv)
-    single = None if any(pathlib.PurePath(w).name in ("cargo", "cargo.exe") for w in argv) \
-        else binary_key(argv)
+    single = _single_binary(argv)
     want = {key: listed(lines) for key, lines in binaries(list_text, single).items()}
     got = binaries(run_text, single)
     names: list[str] = []
@@ -498,6 +511,22 @@ def selftest() -> int:
                again == [0, 1, 0] and "  L1 FAIL: another leg of layer C9 ran under this label; a label "
                "names one leg of a layer\n" in said3.getvalue(), (again, said3.getvalue()))
 
+        (base / "failed").write_text(head + "test m::x ... FAILED\ntest result: FAILED. 0 passed; "
+                                     "1 failed\n", encoding="utf-8")
+        (base / "none").write_text(head, encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            red = [main(["--verdict", "--list", str(base / listing), "--run", str(base / run),
+                         "--rc", rc, "--label", label, "--layer", "C9", "--sets", str(base / "sets"),
+                         "--ran", str(base / f"ran.{label}"), "--listed",
+                         str(base / f"listed.{label}"), "--", "cargo", "test", "-p", "a", "m::x"])
+                   for listing, run, rc, label in (("list", "failed", "101", "L3"),
+                                                   ("none", "none", "0", "L4"))]
+        counts = [(base / f"{what}.{label}").read_text(encoding="utf-8")
+                  for label in ("L3", "L4") for what in ("ran", "listed")]
+        expect("a red leg ran none as listed whether its test failed or its filter selected none, "
+               "and the listing tells the two apart",
+               red == [1, 1] and counts == ["0\n", "1\n", "0\n", "0\n"], (red, counts))
+
     print(f"  test-legs selftest: {ok}/{ok + bad} arm(s) pass")
     return 1 if bad else 0
 
@@ -526,6 +555,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sets", type=pathlib.Path)
     p.add_argument("--ran", type=pathlib.Path,
                    help="with --verdict: write the number of the tests the leg ran as listed here")
+    p.add_argument("--listed", type=pathlib.Path,
+                   help="with --verdict: write the number of the tests the listing selected here")
     p.add_argument("command", nargs="*", help="after --: the leg's command")
     args = p.parse_args(argv)
     if args.selftest:
@@ -549,15 +580,17 @@ def main(argv: list[str] | None = None) -> int:
             print("test-legs: --verdict takes --list --run --rc --label --layer --sets -- ARGV...",
                   file=sys.stderr)
             return 2
-        findings, names = judge(args.list.read_text(encoding="utf-8", errors="replace"),
-                                args.run.read_text(encoding="utf-8", errors="replace"), args.rc,
-                                args.command)
+        list_text = args.list.read_text(encoding="utf-8", errors="replace")
+        findings, names = judge(list_text, args.run.read_text(encoding="utf-8", errors="replace"),
+                                args.rc, args.command)
         if other_leg(args.sets, args.layer, args.label, args.command) is not None:
             findings.insert(0, f"another leg of layer {args.layer} ran under this label; a label names "
                                "one leg of a layer")
         write_leg(leg_file(args.sets, args.layer, args.label, args.command), args.label, names)
         if args.ran is not None:
             args.ran.write_text(f"{0 if findings else len(names)}\n", encoding="utf-8")
+        if args.listed is not None:
+            args.listed.write_text(f"{selected(list_text, args.command)}\n", encoding="utf-8")
         for line in findings:
             print(f"  {args.label} FAIL: {line}")
         if not findings:

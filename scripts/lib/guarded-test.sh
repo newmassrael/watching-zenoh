@@ -22,7 +22,9 @@
 # `run-ci.sh` (`_RUNCI_TEST_LAYER`) the names are left in `_RUNCI_TEST_SETS` for
 # the layer's record, which `run_layer` holds them to when the layer ends; outside
 # one the leg is judged alone. `_RUNCI_GUARDED_RAN` is the number of tests the last
-# leg ran as listed, for a lane that reports its evidence.
+# leg ran as listed, for a lane that reports its evidence, and `_RUNCI_GUARDED_LISTED` the
+# number its listing selected: a red leg ran none either way, and only the second tells a
+# filter that selected nothing from a test that failed.
 #
 # The run's output is STREAMED (`tee /dev/stderr`, so a lane killed by the job's
 # `timeout-minutes` still leaves its diagnostics in the log) and the verdict reads
@@ -52,6 +54,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/bash-floor.sh" 3 2 || return 1
 _wz_gt_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 _wz_gt_python=""
 _RUNCI_GUARDED_RAN=0
+_RUNCI_GUARDED_LISTED=0
 
 _runci_guarded_python() {
     [[ -z "$_wz_gt_python" ]] || return 0
@@ -67,6 +70,7 @@ _runci_guarded_python() {
 _runci_guarded_test() {
     local rc=0
     _RUNCI_GUARDED_RAN=0
+    _RUNCI_GUARDED_LISTED=0
     if ! _runci_guarded_python; then
         echo "  $1 FAIL: neither python3 nor python on PATH runs the leg's judge"
         return 1
@@ -112,8 +116,9 @@ _runci_guarded_leg() {
         tee /dev/stderr >"$work/run" || rc=$?
     python3 -I "$_wz_gt_root/scripts/lib/test_legs.py" --verdict --list "$work/list" \
         --run "$work/run" --rc "$rc" --label "$label" --layer "$layer" --sets "$sets" \
-        --ran "$work/ran" -- "$@" || rc=1
+        --ran "$work/ran" --listed "$work/listed" -- "$@" || rc=1
     [[ -f "$work/ran" ]] && read -r _RUNCI_GUARDED_RAN <"$work/ran"
+    [[ -f "$work/listed" ]] && read -r _RUNCI_GUARDED_LISTED <"$work/listed"
     rm -rf "$work"
     return "$rc"
 }
