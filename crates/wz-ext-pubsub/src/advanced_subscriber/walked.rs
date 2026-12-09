@@ -53,7 +53,9 @@ impl<'a> WalkedSample<'a> {
     /// The sample a recovery or history reply recovers, read as
     /// [`super::plans::recovered_record`] reads it: a Del with no payload for a Del reply, no QoS
     /// and the default reliability; `None` for an error reply, which recovers nothing.
+    // Out of line: a reply walked in its turn and one kept for it are read through this one body.
     #[cfg(feature = "engine-host")]
+    #[inline(never)]
     pub(crate) fn of_reply(reply: &wz_session_core::reply_sink::ReplyRef<'a>) -> Option<Self> {
         use wz_session_core::reply_sink::ReplyKind;
         let (kind, payload) = match reply.kind {
@@ -154,6 +156,8 @@ impl<'a> WalkedSample<'a> {
 
     /// The key, in one slice: where it lies, or copied into `into`; `None` for a key longer than
     /// `into`, or one that is not text.
+    // Out of line: a kept reply's, a kept token's and an asked key are each read through it.
+    #[inline(never)]
     pub fn keyexpr_in<'s>(&'s self, into: &'s mut [u8]) -> Option<&'s str> {
         let key = match self.keyexpr.flat() {
             Some(key) => key,
