@@ -4576,9 +4576,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if at != 0 {
             return None;
         }
-        let ask = state.engine.config.look_ask()?;
         let lookup = state.engine.lookup.as_mut()?;
-        match lookup.step(ask, now_us) {
+        match lookup.step(now_us) {
             LookStep::Idle => None,
             LookStep::Waiting => {
                 if let (Some(place), Some(until_us)) = (state.faces.get_mut(at), lookup.until_us())
