@@ -226,6 +226,9 @@ NET_FIXTURE_ENV = "WZ_NET_FIXTURE"
 NETWORK_SETUP_PREFIX = "netns_net_"
 #: How a test names the network it runs in (`wz_codegen_build::enter_network`).
 NETWORK_USE = re.compile(r'enter_network\(\s*"([^"]*)"')
+#: A door as a test states it: the network, then the test by the function it is.
+NETWORK_DOOR = re.compile(
+    r'enter_network\(\s*"([^"]*)"\s*,\s*&\s*(?:[\w:]+::)?libtest_name!\(\s*(\w+)\s*\)')
 
 
 def _networks(doc: dict) -> tuple[str, ...]:
@@ -271,19 +274,83 @@ def network_problems(networks: tuple[str, ...], program_text: str,
     return problems
 
 
-def network_uses(checkout: Path, tracked: set[str]) -> dict[str, list[str]]:
-    """The networks the tracked Rust files enter, by name."""
-    uses: dict[str, list[str]] = {}
-    for rel in sorted(tracked):
+@dataclass(frozen=True)
+class NetworkDoor:
+    """One test's door to a network, read from the source of the test."""
+
+    network: str
+    #: The source, a path of the tree under `crates/<crate>/`.
+    path: str
+    #: The test's function, which the door names (`libtest_name!`).
+    test: str
+
+    @property
+    def crate(self) -> str:
+        return self.path.split("/")[1]
+
+    @property
+    def stem(self) -> str:
+        return Path(self.path).stem
+
+    @property
+    def module(self) -> str | None:
+        """The module path of a library source (`src/a/b.rs` is `a::b`), by which a library
+        test's name begins; None for a source of an integration test target."""
+        parts = self.path.split("/")
+        if len(parts) < 4 or parts[2] != "src":
+            return None
+        module = parts[3:]
+        module[-1] = module[-1].removesuffix(".rs")
+        if module[-1] in ("lib", "main", "mod"):
+            module.pop()
+        return "::".join(module)
+
+
+def _code(text: str) -> str:
+    """`text` without its comment lines, where a door written as an example enters nothing."""
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("//"))
+
+
+def _rust_sources(checkout: Path, paths) -> dict[str, str]:
+    sources = {}
+    for rel in sorted(paths):
         if not rel.endswith(".rs"):
             continue
         try:
-            text = (checkout / rel).read_text(encoding="utf-8")
+            sources[rel] = _code((checkout / rel).read_text(encoding="utf-8"))
         except OSError:
             continue
+    return sources
+
+
+def network_uses(checkout: Path, tracked: set[str]) -> dict[str, list[str]]:
+    """The networks the tracked Rust files enter, by name."""
+    uses: dict[str, list[str]] = {}
+    for rel, text in _rust_sources(checkout, tracked).items():
         for name in NETWORK_USE.findall(text):
             uses.setdefault(name, []).append(rel)
     return uses
+
+
+def network_doors(checkout: Path, paths) -> list[NetworkDoor]:
+    """The doors the Rust files among `paths` (paths of the tree under `crates/`) hold, each
+    with the test it lets in: what a lane that runs one of those tests asks of a machine (a stack
+    of its own, scripts/lib/runci_plan.py)."""
+    return [NetworkDoor(network, rel, test)
+            for rel, text in _rust_sources(checkout, paths).items() if rel.startswith("crates/")
+            for network, test in NETWORK_DOOR.findall(text)]
+
+
+def door_problems(checkout: Path, tracked: set[str]) -> list[str]:
+    """A door that does not name its test by `libtest_name!`: no reader can tell which test a
+    lane must give a stack of its own."""
+    problems = []
+    for rel, text in _rust_sources(checkout, tracked).items():
+        unnamed = len(NETWORK_USE.findall(text)) - len(NETWORK_DOOR.findall(text))
+        if unnamed:
+            problems.append(f"{rel}: {unnamed} enter_network call(s) name no test by libtest_name!, "
+                            "so the lane that runs it cannot be told it needs a network stack")
+    return problems
 
 
 @dataclass(frozen=True)
@@ -704,6 +771,7 @@ def check(host: Host, decl: Path = DECL, checkout: Path = CHECKOUT) -> list[str]
     problems += network_problems(networks,
                                  program.read_text(encoding="utf-8") if program.is_file() else "",
                                  network_uses(checkout, tracked))
+    problems += door_problems(checkout, tracked)
     gitmodules = (checkout / ".gitmodules").read_text(encoding="utf-8") if (checkout / ".gitmodules").is_file() else ""
     for fx in fixtures.values():
         for path in fx.inputs:
@@ -1112,6 +1180,32 @@ def selftest() -> int:
         expect(any("does not declare" in p for p in
                    network_problems(("multicast-loopback",), program_text, {"raw-ethernet": ["b.rs"]})),
                "a test entering an undeclared network was accepted")
+
+        # Each door is read with the test it names and where that test is: a library test by its
+        # module path, an integration test by its file. A door in a comment enters nothing, and
+        # one that names its test some other way is refused by name.
+        doors_tree = base / "doors"
+        for rel, text in (
+            ("crates/c/src/a/b.rs", '/// enter_network("multicast-loopback", &libtest_name!(example), &[])\n'
+                                    'fn t() {\n    if enter_network(\n        "multicast-loopback",\n'
+                                    '        &libtest_name!(in_lib),\n        &[],\n    ) {}\n}\n'),
+            ("crates/c/src/a/mod.rs", 'fn u() { enter_network("raw-ethernet", &wz_codegen_build::libtest_name!(in_mod), &[]); }\n'),
+            ("crates/c/tests/it/files/f.rs", 'fn v() { enter_network("multicast-loopback", &libtest_name!(in_file), &[]); }\n'),
+            ("crates/c/src/x.rs", 'fn w() { enter_network("multicast-loopback", &name, &[]); }\n'),
+        ):
+            (doors_tree / rel).parent.mkdir(parents=True, exist_ok=True)
+            (doors_tree / rel).write_text(text)
+        listed = {"crates/c/src/a/b.rs", "crates/c/src/a/mod.rs", "crates/c/tests/it/files/f.rs",
+                  "crates/c/src/x.rs"}
+        read_doors = {(d.network, d.test, d.crate, d.module, d.stem)
+                      for d in network_doors(doors_tree, listed)}
+        expect(read_doors == {("multicast-loopback", "in_lib", "c", "a::b", "b"),
+                              ("raw-ethernet", "in_mod", "c", "a", "mod"),
+                              ("multicast-loopback", "in_file", "c", None, "f")},
+               f"the doors were read as {sorted(read_doors, key=str)}")
+        found = door_problems(doors_tree, listed)
+        expect(len(found) == 1 and found[0].startswith("crates/c/src/x.rs"),
+               f"a door that names no test was not the one refused: {found}")
 
         # A fixture's requirements are made first, each once, in order; a requirement that is not
         # declared, or two fixtures that require each other, are refused by name.

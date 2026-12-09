@@ -98,7 +98,9 @@ states the lane's dependence on it.
     CAP_NET_ADMIN, CAP_SYS_ADMIN and CAP_NET_RAW over it, in which it makes
     named namespaces and veth pairs, that a lane falls back to where there is
     no sudo. A hosted runner has sudo; a build machine has the sandbox or
-    nothing.
+    nothing. A lane that runs a test which enters a network fixture
+    (`enter_network`) asks the same, since the test makes its stack in that
+    sandbox (`network_lane`).
   * `needs` from `JOB_ARMED_COMMANDS`: a program a lane fails without because
     its hosted job arms it (a `WZ_*_REQUIRE` in the job's env, or a lane that
     has no skip), which the runner image or an apt step of that job provides.
@@ -236,6 +238,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import armed_oracle_census as census  # noqa: E402
+import fixtures  # noqa: E402
 import lane_decl  # noqa: E402
 
 RUNCI = Path("scripts/run-ci.sh")
@@ -287,6 +290,14 @@ INDEX = ":"
 # failed it.
 SANDBOX = "scripts/lib/netns-sandbox.sh"
 SANDBOX_CAPABILITY = "userns-netns"
+# A test that enters a network fixture (`wz_codegen_build::enter_network`) makes its stack in the
+# same sandbox, so a lane that runs one asks the same capability, though its function wraps
+# nothing: what it runs is read from how it selects tests (scripts/lib/test_target.sh's
+# `wz_test_args <crate> <file> [<within>]`, a library test filter after `--lib`, a test named
+# outright), and which tests enter a network from their doors (`fixtures.network_doors`).
+_TEST_ARGS = re.compile(r"\bwz_test_args\s+([\w-]+)\s+(\w+)(?:[ \t]+(\w+))?")
+_CARGO_TEST_CRATE = re.compile(r"\bcargo\s+test\b.*?\s-p\s+([\w-]+)")
+_LIB_FILTER = re.compile(r"\s--lib\s+([\w:]+)")
 # The read-only checkout a lane runs another lane in (`scripts/lib/read-only-tree.sh`): a bwrap
 # user namespace, or sudo's mount namespace on a hosted runner.
 RO_TREE_SANDBOX = "scripts/lib/read-only-tree.sh"
@@ -510,10 +521,40 @@ class Asks:
     tools: list[str] = field(default_factory=list)
 
 
+def network_lane(body: str, doors) -> bool:
+    """Whether a lane's function runs a test one of `doors` lets into a network."""
+    flat = body.replace("\\\n", " ")
+    words = set(re.findall(r"\w+", flat))
+    files = _TEST_ARGS.findall(flat)
+    libs = [(crate.group(1), lib.group(1)) for line in flat.splitlines()
+            if (crate := _CARGO_TEST_CRATE.search(line)) and (lib := _LIB_FILTER.search(line))]
+    for door in doors:
+        if door.test in words:
+            return True
+        if door.module is None:
+            if any(crate == door.crate and name == door.stem and (not within or within in door.test)
+                   for crate, name, within in files):
+                return True
+        elif any(crate == door.crate and (f in f"{door.module}::tests::{door.test}"
+                                          or f in f"{door.module}::{door.test}")
+                 for crate, f in libs):
+            return True
+    return False
+
+
+def checkout_doors() -> list:
+    """The network doors of this checkout's crates (run from the repository root, as `main` is)."""
+    paths = [str(p) for pattern in ("crates/*/src/**/*.rs", "crates/*/tests/**/*.rs")
+             for p in Path(".").glob(pattern)]
+    return fixtures.network_doors(Path("."), paths)
+
+
 def lane_asks(text: str, commands: dict[str, list[str]],
               packages_by_lane: dict[str, list[str]] | None = None,
-              tools_by_lane: dict[str, list[str]] | None = None) -> dict[str, Asks]:
-    """What each lane asks of a machine, read from its function, the census and the tables."""
+              tools_by_lane: dict[str, list[str]] | None = None,
+              doors=()) -> dict[str, Asks]:
+    """What each lane asks of a machine, read from its function, the census, the tables and the
+    network doors of the tests it runs."""
     out: dict[str, Asks] = {}
     for lane, body in lane_bodies(text).items():
         needs = set(commands.get(lane, []))
@@ -528,7 +569,8 @@ def lane_asks(text: str, commands: dict[str, list[str]],
         # The read-only checkout of Layer Ero (`RO_TREE_SANDBOX`) is a bwrap user namespace on
         # a machine without sudo, a subset of what the netns sandbox capability tests, so a
         # machine that passes that test can mount it.
-        sandboxed = SANDBOX in body or RO_TREE_SANDBOX in body or OFFLINE_BUILD_SANDBOX in body
+        sandboxed = (SANDBOX in body or RO_TREE_SANDBOX in body or OFFLINE_BUILD_SANDBOX in body
+                     or network_lane(body, doors))
         caps = [SANDBOX_CAPABILITY] if sandboxed else []
         out[lane] = Asks(sorted(needs), sorted(packages), caps, sorted(tools))
     return out
@@ -836,6 +878,7 @@ def plan(
     parted: dict[str, tuple[str, list[str]]] | None = None,
     parts: dict[str, list[str]] | None = None,
     tools_by_lane: dict[str, list[str]] | None = None,
+    doors: list | None = None,
 ) -> list[dict]:
     """The units. Raises on a lane the workflow does not run: its unit would have nothing to
     say how the hosted job runs it (`unwired_lane_lint.py` holds the same set). Raises too on
@@ -849,6 +892,7 @@ def plan(
     packages_by_lane = LANE_PACKAGES if packages_by_lane is None else packages_by_lane
     tools_by_lane = LANE_TOOLS if tools_by_lane is None else tools_by_lane
     parted = PARTED_LANES if parted is None else parted
+    doors = checkout_doors() if doors is None else doors
     ids = lanes(text)
     if only is not None:
         unknown = [o for o in only if o not in ids]
@@ -869,7 +913,7 @@ def plan(
     if deaf:
         raise ValueError(f"lane(s) whose function never reads its part key, so that every part's unit "
                          f"would run the whole lane: {', '.join(deaf)}")
-    asks = lane_asks(text, commands, packages_by_lane, tools_by_lane)
+    asks = lane_asks(text, commands, packages_by_lane, tools_by_lane, doors)
     units: list[dict] = []
     for i in ids:
         if i in parted:
@@ -1038,6 +1082,29 @@ def selftest() -> int:
     # Red if a lane that provisions by another way loses the tool its table row gives it.
     by_table = lane_asks(kc_table, {}, {}, {"M": [KCONFIG_TOOL]})
     assert by_table["M"].tools == [KCONFIG_TOOL] and by_table["K"].tools == [KCONFIG_TOOL], by_table
+    cases += 1
+    # Red if a lane that runs a test entering a network fixture is placed on a machine that cannot
+    # make the test's stack, or a lane that runs none of them is held to one: the test is read
+    # from how the lane selects it, its file, a name within the file, a library filter or the
+    # test's own name, and a test of another crate or another name is not it.
+    doors = [fixtures.NetworkDoor("multicast-loopback", "crates/aa/tests/it/files/pairs.rs", "a_pair_test"),
+             fixtures.NetworkDoor("multicast-loopback", "crates/bb/src/host_group.rs", "a_group_test")]
+    for body, runs in (
+        ("    wz_test_args aa pairs\n    cargo test -p aa \"${WZ_TEST_ARGS[@]}\" -- --ignored\n", True),
+        ("    wz_test_args aa pairs a_pair\n", True),
+        ("    wz_test_args aa pairs another_test\n", False),
+        ("    wz_test_args cc pairs\n", False),
+        ("    cargo test -p aa -- --exact \"${WZ_TEST_PREFIX}a_pair_test\"\n", True),
+        ("    cargo test -p bb --features x \\\n        --lib host_group:: -- --ignored\n", True),
+        ("    cargo test -p bb --lib host_group::tests::a_group -- --ignored\n", True),
+        ("    cargo test -p bb --lib multicast:: -- --ignored\n", False),
+        ("    cargo test -p aa --lib host_group:: -- --ignored\n", False),
+    ):
+        assert network_lane(body, doors) is runs, f"a lane running {body!r} runs a door's test: {not runs}"
+        cases += 1
+    net_asks = lane_asks("layer_n() {\n    wz_test_args aa pairs\n}\nrun_layer N layer_n || overall=1\n",
+                         {}, {}, {}, doors)
+    assert net_asks["N"].capabilities == [SANDBOX_CAPABILITY], net_asks
     cases += 1
     # Red if a unit asks a tool bx.toml has no table for, or the Kconfig tool's entry stops carrying
     # the venv package its askers ask it for, and `--check` says nothing.
