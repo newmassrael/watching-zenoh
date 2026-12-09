@@ -5317,7 +5317,8 @@ mod tests {
     /// A receive says whether a whole batch lies behind what it lent, from the one reading of the
     /// front that follows the lend: an empty batch is one (the next receive passes it over), a
     /// batch kept is one (lent again), and a length past the buffer is none, the link ending at
-    /// the receive that reads that length and not at the one before it.
+    /// the receive that reads that length and the first byte of a unit that is no handshake
+    /// message, which no link reads through, and not at the one before it.
     #[test]
     fn a_receive_says_whether_a_whole_batch_lies_behind_what_it_lent() {
         let empty = link();
@@ -5336,7 +5337,7 @@ mod tests {
 
         let long = link();
         let mut wire = batch(b"one");
-        wire.extend([0xff, 0x00]);
+        wire.extend([0xff, 0x00, 0x05]);
         queue(&long, &wire);
         assert_eq!(received(&long).as_deref(), Some(&b"one"[..]));
         assert!(!long.holds_input(), "a length past the buffer is no batch");
