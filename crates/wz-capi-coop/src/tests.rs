@@ -4968,11 +4968,7 @@ fn an_open_lays_a_table_of_its_own_for_its_caches() {
     let chunks = one.cache_chunks().expect("the session keeps a table");
     let mut seen = (0, 0, false);
     chunks.with_cache_table(&mut |table| {
-        seen = (
-            table.capacity(0),
-            table.free_in(0),
-            table.take_in(0).is_some(),
-        );
+        seen = (table.capacity(), table.free(), table.take().is_some());
     });
     let subscribers = if cfg!(feature = "advanced") {
         wz_session_core::caps::MAX_ADVANCED_SUBSCRIBERS
@@ -4992,12 +4988,12 @@ fn an_open_lays_a_table_of_its_own_for_its_caches() {
         .cache_chunks()
         .expect("the other session keeps a table")
         .with_cache_table(&mut |table| {
-            let _ = table.take_in(0);
-            other_free = table.free_in(0);
+            let _ = table.take();
+            other_free = table.free();
         });
     assert_eq!(other_free, count - 1);
     let mut free = None;
-    chunks.with_cache_table(&mut |table| free = Some(table.free_in(0)));
+    chunks.with_cache_table(&mut |table| free = Some(table.free()));
     assert_eq!(
         free,
         Some(count - 1),
