@@ -149,6 +149,9 @@ pub(super) struct SharedCarrier<'a> {
     relay: RelayPush<'a>,
     copy: OnceCell<Option<LiteralPush<'static>>>,
     encoded: OnceCell<EncodedPush>,
+    /// The encoding in a counted buffer, made the first time a face of the fan-out holds it, which
+    /// every face that holds the Put keeps a reference to ([`Self::counted`]).
+    counted: OnceCell<Arc<EncodedPush>>,
     /// Whether the faces are sent the shared bytes, per channel (best effort, reliable).
     shared: [OnceCell<bool>; 2],
     /// Whether the faces no lane holds the Put for are sent the shared bytes all the same.
@@ -166,6 +169,7 @@ impl<'a> SharedCarrier<'a> {
             relay,
             copy: OnceCell::new(),
             encoded: OnceCell::new(),
+            counted: OnceCell::new(),
             shared: [OnceCell::new(), OnceCell::new()],
             unheld: OnceCell::new(),
             #[cfg(feature = "shared-key-ids")]
@@ -221,6 +225,14 @@ impl<'a> SharedCarrier<'a> {
             on_encode();
             self.relay.encode()
         })
+    }
+
+    /// The carrier's bytes, `encoded`, in one counted buffer, for a face that holds the Put until
+    /// its link has room: made from them once for the fan-out, on the first face that holds it,
+    /// and shared by every later one. A fan-out no face holds makes none, so the path where every
+    /// link has room asks for nothing more than the encoding.
+    pub(super) fn counted(&self, encoded: &EncodedPush) -> Arc<EncodedPush> {
+        Arc::clone(self.counted.get_or_init(|| Arc::new(encoded.clone())))
     }
 
     /// `encoded`, the carrier's bytes, as the face of `runtime` is sent them: under the head of

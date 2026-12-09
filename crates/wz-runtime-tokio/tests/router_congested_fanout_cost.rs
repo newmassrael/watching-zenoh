@@ -173,6 +173,9 @@ fn read_batch(fwd: &TokioRouter, face: FaceId, batch: &[u8]) {
     });
 }
 
+/// The payload of every Put.
+const PAYLOAD: &[u8] = b"payload-0123456789";
+
 /// A Put under `demo/x` that may not be dropped, as `z_pub_thr` sends it.
 fn blocking_put() -> Vec<u8> {
     let meta = PushMetadata {
@@ -180,7 +183,7 @@ fn blocking_put() -> Vec<u8> {
         ..PushMetadata::default()
     };
     NetworkMessage::Push(Box::new(
-        build_push_literal_with_meta("demo/x", b"payload-0123456789", &meta).expect("build push"),
+        build_push_literal_with_meta("demo/x", PAYLOAD, &meta).expect("build push"),
     ))
     .encode_to_vec()
     .expect("a put encodes")
@@ -201,9 +204,16 @@ impl Subscriber {
         )
     }
 
-    /// Read everything the queue holds, as the link's writer would: room again.
-    fn read_all(&mut self) {
-        while self.rx.try_recv().is_some() {}
+    /// Read everything the queue holds, as the link's writer would: room again. How many of the
+    /// frames read carry the Puts' payload.
+    fn read_all(&mut self) -> usize {
+        let mut puts = 0;
+        while let Some(frame) = self.rx.try_recv() {
+            if frame.windows(PAYLOAD.len()).any(|w| w == PAYLOAD) {
+                puts += 1;
+            }
+        }
+        puts
     }
 }
 
@@ -256,10 +266,13 @@ fn cycle(
     let (allocations, bytes) = counted();
     // Each read leaves room for one frame on each queue, and the router's pass sends what it held
     // into it, oldest first. A pass that sent nothing would leave the loop at its bound.
+    // Each queue holds one Put when the cycle begins and one when it ends, so the reads take `n`
+    // Puts from each.
     let mut passes = 0;
+    let mut read = 0;
     while fwd.egress_held() > 0 && passes <= n {
         for subscriber in subscribers.iter_mut() {
-            subscriber.read_all();
+            read += subscriber.read_all();
         }
         fwd.woken();
         passes += 1;
@@ -276,6 +289,11 @@ fn cycle(
         frames,
         n * k,
         "{case}: every subscriber was sent every Put it was held"
+    );
+    assert_eq!(
+        read,
+        n * k,
+        "{case}: what every subscriber read carries the Put's payload"
     );
     Cycle {
         hold_allocations,

@@ -124,6 +124,8 @@ pub struct RelayPush<'a> {
     timestamp: Option<TimestampHint>,
     keyexpr: &'a str,
     qos: QosLevel,
+    /// The payload bytes of a Put, none of another body ([`RoutedPush::payload_len`]).
+    payload_len: usize,
     #[cfg(feature = "transport-shm")]
     shared_memory: bool,
     #[cfg(feature = "transport-stats")]
@@ -243,6 +245,7 @@ impl<'a> RelayPush<'a> {
             timestamp,
             keyexpr,
             qos: received.qos(),
+            payload_len: received.payload_len(),
             #[cfg(feature = "transport-shm")]
             shared_memory: received.carries_shared_memory(),
             #[cfg(feature = "transport-stats")]
@@ -339,6 +342,7 @@ impl<'a> RelayPush<'a> {
             bytes,
             tail_at,
             qos: self.qos,
+            payload_len: self.payload_len,
             #[cfg(feature = "session-extshm")]
             shared_memory: self.shared_memory,
             #[cfg(feature = "transport-stats")]
@@ -712,6 +716,7 @@ pub struct EncodedPush {
     bytes: Vec<u8>,
     tail_at: usize,
     qos: QosLevel,
+    payload_len: usize,
     #[cfg(feature = "session-extshm")]
     shared_memory: bool,
     #[cfg(feature = "transport-stats")]
@@ -771,6 +776,12 @@ impl EncodedPush {
         self.qos
     }
 
+    /// The payload bytes of the Put these bytes encode, none of another body: what a destination
+    /// that holds the Push counts it at, as it counts a message of its own.
+    pub fn payload_len(&self) -> usize {
+        self.payload_len
+    }
+
     /// Whether the Push's payload is held in shared memory, which a session maps for its own peer
     /// and so cannot be sent as shared bytes.
     #[cfg(feature = "session-extshm")]
@@ -811,6 +822,20 @@ impl SplicedPush<'_> {
     /// What the send reads of the Push besides its bytes.
     pub fn encoded(&self) -> &EncodedPush {
         self.encoded
+    }
+
+    /// The head this Push is spliced under, owned, or `None` when it is the head its bytes were
+    /// encoded under: what a destination that keeps the Push for later keeps beside a counted
+    /// reference to the shared bytes, so that a destination sent the encoded form keeps nothing.
+    pub fn own_head(&self) -> Option<PushHead> {
+        let encoded = self
+            .encoded
+            .bytes
+            .get(..self.encoded.tail_at)
+            .unwrap_or_default();
+        (self.head != encoded).then(|| PushHead {
+            bytes: self.head.to_vec(),
+        })
     }
 
     /// The bytes the Push is framed as.
@@ -1063,6 +1088,34 @@ mod tests {
                     "{case}, under {form}"
                 );
             }
+        }
+    }
+
+    /// A destination that keeps a spliced Push keeps no head of its own for the form the bytes were
+    /// encoded under, and an owned copy of any other form's head, which splices to the same bytes;
+    /// the payload count is the Put's own, whatever its key form. Turned red by a head kept for the
+    /// encoded form, or a payload counted from the encoding.
+    #[test]
+    fn a_kept_head_is_only_another_forms_and_the_payload_is_the_puts() {
+        let id = build_push_aliased(9, None, b"").expect("an id").keyexpr;
+        for (case, received, keyexpr) in received_puts() {
+            let encoded = RelayPush::leaf(&received, keyexpr)
+                .expect("a literal key")
+                .encode();
+            assert!(encoded.spliced().own_head().is_none(), "{case}");
+            let head = encoded.head_for(&id);
+            let kept = encoded
+                .spliced_under(&head)
+                .own_head()
+                .expect("another form's head is kept");
+            assert_eq!(kept, head, "{case}");
+            let payload = match &received.body {
+                crate::wire::PushOwnedVariant::CodecZenohMsgPut(put) => {
+                    crate::put_payload::payload_len(put)
+                }
+                _ => 0,
+            };
+            assert_eq!(encoded.payload_len(), payload, "{case}");
         }
     }
 
