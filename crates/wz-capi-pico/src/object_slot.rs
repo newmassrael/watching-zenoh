@@ -337,9 +337,14 @@ pub(crate) unsafe fn entity_engine<'a, T: SessionEntity>(
 /// The entity kind of the engine's arena an object of `kind` is placed as, and the layout of its
 /// place: the one table both the open's places ([`held_places`]) and each place taken
 /// ([`Slot::take_entity`]) read. `None` for a kind that is no entity.
-const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::alloc::Layout)> {
+const fn entity_place(
+    kind: Kind,
+) -> Option<(
+    wz_session_core::session_tables::EntityKind,
+    core::alloc::Layout,
+)> {
     #[cfg(feature = "advanced")]
-    use wz_capi_port::EntityKind;
+    use wz_session_core::session_tables::EntityKind;
     match kind {
         #[cfg(feature = "advanced")]
         Kind::AdvancedPublisher => Some((
@@ -367,9 +372,9 @@ const ADVANCED: [Option<Kind>; 2] = [None, None];
 /// the open's places ([`held_places`]) are laid out from. A publisher, a subscriber, a queryable,
 /// a liveliness token, a liveliness subscriber, a matching listener, a declaration watch, a
 /// querier and the transport and link events listeners keep none: their handles are their engine
-/// and their row ([`wz_capi_port::EntityKind::keeps_place`]). Nor does a pending get, a program's
+/// and their row ([`wz_capi_port::keeps_place`]). Nor does a pending get, a program's
 /// or an advanced subscriber's: the engine's row of it holds its callback and how its end is told.
-const BUILT_KINDS: [Option<Kind>; wz_capi_port::ENTITY_KINDS] = {
+const BUILT_KINDS: [Option<Kind>; wz_session_core::session_tables::ENTITY_KINDS] = {
     let [advanced_publisher, advanced_subscriber] = ADVANCED;
     [
         None,
@@ -1475,7 +1480,7 @@ mod tests {
     /// which keeps one. Turned red by a place laid out for any of the ten.
     #[test]
     fn a_kind_whose_handle_is_its_row_keeps_no_place() {
-        use wz_capi_port::EntityKind;
+        use wz_session_core::session_tables::EntityKind;
         let placed: Vec<EntityKind> = BUILT_KINDS
             .into_iter()
             .flatten()
@@ -1509,7 +1514,7 @@ mod tests {
     /// with the places.
     #[test]
     fn no_pending_get_is_laid_out_a_place() {
-        use wz_capi_port::EntityKind;
+        use wz_session_core::session_tables::EntityKind;
         let placed = BUILT_KINDS
             .into_iter()
             .flatten()
@@ -1559,7 +1564,7 @@ mod tests {
         let rows = ArenaPlan::planned(shape, &limits)
             .expect("a client of the opening limits lays out")
             .entities();
-        let built: Vec<(Kind, wz_capi_port::EntityKind)> = BUILT_KINDS
+        let built: Vec<(Kind, wz_session_core::session_tables::EntityKind)> = BUILT_KINDS
             .into_iter()
             .flatten()
             .filter_map(|kind| Some((kind, entity_place(kind)?.0)))
@@ -1579,12 +1584,15 @@ mod tests {
         }
         #[cfg(feature = "query")]
         if let Some(queriers) = limits.max_queriers().most() {
-            assert_eq!(rows.of_kind(wz_capi_port::EntityKind::Querier), queriers);
+            assert_eq!(
+                rows.of_kind(wz_session_core::session_tables::EntityKind::Querier),
+                queriers
+            );
         }
         #[cfg(feature = "liveliness")]
         if let Some(liveliness) = limits.max_liveliness_subscriptions().most() {
             assert_eq!(
-                rows.of_kind(wz_capi_port::EntityKind::LivelinessSubscriber),
+                rows.of_kind(wz_session_core::session_tables::EntityKind::LivelinessSubscriber),
                 liveliness
             );
         }

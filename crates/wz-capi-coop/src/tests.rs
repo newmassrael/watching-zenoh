@@ -5123,11 +5123,13 @@ fn an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena() {
 /// untried, or by an advanced build that keeps none.
 #[test]
 fn a_build_keeps_places_exactly_where_it_builds_the_advanced_entities() {
-    use crate::arena::{build_keeps, EntityKind};
+    use crate::arena::build_keeps;
+    use wz_capi_port::keeps_place;
+    use wz_session_core::session_tables::EntityKind;
 
     let kept = EntityKind::ALL
         .iter()
-        .any(|kind| kind.keeps_place() && build_keeps(*kind));
+        .any(|kind| keeps_place(*kind) && build_keeps(*kind));
     assert_eq!(kept, cfg!(feature = "advanced"));
 }
 
@@ -5141,16 +5143,17 @@ fn a_build_keeps_places_exactly_where_it_builds_the_advanced_entities() {
 #[cfg(feature = "advanced")]
 #[test]
 fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
-    use crate::arena::{AllocatorMemory, ArenaPlan, EntityKind, HeldPlaces};
+    use crate::arena::{AllocatorMemory, ArenaPlan, HeldPlaces};
     use crate::OpenKeyIds;
     use core::alloc::Layout;
     use wz_session_core::bounded::ARENA_ALIGN;
     use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::session_tables::EntityKind;
 
     let kind = EntityKind::ALL
         .iter()
         .copied()
-        .find(|kind| kind.keeps_place() && crate::arena::build_keeps(*kind))
+        .find(|kind| wz_capi_port::keeps_place(*kind) && crate::arena::build_keeps(*kind))
         .expect("an advanced build keeps a place of some kind");
     let layout = Layout::from_size_align(48, 8).expect("a layout");
     let held = HeldPlaces::NONE.with_entity(kind, layout);
@@ -5228,16 +5231,17 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
 #[test]
 #[should_panic(expected = "taken again on the thread that holds it")]
 fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
-    use crate::arena::{AllocatorMemory, EntityKind, HeldPlaces, OpenStorage};
+    use crate::arena::{AllocatorMemory, HeldPlaces, OpenStorage};
     use crate::OpenKeyIds;
     use core::alloc::Layout;
     use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::session_tables::EntityKind;
 
     // The lock is the session's whatever the kind: any kind the build lays a place of its own for.
     let kind = EntityKind::ALL
         .iter()
         .copied()
-        .find(|kind| kind.keeps_place() && crate::arena::build_keeps(*kind))
+        .find(|kind| wz_capi_port::keeps_place(*kind) && crate::arena::build_keeps(*kind))
         .expect("an advanced build keeps a place of some kind");
     let layout = Layout::from_size_align(48, 8).expect("a layout");
     let held = HeldPlaces::NONE.with_entity(kind, layout);

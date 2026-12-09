@@ -51,10 +51,11 @@ use crate::arena::HandedTable;
 #[cfg(feature = "runtime-plan")]
 use crate::arena::OpenPlan;
 use crate::arena::{
-    ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, DroppedOn, EntityKind, EntityPlace,
-    EntityPlaces, HandlePlace, HeldPlaces, OpenRegion, OpenRegions, OpenStorage, PlanFrom,
-    PlanShape, RegionSet, ShapeRegion, TransportTables,
+    ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, DroppedOn, EntityPlace, EntityPlaces,
+    HandlePlace, HeldPlaces, OpenRegion, OpenRegions, OpenStorage, PlanFrom, PlanShape, RegionSet,
+    ShapeRegion, TransportTables,
 };
+use wz_session_core::session_tables::EntityKind;
 // The arena an open reserves and the tables its lender lends the state: none where the tables
 // take their memory on use.
 #[cfg(not(wz_on_use))]
