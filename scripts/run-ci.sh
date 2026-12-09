@@ -12363,8 +12363,10 @@ layer_c1ch_capi_c_config_surface() {
 # over the files a push changed; this lane runs their selector's selftest so a
 # change to it is judged even when no push grades a point.
 layer_c1cf_reduced_features() {
-    python3 scripts/lib/reduced_points_gate.py --selftest || return 1
-    bash scripts/lib/reduced-features-gate.sh || return 1
+    _runci_legs_open C1cf || return 1
+    _runci_leg reduced_points_gate.selftest -- python3 scripts/lib/reduced_points_gate.py --selftest
+    _runci_leg reduced-features-gate -- bash scripts/lib/reduced-features-gate.sh
+    _runci_legs_close
 }
 
 # ─── Layer C1cs — what a capability COSTS in the C ABI binaries ──────
