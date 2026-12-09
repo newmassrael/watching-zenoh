@@ -32,6 +32,7 @@ mod get_to_peer_door;
 mod history_queryables_door;
 mod instance_key_doors;
 mod key_ids;
+mod lease_door;
 mod link_facts_doors;
 mod link_settings;
 mod listen_and_connect;
