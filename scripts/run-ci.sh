@@ -28134,23 +28134,28 @@ layer_e13c_storage_plane_coop_pico() {
 # binary — so the claim binds to the reconcile path, and the existing AP-full
 # composition proof demonstrably survives a dead reconcile.
 layer_e15_apfull_reconcile_federation_pico() {
-    (cd crates && cargo build -p wz-ap-demo --no-default-features \
-        --features preset-ap-full --quiet) || return 1
+    _e15_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E15 || return 1
+    _runci_leg demo -- _e15_cargo build -p wz-ap-demo --no-default-features \
+        --features preset-ap-full --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_pub ]]; then
-        _pico_cli_unavailable "Layer E15" || return 1
-        return 0
+        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E15"
+    else
+        # Named `--exact` one per invocation, like E9/E11/E12/E13/E14: a rename or a
+        # silently dropped test then fails the lane instead of shrinking it quietly.
+        for leg in \
+            apfull_reconcile_federation_carries_data_between_two_real_picos \
+            apfull_without_the_reconcile_the_two_picos_cannot_reach_each_other; do
+            wz_test_args wz-integration-tests apfull_router_reconcile_pico_interop
+            _runci_leg "${leg//_/-}" --after demo -- _runci_guarded_test "Layer E15 ($leg)" \
+                cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+                --test-threads=1 --exact "${WZ_TEST_PREFIX}$leg"
+        done
     fi
-    # Named `--exact` one per invocation, like E9/E11/E12/E13/E14: a rename or a
-    # silently dropped test then fails the lane instead of shrinking it quietly.
-    for leg in \
-        apfull_reconcile_federation_carries_data_between_two_real_picos \
-        apfull_without_the_reconcile_the_two_picos_cannot_reach_each_other; do
-        wz_test_args wz-integration-tests apfull_router_reconcile_pico_interop
-        _runci_guarded_test "Layer E15 ($leg)" \
-            cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-            --test-threads=1 --exact "${WZ_TEST_PREFIX}$leg" || return 1
-    done
+    _runci_legs_close
 }
 
 # ─── Layer E16 — the filesystem backend against upstream's, one directory ───
