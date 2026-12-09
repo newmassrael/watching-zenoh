@@ -4849,7 +4849,7 @@ mod tests {
                 self.recvs.set(self.recvs.get() + 1);
                 Ok(self.queued.borrow_mut().pop_front().map(|(bytes, from)| {
                     buf[..bytes.len()].copy_from_slice(&bytes);
-                    (bytes.len(), from)
+                    Received::whole(bytes.len(), from)
                 }))
             }
         }

@@ -732,9 +732,9 @@ impl Net {
             state.moves += 1;
             datagram
         };
-        let len = datagram.bytes.len().min(buf.len());
-        buf[..len].copy_from_slice(&datagram.bytes[..len]);
-        Some((len, datagram.from))
+        let got = Received::copied(datagram.bytes.len(), buf.len(), datagram.from);
+        buf[..got.len].copy_from_slice(&datagram.bytes[..got.len]);
+        Some(got)
     }
 
     /// How often the network has moved so far.
@@ -3029,7 +3029,7 @@ impl ResponderInner {
     fn turn(&self) -> bool {
         let mut buffer = [0u8; 512];
         let mut moved = false;
-        while let Ok(Some((len, from))) = self.socket.try_recv(&mut buffer) {
+        while let Ok(Some(Received { len, from, .. })) = self.socket.try_recv(&mut buffer) {
             moved = true;
             let header = buffer.get(..len).and_then(<[u8]>::first).copied();
             if header.map(|byte| byte & 0x1f) != Some(wz_codecs::wire_const::S_MID_SCOUT) {
@@ -3472,7 +3472,7 @@ fn a_socket_of_the_world_binds_sends_and_is_found_ready_by_its_wait() {
     assert_eq!(waits.wait_ready(&mut asked, 0), 1, "a datagram waits there");
     assert_eq!(
         socket.try_recv(&mut buf),
-        Ok(Some((4, dialling.local()))),
+        Ok(Some(Received::whole(4, dialling.local()))),
         "cut to the buffer, with who sent it"
     );
     assert_eq!(&buf, b"a da");

@@ -334,13 +334,13 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatag
         Ok(None)
     }
 
-    // The lent datagram copied out, as much of it as `buf` holds.
+    // The lent datagram copied out, as much of it as `buf` holds, told cut when that is not all.
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, LwipDatagramError> {
         let mut got = None;
         self.lend_recv(&mut |datagram, from| {
-            let len = datagram.len().min(buf.len());
-            buf[..len].copy_from_slice(&datagram[..len]);
-            got = Some((len, from));
+            let taken = Received::copied(datagram.len(), buf.len(), from);
+            buf[..taken.len].copy_from_slice(&datagram[..taken.len]);
+            got = Some(taken);
             true
         })?;
         Ok(got)

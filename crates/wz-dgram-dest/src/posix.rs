@@ -97,6 +97,7 @@ impl Receiver {
         Ok(Some(Arrival {
             len: wide(got),
             from,
+            cut: msg.msg_flags & libc::MSG_TRUNC != 0,
             to,
             interface,
         }))
@@ -231,4 +232,45 @@ fn wide(length: impl TryInto<usize>) -> usize {
 /// zero names none.
 fn index_of(index: impl TryInto<u32>) -> Option<u32> {
     index.try_into().ok().filter(|index| *index != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsRawFd;
+
+    /// A datagram longer than the buffer is read as the buffer's length and told cut, by the
+    /// `MSG_TRUNC` the kernel sets in the header's flags; one that fits is whole. Over the loopback
+    /// address, which needs no multicast route. Red when the cut is read from anything but the
+    /// header's flags, or not read.
+    #[test]
+    fn a_datagram_longer_than_the_buffer_is_told_cut() {
+        let read = std::net::UdpSocket::bind("127.0.0.1:0").expect("a reading socket");
+        let socket = read.as_raw_fd();
+        let receiver = ask_destination(socket, false).expect("the destination asked");
+        let write = std::net::UdpSocket::bind("127.0.0.1:0").expect("a sending socket");
+        let to = read.local_addr().expect("its address");
+        write.send_to(b"where", to).expect("sent");
+        write.send_to(b"who", to).expect("sent");
+        let mut buf = [0u8; 3];
+        let long = receiver
+            .recv(socket, &mut buf, true)
+            .expect("a datagram longer than the buffer is no failed receive")
+            .expect("the first datagram");
+        assert_eq!(
+            (long.len, long.cut),
+            (3, true),
+            "cut to the buffer, and told so"
+        );
+        assert_eq!(long.to, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        let fits = receiver
+            .recv(socket, &mut buf, true)
+            .expect("a receive")
+            .expect("the second datagram");
+        assert_eq!(
+            (fits.len, fits.cut),
+            (3, false),
+            "as long as the buffer, whole"
+        );
+    }
 }

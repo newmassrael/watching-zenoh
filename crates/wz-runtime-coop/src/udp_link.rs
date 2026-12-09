@@ -83,9 +83,53 @@ pub const UDP_RX_CAPACITY: usize = 65_535;
 /// ([`DatagramSocket::times_out`]).
 pub const SERVICE_WAIT_MS: c_int = 1;
 
-/// A datagram a socket took into the caller's buffer: how many bytes it wrote there, and the
-/// address and port it came from.
-pub type Received = (usize, SocketAddr);
+/// A datagram a socket took into the caller's buffer: how many bytes it wrote there, the address
+/// and port it came from, and whether those bytes are all of it.
+///
+/// A datagram longer than the buffer is cut to it ([`Self::cut`]). The socket learns so from what
+/// its stack's receive answers (POSIX `recvmsg`'s `MSG_TRUNC`, Winsock's `WSAEMSGSIZE`, the length
+/// Zephyr's `recvfrom` gives when asked with `MSG_TRUNC`), never by reading the datagram twice:
+/// a link reads none of a cut datagram's bytes, and counts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Received {
+    /// How many bytes of the buffer it wrote.
+    pub len: usize,
+    /// The address and port it came from.
+    pub from: SocketAddr,
+    /// Whether the datagram was longer than the buffer, so the bytes written are only its head.
+    pub cut: bool,
+}
+
+impl Received {
+    /// A datagram of `len` bytes from `from`, all of it in the buffer.
+    pub const fn whole(len: usize, from: SocketAddr) -> Self {
+        Self {
+            len,
+            from,
+            cut: false,
+        }
+    }
+
+    /// A datagram from `from` longer than the buffer, of which the buffer's `len` bytes were
+    /// written.
+    pub const fn cut_to(len: usize, from: SocketAddr) -> Self {
+        Self {
+            len,
+            from,
+            cut: true,
+        }
+    }
+
+    /// A datagram of `datagram` bytes from `from` copied into a buffer of `room` bytes: whole
+    /// when it fits, else cut to the buffer.
+    pub const fn copied(datagram: usize, room: usize, from: SocketAddr) -> Self {
+        if datagram > room {
+            Self::cut_to(room, from)
+        } else {
+            Self::whole(datagram, from)
+        }
+    }
+}
 
 /// One UDP socket of a platform's network stack, IPv4 or IPv6 as the address it is bound to is,
 /// bound to an explicit local address (the one the link's locator names). Only the one thread
@@ -185,12 +229,13 @@ pub trait DatagramSocket: Sized {
     }
 
     /// Wait up to the socket's receive timeout for a datagram and take it into `buf` in the same
-    /// call: `Ok(None)` when the timeout ran out, else its length and source. Only for a socket
-    /// whose [`Self::times_out`] is true: without the timeout the read would block for ever.
+    /// call: `Ok(None)` when the timeout ran out, else what it took ([`Received`], cut where it was
+    /// longer than `buf`). Only for a socket whose [`Self::times_out`] is true: without the timeout
+    /// the read would block for ever.
     fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error>;
 
     /// Take one queued datagram into `buf` without blocking: `Ok(None)` when nothing is queued,
-    /// else its length and source.
+    /// else what it took ([`Received`], cut where it was longer than `buf`).
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error>;
 
     /// Whether a receive of this socket by its link is posted into the buffer it is given and
@@ -900,13 +945,24 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
     /// pool where `pooled`: its length, or `Ok(None)` when nothing the session reads is queued.
     fn next_admitted(&self, buf: &mut [u8], pooled: bool) -> Result<Option<usize>, SocketFault> {
         loop {
-            let Some((len, from)) = self.recv_room(buf, pooled)? else {
+            let Some(got) = self.recv_room(buf, pooled)? else {
                 return Ok(None);
             };
-            if self.admit(from, datagram_of(buf, len)) {
-                return Ok(Some(len));
+            if self.admit_whole(got, buf) {
+                return Ok(Some(got.len));
             }
         }
+    }
+
+    /// Whether the session reads `got`, just received into `buf`: a datagram cut to the buffer is
+    /// counted and none of it is read (a frame cut short would be read as another), and a whole
+    /// one is the binding's to judge ([`Self::admit`]).
+    fn admit_whole(&self, got: Received, buf: &[u8]) -> bool {
+        if got.cut {
+            self.binding.count_cut();
+            return false;
+        }
+        self.admit(got.from, datagram_of(buf, got.len))
     }
 
     /// Receive one datagram into `buf`, the link's receive buffer, as its stack receives: one
@@ -1013,7 +1069,7 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
         self.binding.peer()
     }
 
-    /// The datagrams this link has discarded for not being its peer's.
+    /// The datagrams this link has discarded, by why: not its peer's, or cut to its receive buffer.
     pub fn foreign(&self) -> ForeignCounts {
         self.binding.foreign()
     }
@@ -1066,9 +1122,9 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
             return;
         };
         match self.socket.recv_waiting(bytes) {
-            Ok(Some((len, from))) => {
-                if self.admit(from, datagram_of(bytes, len)) {
-                    self.ahead.set(Some(len));
+            Ok(Some(got)) => {
+                if self.admit_whole(got, bytes) {
+                    self.ahead.set(Some(got.len));
                 }
             }
             Ok(None) => {}
@@ -1415,6 +1471,8 @@ struct PortReads<R> {
     /// Datagrams dropped for a full backlog, for no row of the queue, or for no memory to hold
     /// them in.
     overflows: u32,
+    /// Datagrams longer than the read, which the socket cut to it and no link reads.
+    cut: u32,
 }
 
 /// One peer a stack's udp ports took, while its link lasts: the port it came in on, its address,
@@ -1902,6 +1960,7 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
                 rx,
                 strays: 0,
                 overflows: 0,
+                cut: 0,
             }),
         })
     }
@@ -1948,6 +2007,12 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
         self.with_reads(|reads| reads.strays)
     }
 
+    /// Datagrams longer than the port reads, which the socket cut to the read: none reaches a
+    /// link or opens one.
+    pub fn cut(&self) -> u32 {
+        self.with_reads(|reads| reads.cut)
+    }
+
     /// Datagrams dropped because their peer had [`PORT_PEER_BACKLOG`] waiting already, because no
     /// row of the queue was free, or because there was no memory to hold them in or to read the
     /// next one into.
@@ -1987,32 +2052,45 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
                 // the port copies what it lends into its reads, to sort it as it sorts a read.
                 while self.socket.lend_recv(&mut |datagram, from| {
                     let room = reads.rx.read_into();
-                    let len = datagram.len().min(room.len());
-                    if let (Some(to), Some(bytes)) = (room.get_mut(..len), datagram.get(..len)) {
+                    let got = Received::copied(datagram.len(), room.len(), from);
+                    if let (Some(to), Some(bytes)) =
+                        (room.get_mut(..got.len), datagram.get(..got.len))
+                    {
                         to.copy_from_slice(bytes);
                     }
-                    self.sort(from, datagram.len(), reads);
+                    self.sort(got, reads);
                     true
                 })? {}
                 return Ok(());
             }
-            while let Some((len, from)) = self.socket.try_recv(reads.rx.read_into())? {
-                self.sort(from, len, reads);
+            while let Some(got) = self.socket.try_recv(reads.rx.read_into())? {
+                self.sort(got, reads);
             }
             Ok(())
         })
         .unwrap_or(Ok(()))
     }
 
-    /// Hand the datagram of `len` bytes the reads just read from `from` to the link of its peer,
-    /// open a link for the source of an `InitSyn` that has none, and drop and count anything else.
-    fn sort(&self, from: SocketAddr, len: usize, reads: &mut PortReads<P::Rx>) {
+    /// Hand the datagram the reads just read (`got`) to the link of its peer, open a link for the
+    /// source of an `InitSyn` that has none, and drop and count anything else: a datagram cut to
+    /// the read is counted as cut and reaches no link, nor opens one.
+    fn sort(&self, got: Received, reads: &mut PortReads<P::Rx>) {
         let id = self.id;
         let PortReads {
             rx,
             strays,
             overflows,
+            cut,
         } = reads;
+        let Received {
+            len,
+            from,
+            cut: was_cut,
+        } = got;
+        if was_cut {
+            *cut = cut.saturating_add(1);
+            return;
+        }
         let kept = self.with_book(|book| {
             let rows = &mut book.rows;
             if let Some(kept) = rows.queue_for(id, from, || rx.keep(len)) {
@@ -2185,13 +2263,13 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
         let pumped = self.port.pump();
         if let Some(held) = self.port.take_for(self.peer) {
             let datagram = held.as_ref();
-            // Cut to the buffer, as the stack cuts a datagram longer than the read.
-            let len = datagram.len().min(buf.len());
-            if let (Some(to), Some(from)) = (buf.get_mut(..len), datagram.get(..len)) {
+            // Cut to the buffer and told so, as the stack tells a datagram longer than the read.
+            let got = Received::copied(datagram.len(), buf.len(), self.peer);
+            if let (Some(to), Some(from)) = (buf.get_mut(..got.len), datagram.get(..got.len)) {
                 to.copy_from_slice(from);
             }
             self.port.give_back(held);
-            return Ok(Some((len, self.peer)));
+            return Ok(Some(got));
         }
         pumped.map(|()| None).map_err(PortPeerError::Socket)
     }
@@ -2476,7 +2554,10 @@ mod tests {
             .expect("the socket reads")
             .expect("the share of the peer whose InitSyn came");
         let mut buf = [0u8; 64];
-        assert_eq!(peer.try_recv(&mut buf), Ok(Some((SYN.len(), PEER))));
+        assert_eq!(
+            peer.try_recv(&mut buf),
+            Ok(Some(Received::whole(SYN.len(), PEER)))
+        );
         assert_eq!(spare(&port).len(), 1, "the read gave its buffer back");
         let mut held = None;
         for round in 0..3 {
@@ -2489,7 +2570,7 @@ mod tests {
                 spare(&port).is_empty(),
                 "round {round}: the datagram is held in the spare buffer"
             );
-            assert_eq!(peer.try_recv(&mut buf), Ok(Some((3, PEER))));
+            assert_eq!(peer.try_recv(&mut buf), Ok(Some(Received::whole(3, PEER))));
             assert_eq!(&buf[..3], b"put");
             let at = spare(&port)[0];
             assert_eq!(
@@ -2498,6 +2579,45 @@ mod tests {
                 "round {round}: the same buffer"
             );
         }
+    }
+
+    /// An `InitSyn` longer than the port's read (64 bytes here) arrives cut: the port counts it as
+    /// cut and opens no link for it, nor counts it a stray; the whole one after it opens the link.
+    /// A share whose link reads into a buffer shorter than a datagram sorted for it says the
+    /// datagram is cut, so the link counts it in turn. Turned red by a port that sorts the head of
+    /// a cut datagram, or a share that hands a datagram's head as all of it.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    #[test]
+    fn a_port_opens_no_link_for_a_cut_init_syn_and_a_share_tells_a_cut() {
+        let port = shared(
+            HeapPort::new(Loop::default(), HeapPorts::sized(1, 4, 64)).expect("the heap has room"),
+        );
+        let mut long = SYN.to_vec();
+        long.resize(65, 0);
+        queued(&port.socket, &long);
+        assert!(
+            UdpPort::take_fresh(&port)
+                .expect("the socket reads")
+                .is_none(),
+            "a cut InitSyn opens no link"
+        );
+        assert_eq!((port.cut(), port.strays()), (1, 0));
+        queued(&port.socket, SYN);
+        let peer = UdpPort::take_fresh(&port)
+            .expect("the socket reads")
+            .expect("the share of the peer whose InitSyn came whole");
+        let mut buf = [0u8; 64];
+        assert_eq!(
+            peer.try_recv(&mut buf),
+            Ok(Some(Received::whole(SYN.len(), PEER)))
+        );
+        queued(&port.socket, b"longer");
+        let mut short = [0u8; 4];
+        assert_eq!(
+            peer.try_recv(&mut short),
+            Ok(Some(Received::cut_to(4, PEER))),
+            "the share tells its link the datagram was cut"
+        );
     }
 
     /// A link's socket of its own posts its receives into the buffer as its platform socket does,
@@ -2529,7 +2649,10 @@ mod tests {
         platform.complete();
         assert_eq!(own.posted_read(), PostedRead::Done);
         // SAFETY: as above.
-        assert_eq!(unsafe { own.recv_posted(&mut buf) }, Ok(Some((3, PEER))));
+        assert_eq!(
+            unsafe { own.recv_posted(&mut buf) },
+            Ok(Some(Received::whole(3, PEER)))
+        );
         assert_eq!(&buf[..3], b"own");
         assert_eq!(own.posted_read(), PostedRead::None);
 
@@ -2546,7 +2669,7 @@ mod tests {
         // SAFETY: a share posts nothing, so the buffer is free after the call.
         assert_eq!(
             unsafe { share.recv_posted(&mut buf) },
-            Ok(Some((SYN.len(), PEER)))
+            Ok(Some(Received::whole(SYN.len(), PEER)))
         );
         assert_eq!(share.posted_read(), PostedRead::None);
     }
@@ -2664,15 +2787,18 @@ mod tests {
         let peer = UdpPort::take_fresh(&own)
             .expect("the socket reads")
             .expect("the share of the peer");
-        assert_eq!(peer.try_recv(&mut buf), Ok(Some((SYN.len(), PEER))));
+        assert_eq!(
+            peer.try_recv(&mut buf),
+            Ok(Some(Received::whole(SYN.len(), PEER)))
+        );
         queued(&own.socket, b"one");
         queued(&own.socket, b"two");
         assert!(UdpPort::take_fresh(&own)
             .expect("the socket reads")
             .is_none());
-        assert_eq!(peer.try_recv(&mut buf), Ok(Some((3, PEER))));
+        assert_eq!(peer.try_recv(&mut buf), Ok(Some(Received::whole(3, PEER))));
         assert_eq!(&buf[..3], b"one");
-        assert_eq!(peer.try_recv(&mut buf), Ok(Some((3, PEER))));
+        assert_eq!(peer.try_recv(&mut buf), Ok(Some(Received::whole(3, PEER))));
         assert_eq!(&buf[..3], b"two", "CONTROL: held in buffers of the heap");
         assert_eq!(own.overflows(), 0);
 
@@ -2686,7 +2812,10 @@ mod tests {
         let peer = UdpPort::take_fresh(&lent)
             .expect("the socket reads")
             .expect("the share of the peer");
-        assert_eq!(peer.try_recv(&mut buf), Ok(Some((SYN.len(), PEER))));
+        assert_eq!(
+            peer.try_recv(&mut buf),
+            Ok(Some(Received::whole(SYN.len(), PEER)))
+        );
         assert_eq!(
             table.in_use(),
             1,
@@ -2699,7 +2828,7 @@ mod tests {
             .is_none());
         assert_eq!(table.in_use(), 2, "one held, one read into");
         assert_eq!(lent.overflows(), 1, "no slot was free to hold the second");
-        assert_eq!(peer.try_recv(&mut buf), Ok(Some((3, PEER))));
+        assert_eq!(peer.try_recv(&mut buf), Ok(Some(Received::whole(3, PEER))));
         assert_eq!(&buf[..3], b"one");
         assert_eq!(table.in_use(), 1, "the slot read went back");
         assert_eq!(peer.try_recv(&mut buf), Ok(None), "the second was dropped");
@@ -2854,7 +2983,10 @@ mod tests {
         let peer = UdpPort::take_fresh(port)
             .expect("the socket reads")
             .expect("the share of the peer whose InitSyn came");
-        assert_eq!(peer.try_recv(&mut buf), Ok(Some((SYN.len(), PEER))));
+        assert_eq!(
+            peer.try_recv(&mut buf),
+            Ok(Some(Received::whole(SYN.len(), PEER)))
+        );
         let mut made = [0; 3];
         for (round, made) in made.iter_mut().enumerate() {
             // The test's socket keeps what it is given on the heap: queued outside the count.
@@ -2863,10 +2995,10 @@ mod tests {
             let (fresh, sorted) = allocations(|| UdpPort::take_fresh(port).map(|p| p.is_none()));
             assert_eq!(fresh, Ok(true), "round {round}: no new peer");
             let (first, read_first) = allocations(|| peer.try_recv(&mut buf));
-            assert_eq!(first, Ok(Some((3, PEER))));
+            assert_eq!(first, Ok(Some(Received::whole(3, PEER))));
             assert_eq!(&buf[..3], b"one", "round {round}: in the order they came");
             let (second, read_second) = allocations(|| peer.try_recv(&mut buf));
-            assert_eq!(second, Ok(Some((3, PEER))));
+            assert_eq!(second, Ok(Some(Received::whole(3, PEER))));
             assert_eq!(&buf[..3], b"two", "round {round}: in the order they came");
             *made = sorted + read_first + read_second;
         }
@@ -2930,7 +3062,10 @@ mod tests {
             "no row left for a peer of the other port"
         );
         assert_eq!(second.overflows(), 1);
-        assert_eq!(peer.try_recv(&mut buf), Ok(Some((SYN.len(), PEER))));
+        assert_eq!(
+            peer.try_recv(&mut buf),
+            Ok(Some(Received::whole(SYN.len(), PEER)))
+        );
         drop(peer);
         queued_from(&second.socket, SYN, Sender::Stranger);
         assert!(
@@ -3000,7 +3135,10 @@ mod tests {
 
         queued_from(&port.socket, SYN, Sender::Stranger);
         let mut buf = [0u8; 64];
-        assert_eq!(peer.try_recv(&mut buf), Ok(Some((SYN.len(), PEER))));
+        assert_eq!(
+            peer.try_recv(&mut buf),
+            Ok(Some(Received::whole(SYN.len(), PEER)))
+        );
         assert!(
             port.holds_fresh(),
             "the source the peer's read took waits for the listener"
@@ -3384,9 +3522,9 @@ mod tests {
     impl Loop {
         fn take(&self, buf: &mut [u8]) -> Option<Received> {
             let (bytes, from) = self.inbound.borrow_mut().pop_front()?;
-            let n = bytes.len().min(buf.len());
-            buf[..n].copy_from_slice(&bytes[..n]);
-            Some((n, from))
+            let got = Received::copied(bytes.len(), buf.len(), from);
+            buf[..got.len].copy_from_slice(&bytes[..got.len]);
+            Some(got)
         }
     }
 
@@ -3479,9 +3617,9 @@ mod tests {
     impl PostingUdp {
         fn take(&self, buf: &mut [u8]) -> Option<Received> {
             let (bytes, from) = self.inbound.borrow_mut().pop_front()?;
-            let n = bytes.len().min(buf.len());
-            buf[..n].copy_from_slice(&bytes[..n]);
-            Some((n, from))
+            let got = Received::copied(bytes.len(), buf.len(), from);
+            buf[..got.len].copy_from_slice(&bytes[..got.len]);
+            Some(got)
         }
 
         /// Complete the receive posted with the datagram queued, as the stack does once one
@@ -4075,7 +4213,8 @@ mod tests {
             link.foreign(),
             ForeignCounts {
                 strays: 1,
-                refused: 0
+                refused: 0,
+                cut: 0
             }
         );
     }
@@ -4163,7 +4302,8 @@ mod tests {
                 link.foreign(),
                 ForeignCounts {
                     strays: 1,
-                    refused: 1
+                    refused: 1,
+                    cut: 0
                 },
                 "accepted={accepted}"
             );
@@ -4183,6 +4323,57 @@ mod tests {
         assert_eq!(link.looped().waiting_reads.get(), 1, "the wait read it");
         assert_eq!(received(&link), None);
         assert_eq!(link.foreign().strays, 1);
+    }
+
+    /// An `InitSyn` longer than the link's receive buffer (64 bytes here) arrives cut: it is
+    /// counted as cut, binds nothing and is handed to nobody, and the whole one after it binds the
+    /// link. Turned red by a link that judges or lends the head of a cut datagram.
+    #[test]
+    fn a_cut_init_syn_binds_nothing_and_is_counted_as_cut() {
+        let link = acceptor(Loop::default());
+        let mut long = SYN.to_vec();
+        long.resize(65, 0);
+        queued(link.looped(), &long);
+        assert_eq!(received(&link), None, "none of a cut datagram is read");
+        assert_eq!(link.peer(), None, "and it binds nothing");
+        queued(link.looped(), SYN);
+        assert_eq!(received(&link).as_deref(), Some(SYN));
+        assert_eq!(link.peer(), Some(PEER));
+        assert_eq!(
+            link.foreign(),
+            ForeignCounts {
+                strays: 0,
+                refused: 0,
+                cut: 1
+            }
+        );
+    }
+
+    /// The peer's datagram longer than the buffer is passed over in the receive that took it,
+    /// counted as cut, and the receive reads on to the whole one behind it; one exactly as long as
+    /// the buffer is whole. The same holds of one the wait took into the buffer. Turned red by a
+    /// receive that lends a cut datagram or stops at it.
+    #[test]
+    fn the_peers_cut_datagram_is_passed_over_and_counted() {
+        let link = driver(Loop::default());
+        queued(link.looped(), &[7; 65]);
+        queued(link.looped(), &[8; 64]);
+        assert_eq!(
+            received(&link),
+            Some([8u8; 64].to_vec()),
+            "the whole one behind it"
+        );
+        assert_eq!(link.foreign().cut, 1);
+
+        let waiting = driver(Loop::from(LoopState {
+            timeouts: true,
+            ..LoopState::default()
+        }));
+        queued(waiting.looped(), &[7; 65]);
+        waiting.service();
+        assert_eq!(waiting.looped().waiting_reads.get(), 1, "the wait read it");
+        assert_eq!(received(&waiting), None, "and kept none of it");
+        assert_eq!(waiting.foreign().cut, 1);
     }
 
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]

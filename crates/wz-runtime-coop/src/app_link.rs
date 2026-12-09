@@ -1331,7 +1331,8 @@ impl AppDatagramSocket {
         }
     }
 
-    /// Take the next datagram into `buf`: its length (cut to `buf`) and source.
+    /// Take the next datagram into `buf`: its length and source, told cut where it was longer than
+    /// `buf`.
     fn take(&self, buf: &mut [u8]) -> Result<Option<Received>, AppLinkError> {
         let handle = self.held.handle;
         let read = self.held.transport.with(|table| {
@@ -1340,7 +1341,9 @@ impl AppDatagramSocket {
                     Some(named) if self.reads_sources => socket_of(named),
                     _ => self.peer,
                 };
-                (datagram.copy_to(buf), source)
+                let room = buf.len();
+                datagram.copy_to(buf);
+                Received::copied(datagram.len(), room, source)
             })
         });
         self.held.tell_drained();
@@ -2890,7 +2893,10 @@ mod tests {
         let mut buf = [0u8; 8];
         assert_eq!(
             socket.try_recv(&mut buf),
-            Ok(Some((2, SocketAddr::from(([192, 0, 2, 10], 7000)))))
+            Ok(Some(Received::whole(
+                2,
+                SocketAddr::from(([192, 0, 2, 10], 7000))
+            )))
         );
         assert_eq!(socket.try_recv(&mut buf), Ok(None));
     }
@@ -2955,7 +2961,7 @@ mod tests {
             let mut buf = [0u8; 8];
             assert_eq!(
                 socket.try_recv(&mut buf),
-                Ok(Some((2, PEER))),
+                Ok(Some(Received::whole(2, PEER))),
                 "queued first"
             );
             let end = socket.try_recv(&mut buf).expect_err("the link's end");
@@ -3433,8 +3439,14 @@ mod tests {
         transport.received(handle, b"two", None).unwrap();
         let source = SocketAddr::from(([198, 51, 100, 3], 50000));
         let mut buf = [0u8; 8];
-        assert_eq!(socket.try_recv(&mut buf), Ok(Some((3, source))));
-        assert_eq!(socket.try_recv(&mut buf), Ok(Some((3, source))));
+        assert_eq!(
+            socket.try_recv(&mut buf),
+            Ok(Some(Received::whole(3, source)))
+        );
+        assert_eq!(
+            socket.try_recv(&mut buf),
+            Ok(Some(Received::whole(3, source)))
+        );
         assert_eq!(socket.try_recv(&mut buf), Ok(None));
         // A dialled link reads the source the program names.
         let dialled = AppDatagramSocket::dial(
@@ -3448,7 +3460,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             dialled.try_recv(&mut buf),
-            Ok(Some((2, SocketAddr::from(([203, 0, 113, 7], 9)))))
+            Ok(Some(Received::whole(
+                2,
+                SocketAddr::from(([203, 0, 113, 7], 9))
+            )))
         );
     }
 

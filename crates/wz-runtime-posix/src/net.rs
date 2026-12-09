@@ -84,7 +84,7 @@ pub enum PosixNetError {
     Send(isize, c_int),
     /// `poll` failed with this `errno`.
     Poll(c_int),
-    /// `recvfrom` (or a stream's `recv`) failed with this `errno`.
+    /// `recvmsg` (or a stream's `recv`) failed with this `errno`.
     Recv(c_int),
     /// `connect` failed with this `errno`.
     Connect(c_int),
@@ -895,36 +895,45 @@ impl PosixUdpSocket {
         }
     }
 
-    /// One `recvfrom` with `flags`, into `buf`: the length and source, `Ok(None)` when the call
-    /// answered "nothing yet" (`EAGAIN`, which is what a receive timeout and `MSG_DONTWAIT` both
-    /// leave) or was interrupted by a signal, any other failure as an error. A datagram whose
-    /// source the kernel names in a family other than the socket's two is an error too: there
-    /// is no end to judge it by.
+    /// One `recvmsg` with `flags`, into `buf`: what it took, `Ok(None)` when the call answered
+    /// "nothing yet" (`EAGAIN`, which is what a receive timeout and `MSG_DONTWAIT` both leave)
+    /// or was interrupted by a signal, any other failure as an error. A datagram longer than `buf`
+    /// is the buffer's length, told cut by the `MSG_TRUNC` the kernel sets in the header's flags,
+    /// in the same call. A datagram whose source the kernel names in a family other than the
+    /// socket's two is an error too: there is no end to judge it by.
     // Out of line: both receives call it, and a copy inlined in each is larger than the call.
     #[inline(never)]
     fn receive(&self, buf: &mut [u8], flags: c_int) -> Result<Option<Received>, PosixNetError> {
         let mut src = RawAddr::empty();
-        // SAFETY: `buf` and `src` are live and writable for the lengths given.
-        let got = unsafe {
-            libc::recvfrom(
-                self.fd,
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-                flags,
-                src.as_mut_ptr(),
-                src.size_mut(),
-            )
+        let mut iov = libc::iovec {
+            iov_base: buf.as_mut_ptr().cast(),
+            iov_len: buf.len(),
         };
+        // SAFETY: an all-zero `msghdr` is a valid value of it: no name, no data, no control.
+        let mut msg: libc::msghdr = unsafe { core::mem::zeroed() };
+        msg.msg_name = src.as_mut_ptr().cast();
+        msg.msg_namelen = *src.size_mut();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        // SAFETY: `buf` and `src`, the only buffers `msg` names, are live and writable for the
+        // lengths it gives.
+        let got = unsafe { libc::recvmsg(self.fd, &mut msg, flags) };
         if got < 0 {
             return match errno() {
                 libc::EAGAIN | libc::EINTR => Ok(None),
                 other => Err(PosixNetError::Recv(other)),
             };
         }
+        *src.size_mut() = msg.msg_namelen;
         let from = src
             .to_socket_addr()
             .ok_or(PosixNetError::Recv(libc::EAFNOSUPPORT))?;
-        Ok(Some((got as usize, from)))
+        let len = got as usize;
+        Ok(Some(if msg.msg_flags & libc::MSG_TRUNC != 0 {
+            Received::cut_to(len, from)
+        } else {
+            Received::whole(len, from)
+        }))
     }
 }
 
@@ -1236,7 +1245,7 @@ mod tests {
         assert_ne!(b.local().port(), 0, "the locator must name a real port");
         a.send_to(b.local(), b"ping6").expect("a send");
         let mut buf = [0u8; 16];
-        let (len, src) = b
+        let Received { len, from: src, .. } = b
             .recv_waiting(&mut buf)
             .expect("no error")
             .expect("a datagram within the receive timeout");
@@ -1433,7 +1442,7 @@ mod tests {
         let (a, b) = pair();
         a.send_to(b.local(), b"ping").expect("a send");
         let mut buf = [0u8; 16];
-        let (len, src) = b
+        let Received { len, from: src, .. } = b
             .recv_waiting(&mut buf)
             .expect("no error")
             .expect("a datagram within the receive timeout");
@@ -1466,7 +1475,7 @@ mod tests {
         // Let the loopback deliver it, then ask without waiting.
         b.wait_readable(100);
         let mut buf = [0u8; 16];
-        let (len, ..) = b
+        let Received { len, .. } = b
             .try_recv(&mut buf)
             .expect("no error")
             .expect("a queued datagram");
@@ -1483,7 +1492,7 @@ mod tests {
         a.send_to(b.local(), b"early").expect("a send");
         let started = std::time::Instant::now();
         let mut buf = [0u8; 16];
-        let (len, ..) = b
+        let Received { len, .. } = b
             .recv_waiting(&mut buf)
             .expect("no error")
             .expect("the datagram");
@@ -1626,7 +1635,7 @@ mod tests {
             member.send_to(to, b"member").expect("a send");
         }
         let mut buf = [0u8; 16];
-        let (len, from) = plain
+        let Received { len, from, .. } = plain
             .recv_waiting(&mut buf)
             .expect("no error")
             .expect("a datagram");
@@ -1635,7 +1644,7 @@ mod tests {
             (&b"own"[..], own.local()),
             "CONTROL: the own datagram comes first"
         );
-        let (len, from) = filtered
+        let Received { len, from, .. } = filtered
             .recv_waiting(&mut buf)
             .expect("no error")
             .expect("a datagram");
@@ -1651,18 +1660,25 @@ mod tests {
         );
     }
 
+    /// A datagram longer than the buffer is the buffer's length and told cut, in the one receive
+    /// that took it (`MSG_TRUNC` in the header's flags), and one that fits after it is whole, so a
+    /// link counts the first and reads none of it. Turned red by a receive that reads the cut from
+    /// anything but the kernel's flags, or that leaves it out.
     #[test]
-    fn a_datagram_longer_than_the_buffer_is_truncated_to_it() {
+    fn a_datagram_longer_than_the_buffer_is_told_cut_to_it() {
         let (a, b) = pair();
         a.send_to(b.local(), b"0123456789").expect("a send");
+        a.send_to(b.local(), b"0123").expect("a send");
         let mut buf = [0u8; 4];
-        let (len, ..) = b
-            .recv_waiting(&mut buf)
-            .expect("no error")
-            .expect("a datagram");
         assert_eq!(
-            len, 4,
-            "the stack truncates, which the session reads as a bad frame"
+            b.recv_waiting(&mut buf),
+            Ok(Some(Received::cut_to(4, a.local()))),
+            "the longer datagram, cut to the buffer"
+        );
+        assert_eq!(
+            b.try_recv(&mut buf),
+            Ok(Some(Received::whole(4, a.local()))),
+            "one exactly as long as the buffer is whole"
         );
     }
 
