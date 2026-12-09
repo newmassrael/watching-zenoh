@@ -77,6 +77,8 @@ engine-coop = [
     # between its faces as a node (docs/design/t5-router-on-coop.md, R9). Upstream's crate opens
     # a router whatever its features, so the engine's router is no door of its own here.
     "wz-capi-coop/router",
+    # A node's links announce the bound its south partition gives each peer, as upstream's do.
+    "wz-capi-coop/south-bound",
     # A listen locator the open does not require is listened on again behind the open, and a peer
     # left with nothing to open starts alone, as zenoh's open does, under the session's policy of
     # the same name, which zenoh's preset turns on.
@@ -97,6 +99,10 @@ engine-coop = [
     # `auth_pubkey`) and the tokio engine carries in its own default.
     "wz-capi-coop/auth-usrpwd",
     "wz-capi-coop/auth-pubkey",
+    # The peer keys a session's public-key authentication admits, which `Session::add_pubkey`
+    # (`internal`) adds to as upstream's test door does, each read as a PKCS#1 key by `wz-auth`'s
+    # `rsa`. The crate is the one the engine's method already builds, so nothing more is compiled.
+    "wz-auth/pubkey",
     # The lz4 compression of each batch on a link both ends offer it on
     # (`transport/unicast/compression/enabled`), as upstream's default build and the tokio engine
     # run it.
@@ -161,6 +167,10 @@ engine-coop = [
     # starts it whatever the features: the engine's own space answers it, under what the
     # configuration states at each query, and the session applies the writes under its `config`.
     "wz-capi-coop/admin-space",
+    # The counts of each link and group, which the admin space's metrics leg writes from the
+    # registry of the session's transports, as upstream's default build counts them (its
+    # `stats`) and the tokio engine's node writes them (`adminspace-metrics`).
+    "wz-capi-coop/transport-stats",
     # A listen locator the open does not require is tried once and the open goes on, and a peer's
     # connect endpoints it does not reach are dialled again behind it, as upstream's peer connects
     # in the background (`zenoh/src/net/runtime/orchestrator.rs` @
@@ -301,7 +311,17 @@ transport_unixpipe = [
 # crate reaches that engine anew (docs/design/tokio-engine-exit.md, A6).
 transport_unixsock-stream = ["wz-runtime-posix?/unixsock-stream"]
 transport_vsock = ["wz-runtime-posix?/vsock"]
-internal =["zenoh-config/internal", "zenoh-keyexpr/internal", "zenoh-protocol/internal"]
+internal = [
+    "zenoh-config/internal",
+    "zenoh-keyexpr/internal",
+    "zenoh-protocol/internal",
+    # The levels a test has the session's InitSyn announce (`Config::state_handshake_offer`) and
+    # the axes each face's handshake settled (`Session::negotiated_axes`), on the cooperative
+    # engine: the doors a test measures a negotiation against a foreign peer through, as
+    # upstream's tests build a transport manager whose resolution no configuration key reaches.
+    "wz-capi-coop?/handshake-offer",
+    "wz-capi-coop?/negotiated-axes",
+]
 # What the ecosystem crate `zenoh-ext` hosts its advanced entities through
 # (`internal::advanced_host`): the engine a session runs on, held as the hosts of `wz-ext-pubsub`
 # hold an engine, and the node clock its publications are stamped with. On the engine the build
@@ -413,6 +433,8 @@ wz-session-core = { path = "../wz-session-core", optional = true, default-featur
 wz-capi-port = { path = "../wz-capi-port", optional = true, features = ["shared-sinks", "key-anchors", "owned-key-rests"] }
 # The cooperative engine and the host it runs over (`engine-coop`).
 wz-capi-coop = { path = "../wz-capi-coop", optional = true }
+# The set of peer keys a session's public-key authentication admits (`engine-coop`).
+wz-auth = { path = "../wz-auth", optional = true }
 # The node clock a hosted publisher stamps by, as `advanced-host` lends it.
 wz-node-time = { path = "../wz-node-time", optional = true, default-features = false }
 # The decoder of wz's storage intents and the storage manager's document each is written as

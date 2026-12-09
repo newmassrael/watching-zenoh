@@ -130,18 +130,7 @@ mod take_u32_id_tests {
 // (a non-qos build's one conduit ignores it — no cfg-skew on the
 // mint/dispatch signatures).
 use crate::qos::Priority;
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 // `size_hint` is named by its path at each send: its senders' gates differ from this union.
 use crate::transport_tx::{Conduit, SizeHint};
 
@@ -744,36 +733,14 @@ pub use crate::session_init_params::{
 /// batch advertisements are `u16`) and the settled bit (`SETTLED`) in bit 24. The three are stored and
 /// loaded as one word, so a reader never sees a budget of one establishment with the ring or
 /// the settled bit of another.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 #[derive(Debug)]
 pub struct TxLimits {
     reliable: AtomicU32,
     best_effort: AtomicU32,
 }
 
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 impl TxLimits {
     /// The bit of a word that says the word was settled.
     const SETTLED: u32 = 1 << 24;
@@ -1870,18 +1837,7 @@ pub struct LinkState<R: SessionRuntime> {
     /// of the link held; the link's own elsewhere.
     due_ms: LinkDue<R::Word>,
     /// The send limits this link was established with.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     tx_limits: TxLimits,
     /// Whether this link's keepalive worker runs: set by the FSM's
     /// `start_keepalive_worker` on `Established` entry and cleared by
@@ -2442,17 +2398,8 @@ impl<R: SessionRuntime> LinkState<R> {
         any(
             feature = "codec-init-body",
             feature = "codec-open-body",
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-interest",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "liveliness-token",
-            feature = "transport-batching",
+            wz_data_send,
+            feature = "transport-batching"
         )
     ))]
     pub(crate) fn reliability(&self) -> Option<crate::reliability::Reliability> {
@@ -2552,22 +2499,7 @@ pub struct SessionLinkActions<R: SessionRuntime, T: TimeSource> {
     /// atomics the build takes: the `no_std` feature selects those atomics and nothing else, and
     /// Cargo turns it on in a host build that also links `wz-runtime-coop` (which forwards it),
     /// so a deferral gated on its absence would leave such a build sending under its owner's lock.
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "tx-lend-only"),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
     deferred_sends: crate::send_deferral::DeferredSends<R, send_deferral::DeferredSend>,
 }
 
@@ -2585,21 +2517,7 @@ pub struct SessionLinkActions<R: SessionRuntime, T: TimeSource> {
 /// A build with no dispatch arm sends no network message, so nothing there
 /// builds or reads one, and a lend-only build (`tx-lend-only`) schedules none.
 #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
-#[cfg_attr(
-    not(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )),
-    allow(dead_code)
-)]
+#[cfg_attr(not(wz_data_send), allow(dead_code))]
 pub struct BlockFirstJob {
     /// The band the caller dispatched at, before the non-QoS clamp; the
     /// background push dispatches at it again.
@@ -2612,18 +2530,7 @@ pub struct BlockFirstJob {
     /// its slot is keyed by.
     qos: crate::sample::QosLevel,
     /// What the counters take of the message once it is pushed.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     count: crate::transport_tx::TxCount,
     body: alloc::vec::Vec<u8>,
 }
@@ -2631,18 +2538,7 @@ pub struct BlockFirstJob {
 /// R2952 — which pass through [`SessionLinkActions::dispatch_network_message_at`]
 /// a message is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 enum DispatchStage {
     /// The caller's own send: observed, and scheduled if it is block-first.
     Fresh,
@@ -2692,18 +2588,7 @@ enum DispatchStage {
 /// `Fresh` send may be, and not the one a deferral let through, nor one that continues a send
 /// which passed already. The two travel as one value, as small as the stage.
 #[derive(Debug, Clone, Copy)]
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 struct DispatchPass {
     stage: DispatchStage,
     deferrable: bool,
@@ -2772,18 +2657,7 @@ pub enum UnsentShared {
 /// fail: the message left, or (only on `DispatchStage::Probe`) its conduit had no room for it, or
 /// it is a chain of fragments, and nothing was sent, counted or closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 enum Dispatched {
     /// The message was handed to the link, or dropped by a rule that is not congestion.
     Sent,
@@ -2992,18 +2866,7 @@ pub enum WireRoom {
 /// calls from the dispatch down the image. The bound gate (`scripts/lib/stack_bound_gate.py`)
 /// follows a call through a register now, by the rule that claims its site, so the profile pays
 /// for one copy of the dispatch and not three (`stack_call_contracts.json`, `tx-encoder`).
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 #[inline(always)]
 /// `msg` with `qos` in place of its own QoS: a publication's or a query's, the two kinds a QoS
 /// overwrite sets one of; any other message as it came.
@@ -3271,18 +3134,7 @@ pub enum EgressAsk {
 
 // R2928 — the outcome and the deadline moved to `crate::tx_deadline`, which
 // the multicast transmission pipeline shares.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 use crate::tx_deadline::PushDeadline;
 use crate::tx_deadline::TxExpiry;
 
@@ -3504,21 +3356,7 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
     // out directly rather than into a window that is closing.
     //
     // Gated as the window's reader `TxConduits::is_active` is, which this calls.
-    #[cfg(all(
-        feature = "transport-batching",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "transport-batching", wz_data_send))]
     fn begin_burst(&self) -> bool {
         // A window the session's senders pace has no writer to drain it at the burst's end, so
         // the burst holds a window of its own unless the caller's is open.
@@ -3530,21 +3368,7 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
         true
     }
 
-    #[cfg(all(
-        feature = "transport-batching",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "transport-batching", wz_data_send))]
     fn end_burst(&self, opened: bool) {
         if opened {
             self.tx
@@ -4130,22 +3954,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // R2952 — installed by the runtime's `wrap_actions` when it has one.
             #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
             block_first_handoff: R::new_mutex(None),
-            #[cfg(all(
-                feature = "alloc",
-                not(feature = "tx-lend-only"),
-                any(
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response",
-                    feature = "codec-response-final",
-                    feature = "declare-keyexpr",
-                    feature = "declare-subscriber",
-                    feature = "declare-queryable",
-                    feature = "declare-token",
-                    feature = "declare-interest",
-                    feature = "liveliness-token",
-                )
-            ))]
+            #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
             deferred_sends: crate::send_deferral::DeferredSends::new(),
         })
     }
@@ -4178,22 +3987,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // R2952 — installed by the runtime's `wrap_actions` when it has one.
             #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
             core::ptr::addr_of_mut!((*at).block_first_handoff).write(R::new_mutex(None));
-            #[cfg(all(
-                feature = "alloc",
-                not(feature = "tx-lend-only"),
-                any(
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response",
-                    feature = "codec-response-final",
-                    feature = "declare-keyexpr",
-                    feature = "declare-subscriber",
-                    feature = "declare-queryable",
-                    feature = "declare-token",
-                    feature = "declare-interest",
-                    feature = "liveliness-token",
-                )
-            ))]
+            #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
             core::ptr::addr_of_mut!((*at).deferred_sends)
                 .write(crate::send_deferral::DeferredSends::new());
         }
@@ -4221,18 +4015,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 tx: crate::transport_tx::LinkTx::over_place(place),
                 stamps: StampWords::new(),
                 due_ms: due,
-                #[cfg(any(
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response",
-                    feature = "codec-response-final",
-                    feature = "declare-keyexpr",
-                    feature = "declare-subscriber",
-                    feature = "declare-queryable",
-                    feature = "declare-token",
-                    feature = "declare-interest",
-                    feature = "liveliness-token",
-                ))]
+                #[cfg(wz_data_send)]
                 tx_limits: TxLimits::new(),
                 #[cfg(feature = "transport-keepalive")]
                 keepalive_armed: core::sync::atomic::AtomicBool::new(false),
@@ -4565,22 +4348,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             link,
             #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
             block_first_handoff: R::new_mutex(None),
-            #[cfg(all(
-                feature = "alloc",
-                not(feature = "tx-lend-only"),
-                any(
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response",
-                    feature = "codec-response-final",
-                    feature = "declare-keyexpr",
-                    feature = "declare-subscriber",
-                    feature = "declare-queryable",
-                    feature = "declare-token",
-                    feature = "declare-interest",
-                    feature = "liveliness-token",
-                )
-            ))]
+            #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
             deferred_sends: crate::send_deferral::DeferredSends::new(),
         })
     }
@@ -4623,21 +4391,7 @@ impl Receipt for TurnTime {
 impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Whether `stage` is a send whose wait was spent with nothing held
     /// (`DispatchStage::Spent`); none is in a build without the heap, which has no probe stage.
-    #[cfg(all(
-        feature = "transport-stats",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "transport-stats", wz_data_send))]
     const fn spent_stage(stage: DispatchStage) -> bool {
         #[cfg(feature = "alloc")]
         {
@@ -4966,19 +4720,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `stats/filters` keys its class matched ([`Self::stats_keys_of`]).
     #[cfg(all(
         feature = "transport-stats",
-        any(
-            all(feature = "alloc", feature = "codec-frame"),
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
+        any(all(feature = "alloc", feature = "codec-frame"), wz_data_send)
     ))]
     pub(crate) fn observe_payload(
         &self,
@@ -5056,19 +4798,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (`commons/zenoh-stats/src/link.rs` @ `pub fn inc_network_message(&self, direction: StatsDirection, msg: impl NetworkMessageExt) {`).
     #[cfg(all(
         feature = "transport-stats",
-        any(
-            all(feature = "alloc", feature = "codec-frame"),
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
+        any(all(feature = "alloc", feature = "codec-frame"), wz_data_send)
     ))]
     pub(crate) fn count_network_message(
         &self,
@@ -5091,21 +4821,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (`commons/zenoh-stats/src/transport.rs` @ `pub fn tx_observe_no_link(&self, msg: NetworkMessageRef) {`).
     /// Its size is the payload size, and `0` for a control message, which is
     /// upstream's `payload_size().unwrap_or_default()`.
-    #[cfg(all(
-        feature = "transport-stats",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "transport-stats", wz_data_send))]
     fn drop_for_no_link(&self, priority: Priority, class: &crate::stats::NetworkStatsClass) {
         let Some(kind) = class.kind else {
             return;
@@ -5128,21 +4844,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// message was routed to
     /// (`commons/zenoh-stats/src/link.rs` @ `pub fn tx_observe_congestion(&self, msg: impl NetworkMessageExt) {`),
     /// for a droppable message and a blocking one alike.
-    #[cfg(all(
-        feature = "transport-stats",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "transport-stats", wz_data_send))]
     fn drop_for_congestion(
         &self,
         link: &crate::transport_tx::LinkTx<R>,
@@ -5178,18 +4880,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         for idx in 0..crate::transport_tx::TX_CONDUITS {
             let priority = crate::transport_tx::TxConduits::<R>::conduit_priority(idx);
             // A build that sends no network message opens no batch.
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            ))]
+            #[cfg(wz_data_send)]
             self.tx.conduits.with_conduit(priority, |batch| {
                 batch.count = 0;
                 // A slot no link records went back with the link that lent it, and a link retired
@@ -5199,18 +4890,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     .place
                     .discard(&crate::transport_tx::LinkWire::new(&route));
             });
-            #[cfg(not(any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            )))]
+            #[cfg(not(wz_data_send))]
             let _ = priority;
         }
     }
@@ -5224,18 +4904,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         for idx in 0..crate::transport_tx::TX_CONDUITS {
             let priority = crate::transport_tx::TxConduits::<R>::conduit_priority(idx);
             // A build that sends no network message opens no batch.
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            ))]
+            #[cfg(wz_data_send)]
             self.tx.conduits.with_conduit(priority, |batch| {
                 let len = batch.place.batch_len();
                 if !batch.place.lend_mut().move_off(link, len, &self.tx) {
@@ -5243,18 +4912,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     batch.place.lose_batch();
                 }
             });
-            #[cfg(not(any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            )))]
+            #[cfg(not(wz_data_send))]
             let _ = (priority, link);
         }
     }
@@ -5267,33 +4925,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "transport-batching")]
     pub fn batch_staged_messages(&self, priority: Priority) -> usize {
         // A build that sends no network message opens no frame.
-        #[cfg(any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        ))]
+        #[cfg(wz_data_send)]
         {
             self.tx.conduits.with_conduit(priority, |batch| batch.count)
         }
-        #[cfg(not(any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )))]
+        #[cfg(not(wz_data_send))]
         {
             let _ = priority;
             0
@@ -5331,21 +4967,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// congestion refusals — a message its link had no room for, and a
     /// block-first message whose slot stayed taken — as upstream makes them
     /// one (`stats.tx_observe_congestion(msg)` on both paths).
-    #[cfg(all(
-        feature = "transport-stats",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "transport-stats", wz_data_send))]
     fn count_congestion_drop(
         &self,
         reliability: crate::reliability::Reliability,
@@ -5386,22 +5008,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// it waits `wait_before_drop` (`.wait_timeout(self.manager.config.wait_before_drop)`).
     /// The core decides which link and how long; the link driver does the
     /// waiting, because the sans-IO core has no primitive that blocks.
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "tx-lend-only"),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
     fn schedule_block_first(
         &self,
         priority: Priority,
@@ -5477,22 +5084,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// then give its slot back — upstream's `spawn_blocking` body
     /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `let _ = block_first_notifier.notify();`).
     /// Called by the runtime's hand-off, off the thread that sent it.
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "tx-lend-only"),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
     pub fn run_block_first_job(&self, job: BlockFirstJob) {
         let BlockFirstJob {
             priority,
@@ -5531,22 +5123,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// runtime installs its hand-off on every build without mirroring this
     /// crate's feature union. Such a build sends no network message, so no job
     /// is ever scheduled and there is nothing to run.
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "tx-lend-only"),
-        not(any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        ))
-    ))]
+    #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), not(wz_data_send)))]
     pub fn run_block_first_job(&self, job: BlockFirstJob) {
         drop(job);
     }
@@ -5567,31 +5144,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// sends to this session under a lock of its own, before it sends anything under that lock.
     #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
     pub fn install_send_deferral(&self, deferral: alloc::boxed::Box<dyn SendDeferral>) {
-        #[cfg(any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        ))]
+        #[cfg(wz_data_send)]
         self.deferred_sends.install(deferral);
-        #[cfg(not(any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )))]
+        #[cfg(not(wz_data_send))]
         drop(deferral);
     }
 
@@ -5605,18 +5160,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the deferral exists to keep free of that wait, which a debug build refuses.
     #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
     pub fn flush_deferred_sends(&self) {
-        #[cfg(any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        ))]
+        #[cfg(wz_data_send)]
         self.deferred_sends
             .flush(|deferred| self.send_deferred(deferred));
     }
@@ -5629,22 +5173,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// waits for no room. A thread that does not defer sends at once when nothing is queued,
     /// and otherwise sends what is queued first and then its own message, as the one sender of
     /// the session's ordered sends: a message decided after one still queued leaves after it.
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "tx-lend-only"),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
     #[inline(never)]
     fn dispatch_deferrable(
         &self,
@@ -5704,22 +5233,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (`wz-capi-core`'s `SharedSession::declare_subscriber`). The one error known without
     /// waiting, the body's own refusal, is still answered to the caller, which encodes the body
     /// before it is queued.
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "tx-lend-only"),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
     fn send_deferred(&self, deferred: send_deferral::DeferredSend) {
         let send_deferral::DeferredSend {
             conduit,
@@ -5752,18 +5266,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             any(feature = "session-unicast-open", feature = "session-unicast-accept")
         ),
         feature = "codec-close",
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-interest",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "liveliness-token",
+        wz_data_send,
         feature = "transport-batching",
-        feature = "transport-keepalive",
+        feature = "transport-keepalive"
     ))]
     #[inline]
     fn route(&self) -> crate::transport_tx::TxRoute<'_, R> {
@@ -6287,18 +5792,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// reopen until the link is established again, when the data-send gate refuses every data
     /// send too. A send reads them behind that gate, and reads `None` as its refusal: the gate
     /// can close between the two reads.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     pub fn negotiated_tx_limits(&self) -> Option<(usize, crate::sn::Sn)> {
         self.negotiated_tx_limits_for(crate::reliability::Reliability::Reliable)
     }
@@ -6308,18 +5802,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// class's link bound, less [`Self::batch_envelope_bytes_for`] of it), the ring the
     /// session's. The two budgets differ only on a link that carries
     /// best-effort frames apart from reliable ones ([`BoxedLinkDriver::link_mtu_for`]).
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     pub fn negotiated_tx_limits_for(
         &self,
         class: crate::reliability::Reliability,
@@ -6331,18 +5814,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Settle this link's send limits ([`TxLimits`]) from what the handshake negotiated, once
     /// the link is established: the envelope reads the lowlatency outcome of an established
     /// link, and the compression outcome, both final by then.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     fn settle_tx_limits(&self) {
         let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
         let ring = PeerInitCaps::negotiated_seq_num_res(self.params.seq_num_res.wire_code(), peer);
@@ -6378,18 +5850,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .tx
             .settle_compression(self.negotiated_batch_compression());
         // After the stamp: the envelope of an established lowlatency link is its own.
-        #[cfg(any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        ))]
+        #[cfg(wz_data_send)]
         self.settle_tx_limits();
         #[cfg(wz_held_answer)]
         self.release_handshake_answer();
@@ -6426,18 +5887,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`Self::is_established`] stays `false`): what waits on a peer's answer is still refused
     /// on it.
     pub fn open_without_handshake(&self) {
-        #[cfg(any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        ))]
+        #[cfg(wz_data_send)]
         self.settle_tx_limits();
         self.link.tx.transport_available.open();
     }
@@ -6797,21 +6247,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The sender named for the caller's own sends ([`Self::set_chain_sender`]). Read only by
     /// the network dispatch, so compiled where it is.
-    #[cfg(all(
-        feature = "alloc",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "alloc", wz_data_send))]
     fn chain_sender(&self) -> u64 {
         crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed)
     }
@@ -7980,21 +7416,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// hot path ([`Self::dispatch_network_message_at`]) — gated on the SAME codec
     /// union as its sole caller so a minimal subset build (no data-send codec)
     /// does not carry it as dead code under `-D warnings`.
-    #[cfg(all(
-        feature = "transport-multilink",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "transport-multilink", wz_data_send))]
     fn session_send_available(&self) -> bool {
         if self.link_count() > 0 {
             return self.live_link_count() > 0;
@@ -8004,21 +7426,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Non-multilink builds have no aggregation set — the send gate is always this
     /// binding's own link F2 gate. Same codec-union gate as the multilink variant.
-    #[cfg(all(
-        not(feature = "transport-multilink"),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(not(feature = "transport-multilink"), wz_data_send))]
     #[inline]
     fn session_send_available(&self) -> bool {
         self.link.tx.transport_available.is_open()
@@ -8668,6 +8076,40 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(wz_ext_chains))]
         {
             crate::extpatch::CURRENT_PATCH
+        }
+    }
+
+    /// Announce the protocol patch level `level` on this session's InitSyn in place of the level
+    /// it holds there, as upstream's encoder writes it: no entry at
+    /// [`crate::extpatch::NO_PATCH`] (`commons/zenoh-codec/src/transport/init.rs` @
+    /// `if *ext_patch != ext::PatchType::NONE {`). Called before the handshake sends anything;
+    /// [`Self::advertised_patch`] reads it back, so the InitAck is judged against it.
+    ///
+    /// `false` where the build holds no InitSyn chain, whose InitSyn is written with
+    /// [`crate::extpatch::CURRENT_PATCH`] whatever is asked: then only that level is announced.
+    pub fn announce_patch(&self, level: u8) -> bool {
+        #[cfg(wz_ext_chains)]
+        {
+            let entry = (level != crate::extpatch::NO_PATCH)
+                .then(|| crate::extpatch::encode_patch_ext_at(level));
+            R::with_mutex_mut(&self.init_syn_ext, |chain| {
+                #[cfg(not(feature = "session-fixed-storage"))]
+                {
+                    chain.retain(|staged| {
+                        crate::ext_header::ext_id(staged.header)
+                            != crate::ext_header::establishment_ext_id::PATCH
+                    });
+                    chain.extend(entry);
+                    crate::ext_chain::sort_into_canonical_order(chain);
+                }
+                #[cfg(feature = "session-fixed-storage")]
+                crate::ext_chain::stage(chain, crate::ext_chain::StagedExt::Patch, entry);
+            });
+            true
+        }
+        #[cfg(not(wz_ext_chains))]
+        {
+            level == crate::extpatch::CURRENT_PATCH
         }
     }
 
@@ -10860,18 +10302,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// one conduit and writes no ext_qos). Without `transport-qos` the priority passes straight
     /// through. One definition for the dispatch below, which picks the link on it, and for the
     /// sender's handoff, which must pick the SAME link to open its transaction on.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     fn conduit_priority(&self, priority: Priority) -> Priority {
         #[cfg(feature = "transport-qos")]
         {
@@ -10891,18 +10322,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (`Fresh`) the one that may be deferred. Every stage is sent by the one body, handed
     /// whether the send may be deferred as a value: a body for each answer differed in nothing
     /// else, and a build that sends at every stage carried both.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     #[inline(always)]
     fn dispatch_network_message_at(
         &self,
@@ -10952,18 +10372,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `Dispatched::NoRoom` is answered as the refusal [`SendWireError::NoRoom`] here, where the
     /// message is still unsent.
     #[cfg(feature = "alloc")]
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     #[inline(never)]
     fn dispatch_asked(
         &self,
@@ -11045,18 +10454,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// message's background push re-enters here as `Scheduled`
     /// (`Self::run_block_first_job`), which is neither observed again nor
     /// scheduled again; a lend-only build schedules none.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     #[inline(never)]
     // The encoder is handed over by reference through [`as_encoder`], as a trait object: a
     // closure of its own for each kind of message sent made a copy of this body (some 7 KB on a
@@ -11893,21 +11291,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Tell whoever writes the link's window that a send left a frame in it: the link's writer,
     /// woken to pull it, or, where the session's senders pace the window, this sender's own pace.
     /// `held`: the message is a reply the face holds for its `Final`, which the hold's end writes.
-    #[cfg(all(
-        feature = "transport-batching",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "transport-batching", wz_data_send))]
     fn tell_staged(&self, held: bool) {
         #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
         if self.tx.conduits.paced() {
@@ -11926,22 +11310,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// something since its last write, or quiet for the batching time limit, else owe it to the
     /// thread the window's wake wakes. A conduit another sender holds is that
     /// sender's to come back to, so what it leaves is owed.
-    #[cfg(all(
-        feature = "paced-window",
-        target_has_atomic = "ptr",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr", wz_data_send))]
     fn pace_staged(&self, held: bool) {
         let now_us = self.clock.now_monotonic_us();
         let limit_us = self.params.tx_queue.batching_time_limit_us;
@@ -15820,18 +15189,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`SendWireError::TransportUnavailable`] before anything is written, so an owner that keeps
     /// what it sends for the link's next session reads it to tell a link that ended under it from
     /// one that refused the send.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     pub fn sends_open(&self) -> bool {
         !self.congestion_close_ordered() && self.session_send_available()
     }
@@ -18050,18 +17408,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.link.tx.transport_available.close();
             // The send limits were settled from the capabilities cleared below: withdrawn with
             // them, behind the closed gate, until the next establishment settles them anew.
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            ))]
+            #[cfg(wz_data_send)]
             self.link.tx_limits.unsettle();
             // The next peer has been asked for nothing: the answers owed by the last are not
             // owed to it, and the replay asks again, noting each interest as it does.

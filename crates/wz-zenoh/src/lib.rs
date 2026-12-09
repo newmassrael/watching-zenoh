@@ -467,6 +467,14 @@ pub mod internal {
     /// The node's clock as a session lends it ([`Session::hlc`](crate::Session::hlc)).
     pub use crate::api::session::NodeHlc;
 
+    /// The levels a test has each link's Init announce
+    /// ([`Config::state_handshake_offer`](crate::Config::state_handshake_offer)) and the axes a
+    /// link's handshake settled ([`Session::negotiated_axes`](crate::Session::negotiated_axes)).
+    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    pub use wz_session_core::handshake_axes::{
+        HandshakeOffer, HandshakeOfferRefused, InitSizes, NegotiatedAxes,
+    };
+
     /// What the ecosystem crate `zenoh-ext` hosts its advanced entities through: the engine a
     /// session runs on and its node clock, held as the hosts of the C ABIs hold them, and the
     /// readings between this crate's types and the engine's that a hosted put needs.

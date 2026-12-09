@@ -93,6 +93,9 @@ pub mod ws;
 pub struct WindowsClock;
 
 impl ClockSource for WindowsClock {
+    // Out of line, as `PosixClock`'s: the session's readers call this one body, not a copy of
+    // the reading and its division each.
+    #[inline(never)]
     fn now_us(&self) -> u64 {
         wz_host_sync::monotonic_ns() / 1_000
     }

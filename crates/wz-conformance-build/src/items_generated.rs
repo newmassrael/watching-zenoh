@@ -65,8 +65,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("locality-options-sub", &["core", "pico"]),
     ("locality-options-query", &["core", "pico"]),
     ("multi-thread", &["core", "pico"]),
-    ("session-step", &["core", "pico"]),
-    ("config-drive", &["core", "pico"]),
+    ("session-step", &["core", "pico", "c"]),
+    ("config-drive", &["core", "pico", "c"]),
     ("redeclare", &["core", "pico"]),
     ("testing-doors", &["core", "pico"]),
     ("transmit-hold", &["core", "pico"]),
@@ -106,7 +106,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("message-catalog", &["core", "pico"]),
     ("message-payload", &["core", "pico"]),
     ("proto-text", &["core", "pico"]),
-    ("app-transport", &["core", "pico"]),
+    ("app-transport", &["core", "pico", "c"]),
     ("time-base", &["core", "pico", "c"]),
     ("object-pool", &["core", "pico"]),
     ("object-pool-region", &["core", "pico"]),
@@ -997,6 +997,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["deliver", "discard"],
         "deliver",
     ),
+    (
+        "redeclared-key-announce",
+        "WZ_POLICY_REDECLARED_KEY_ANNOUNCE",
+        &["once", "again"],
+        "once",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
@@ -1087,6 +1093,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
         "zenoh-pico",
         "discard",
     ),
+    ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh-pico", "again"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.

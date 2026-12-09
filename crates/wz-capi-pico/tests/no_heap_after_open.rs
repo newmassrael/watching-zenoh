@@ -2020,6 +2020,8 @@ unsafe fn behaved_config(config: &mut wz_capi_pico::z_owned_config_t) {
 /// the cookie's.
 #[cfg(feature = "config-policy")]
 unsafe fn behaviours(config: &mut wz_capi_pico::z_owned_config_t) {
+    // A build of the policy doors that carries none of the behaviours below states none.
+    let _ = &config;
     #[cfg(feature = "accept-cookie")]
     state_policy(config, c"handshake-cookie", c"stateless");
     #[cfg(feature = "advanced-miss-self-retract")]

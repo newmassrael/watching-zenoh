@@ -54,6 +54,7 @@ deploy/size_ledger.json merge=wz-size-ledger
 # text merge, and the landing queue installs its own from bx.toml.
 scripts/lib/nondefault_test_legs.toml merge=wz-row-table
 scripts/lib/feature_surface_rows.toml merge=wz-row-table
+deploy/test-sets/removed.toml merge=wz-row-table
 
 # A derived file is a function of other files: a Cargo.lock of its workspace's manifests, and each
 # file scripts/lib/wz_config.py generates of deploy/wz-config.toml. Two branches that each add a

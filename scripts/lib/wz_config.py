@@ -138,7 +138,7 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
 A preset is a defconfig fragment that opens with `# wz-preset: 1`, `# catalog: <version>` and
 `# base: <original>` and then lists only what differs from the defaults. It is resolved by the
 one pinned interpreter (kconfiglib, scripts/requirements-kconfig.txt, provisioned by
-scripts/provision-kconfiglib.sh into target/kconfig-venv): merged onto the generated Kconfig's
+scripts/provision-kconfiglib.sh into the machine's ~/.local/share/kconfiglib/<version>): merged onto the generated Kconfig's
 defaults in the order given, strictly. A symbol the tree does not have, a value its type or
 range refuses, an assignment its dependencies do not allow and a header of another catalogue
 are each an error, not a warning.
@@ -167,7 +167,11 @@ limit and binds the name the code uses to the generated value.
      feature forwards itself (`core_names_only`): such a forward hands the tokio engine nothing,
      and a new line naming that engine is what `tokio_exit_ratchet.py` refuses. So an ABI's
      feature of a capability whose core feature implies nothing with code, however far down
-     (`core_hands_nothing`), does not forward to the core at all.
+     (`core_hands_nothing`), does not forward to the core at all. Nor does the feature of a
+     capability an ABI carries on its cooperative engine alone (`coop_only_abis`, the zenoh-c ABI's
+     doors the tokio engine is not given, docs/design/tokio-engine-exit.md A8): a forward would hand
+     the tokio engine a capability its build refuses, and is a finding; the crate's root refuses a
+     build of it on the tokio engine by name (`coop_only_findings`).
   3. For the core: the same capabilities are features, their edges are a SUBSET of the declared
      `implies` (the core is the model; it does not repeat an ABI's rule), and the default set
      is the base plus every capability that is on by default.
@@ -274,8 +278,8 @@ import sys
 import textwrap
 from collections.abc import Callable
 
+# The siblings this module imports where it needs them.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DECL =ROOT / "deploy" / "wz-config.toml"
@@ -284,8 +288,6 @@ KCONFIG_AXES = ROOT / "deploy" / "Kconfig.axes"
 KCONFIG_CAPS = ROOT / "deploy" / "Kconfig.capabilities"
 CONFIGS = ROOT / "configs"
 PROFILES = CONFIGS / "profiles"
-# A product of scripts/provision-kconfiglib.sh, so it is where the artifact root rule puts it.
-KCONFIG_VENV = artifact("target/kconfig-venv")
 # The build fleet's declaration of the tools a machine holds, and the entry of the pinned
 # kconfiglib there (`kconfig_tool_prefix`).
 BX_TOML = ROOT / "bx.toml"
@@ -392,9 +394,10 @@ def read_decl_toml(text: str) -> dict:
     escape in it (`[target.'cfg(unix)']`), the quotes not part of it; `key = value` on ONE
     line, the value a string, an integer, a boolean, an array of strings or a non-empty array of
     integers (a limit's `range`), or an inline table of bare keys to integers (a policy's `wire_codes`); an
-    array of strings whose `[` ends its line, one string a line after it, each but the last followed by a
-    comma and the last by one or none, closed by a `]` on a line of its own (a Cargo.lock's
-    `dependencies`, which `derived_merge.py` reads with this, or a list too long for a line); a `'''`
+    array of strings that runs over lines, its strings parted by commas, as many to a line as the lines
+    hold, the last comma there or not, whether its first string is on the line of its `[` or after it
+    (a Cargo.lock's `dependencies`, which `derived_merge.py` reads with this, or bx.toml's
+    `[land.merge.<name>] paths`, which `merge_keeps_parents_gate.py` reads); a `'''`
     literal string whose lines run to the closing `'''` (the newline right after the opening
     delimiter is not part of it, as TOML says), or one closed on the line it opens (`'''text'''`,
     with no `'''` inside); a one-line literal string `'...'` with no `'` in it (a regular
@@ -464,9 +467,6 @@ def read_decl_toml(text: str) -> dict:
                 raise ValueError(f"line {start}: a ''' string is never closed")
             number += 1
             value: object = "\n".join(body) + "\n"
-        elif rest == "[":
-            value = _string_array_lines(lines, number)
-            number += len(value) + 1
         elif re.fullmatch(r"'''(?:(?!''').)*'''", rest):
             value = rest[3:-3]
         elif rest.startswith("'''"):
@@ -492,9 +492,11 @@ def read_decl_toml(text: str) -> dict:
             try:
                 value = json.loads(rest)
             except ValueError:
-                raise ValueError(
-                    f"line {number}: value is not a one-line string, integer, boolean or string array"
-                ) from None
+                if not rest.startswith("["):
+                    raise ValueError(
+                        f"line {number}: value is not a one-line string, integer, boolean or array"
+                    ) from None
+                value, number = _string_array_lines(lines, number, rest[1:])
             # `true` and `false` are spelled alike in TOML and JSON; a bool is an int to Python, so it
             # is named first and on purpose.
             if not (
@@ -511,26 +513,39 @@ def read_decl_toml(text: str) -> dict:
     return root
 
 
-def _string_array_lines(lines: list[str], opened: int) -> list[str]:
-    """The strings of the array whose `[` ends line `opened` (1-based), one a line up to the `]`."""
+_ARRAY_STRING = re.compile(r'\s*("(?:[^"\\\n]|\\.)*")\s*(,?)')
+
+
+def _string_array_lines(lines: list[str], opened: int, first: str) -> tuple[list[str], int]:
+    """The strings of the array whose `[` opens on line `opened` (1-based), `first` being what
+    follows the `[` there, and the line of the `]` that closes it: strings parted by commas, as
+    many to a line as the lines hold, the last comma there or not."""
     items: list[str] = []
     parted = True
-    for number in range(opened + 1, len(lines) + 1):
-        element = lines[number - 1].strip()
-        if element == "]":
-            return items
-        m = re.fullmatch(r'("(?:[^"\\]|\\.)*")\s*(,?)', element)
-        if m is None:
-            raise ValueError(f"line {number}: an element of a multi-line array is one string on a line "
-                             f"of its own: {element!r}")
-        if not parted:
-            raise ValueError(f"line {number}: no comma parts this element from the one before it")
-        item = json.loads(m.group(1))
-        if not isinstance(item, str):
-            raise ValueError(f"line {number}: an element of a multi-line array is a string")
-        items.append(item)
-        parted = m.group(2) == ","
-    raise ValueError(f"line {opened}: a multi-line array is never closed")
+    for number in range(opened, len(lines) + 1):
+        text = (first if number == opened else lines[number - 1]).strip()
+        at = 0
+        while at < len(text):
+            if text[at] == "]":
+                if text[at + 1:].strip():
+                    raise ValueError(f"line {number}: something follows the `]` that closes an array: "
+                                     f"{text[at + 1:].strip()!r}")
+                return items, number
+            m = _ARRAY_STRING.match(text, at)
+            if m is None:
+                raise ValueError(f"line {number}: an element of an array that runs over lines is a "
+                                 f"string: {text[at:]!r}")
+            if not parted:
+                raise ValueError(f"line {number}: no comma parts this element from the one before it")
+            item = json.loads(m.group(1))
+            if not isinstance(item, str):
+                raise ValueError(f"line {number}: an element of an array that runs over lines is a string")
+            items.append(item)
+            parted = m.group(2) == ","
+            at = m.end()
+            while at < len(text) and text[at].isspace():
+                at += 1
+    raise ValueError(f"line {opened}: an array that runs over lines is never closed")
 
 
 def load_decl(path: pathlib.Path = DECL) -> dict:
@@ -931,6 +946,43 @@ def core_hands_nothing(names_only: set[str], core_feats: dict) -> set[str]:
         out -= handing
 
 
+#: The ABIs whose library is built on one of two engines, the cooperative one or the tokio one
+#: (`C_ENGINE_FEATURES`): the ones a capability can be carried by on the cooperative engine alone.
+COOP_ONLY_ABIS = ("c",)
+
+#: A `compile_error!` of a crate's root and the `cfg` it stands under.
+REFUSAL_CFG_RE = re.compile(r"#\[cfg\(([^#]*?)\)\]\s*compile_error!")
+
+
+def tokio_build_refused(source: str, cid: str) -> bool:
+    """Whether the crate root `source` refuses, by a `compile_error!`, a build that names the
+    feature `cid` and the tokio engine's feature together."""
+    tokio = f'feature = "{C_ENGINE_FEATURES["tokio"]}"'
+    for match in REFUSAL_CFG_RE.finditer(source):
+        cond = match.group(1)
+        if (cond.startswith("all(") and f'feature = "{cid}"' in cond and tokio in cond
+                and f"not({tokio})" not in cond):
+            return True
+    return False
+
+
+def coop_only_findings(cap: dict, sources: dict[str, str]) -> list[str]:
+    """What is wrong with a capability's `coop_only_abis`: an ABI named that is not one of two
+    engines (`COOP_ONLY_ABIS`) or does not export the capability, and an ABI whose crate root
+    (`sources`, by ABI) does not refuse by name a build of the capability on the tokio engine,
+    which would otherwise build the doors over an engine that carries none of them."""
+    out: list[str] = []
+    for abi in cap.get("coop_only_abis", []):
+        if abi not in COOP_ONLY_ABIS or abi not in cap["abis"]:
+            out.append(f"{cap['id']}: coop_only_abis names `{abi}`, which is not an ABI of two "
+                       "engines that exports the capability")
+        elif not tokio_build_refused(sources.get(abi, ""), cap["id"]):
+            out.append(f"{cap['id']}: coop_only_abis names `{abi}`, and its crate's root refuses no "
+                       f"build of `{cap['id']}` on the tokio engine "
+                       f"(`{C_ENGINE_FEATURES['tokio']}`) by name")
+    return out
+
+
 def abi_lib_sources(abis: list[str]) -> dict[str, str]:
     """The lib.rs of each ABI crate of `abis`, by ABI, as the tree holds it."""
     out = {}
@@ -1010,6 +1062,8 @@ def validate_caps(data: dict, sources: dict[str, str] | None = None) -> list[str
             out += provider_findings(c, caps)
         if "rides_on_any" in c:
             out += rider_findings(c, caps, abi_lib_sources(c["abis"]) if sources is None else sources)
+        if "coop_only_abis" in c:
+            out += coop_only_findings(c, abi_lib_sources(c["abis"]) if sources is None else sources)
         if c.get("default_off_abis") and c.get("default", "on") == "off":
             out.append(f"{c['id']}: default_off_abis is stated for a capability that is off by "
                        "default everywhere")
@@ -1711,8 +1765,8 @@ def validate_upstream_defaults(cap: dict) -> list[str]:
     return out
 
 
-SWITCH_KEYS = {"original", "switch", "class", "anchor", "note", "macro", "sense", "upstream_absent_on",
-               "absent_reason", "header_unstated", "unstated_reason"}
+SWITCH_KEYS = {"original", "switch", "class", "anchor", "note", "macro", "sense", "carries",
+               "upstream_absent_on", "absent_reason", "header_unstated", "unstated_reason"}
 # The originals whose build switches are rows here; the zenoh crate's cargo features are
 # `upstream_feature_census.py`'s.
 SWITCH_ORIGINALS = ("zenoh-pico", "zenoh-c")
@@ -1899,6 +1953,31 @@ def absent_findings(where: str, row: dict, platforms: set[str]) -> list[str]:
     return out
 
 
+def carried_findings(where: str, row: dict, capabilities: list[dict]) -> list[str]:
+    """A row's `carries`: the capabilities the zenoh-c ABI exports that the original builds wherever
+    the switch is on, beside the layout the row's macro selects. Only a row that names its macro
+    carries any, since the header states nothing else, and each is a capability of the zenoh-c ABI
+    that its default build has not: one the default has needs no switch to reach it."""
+    carries = row.get("carries")
+    if carries is None:
+        return []
+    if "macro" not in row:
+        return [f"{where}: only a row that names its macro carries capabilities"]
+    if not isinstance(carries, list) or not carries:
+        return [f"{where}: carries is a list of the capabilities the switch builds"]
+    caps = {cap.get("id"): cap for cap in capabilities}
+    out: list[str] = []
+    for cid in carries:
+        cap = caps.get(cid)
+        if cap is None:
+            out.append(f"{where}: carries `{cid}`, which no [[capability]] declares")
+        elif "c" not in cap.get("abis", []):
+            out.append(f"{where}: carries `{cid}`, which the zenoh-c ABI does not export")
+        elif default_on(cap, "c"):
+            out.append(f"{where}: carries `{cid}`, which the zenoh-c ABI's default build has already")
+    return out
+
+
 def validate_switches(data: dict) -> list[str]:
     """The rows' shape, and how the capabilities read them. What each anchor names is held by
     `upstream_switch_map.py`, which asks cargo for the drop-ins' features."""
@@ -1928,6 +2007,7 @@ def validate_switches(data: dict) -> list[str]:
             out.append(f"{where}: only a zenoh-c `maps` row names a macro, and it is Z_FEATURE_*")
         if "sense" in row and (row["sense"] != "inverse" or "macro" not in row):
             out.append(f"{where}: sense is only \"inverse\", on a row that names its macro")
+        out += carried_findings(where, row, data.get("capability", []))
         out += absent_findings(where, row, {p.get("id") for p in data.get("platform", [])})
         out += unstated_findings(where, row)
         key = (row.get("original"), row.get("switch"))
@@ -3428,7 +3508,7 @@ def drop_in_arm(decl: dict, text: str) -> list[str]:
     dependent that enables it. A link or a handshake zenoh-c was built without moves no type, so
     the drop-in keeps its own defaults for them.
     """
-    defined = {m.group(1) for line in text.splitlines() if (m := MACRO_DEFINE_RE.match(line))}
+    defined = zenoh_c_header_macros(text)
     out: list[str] = []
     for row in decl["switches"]:
         if row.get("original") != "zenoh-c" or "macro" not in row:
@@ -3438,11 +3518,32 @@ def drop_in_arm(decl: dict, text: str) -> list[str]:
     return out
 
 
+def zenoh_c_header_macros(text: str) -> set[str]:
+    """The `Z_FEATURE_*` switches an installed zenoh-c's `zenoh_configure.h` states on."""
+    return {m.group(1) for line in text.splitlines() if (m := MACRO_DEFINE_RE.match(line))}
+
+
+def drop_in_capabilities(decl: dict, text: str) -> list[str]:
+    """The capabilities the zenoh-c this `zenoh_configure.h` belongs to was built with beyond its
+    layout: those a row `carries` whose switch the header states on, in the declaration's order.
+    zenoh-c's `unstable` builds the advanced publisher and subscriber with the unstable layout
+    (`src/lib.rs` @ `mod advanced_publisher;`, under `#[cfg(feature = "unstable")]`), which the
+    drop-in exports only with its `advanced` capability; the arm alone would hand a program
+    compiled against that header a library without the doors it names."""
+    defined = zenoh_c_header_macros(text)
+    out: list[str] = []
+    for row in decl["switches"]:
+        if row.get("original") == "zenoh-c" and row.get("macro") in defined:
+            out += [cid for cid in row.get("carries", []) if cid not in out]
+    return out
+
+
 def drop_in_features(decl: dict, text: str) -> str:
-    """`drop_in_arm` as cargo arguments, each feature qualified by its package so the same words
-    serve a build of wz-capi-c alone and one of several packages; empty for the default arm."""
-    arm = drop_in_arm(decl, text)
-    return f"--features {','.join(ZENOH_C_DROP_IN + f for f in arm)}" if arm else ""
+    """The arm (`drop_in_arm`) and the capabilities (`drop_in_capabilities`) a header selects, as
+    cargo arguments, each feature qualified by its package so the same words serve a build of
+    wz-capi-c alone and one of several packages; empty for the default build."""
+    added = drop_in_arm(decl, text) + drop_in_capabilities(decl, text)
+    return f"--features {','.join(ZENOH_C_DROP_IN + f for f in added)}" if added else ""
 
 
 def pico_header_conflicts(decl: dict, abi: str, text: str) -> list[str]:
@@ -3478,7 +3579,7 @@ def pico_header_conflicts(decl: dict, abi: str, text: str) -> list[str]:
 
 
 def read_config(decl: dict, text: str) -> set[str]:
-    """The capabilities a `.config` or pico header turns ON. Unmentioned means off.
+    """The capabilities a `.config` or pico header turns ON. Unmentioned in a `.config` means off.
 
     A capability's pico switches are the `maps` rows to it (`pico_switches`): it is on when one
     of them is (the advanced plane, which either advanced switch asks for), or when all are where
@@ -3487,7 +3588,9 @@ def read_config(decl: dict, text: str) -> set[str]:
     pico has both the liveliness and the query plane). A capability the header states by its
     `ZEXT_FEATURE_*` macro is as the macro says, whatever its switches: one of wz's own, which no
     switch states, and one whose switch the port of the header's platform has not, which the
-    header states at 0 (`wz_own_header_features`).
+    header states at 0 (`wz_own_header_features`). One zenoh-pico has with no switch, which no
+    macro states either, is on in a header that states a zenoh-pico switch: the header is of a
+    zenoh-pico build, which has it whatever it is configured with (`pico_unswitched_caps`).
     """
     by_kconfig = {c["kconfig"]: cid for cid, c in decl["caps"].items()}
     on: set[str] = set()
@@ -3495,11 +3598,13 @@ def read_config(decl: dict, text: str) -> set[str]:
         m = CONFIG_RE.match(line)
         if m and m.group(1) in by_kconfig:
             on.add(by_kconfig[m.group(1)])
-    flags_on, _ = pico_flag_states(text)
+    flags_on, flags_off = pico_flag_states(text)
     for cid in decl["caps"]:
         flags, combine = pico_switches(decl, cid)
         if flags and (all if combine == "all" else any)(f in flags_on for f in flags):
             on.add(cid)
+    if flags_on or flags_off:
+        on |= pico_unswitched_caps(decl)
     wz_stated = wz_feature_states(text)
     for cid in decl["caps"]:
         stated = wz_stated.get(wz_feature_macro(cid))
@@ -3508,6 +3613,18 @@ def read_config(decl: dict, text: str) -> set[str]:
         elif stated == 0:
             on.discard(cid)
     return on
+
+
+def pico_unswitched_caps(decl: dict) -> set[str]:
+    """The capabilities of the pico ABI that zenoh-pico's own build has with no switch to leave
+    them out (`upstream_on` names zenoh-pico, `pico_switches` is empty): behaviours of its
+    transport, such as the Close its lease task sends, that every zenoh-pico build carries. A
+    header zenoh-pico's own build installs states them by nothing and is a build that has them;
+    a header of wz's states each by its `ZEXT_FEATURE_*` macro (`wz_own_header_features`)."""
+    return {cid for cid in decl["order"]
+            if "pico" in decl["caps"][cid]["abis"]
+            and upstream_default(decl["caps"][cid], "zenoh-pico") is True
+            and not pico_switches(decl, cid)[0]}
 
 
 def features_for(decl: dict, abi: str, on: set[str]) -> list[str]:
@@ -7141,9 +7258,14 @@ def check_manifest(decl: dict, abi: str, feats: dict,
         # to the core, weakly (`wz-capi-core?/<cid>`) or not; the pico ABI's engine is its own and
         # hands nothing to the core. One the core carries only the name of has nothing to hand on.
         forwards = {f"wz-capi-core/{cid}", f"wz-capi-core?/{cid}"} & set(feats[cid])
+        coop_only = abi in caps[cid].get("coop_only_abis", [])
         if (abi != "core" and statement_engine(abi) == "tokio" and cid not in names_only
-                and not forwards):
+                and not coop_only and not forwards):
             out.append(f"{abi}: `{cid}` does not forward wz-capi-core/{cid}")
+        if coop_only and forwards:
+            out.append(f"{abi}: `{cid}` forwards {sorted(forwards)[0]}, and the capability is carried "
+                       "on the cooperative engine alone (coop_only_abis): the forward hands the tokio "
+                       "engine a capability its build refuses")
         # The converse: a forward of what the core carries only the name of is a line that names
         # the tokio engine and hands it nothing, which the engine's exit removes.
         if abi != "core" and cid in hands_nothing and forwards:
@@ -7337,21 +7459,21 @@ def kconfig_tool_prefix() -> pathlib.Path | None:
 
 
 def kconfiglib_module():
-    """The pinned kconfiglib, from the interpreter, this checkout's venv or bx's tool store
-    (`kconfig_tool_prefix`); None if none holds it.
+    """The pinned kconfiglib, from the interpreter or the machine's venv (`kconfig_tool_prefix`);
+    None if neither holds it.
 
-    scripts/provision-kconfiglib.sh installs it in target/kconfig-venv, or in the tool store's
-    prefix for bx, at the version and hashes scripts/requirements-kconfig.txt pins. kconfiglib is
-    pure Python, so a venv's site-packages serves the interpreter that runs this tool. A venv
-    keeps it in lib/python*/site-packages on Linux and macOS and in Lib/site-packages on Windows.
+    scripts/provision-kconfiglib.sh installs it there, at the version and hashes
+    scripts/requirements-kconfig.txt pins, for every checkout of the machine; bx-provision runs
+    the same script for `[tools.kconfiglib]`. kconfiglib is pure Python, so a venv's site-packages
+    serves the interpreter that runs this tool. A venv keeps it in lib/python*/site-packages on
+    Linux and macOS and in Lib/site-packages on Windows.
     """
     try:
         return importlib.import_module("kconfiglib")
     except ImportError:
         pass
-    for venv in (KCONFIG_VENV, kconfig_tool_prefix()):
-        if venv is None:
-            continue
+    venv = kconfig_tool_prefix()
+    if venv is not None:
         sites = sorted(venv.glob("lib/python*/site-packages")) + sorted(venv.glob("Lib/site-packages"))
         for site in sites:
             sys.path.insert(0, str(site))
@@ -7966,14 +8088,16 @@ def statement_route_findings(decl: dict, abi: str, features: list[str], kconf,
 
 def zenoh_c_header_statement(decl: dict, text: str, name: str) -> dict:
     """The conformance statement of the zenoh-c drop-in a program compiled against an installed
-    zenoh-c's `zenoh_configure.h` links: `wz-capi-c`'s default build with the arm the header
-    selects added (`drop_in_arm`, the build `--drop-in-features c` describes). A link or a
+    zenoh-c's `zenoh_configure.h` links: `wz-capi-c`'s default build with the arm and the
+    capabilities the header selects added (`drop_in_arm`, `drop_in_capabilities`, the build
+    `--drop-in-features c` describes). A link or a
     handshake zenoh-c was built without moves no type, so the drop-in keeps its own defaults for
     them and the statement says so; the header states no limit and no policy, so each is the
     catalogue's default and upstream's."""
     default = {cid for cid, cap in decl["caps"].items() if default_on(cap, "c")}
+    on = default | set(drop_in_capabilities(decl, text))
     return conformance_statement(
-        decl, "c", features_for(decl, "c", default) + drop_in_arm(decl, text),
+        decl, "c", features_for(decl, "c", on) + drop_in_arm(decl, text),
         {lim["id"]: lim["default"] for lim in decl["limits"]},
         {pol["id"]: pol["default"] for pol in decl["policies"]},
         {"kind": "zenoh-c-header", "inputs": [name]})
@@ -8615,8 +8739,17 @@ def cmd_selftest() -> int:
     expect("a .config reads y and ignores n and comments",
            read_config(decl, "CONFIG_WZ_CAP_QUERY=y\n# CONFIG_WZ_CAP_PEER is not set\n"
                              "CONFIG_WZ_CAP_GROUP=n\nCONFIG_OTHER=y\n") == {"query"})
+    unswitched = pico_unswitched_caps(decl)
     expect("a pico header reads 1 and not 0",
-           read_config(decl, "#define Z_FEATURE_QUERY 1\n#define Z_FEATURE_QUERYABLE 0\n") == {"query"})
+           read_config(decl, "#define Z_FEATURE_QUERY 1\n#define Z_FEATURE_QUERYABLE 0\n")
+           == {"query"} | unswitched)
+    expect("a behaviour zenoh-pico has with no switch is one, and on in a header of its build",
+           "lease-expiry-close" in unswitched and "query" not in unswitched
+           and unswitched <= read_config(decl, "/* #undef Z_FEATURE_QUERY */\n"))
+    expect("a header's macro states a switchless behaviour off, and a .config leaves it off unnamed",
+           not unswitched & read_config(decl, "#define Z_FEATURE_QUERY 1\n" + "".join(
+               f"#define {wz_feature_macro(cid)} 0\n" for cid in unswitched))
+           and read_config(decl, "CONFIG_WZ_CAP_QUERY=y\n") == {"query"})
     # The wrap of generated docs and Kconfig help: a code span is one word whatever spaces it
     # holds, and a hyphenated word is not broken after its hyphen. The control is textwrap's
     # own wrap of the same text, which breaks both.
@@ -8647,11 +8780,14 @@ def cmd_selftest() -> int:
     expect("either advanced switch asks for the advanced plane",
            "advanced" in read_config(decl, "#define Z_FEATURE_ADVANCED_SUBSCRIPTION 1\n")
            and "advanced" in read_config(decl, "#define Z_FEATURE_ADVANCED_PUBLICATION 1\n"))
-    expect("an installed zenoh-c's arm is added to the drop-in's default, each axis by its macro",
+    expect("an installed zenoh-c's arm and what its switches carry are added to the drop-in's "
+           "default, each axis by its macro",
            drop_in_features(decl, "#define Z_FEATURE_UNSTABLE_API\n#define Z_FEATURE_SHARED_MEMORY\n")
-           == "--features wz-capi-c/zenoh-c-shared-memory"
-           and drop_in_features(decl, "#define Z_FEATURE_UNSTABLE_API\n") == ""
+           == "--features wz-capi-c/zenoh-c-shared-memory,wz-capi-c/advanced"
+           and drop_in_features(decl, "#define Z_FEATURE_UNSTABLE_API\n") == "--features wz-capi-c/advanced"
+           and drop_in_arm(decl, "#define Z_FEATURE_UNSTABLE_API\n") == []
            and drop_in_arm(decl, "#define Z_FEATURE_TRANSPORT_TCP\n") == ["zenoh-c-no-unstable-api"]
+           and drop_in_capabilities(decl, "#define Z_FEATURE_TRANSPORT_TCP\n") == []
            and drop_in_arm(decl, "// #define Z_FEATURE_UNSTABLE_API\n#define Z_FEATURE_SHARED_MEMORY\n")
            == ["zenoh-c-shared-memory", "zenoh-c-no-unstable-api"])
     sub_only = "#define Z_FEATURE_ADVANCED_PUBLICATION 0\n#define Z_FEATURE_ADVANCED_SUBSCRIPTION 1\n"
@@ -8735,8 +8871,8 @@ def cmd_selftest() -> int:
            == (["Z_FEATURE_LIVELINESS", "Z_FEATURE_QUERY"], "all")
            and pico_switches(decl, "gossip") == ([], "all"))
     expect("a bare #define is on and a #cmakedefine's #undef is off",
-           read_config(decl, "#define Z_FEATURE_UNSTABLE_API\n") == {"unstable-api"}
-           and read_config(decl, "/* #undef Z_FEATURE_UNSTABLE_API */\n") == set())
+           read_config(decl, "#define Z_FEATURE_UNSTABLE_API\n") == {"unstable-api"} | unswitched
+           and read_config(decl, "/* #undef Z_FEATURE_UNSTABLE_API */\n") == unswitched)
     expect("advanced and connectivity pull the unstable API in pico",
            "unstable-api" in features_for(decl, "pico", {"advanced"})
            and "unstable-api" in features_for(decl, "pico", {"connectivity"}))
@@ -8757,8 +8893,8 @@ def cmd_selftest() -> int:
     expect("an n/a switch is left at upstream's default", "Z_FEATURE_BATCH_TX_MUTEX" not in bare)
     built = set(features_for(decl, "pico", {"peer"}))
     header = "".join(f"#define {s} {v}\n" for s, v in pico_reference(decl, built).items())
-    expect("the reference reads back as the build it was derived from",
-           read_config(decl, header) == closure(decl["caps"], {"peer"}))
+    expect("the reference reads back as the build it was derived from, with zenoh-pico's own",
+           read_config(decl, header) == closure(decl["caps"], {"peer"}) | unswitched)
     # --pico-config-h: a value outside a #cmakedefine with nothing to render is refused; a
     # #cmakedefine without one is CMake's #undef; a limit the environment states is the value.
     try:
@@ -9179,6 +9315,17 @@ def cmd_selftest() -> int:
                          "Z_FEATURE_UNICAST_PEER", "Z_FEATURE_LIVELINESS")}
                == {"Z_FEATURE_ADVANCED_PUBLICATION": 0, "Z_FEATURE_CONNECTIVITY": 0,
                    "Z_FEATURE_UNSTABLE_API": 0, "Z_FEATURE_UNICAST_PEER": 1, "Z_FEATURE_LIVELINESS": 1})
+        # Layer E's default arm is zenoh-pico configured with no switch, and wz's build of it is the
+        # build zenoh-pico's defconfig resolves to: the header that configuration installs reads so.
+        import upstream_switch_map as usm
+        own = usm.render_config(
+            (PICO_SOURCE / "include" / "zenoh-pico" / "config.h.in").read_text(encoding="utf-8"),
+            usm.cmake_defaults(usm.pico_cmake_text(PICO_SOURCE)))
+        expect("zenoh-pico's own default header reads as the build its defconfig resolves to",
+               engine_features("pico", decl["base"]["pico"],
+                               features_for(decl, "pico", engine_provided(decl, read_config(decl, own))),
+                               manifest_features(MANIFESTS["pico"]))
+               == original_features("zenoh-pico"))
         # Every bench of the pico library builds that preset: the cargo words the rtt, thr, nodrop,
         # profile and tids modes and the batch arm build from name its list and nothing else.
         expect("a bench's cargo words name the preset's features on its engine, and what is asked over them",
@@ -9500,6 +9647,39 @@ def cmd_selftest() -> int:
            check_manifest(decl, "c", c_good, names_only) == []
            and check_manifest(decl, "c", nofwd, names_only)
            == ["c: `query` does not forward wz-capi-core/query"])
+    # A capability the zenoh-c ABI carries on its cooperative engine alone (`coop_only_abis`).
+    lone = {"id": "lone", "abis": ["core", "c"], "implies": [], "default": "off",
+            "coop_only_abis": ["c"]}
+    lone_decl = {"caps": {"lone": lone}, "base": {"c": ["engine-tokio"]}}
+    lone_feats = {"default": ["engine-tokio"], "lone": ["wz-capi-coop?/lone"]}
+    expect("a capability carried on the cooperative engine alone needs no forward to the core, and "
+           "CONTROL: one that is not needs it",
+           check_manifest(lone_decl, "c", lone_feats) == []
+           and check_manifest({"caps": {"lone": {**lone, "coop_only_abis": []}},
+                               "base": {"c": ["engine-tokio"]}}, "c", lone_feats)
+           == ["c: `lone` does not forward wz-capi-core/lone"])
+    expect("a capability carried on the cooperative engine alone that forwards to the core is refused",
+           check_manifest(lone_decl, "c",
+                          {**lone_feats, "lone": ["wz-capi-coop?/lone", "wz-capi-core?/lone"]})
+           == ["c: `lone` forwards wz-capi-core?/lone, and the capability is carried on the "
+               "cooperative engine alone (coop_only_abis): the forward hands the tokio engine a "
+               "capability its build refuses"])
+    refusing = ('#[cfg(all(feature = "lone", feature = "engine-tokio"))]\n'
+                'compile_error!("wz-capi-c: `lone` is the cooperative engine\'s");\n')
+    expect("a capability carried on the cooperative engine alone whose crate refuses it on the tokio "
+           "engine by name passes",
+           coop_only_findings(lone, {"c": refusing}) == [])
+    expect("a capability carried on the cooperative engine alone whose crate does not refuse it on the "
+           "tokio engine by name is refused, and so is a refusal of the other engine",
+           coop_only_findings(lone, {"c": ""}) == [
+               "lone: coop_only_abis names `c`, and its crate's root refuses no build of `lone` on "
+               "the tokio engine (`engine-tokio`) by name"]
+           and coop_only_findings(lone, {"c": refusing.replace(
+               'feature = "engine-tokio"', 'not(feature = "engine-tokio")')}) != [])
+    expect("coop_only_abis naming an ABI of one engine, or one that does not export the capability, "
+           "is refused",
+           coop_only_findings({**lone, "coop_only_abis": ["pico"]}, {}) != []
+           and coop_only_findings({**lone, "abis": ["core", "pico"]}, {"c": refusing}) != [])
     toy = {"default": ["engine-tokio", "a", "b", "c"], "engine-tokio": [], "os-host": [],
            "a": [], "b": ["engine-tokio"], "c": ["b"], "d": ["dep:x", "x?/engine-tokio"]}
     expect("a feature that turns the tokio engine on, itself or through another, is tokio's alone, and "
@@ -11776,6 +11956,30 @@ Close early.
     expect("a macro on a zenoh-pico row, or a sense with no macro, is refused",
            row_refused(with_row.replace('note = "a"', 'note = "a"\nmacro = "Z_FEATURE_A"'), "names a macro")
            and row_refused(with_row.replace('note = "a"', 'note = "a"\nsense = "inverse"'), "sense"))
+    carried_caps = [{"id": "x", "abis": ["core", "c"], "default": "off"},
+                    {"id": "y", "abis": ["core", "c"]},
+                    {"id": "z", "abis": ["core", "pico"], "default": "off"}]
+    c_row = {"original": "zenoh-c", "switch": "u", "class": "maps", "anchor": "wz-capi-c/u",
+             "macro": "Z_FEATURE_U", "note": "u"}
+    no_macro = {k: v for k, v in c_row.items() if k != "macro"}
+    expect("a row that names its macro carries capabilities of the zenoh-c ABI its default build "
+           "has not, and nothing else is carried",
+           carried_findings("r", {**c_row, "carries": ["x"]}, carried_caps) == []
+           and carried_findings("r", c_row, carried_caps) == []
+           and any("names its macro" in f for f in carried_findings(
+               "r", {**no_macro, "carries": ["x"]}, carried_caps))
+           and any("no [[capability]]" in f for f in carried_findings(
+               "r", {**c_row, "carries": ["w"]}, carried_caps))
+           and any("has already" in f for f in carried_findings(
+               "r", {**c_row, "carries": ["y"]}, carried_caps))
+           and any("does not export" in f for f in carried_findings(
+               "r", {**c_row, "carries": ["z"]}, carried_caps))
+           and carried_findings("r", {**c_row, "carries": []}, carried_caps) != [])
+    carried_decl = {"switches": [{**c_row, "carries": ["x"]},
+                                 {**c_row, "switch": "v", "macro": "Z_FEATURE_V", "carries": ["x"]}]}
+    expect("a header carries what the rows of the switches it states on carry, once each",
+           drop_in_capabilities(carried_decl, "#define Z_FEATURE_U\n#define Z_FEATURE_V\n") == ["x"]
+           and drop_in_capabilities(carried_decl, "// #define Z_FEATURE_U\n") == [])
     expect("a pico row to a capability the pico ABI does not export is refused",
            row_refused(with_row.replace('abis = ["core", "pico"]', 'abis = ["core"]')
                        .replace('upstream_on = ["zenoh-pico"]\n', ""), "pico ABI does not export"))
@@ -11997,12 +12201,19 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
            read_decl_toml(multi) == {"a": ["x", 'y " z'], "b": ["w"], "c": [], "d": 1})
     expect("a multi-line array never closed is refused", not refuses('a = [\n  "x",\n'))
     expect("multi-line elements no comma parts are refused", not refuses('a = [\n "x"\n "y"\n]\n'))
-    expect("two elements on one line of a multi-line array are refused",
-           not refuses('a = [\n "x", "y",\n]\n'))
+    split = 'a = [\n "x", "y",\n "z"]\nb = ["v",\n     "w",\n]\nc = ["u",]\n'
+    expect("an array that runs over lines is read wherever its strings and its `]` fall",
+           read_decl_toml(split) == {"a": ["x", "y", "z"], "b": ["v", "w"], "c": ["u"]})
     expect("an integer in a multi-line array is refused", not refuses('a = [\n 1,\n]\n'))
     expect("a comment in a multi-line array is refused", not refuses('a = [\n # c\n "x",\n]\n'))
-    expect("a multi-line array opened after its first element is refused",
-           not refuses('a = ["x",\n "y",\n]\n'))
+    expect("what follows the `]` of an array that runs over lines is refused",
+           not refuses('a = ["x",\n "y"] "z"\n'))
+    expect("a string of an array left open at the end of its line is refused",
+           not refuses('a = ["x\n", "y"]\n'))
+    bx_text = BX_TOML.read_text(encoding="utf-8") if BX_TOML.is_file() else None
+    if bx_text is not None:
+        expect("bx.toml is read whole, so every table a script reads of it is read",
+               refuses(bx_text))
     expect("an inline table is refused", not refuses('a = { b = "c" }\n'))
     expect("a float is refused", not refuses("a = 1.5\n"))
     expect("an integer array is read (a limit's range)",
@@ -12069,6 +12280,11 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                read_decl_toml(one_line) == stdlib_toml.loads(one_line))
         expect("a multi-line string array reads the same as tomllib reads it",
                read_decl_toml(multi) == stdlib_toml.loads(multi))
+        expect("an array that runs over lines reads the same as tomllib reads it",
+               read_decl_toml(split) == stdlib_toml.loads(split))
+        if bx_text is not None:
+            expect("bx.toml reads the same as tomllib reads it",
+                   read_decl_toml(bx_text) == stdlib_toml.loads(bx_text))
         expect("a one-line literal string reads the same as tomllib reads it",
                read_decl_toml(literal) == stdlib_toml.loads(literal))
         expect("bx.toml's kconfiglib table reads the same as tomllib reads it",

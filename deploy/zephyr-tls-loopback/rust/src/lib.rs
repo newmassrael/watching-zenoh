@@ -149,6 +149,11 @@ struct SteppingDial {
 impl StreamDial for SteppingDial {
     type Stream = SteppingSocket;
 
+    // The listener of the witness is the one it makes on Zephyr's sockets, not one this dial opens.
+    wz_runtime_coop::with_heap_link_seams! {
+        type Listener = wz_runtime_coop::stream_link::NoListen<SteppingSocket>;
+    }
+
     fn dial(&self, to: SocketAddr) -> Result<SteppingSocket, LinkOpenError> {
         match ZephyrTcpSocket::connect(to) {
             Ok(inner) => Ok(SteppingSocket {

@@ -17,7 +17,7 @@ records the decision.
 
 | | Criterion | Figures | Read from |
 |---|---|---|---|
-| (a) | Upstream's own tests, run against wz, pass at least as many programs as against the original library | `a.pico-api.shortfall`, `a.pico-api.wz-passes`, `a.zenoh-c.shortfall`, `a.zenoh-c.wz-passes` | the test files the lanes run (`pico_upstream_api_tests_on_wz` and `pico_local_delivery_upstream_tests_on_wz` in Layer Z, `zenoh_c_upstream_api_tests_on_wz` in Layer C1cc) and the lanes' count guards in `scripts/run-ci.sh` |
+| (a) | Upstream's own tests, run against wz, pass at least as many programs as against the original library | `a.pico-api.shortfall`, `a.pico-api.wz-passes`, `a.zenoh-c.shortfall`, `a.zenoh-c.wz-passes` | the test files the lanes run (`pico_upstream_api_tests_on_wz` and `pico_local_delivery_upstream_tests_on_wz` in Layer Z, `zenoh_c_upstream_api_tests_on_wz` in Layer C1cc) the lanes' whole-file runs in `scripts/run-ci.sh`, and the layers' test records in `deploy/test-sets` |
 | (b) | A deployment's feature catalogue is accepted whole, each feature as a switch that is off by default | accepted / listed, local only | the catalogue document `WZ_FEATURE_CATALOGUE` names, and `deploy/wz-config.toml` |
 | (c) | Upstream debt is zero | `c.partial-atoms`, `c.logic-census-unplaced` | `depth_axis_census.partial_atoms()` (the inventory's PARTIAL atoms) and `logic_census_coverage_gate.coverage()` |
 | (d) | The structural contracts are enforced | `d.contracts-unenforced` | the gates each contract names, and whether a lane of `scripts/run-ci.sh` runs each |
@@ -28,9 +28,13 @@ Nothing is run. Each test file declares the upstream programs it runs on wz (the
 `upstream_tests!` invocation, or a test calling `run_upstream_test("<program>")`), and the
 programs wz cannot link (`pinned("<program>", ..., Control::...)`) with what the control does
 with each: `RunsBesideAZenohd` (the original library passes it) or `CannotLink` (neither
-does). The lane's whole-file count guard (`wz_test_args wz-integration-tests <file>` and the
-`_runci_guarded_test` after it) must equal the number of declarations, or the reading is
-refused: the guard is what makes the lane red when one of those programs stops passing.
+does). The lane runs each file whole (`wz_test_args wz-integration-tests <file>` and the
+`_runci_guarded_test` after it), and the test record of the lane's layer
+(`deploy/test-sets/<layer>.txt`, written from what the harness lists, `scripts/lib/test_sets.py`)
+must hold as many tests of the file as it has declarations, or the reading is refused: a test
+that stops being listed or passing makes the layer red, and one the record loses needs a row in
+`deploy/test-sets/removed.toml`. A layer with no record yet is refused until
+`test_sets.py --bootstrap <layer>` lists one.
 
 - **wz passes**: the programs the files run on wz. A record that may not fall.
 - **original passes**: those, and every pinned program the control runs that does not reach the

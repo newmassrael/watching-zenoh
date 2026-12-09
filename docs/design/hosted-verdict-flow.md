@@ -262,11 +262,17 @@ caused it. Ranges do not make `main` green; they make the first red range of a l
 Decided (coordinator, 2026-12-08, on the owner's rule of 2026-12-07: the long-term, textbook
 structure, cost not a reason to defer):
 
-1. **The range is derived, not recorded.** A push run that ran judges `(H', H]`: `H` its head,
-   `H'` the head of the push run on `main` before it that ran (a run that ended `cancelled`
-   with no job was replaced waiting, the rule `night_dispatch.newest_ran` reads). The replaced
-   commits are the first-parent commits of that range; a record of them would be a second copy of
-   what git and the run list already hold, free to disagree with them.
+1. **The range is derived, and its verdict is published on each commit.** A push run that ran
+   judges `(H', H]`: `H` its head, `H'` the head of the push run on `main` before it that ran (a
+   run that ended `cancelled` with no job was replaced waiting, the rule
+   `night_dispatch.newest_ran` reads). The replaced commits are the first-parent commits of that
+   range. No list of them is kept beside git and the run list; but a replaced commit read alone
+   showed only its `cancelled` run, and a verdict it inherits must be in the record a reader of
+   that commit reads (coordinator, 2026-12-09). So when the run ends, `push-range-verdict.yml`
+   sets its verdict on every commit of the range as a commit status of one context
+   (`hosted_ranges.py --publish`): the head's as its own run's, every other's naming the run and
+   the head that judged it in its place. The statuses are written from the derivation when the
+   run ends and say which run they come from; a reader that doubts one derives the range again.
 2. **The push trigger and the group stay.** The group already is greedy batching one deep. A
    dispatcher of push runs, as the nights have, would rebuild that and lose the status a push run
    sets on its commit. A replaced run costs a run record and one skipped job of each
@@ -340,6 +346,97 @@ job of the hosted workflows to it; the search still reports a candidate a run ju
 **What these do not do yet.**
 - A quarantined lane's step still fails its hosted job. The readers leave it out of the verdict;
   the job's own conclusion follows when a lane step reads the list.
+
+### 2.7 A hosted run runs only the lanes whose digest moved
+
+The owner decided on 2026-12-09 that this tree uses neither a paid runner group nor a self-hosted
+runner (4.2 stays a recommendation no one will take up). The coordinator decided the rest the same
+day: the root of the pool's wait is that a hosted run runs every lane whatever moved. A night ran
+its 38 jobs each time and a push run its six, while a landing moves a few lanes. A lane whose digest
+did not move since a hosted run passed it is not run again; its verdict is that run's, said so.
+
+For hosted reuse, the sandbox condition of 2.6, item 7, is replaced by the audit below. The
+coordinator made this decision under the owner's delegation of 2026-12-05 (the coordinator
+decides). It is not the owner's decision. Its grounds:
+
+- a hosted runner already isolates each job in a fresh VM, so nothing one job leaves on a machine
+  reaches the next;
+- the runner image's version is in the key;
+- an opaque lane (one whose record reads its whole tree) and an S lane are never reused;
+- a declaration that leaves out an input shows up as an audit red, naming the lane.
+
+Item 7's other rules stay: an opaque lane is never reused, an S lane never, a red never.
+
+**The key.** A lane step's verdict is keyed by K = SHA-256 of a canonical JSON of:
+
+- `D(L, t)`, `lane_digest.digest` at the run's head for the step's unit (`<lane>` or
+  `<lane>:<part>`): its spec (its `lanes.toml` entry, the planner's unit, the env and the
+  provisioning the hosted job gives it, the dispatch script's definitions it runs), its inputs (every
+  tracked file, gitlink and lock entry it reads) and its env (the toolchain pin, the `[tools.*]`
+  tables of `bx.toml`, the oracle pins);
+- what the digest does not hold and a hosted verdict depends on (the hosted part, `H`): the runner
+  image (`ImageOS`, `ImageVersion`), `runner.os` and `runner.arch`; the step's own `env` and the
+  job's matrix values (a shard is its own key); and each `uses:` of the job resolved to the commit
+  its tag names when the plan is made (a moved tag of an action is a new key). An E lane's machine
+  identity is the runner image's, since a hosted runner has none of its own to keep.
+
+The toolchain is an exact channel (`rust-toolchain.toml`, `1.97.0`), so its pin's blob names the
+compiler; the zenohd, zenoh-c and zenoh-pico oracles are named by their pins in `D`. What neither
+names (a package a lane installs from the network at no pinned version) is a lane's own defect: its
+inputs are incomplete, which the audit finds.
+
+**The store.** One rolling manifest in the Actions cache, `lane-verdicts-<run id>-<attempt>`: a JSON
+map from K to the pass it records (`lane`, `unit`, `run`, `attempt`, `job`, `commit`, `at`). A
+publisher restores the newest manifest (the prefix `lane-verdicts-`), adds the passes of the run that
+ended and saves it under the run's key; entries older than `KEEP_DAYS` leave it. Only runs of `main`
+save (push runs, nights and candidates, all on the ref `main`): a cache saved on a pull request's ref
+is not readable by `main`'s runs, so a fork cannot write a pass `main` reads. Two publishers that
+restore the same manifest lose one's additions to the other's save, which costs a run of those lanes
+again and never a false pass. A class in `.github/cache-classes.json` declares it.
+
+Why the cache and not another store: a commit status cannot be found by its key; an artifact
+expires and is found only by listing a run's; a ref of the repository written by a workflow puts a
+writing token on `main`'s runs. The cache is keyed, scoped by ref, and written by the run itself.
+
+**The plan.** Each push run and night starts with a `plan` job (`scripts/lib/lane_verdicts.py
+--plan`): for each lane step of the run's jobs it computes K, and a K the newest manifest holds is
+reused. Its outputs are the lanes reused and the jobs with a lane to run; a job none of whose lanes
+runs is skipped, and a lane step reused is skipped by its `if`. The plan writes its reading as an
+artifact of the run (`lane-plan.json`: each step's lane, unit, K and, when reused, the pass it
+reuses), and for each reused lane a commit status on the head (context `lane <unit>`, state
+`success`, description `reused: run <id> at <commit>, digest <D>`), so a reader of the commit is
+told which run and which commit the verdict is. A plan that cannot compute or read reuses nothing
+and runs every lane: a failure of the plan is a run of everything, never a skip.
+
+**The record.** `hosted_ranges.py` reads a skipped lane step that `lane-plan.json` names reused as a
+pass reused from that run and commit, and says so; a skipped step it does not name stays `masked`.
+The run's summary lists the reused lanes with their sources. The publisher (`push-range-verdict.yml`,
+when a run of CI or Nightly on `main` ends) adds the run's own passes to the manifest, from the
+steps that ran and passed and the K the plan wrote for each.
+
+**Red is never reused.** Only a step that ran and passed enters the manifest; a red, a skipped, a
+cancelled or a timed-out step enters nothing, so a red lane runs again at its next run whatever its
+digest.
+
+**The audit.** A key that leaves out an input the lane reads turns a red into a reused pass. Each
+night runs `AUDIT_SHARE` of the lanes it would reuse anyway (one constant, first a quarter, raised
+when an audit red appears), chosen by the key and the night so each lane is audited within a bounded
+number of nights, and a run that fails a lane the manifest holds as a pass
+under the same K is a red of its own: the lane's declaration is incomplete, named with both runs.
+The audited lane's pass is not reused until its declaration is repaired.
+
+**Observing first.** The plan runs first after the run, in `lane-verdicts.yml` (when a run of CI or
+Nightly on `main` ends), with `--observe`: it keys the run's head against the manifest as it stood
+before the run, reuses nothing, and says what it would have reused and how long it took; the record
+then adds the run's passes. The plan moves to the head of CI and Nightly, and steps begin to be
+skipped, only once that time and that share have been read on hosted runners. Measured on a
+workstation on 2026-12-09 (`lane_verdicts.py --check`): 240 lane steps, 232 keyed, a plan with an
+empty plan store 63 to 166 s, and 8 s with a warm one. The warm store is 513 MB, which the cache
+budget has no room for, so a hosted plan is a cold one.
+
+**What it costs and what it bounds.** The plan job is one runner for the time `lane_digest` takes
+over the run's lanes, ahead of the run's jobs; the soft-job budget of the push chain carries it. A
+landing that moves one lane runs that lane's job, and a night after a quiet day runs only its audit.
 
 ## 3. What this leaves
 
@@ -463,6 +560,23 @@ were split. It meets the criterion only on top of (a) or (b), and it shares with
 repository only by taking less.
 
 ### 4.2 Recommended: (b), larger runners in runner groups
+
+**The push tier goes first, now (coordinator, 2026-12-09).** Until a group reserves W for the push
+tier, the one lever in this tree is the order of arrival: a night or an asked run that is due is not
+dispatched while a push run of `main` is in flight (queued, pending or in progress), so its 43 to 52
+jobs do not enter the queue ahead of the push jobs (`night_dispatch.py`, `yields`). On 2026-12-09
+at 01:13Z the CI night 48197397628, dispatched at 00:35Z when a push run ended, held 26 jobs queued
+ahead of the five queued jobs of push run 48200234397. A yielded run goes when the push group is
+idle, which the dispatcher sees at the end of each CI run and every hour.
+
+*The aging bound, `AGING_H` = 12 h.* Without one, a day of landings with no gap would keep the
+nights from running: on 2026-12-07 247 landings and push runs of 40 to 170 minutes left the group
+idle for none of the working day. A night is due `PERIOD_H` (24 h) after the last, so with the bound
+the nights are at most 36 h apart, the same order as the one-a-day schedule they replaced, and an
+asked run (a release candidate, a culprit search's step) waits behind push runs at most half a day.
+A shorter bound puts a night ahead of the push runs on an ordinary busy day, which is the starvation
+this ends; a longer one lets a night and a candidate's verdict slip past a day. It is one constant,
+moved here when either measurement moves.
 
 It is the one way that reserves capacity for the push tier without making the verdict depend on the
 fleet it judges, and without putting the fleet's machines within reach of a fork. Its shape:

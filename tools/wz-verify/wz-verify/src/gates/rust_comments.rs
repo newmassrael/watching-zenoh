@@ -4,8 +4,8 @@
 //! `rust_comments`: the selftest of the one scanner that knows a Rust comment is not data.
 //!
 //! `scripts/run-ci.sh` runs this gate as `scripts/wz-verify.sh rust_comments`, in place of its
-//! script. The script stays for the modules that import it (`atom_test_graph`, `count_guard_lint`,
-//! `deepenable_audit`, `gate_reason_claims`, `guarded_count_gate`), until they are ported.
+//! script. The script stays for the modules that import it (`atom_test_graph`, `deepenable_audit`,
+//! `gate_reason_claims`), until they are ported.
 //!
 //! The port of `scripts/lib/rust_comments.py`, whose docstring records the sweeps that read a
 //! comment's text as code and why a single left-to-right scan replaced two regexes. The script is

@@ -199,4 +199,20 @@ impl SerialFraming {
     pub(crate) const fn rx_capacity(rx_len: usize) -> usize {
         payload_bound(rx_len)
     }
+
+    /// The least slot and receive buffer whose frame carries a batch of `batch` bytes, or of the
+    /// serial MTU for a longer batch, which no frame carries: the least length [`payload_bound`]
+    /// holds it in, whose code bytes grow with the length.
+    pub(crate) const fn room_for(batch: usize) -> usize {
+        let batch = if batch < SERIAL_MTU {
+            batch
+        } else {
+            SERIAL_MTU
+        };
+        let mut room = batch.saturating_add(9);
+        while payload_bound(room) < batch {
+            room = room.saturating_add(1);
+        }
+        room
+    }
 }

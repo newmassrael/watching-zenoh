@@ -55,6 +55,8 @@ use wz_session_core::multicast_dispatch::MulticastConfig;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
 use wz_session_core::multicast_peer_lost::{MulticastPeerId, MulticastPeerLostReason};
 use wz_session_core::multicast_reply_sink::MulticastReplySink;
+#[cfg(feature = "transport-stats")]
+use wz_session_core::multicast_stats::GroupStats;
 use wz_session_core::multicast_tx::{
     multicast_tx_declaration, multicast_tx_group_announcement, multicast_tx_group_retraction,
     multicast_tx_interest, multicast_tx_publication, GroupDeclare,
@@ -598,6 +600,11 @@ type FaceDriver<G> = GroupDriver<G, DriverPace<G>>;
 /// `static z_result_t _z_transport_tx_send_n_msg_inner(`). Placed in the group's row
 /// ([`GroupRow`]).
 pub(super) type GroupCore<K, C, G> = GroupTxCore<super::LinkRuntime<C, K>, FaceDriver<G>>;
+
+/// What a group's session counts its receive into, as its run holds it: the counters of the
+/// group's transmit state, whatever runtime their partitions are locked by (`GroupStats`).
+#[cfg(feature = "transport-stats")]
+type RunStats = dyn MulticastStatsRecorder;
 
 /// A group's stage: a handle on the transmit state its row holds ([`GroupCore`]), which the row
 /// keeps for the session's life.
@@ -1173,6 +1180,10 @@ impl<G: GroupTransport, R: GroupReceive> GroupTransport for GroupSide<G, R> {
         self.link.group_addr()
     }
 
+    fn source_addr(&self) -> Option<SocketAddr> {
+        self.link.source_addr()
+    }
+
     fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
         self.link.interfaces_of(address, each)
     }
@@ -1301,9 +1312,10 @@ pub(super) struct GroupFace<
     ))]
     declare_form: DeclareForm,
     /// The counters the group's sends and receives are counted into (`transport-stats`), atomics
-    /// read with no hold of the row's send place.
+    /// read with no hold of the row's send place, and the group's partitions of the session's
+    /// registry where its admin space reads them.
     #[cfg(feature = "transport-stats")]
-    stats: InRow<wz_session_core::stats::TransportStats>,
+    stats: InRow<GroupStats<super::LinkRuntime<C, K>>>,
     /// Where the stack's join stands while the group row's pump column holds this join unbuilt, as
     /// the holder of that column last read it (`GroupPump::waiting`, `Self::note_waiting`):
     /// `None` once its session is built there. Kept here because the face is read where the
@@ -1509,6 +1521,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         let pace: PaceRef = unsafe { PlacedRef::of_place(at) };
         let transport = halves.transport;
         let receive = halves.receive;
+        #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+        let counted_at = transport.source_addr().zip(transport.group_addr());
         #[cfg(any(
             feature = "host-locators",
             all(feature = "admin-space", feature = "listen")
@@ -1578,6 +1592,15 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         }
         #[cfg(feature = "transport-stats")]
         let stats = tx.part(Stage::<L, C>::stats);
+        // The group is a transport of the session's registry where its admin space reads one,
+        // labelled by the addresses its datagrams go to and leave from.
+        #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+        if let (Some(_), Some((source, group))) = (&self.engine.face_stats, counted_at) {
+            stats.count_into(wz_session_core::multicast_stats::GroupPartitions::new(
+                &alloc::format!("udp/{source}"),
+                &alloc::format!("udp/{group}"),
+            ));
+        }
         // A read that hands each record out as it is read needs no room for it: no input gate.
         vacant.join(
             core::ptr::NonNull::from(slot.members()),
@@ -1585,7 +1608,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             GroupSide::new(link, receive),
             shared,
             #[cfg(feature = "transport-stats")]
-            stats,
+            InRow(stats.0),
         );
         let counts = tx.part(Stage::<L, C>::counts);
         let replies = RowReplies {
@@ -1785,6 +1808,19 @@ impl<
         {
             self.stats.report()
         }
+    }
+
+    /// The group's partitions of the session's registry as of now, and the members that left
+    /// since the last call (`GroupStats::partitions`): `None` for a join the registry does not
+    /// count.
+    #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+    pub(super) fn registry_partitions(
+        &self,
+    ) -> Option<(
+        wz_session_core::stats_registry::MulticastMetrics,
+        wz_session_core::stats_registry::DepartedPeers,
+    )> {
+        self.stats.partitions()
     }
 
     /// What this join of the group received, spaced (`resource-snapshot`): cumulative, and
@@ -2269,7 +2305,7 @@ impl<
 
     /// Tell the group `change` in its own words ([`tell_group`]), through `push`, as its
     /// declarations say. A group whose session ended is told nothing.
-    pub(super) fn tell<P: GroupPush + ?Sized>(&self, push: &P, change: &Delta<'_>) {
+    pub(super) fn tell(&self, push: &dyn GroupPush, change: &Delta<'_>) {
         if !self.has_ended() {
             tell_group(self.declarations, push, change);
         }
@@ -2867,7 +2903,7 @@ struct GroupRun<T> {
     transport: T,
     shared: JoinShared,
     #[cfg(feature = "transport-stats")]
-    stats: InRow<wz_session_core::stats::TransportStats>,
+    stats: InRow<RunStats>,
     /// What the session keeps between its steps, which the session core's one step body steps
     /// ([`wz_session_core::group_step::GroupStep`]): when its last JOIN left, its one due, held in
     /// the word of the group's row the read slot lends it, which the group's wait reads, where the
@@ -3108,7 +3144,7 @@ impl<T> Vacant<'_, T> {
         params: InRow<MulticastParams>,
         transport: T,
         shared: JoinShared,
-        #[cfg(feature = "transport-stats")] stats: InRow<wz_session_core::stats::TransportStats>,
+        #[cfg(feature = "transport-stats")] stats: InRow<RunStats>,
     ) {
         let Self(place) = self;
         place.table = Some(table);
@@ -4193,15 +4229,15 @@ fn sent_literal(key: &str) -> JudgedKey<'_> {
 /// (`SessionLinkActions`'s `declaration_refused`, `interest_refused`): a refused one is told
 /// nowhere, as a link's is not sent.
 #[cfg(feature = "access-acl-multicast")]
-fn told_refused<P: GroupPush + ?Sized>(push: &P, kind: JudgedKind, key: Option<&str>) -> bool {
+fn told_refused(push: &dyn GroupPush, kind: JudgedKind, key: Option<&str>) -> bool {
     push.egress(&JudgedFacts::of_sent(kind, key.map(sent_literal), true)) == EgressVerdict::Refuse
 }
 
 /// Ask the group by `interest_id` for its members' declarations of `kinds` on `key`: the ones
 /// that stand now when `current`, the ones to come when `future`. Best effort: an Interest the
 /// codec cannot write is asked nowhere.
-fn ask<P: GroupPush + ?Sized>(
-    push: &P,
+fn ask(
+    push: &dyn GroupPush,
     interest_id: u64,
     kinds: InterestKinds,
     current: bool,
@@ -4241,7 +4277,10 @@ fn ask<P: GroupPush + ?Sized>(
 /// as a put on the group is: a key past the codec's bound is told nowhere. The group keeps no list of what it was asked: a member told
 /// the end of an Interest it was not asked (one asked before this join of the group) has
 /// nothing to end.
-fn tell_group<P: GroupPush + ?Sized>(told: GroupDeclarations, push: &P, change: &Delta<'_>) {
+// Out of line and over the send part as a trait object: a change told now and one a plan's leg
+// writes run this one body.
+#[inline(never)]
+fn tell_group(told: GroupDeclarations, push: &dyn GroupPush, change: &Delta<'_>) {
     let declare_form = push.declare_form();
     match *change {
         Delta::Keyexpr(id, keyexpr) => {
@@ -5330,8 +5369,10 @@ mod place_tests {
     /// The counters of a group's transmit state, left to the heap for as long as the tests run, as
     /// a session's row holds them.
     #[cfg(feature = "transport-stats")]
-    fn idle_stats() -> InRow<wz_session_core::stats::TransportStats> {
-        InRow::of(alloc::boxed::Box::leak(alloc::boxed::Box::default()))
+    fn idle_stats() -> InRow<RunStats> {
+        let held: &'static wz_session_core::stats::TransportStats =
+            alloc::boxed::Box::leak(alloc::boxed::Box::default());
+        InRow::of(held)
     }
 
     /// What a group's transmit state counts is in words of the session's lock kind: where threads
@@ -5378,7 +5419,7 @@ mod place_tests {
         params: InRow<MulticastParams>,
         shared: JoinShared,
         #[cfg(feature = "transport-stats")]
-        stats: InRow<wz_session_core::stats::TransportStats>,
+        stats: InRow<RunStats>,
         due: Option<DueLend<LinkWord>>,
         table: core::ptr::NonNull<MemberPlace>,
     }

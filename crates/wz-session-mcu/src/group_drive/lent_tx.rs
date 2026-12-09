@@ -293,7 +293,7 @@ impl<C: ClockSource> GroupTransmit<C> {
     /// The counters the group's sends are counted into.
     #[cfg(feature = "transport-stats")]
     pub fn stats(&self) -> &TransportStats {
-        self.core.stats()
+        self.core.stats().counters()
     }
 }
 

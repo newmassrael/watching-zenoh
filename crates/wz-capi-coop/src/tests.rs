@@ -1818,11 +1818,13 @@ fn client_config() -> CoopConfig {
         usrpwd: None,
         lease_beside_read: None,
         pubkey: None,
+        handshake_offer: None,
         max_links: None,
         traffic_policy: None,
         shared_memory: None,
         scout_answer: None,
         sample_judge: None,
+        stats: None,
     }
 }
 
@@ -2213,6 +2215,105 @@ fn a_stepped_client_session_declares_receives_and_publishes() {
                 .any(|(k, v)| k == "demo/b" && v == b"world")
         })
     });
+}
+
+/// A session whose config advertises a batch shorter than the router's InitAck opens to the router
+/// and publishes what the router receives: its links' buffers hold the handshake's room whatever
+/// the batch, and what it sends after the handshake is framed by the batch the two negotiate. The
+/// router's InitAck carries the cookie it issues, longer than the batch with the message's head;
+/// the CONTROL holds the batch under the room. Turned red by link buffers of the advertised batch
+/// alone, which do not read the InitAck whole, so the open fails.
+#[test]
+fn a_session_whose_batch_is_shorter_than_the_handshake_opens_and_publishes() {
+    const BATCH: u16 = 32;
+    let router = Router::start(CatchAll::Held);
+    let engine = open_with(CoopConfig {
+        batch_size: BATCH,
+        ..config(&router)
+    });
+    assert!(
+        engine.has_router_peer(),
+        "the open read the router's InitAck"
+    );
+    assert!(
+        usize::from(BATCH) < crate::arena::LINK_HANDSHAKE_BYTES,
+        "CONTROL: the batch is shorter than the handshake's room"
+    );
+    engine
+        .publish_on_wire_all(
+            "demo/b",
+            &WireKey::literal(),
+            b"world",
+            &PublishOptions::put().with_locality(Locality::Remote),
+        )
+        .expect("a put the link carries");
+    until(&engine, "the router to receive the put", || {
+        router.seen(|s| {
+            s.samples
+                .iter()
+                .any(|(k, v)| k == "demo/b" && v == b"world")
+        })
+    });
+}
+
+/// A key the program declares once more keeps its id, and its declaration is sent again only
+/// under `redeclared-key-announce` `again`, zenoh-pico's own value: the router hears the key once
+/// under `once`, upstream's, and twice under `again`, each before the subscriber declared after
+/// the second hold. Turned red by a key held once more whose declaration is sent under `once`,
+/// or not sent under `again` (`declare_own_key`).
+#[test]
+fn a_key_declared_once_more_is_sent_again_only_where_the_policy_says() {
+    use wz_session_core::policy::RedeclaredKeyAnnounce;
+    for (value, told) in [
+        (RedeclaredKeyAnnounce::Once, &["keyexpr", "subscriber"][..]),
+        (
+            RedeclaredKeyAnnounce::Again,
+            &["keyexpr", "keyexpr", "subscriber"][..],
+        ),
+    ] {
+        let router = Router::start(CatchAll::None);
+        let opening = config(&router);
+        let mut policy = crate::engine::resolve_policy(&opening);
+        policy
+            .select_redeclared_key_announce(value)
+            .expect("policy-selection keeps every value in the test build's domain");
+        let engine = open_with_policy(opening, policy);
+        let before = router.seen(|s| s.declared_kinds.len());
+        let first = engine
+            .acquire_keyexpr("demo/again/key")
+            .expect("room for a key expression declaration");
+        let second = engine
+            .acquire_keyexpr("demo/again/key")
+            .expect("the key held once more");
+        assert_eq!(
+            first.mapping_id(),
+            second.mapping_id(),
+            "{value:?}: one key, one id"
+        );
+        let subscriber = engine
+            .declare_entity_on_wire(
+                "demo/again/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
+            )
+            .expect("the session declares the subscriber")
+            .id;
+        until(&engine, "the router to hear the subscriber", || {
+            router.seen(|s| s.declared_kinds[before..].contains(&"subscriber"))
+        });
+        assert_eq!(
+            router.seen(|s| s.declared_kinds[before..].to_vec()),
+            told,
+            "{value:?}"
+        );
+        engine.undeclare_entity(subscriber);
+        second.release(&*engine);
+        first.release(&*engine);
+    }
 }
 
 /// A session open under `config` whose links answer their peers' Interests (the
@@ -6100,6 +6201,12 @@ mod listener_heap;
 mod relisten_heap;
 // The transport a session's links offer, and the modes a build refuses.
 mod transport_mode;
+// The levels a session's links announce in place of its own, and the axes each face settled.
+#[cfg(all(feature = "handshake-offer", feature = "negotiated-axes"))]
+mod handshake_axes;
+// The bound a node's links announce for each peer from how the node keeps its south apart.
+#[cfg(all(feature = "router", feature = "gossip", feature = "connectivity"))]
+mod south_bound;
 // The compression a session's links offer, and the build that refuses it.
 #[cfg(feature = "transport-compression")]
 mod compression;
@@ -6198,17 +6305,12 @@ mod group;
 mod group_congested;
 #[cfg(all(feature = "group", feature = "app-transport"))]
 mod group_stack;
-// One session in two groups, each member stepped by its read task.
-#[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
+// One session in two groups, each member stepped by the test's turns.
+#[cfg(all(feature = "group", feature = "app-transport"))]
 mod two_groups;
 // The session's traffic policy held to its groups where it governs them, each member stepped by
-// its read task.
-#[cfg(all(
-    feature = "group",
-    feature = "app-transport",
-    feature = "threads",
-    feature = "interceptors"
-))]
+// the test's turns.
+#[cfg(all(feature = "group", feature = "app-transport", feature = "interceptors"))]
 mod group_rules;
 // The keys the program's objects hold in the session's key arena, counted as its blocks: a session
 // whose tables take their memory on use keeps none and hands copies of their own (`on_use`).
@@ -6375,6 +6477,9 @@ mod scout_autoconnect;
 mod sim;
 #[cfg(feature = "liveliness-get")]
 mod snapshot;
+// The registry of the session's transports its admin space reads.
+#[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+mod stats_registry;
 mod step;
 // Two threads of the host step one session at once.
 #[cfg(feature = "threads")]

@@ -206,7 +206,7 @@ use wz_session_core::named_key::NamedKey;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::policy::{
-    DeclarationSyncPacing, SessionPolicy, SnResolution, WriteFilterScope,
+    DeclarationSyncPacing, RedeclaredKeyAnnounce, SessionPolicy, SnResolution, WriteFilterScope,
 };
 use wz_session_core::policy_binding::OutsideDomain;
 use wz_session_core::publish_options::{PlainPutParams, PublishError, PublishOptions};
@@ -288,6 +288,10 @@ pub use reach::{RowClaim, RowsRefused};
 
 mod ledger;
 use ledger::{Due, Ledger, Seen};
+
+// The registry of the session's transports its admin space's metrics leg is written from.
+#[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+mod face_stats;
 
 // A build without a read task, or whose read task reaches each value under a lock of its own
 // (`build.rs`): the read steps each face's link session itself (`direct`).
@@ -829,6 +833,12 @@ pub struct CoopConfig<E = Vec<String>> {
     /// `None`. Always `None` in a build without `auth-pubkey`, whose [`SessionPubKey`] has no
     /// value.
     pub pubkey: Option<SessionPubKey>,
+    /// The levels each link's InitSyn announces in place of the session's own, `None` for the
+    /// session's own: the request-id resolution of every link's Init body and the patch level of
+    /// the InitSyn of each link the session dials. The open takes it into the session's transport,
+    /// so the config the engine keeps holds `None`. Always `None` in a build without
+    /// `handshake-offer`, whose [`SessionHandshakeOffer`] has no value.
+    pub handshake_offer: Option<SessionHandshakeOffer>,
     /// The most links the session holds to one peer when that is more than one (zenoh's
     /// `transport/unicast/max_links`), `None` for one, upstream's default: each link the session
     /// dials or takes then runs the multilink extension, presenting a key the open makes for the
@@ -867,6 +877,12 @@ pub struct CoopConfig<E = Vec<String>> {
     /// Always `None` in a build without `sample-verdict`, whose [`SessionSampleJudge`] has no
     /// value.
     pub sample_judge: Option<SessionSampleJudge>,
+    /// What the session counts beside its links' counters (zenoh's `stats`), `None` for nothing
+    /// more: the keys each link counts payloads under (`stats/filters`), installed on each link
+    /// as it is made, before it carries anything, and whether the session keeps the registry of
+    /// its transports its admin space's metrics leg is written from. Always `None` in a build
+    /// without `transport-stats`, whose [`SessionStats`] has no value.
+    pub stats: Option<SessionStats>,
 }
 
 impl<E> CoopConfig<E> {
@@ -1009,11 +1025,13 @@ impl CoopConfig {
             usrpwd,
             lease_beside_read,
             pubkey,
+            handshake_offer,
             max_links,
             traffic_policy,
             shared_memory,
             scout_answer,
             sample_judge,
+            stats,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -1053,11 +1071,13 @@ impl CoopConfig {
             usrpwd,
             lease_beside_read,
             pubkey,
+            handshake_offer,
             max_links,
             traffic_policy,
             shared_memory,
             scout_answer,
             sample_judge,
+            stats,
         };
         (config, endpoints, listen)
     }
@@ -1293,6 +1313,29 @@ pub enum SessionCompression {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionCompression {}
 
+/// What [`CoopConfig::stats`] holds: what the session counts beside its links' counters
+/// (`transport-stats`).
+#[cfg(feature = "transport-stats")]
+#[derive(Debug, Clone, Default)]
+pub struct SessionStats {
+    /// The keys each link counts payloads under, as upstream's node counts every face's under
+    /// the filters of its configuration
+    /// (`zenoh/src/net/routing/dispatcher/tables.rs` @ `config.stats.filters().iter().map(|f| &*f.key),`).
+    pub filters: wz_session_core::stats_registry::StatsKeyFilters,
+    /// Whether the session keeps the registry of its transports its admin space's metrics leg is
+    /// written from (`admin-space`): a transport each link that comes up opens and its loss
+    /// closes, read at each answer. A session whose admin space is off keeps none, so no closed
+    /// transport waits for a read that never comes; a build without `admin-space` keeps none.
+    pub registry: bool,
+}
+
+/// What [`CoopConfig::stats`] holds in a build without `transport-stats`: the session's links
+/// count nothing, so the type has no value and the field is `None`, as [`SessionCompression`]
+/// is without `transport-compression`, and takes no room.
+#[cfg(not(feature = "transport-stats"))]
+#[derive(Debug, Clone)]
+pub enum SessionStats {}
+
 /// What [`CoopConfig::usrpwd`] holds: the dictionary the session's links ask of the peers they
 /// take and the user and password they present to the peers they dial (`auth-usrpwd`).
 #[cfg(feature = "auth-usrpwd")]
@@ -1329,6 +1372,18 @@ pub type SessionPubKey = wz_runtime_coop::auth::PubKeyAuth;
 #[cfg(not(feature = "auth-pubkey"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionPubKey {}
+
+/// What [`CoopConfig::handshake_offer`] holds: the levels each link's InitSyn announces
+/// (`handshake-offer`).
+#[cfg(feature = "handshake-offer")]
+pub type SessionHandshakeOffer = wz_session_core::handshake_axes::HandshakeOffer;
+
+/// What [`CoopConfig::handshake_offer`] holds in a build without `handshake-offer`: each link
+/// announces the session's own levels, so the type has no value and the field is `None`, as
+/// [`SessionPubKey`] is without public-key authentication, and takes no room.
+#[cfg(not(feature = "handshake-offer"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionHandshakeOffer {}
 
 /// What [`CoopConfig::max_links`] holds: a count of links to one peer above one
 /// (`transport-multilink`).
@@ -6795,6 +6850,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// of at the close (`resource-snapshot`), so the session's reading never falls when one ends.
     #[cfg(all(feature = "resource-snapshot", feature = "group"))]
     retired_groups: wz_session_core::resource_snapshot::BuildReceiveLedger,
+    /// The registry of the session's transports its admin space's metrics leg is written from,
+    /// for a session whose config keeps one ([`SessionStats::registry`]).
+    #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+    face_stats: Option<face_stats::FaceStats>,
     /// The pace every join of a group waits with (its tasks, its clock, its stack's waits), made
     /// once at the open and lying here for the session's life: each join holds a handle on it
     /// (`group::PaceRef`), which counts nothing. Declared after `groups`, so every join, and the
@@ -7153,6 +7212,9 @@ struct UpFacts {
     /// finds its link without a lend of it.
     #[cfg(feature = "queryable")]
     generation: u64,
+    /// The axes the link's handshake settled with its peer (`negotiated-axes`).
+    #[cfg(feature = "negotiated-axes")]
+    axes: wz_session_core::handshake_axes::NegotiatedAxes,
     /// Whether a step of the link was seen to end its session: the face no longer stands.
     ended: bool,
     /// The face's first row as its watchers are told it (`FaceLinkRow::first_of_actions`): a
@@ -7251,6 +7313,8 @@ impl UpFacts {
             accepted: actions.link_accepted(),
             #[cfg(feature = "queryable")]
             generation: 0,
+            #[cfg(feature = "negotiated-axes")]
+            axes: wz_session_core::handshake_axes::NegotiatedAxes::of(actions),
             ended: false,
             #[cfg(feature = "connectivity")]
             row,
@@ -9326,6 +9390,10 @@ struct LinkMaking<'a, Abi: EngineCallbacks> {
     /// made ([`CoopConfig::traffic_policy`]).
     #[cfg(feature = "interceptors")]
     traffic_policy: Option<&'a SessionTrafficPolicy>,
+    /// The keys the session's links count payloads under, which each link is given when it is
+    /// made ([`CoopConfig::stats`]); `None` for none.
+    #[cfg(feature = "transport-stats")]
+    stats_filters: Option<&'a wz_session_core::stats_registry::StatsKeyFilters>,
     /// The name of every send of a session its program drives (`Session::program_sender`),
     /// which each of its links makes its own sends under from its making; `None` in any other.
     program_sender: Option<u64>,
@@ -9366,6 +9434,13 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
         #[cfg(feature = "routing-namespace")]
         if let Some(namespace) = self.namespace {
             actions.set_namespace(namespace.clone());
+        }
+        // The keys a payload is counted under are the link's before it sends anything, as
+        // upstream's face counts under its node's filters from its making. A build that counts
+        // refuses no list.
+        #[cfg(feature = "transport-stats")]
+        if let Some(filters) = self.stats_filters {
+            let _ = actions.set_stats_key_filters(filters.clone());
         }
         // The key ids every node shares, on both sides of the link before it carries anything:
         // the link's actions, with the key-wire form stated for the endpoint it was dialled to or
@@ -10148,10 +10223,10 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// declares nothing to a node it holds no change of, and its declarations were retracted
     /// here when it was let go of.
     #[cfg(feature = "group")]
-    fn ask_filters_of<P: group::GroupPush + ?Sized>(
+    fn ask_filters_of(
         &self,
         group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
-        push: &P,
+        push: &dyn group::GroupPush,
     ) where
         C: Clone;
 
@@ -10171,10 +10246,10 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// and told in the group's own words (`GroupFace::tell`): what a join again owes the group. A
     /// subscriber limited to a set asks the groups whose slots it names alone.
     #[cfg(all(feature = "group", feature = "liveliness"))]
-    fn ask_liveliness_of<P: group::GroupPush + ?Sized>(
+    fn ask_liveliness_of(
         &self,
         group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
-        push: &P,
+        push: &dyn group::GroupPush,
     ) where
         C: Clone;
 
@@ -10502,6 +10577,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             // places its cells in the group's row, the ended join's own let go of.
             #[cfg(feature = "resource-snapshot")]
             self.engine.retired_groups.retire(&group.ended_reading());
+            // The join's transports in the session's registry close with what it last counted,
+            // read before a join again places fresh counters in the group's row.
+            #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+            if let (Some(stats), Some(last)) =
+                (self.engine.face_stats.as_mut(), group.registry_partitions())
+            {
+                stats.group_closed(face.at(), last, now_us / 1000);
+            }
             self.lose_link(id);
             // Each member went with the group's session, as a member's that left alone does.
             self.faces.peers_went(face.at(), &self.watchers);
@@ -10554,10 +10637,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 
     #[cfg(feature = "group")]
-    fn ask_filters_of<P: group::GroupPush + ?Sized>(
+    fn ask_filters_of(
         &self,
         group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
-        push: &P,
+        push: &dyn group::GroupPush,
     ) where
         C: Clone,
     {
@@ -10612,10 +10695,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 
     #[cfg(all(feature = "group", feature = "liveliness"))]
-    fn ask_liveliness_of<P: group::GroupPush + ?Sized>(
+    fn ask_liveliness_of(
         &self,
         group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
-        push: &P,
+        push: &dyn group::GroupPush,
     ) where
         C: Clone,
     {
@@ -11465,8 +11548,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             false,
             usable,
         )?;
-        // A declaration held once more is told no one again. A new one is told each link from
-        // its row, as every declaration is; one made while a link is down, that a replay has
+        // A declaration held once more is told again only where the session's
+        // `redeclared-key-announce` says so, as zenoh-pico's session sends it whenever its program
+        // declares the key. A new one is told each link from its row, as every declaration is; one made while a link is down, that a replay has
         // not reached, or that a link refuses, is told by that link's replay in its turn. It is
         // not made, and nothing of it is sent, when no link could carry it: the outbound key
         // gate judges the key as the tables keep it, so every link would refuse it alike. A
@@ -11487,6 +11571,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 self.take_back_keyexpr(declared.handle, legs);
                 return Err(Declined::ExceedsCapacity);
             }
+        } else if self.engine.policy.redeclared_key_announce() == RedeclaredKeyAnnounce::Again {
+            self.announce_again(DeclaredRow::of(declared.handle), legs);
         }
         Ok(declared)
     }
@@ -13281,18 +13367,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-settings")]
             link_settings,
         } = input;
-        // The authentication goes to the transport, which builds each link's dispatch from it; the
-        // config the engine keeps holds no password and no private key.
+        // What goes to the transport and the judge apart from the config the engine keeps.
         #[cfg(any(
             feature = "auth-usrpwd",
             feature = "auth-pubkey",
+            feature = "handshake-offer",
             feature = "sample-verdict"
         ))]
         let mut config = config;
-        #[cfg(feature = "auth-usrpwd")]
-        let usrpwd = config.usrpwd.take();
-        #[cfg(feature = "auth-pubkey")]
-        let pubkey = config.pubkey.take();
+        #[cfg(feature = "handshake-offer")]
+        let handshake_offer = config.handshake_offer.take().unwrap_or_default();
+        // A session that is no node keeps no south apart, the preset that announces nothing.
+        #[cfg(feature = "south-bound")]
+        let south = config
+            .node
+            .as_ref()
+            .map(|node| node.south.clone())
+            .unwrap_or_default();
         #[cfg(feature = "interceptors")]
         let ingress_rules = ingress::IngressRules::of(config.traffic_policy.as_ref());
         // The judge is asked with no lock held, so the engine keeps it apart from the config.
@@ -13413,6 +13504,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the lend, being made after the hold.
         #[cfg(feature = "udp-listen")]
         let ports = unsafe { ports_at.assume_init() };
+        // The authentication goes to the transport, which builds each link's dispatch from it, once
+        // the plan has read the handshake its credentials make (`arena::PlanShape::of`), whose
+        // room the links' buffers hold: the config the engine keeps holds no password and no
+        // private key.
+        #[cfg(feature = "auth-usrpwd")]
+        let usrpwd = config.usrpwd.take();
+        #[cfg(feature = "auth-pubkey")]
+        let pubkey = config.pubkey.take();
         // The texts of the endpoints, each read and written once into the row the plan laid out
         // for it: the session names an endpoint by its row from here, and a text that has no row
         // is refused here, before anything is bound or dialled.
@@ -13738,6 +13837,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*transport).usrpwd).write(usrpwd);
             #[cfg(feature = "auth-pubkey")]
             addr_of_mut!((*transport).pubkey).write(pubkey);
+            #[cfg(feature = "handshake-offer")]
+            addr_of_mut!((*transport).handshake_offer).write(handshake_offer);
+            #[cfg(feature = "south-bound")]
+            addr_of_mut!((*transport).south).write(south);
             #[cfg(feature = "transport-multilink")]
             addr_of_mut!((*transport).peer_links).write(peer_links);
             #[cfg(feature = "transport-shm")]
@@ -13783,6 +13886,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.routed_matches).write(None);
             #[cfg(feature = "scout-answer")]
             addr_of_mut!((*at).engine.scout_answer).write(scout_answer);
+            #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+            addr_of_mut!((*at).engine.face_stats).write(
+                config
+                    .stats
+                    .as_ref()
+                    .filter(|stats| stats.registry)
+                    .map(|_| face_stats::FaceStats::new()),
+            );
             addr_of_mut!((*at).engine.config).write(config);
             addr_of_mut!((*at).engine.policy).write(policy);
             #[cfg(feature = "key-set-closed")]
@@ -13878,6 +13989,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     usrpwd: _,
                                 #[cfg(feature = "auth-pubkey")]
                                     pubkey: _,
+                                #[cfg(feature = "handshake-offer")]
+                                    handshake_offer: _,
+                                #[cfg(feature = "south-bound")]
+                                    south: _,
                                 #[cfg(feature = "transport-multilink")]
                                     peer_links: _,
                                 #[cfg(feature = "transport-shm")]
@@ -13899,6 +14014,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         entropy: _,
                         #[cfg(all(feature = "resource-snapshot", feature = "group"))]
                             retired_groups: _,
+                        #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+                            face_stats: _,
                         #[cfg(feature = "group")]
                             group_pace: _,
                         ledger: _,
@@ -15802,6 +15919,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .n_dropped
             .saturating_add(usize::try_from(rejoined).unwrap_or(usize::MAX));
         report
+    }
+
+    /// The registry of the session's transports as of now, which its admin space's metrics leg is
+    /// written from (`transport-stats`, `admin-space`): each link up counted as it stands, each
+    /// lost one kept with what it counted until a read past the collection delay retires it, as a
+    /// tokio node's registry is read. `None` for a session whose config keeps none
+    /// ([`SessionStats::registry`]) and for a closed one. A link whose session another thread
+    /// holds is read as the last read found it.
+    #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+    pub(crate) fn stats_registry(&self) -> Option<wz_session_core::stats_registry::StatsRegistry> {
+        let mut core = self.live()?;
+        core.0.engine.face_stats.as_ref()?;
+        let now_ms = core.0.engine.clock.now_us() / 1000;
+        let counted: Vec<(usize, wz_session_core::stats_registry::TransportMetrics)> = core
+            .0
+            .up_wires_at()
+            .filter_map(|(at, wire)| {
+                lend_actions(&wire, |actions: &LinkActions<C, SinkOf<L>>| {
+                    actions.stats_metrics()
+                })
+                .map(|metrics| (at, metrics))
+            })
+            .collect();
+        #[cfg(feature = "group")]
+        let groups: Vec<_> = core
+            .0
+            .engine
+            .groups
+            .placed()
+            .filter_map(|(at, group)| {
+                let (metrics, departed) = group.registry_partitions()?;
+                Some((at, metrics, departed))
+            })
+            .collect();
+        core.0.engine.face_stats.as_mut().map(|stats| {
+            #[cfg(feature = "group")]
+            stats.groups_read(groups, now_ms);
+            stats.read(counted, now_ms)
+        })
     }
 
     /// What the receive paths of the session's links and groups counted (`resource-snapshot`),
@@ -22920,6 +23076,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map_or_else(Vec::new, |core| core.0.standing_faces(&self.direct))
     }
 
+    /// The axes the handshake of each face of a link that stands settled with its peer, beside
+    /// the zid the peer announced, copied into the face's record as its link came up: none once
+    /// the session is closed, and none for a member of a group, which came up by no handshake.
+    #[cfg(feature = "negotiated-axes")]
+    pub fn negotiated_axes(
+        &self,
+    ) -> Vec<([u8; 16], wz_session_core::handshake_axes::NegotiatedAxes)> {
+        self.live().map_or_else(Vec::new, |core| {
+            core.0
+                .standing_faces_with(&self.direct, |facts| facts.axes)
+                .filter_map(|(face, axes)| axes.map(|axes| (face.zid, axes)))
+                .collect()
+        })
+    }
+
+    /// The region bound each face's peer announced on its Open, beside the zid the peer announced:
+    /// what a test of a node's announcement reads at the other end of the node's link
+    /// (`tests/south_bound.rs`, under the same features).
+    #[cfg(all(test, feature = "router", feature = "gossip", feature = "connectivity"))]
+    pub(crate) fn announced_bounds(
+        &self,
+    ) -> Vec<([u8; 16], Option<wz_session_core::extbound::Bound>)> {
+        self.live().map_or_else(Vec::new, |core| {
+            core.0
+                .standing_faces_with(&self.direct, |facts| facts.remote_bound)
+                .filter_map(|(face, bound)| bound.map(|bound| (face.zid, bound)))
+                .collect()
+        })
+    }
+
     /// The session's [`SessionApi::linkstate_regions`].
     // The graph a peer holds is its gossip's, the one region a session of this engine is in.
     #[cfg(feature = "gossip")]
@@ -24813,6 +24999,18 @@ mod up_facts_tests {
             accepted: false,
             #[cfg(feature = "queryable")]
             generation: 0,
+            #[cfg(feature = "negotiated-axes")]
+            axes: wz_session_core::handshake_axes::NegotiatedAxes::new(
+                wz_session_core::handshake_axes::InitSizes {
+                    seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                    req_id_res: 2,
+                    batch_size: 512,
+                },
+                wz_session_core::sn::mask_from_res(2),
+                512,
+                None,
+                false,
+            ),
             ended: false,
             row: Some(row),
             names: EndNames::default(),

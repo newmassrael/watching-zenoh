@@ -74,8 +74,8 @@ workspace_dir = "crates"
 # selftest refuses by name on a machine without it (`own_network_refusal`).
 #
 # `python3-venv` is the virtual environment the pinned Kconfig interpreter is installed into
-# (`scripts/provision-kconfiglib.sh`), which every lane whose function runs that script provisions
-# for itself in its checkout. Ubuntu's python3 ships without `ensurepip`, so on a machine without
+# (`scripts/provision-kconfiglib.sh`), which every lane whose function runs that script asks for.
+# Ubuntu's python3 ships without `ensurepip`, so on a machine without
 # the package the venv cannot be made and those lanes failed before they built anything (measured
 # on a build machine on 2026-10-30: `ensurepip is not available`). The package is what building
 # `[tools.kconfiglib]` takes, so that entry's `packages` carries it, and each such lane asks the
@@ -320,13 +320,15 @@ needed_by       = ["abi-file"]
 # The scripts that resolve a Kconfig profile need it too, wherever bx places them: run by name on
 # a machine without it (`bx -- python3 scripts/lib/size_ledger_gate.py ...`), each ended 1 on
 # "kconfiglib is not installed". They reach it through `wz_config.kconfiglib_module`, which looks
-# in this entry's `prefix_link` at the pinned version after the interpreter and the checkout's
-# venv (`kconfig_tool_prefix`), so the copy bx placed the run by is the copy it imports.
+# in this entry's `prefix_link` at the pinned version after the interpreter (`kconfig_tool_prefix`),
+# so the copy bx placed the run by is the copy it imports. The provisioner's own default is that
+# same place, so a machine has one copy whoever installed it: bx-provision, a hosted job's
+# `.github/actions/kconfig-interpreter`, or its owner running the script.
 # `needed_by` names every script whose run can call it, the action first: the entry points that
 # reach `kconfiglib_module` through their imports, read off the call graph of scripts/ on
 # 2026-12-08. A lane runs as `runci_plan.py --layer <id>` and is not matched by these names; a
-# lane that resolves a profile provisions the venv in its checkout itself, and its unit names this
-# tool (`tools`, `runci_plan.py`'s `KCONFIG_PROVISIONER`): not for this copy, for `packages`.
+# lane that resolves a profile runs the provisioner, which finds this copy and installs nothing,
+# and its unit names this tool (`tools`, `runci_plan.py`'s `KCONFIG_PROVISIONER`).
 # The provisioner makes a venv, which on Ubuntu takes `python3-venv` (`ensurepip`), so a
 # machine without it cannot install this entry, and one that holds the entry can make the lane's
 # venv too; `runci_plan.py --check` refuses this table without it. bx reads `needed_by` and
@@ -339,7 +341,7 @@ version_args    = ["-m", "pip", "show", "kconfiglib"]
 check           = "Version: {version}"
 prefix_link     = "~/.local/share/kconfiglib/{version}"
 install         = "KCONFIG_PREFIX={prefix} PIP_NO_CACHE_DIR=1 bash scripts/provision-kconfiglib.sh"
-install_inputs  = ["scripts/provision-kconfiglib.sh", "scripts/requirements-kconfig.txt", "scripts/lib/artifact-root.sh"]
+install_inputs  = ["scripts/provision-kconfiglib.sh", "scripts/requirements-kconfig.txt"]
 packages        = ["python3-venv"]
 needed_by       = ["abi-file", "batch_control.py", "capability_cost_gate.py", "capacity_text_gate.py", "capi_abi_baseline_gate.py", "capi_library_build.py", "drop_in_header_gate.py", "inline_copies_gate.py", "no_heap_ratchet_gate.py", "perf_matrix.py", "pico_upstream_programs.py", "pico_windows_package.py", "pinned_library_gate.py", "size_ledger_gate.py", "tokio_exit_ratchet.py", "wz_config.py", "wz_node.py", "wz_package.py"]
 
@@ -606,8 +608,7 @@ inputs = [
     "scripts/lib/**",
 ]
 outputs = ["docs/abi/**", "crates/wz-capi-core/include/**", "crates/wz-capi-pico/src/**",
-           "crates/wz-capi-c/include/**", "crates/wz-capi-c/src/**",
-           "crates/wz-capi-pico/package/manual/ko/reference/revisions.toml"]
+           "crates/wz-capi-c/include/**", "crates/wz-capi-c/src/**"]
 # Run only when a candidate carries a pending record: with none the action files nothing, and it is
 # a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0 records).
 when = ["docs/abi/pending/*.toml"]
@@ -639,6 +640,28 @@ inputs = [
 outputs = ["docs/.atomic/**", "docs/rounds/pending/**", "scripts/lib/**"]
 # Run only when a candidate carries a round descriptor; with none it is a recorded no-op.
 when = ["docs/rounds/pending/*.toml"]
+
+# THE TEST RECORD A COMMIT CARRIES (`scripts/lib/test_sets.py --file-pending`): a pending file under
+# `deploy/test-sets/pending/` holds the test names a verified layer ran that its record lacks, one
+# under `pending/gone/` those it no longer runs, and one under `times/` its timings;
+# `scripts/verify-once.sh` judges and commits them, and no lane reads the records. The action
+# refuses a gone name that `deploy/test-sets/removed.toml` gives no reason for, then folds each
+# file into its layer's record and deletes it, on the candidate, so the record is a function of
+# the candidate's tree alone. A fold is a union less the removed names (a timing keeps its latest
+# reading), so two items whose pending files overlap file the same record in either order. No
+# pending file, no run.
+[actions.test-sets]
+run = "python3 -I scripts/lib/test_sets.py --file-pending deploy/test-sets/pending"
+inputs = [
+    "deploy/test-sets/**",
+    "scripts/lib/test_sets.py",
+    "scripts/lib/test_legs.py",
+    "scripts/lib/row_table.py",
+    "scripts/lib/runci_sandbox.py",
+]
+outputs = ["deploy/test-sets/**"]
+when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
+        "deploy/test-sets/pending/times/*.txt"]
 
 # THE WHOLE GATE AS A SET OF CHECKS the fleet judges unit by unit (bx RFC 0004): `bx --checks ci`.
 # A unit is one lane of `scripts/run-ci.sh`, run the way a hosted job runs it, or one part of a lane
@@ -731,9 +754,9 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 [land]
 remote         = "origin"
 ref            = "main"
-derive         = ["abi-file", "file-round"]
+derive         = ["abi-file", "file-round", "test-sets"]
 derived        = "commit"
-derive_message = "docs: File the ledger round and ABI numbers of the landed item"
+derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"
 window_max     = 1
 
@@ -791,7 +814,8 @@ driver = "python3 scripts/lib/size_ledger_gate.py --merge %O %A %B %P --marker-s
 # the merges that met in the two tables before they were rows is the driver's --selftest.
 # .gitattributes names the same driver as `wz-row-table` for a session's own clone.
 [land.merge.row-tables]
-paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_rows.toml"]
+paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_rows.toml",
+          "deploy/test-sets/removed.toml"]
 driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
 
 # THE ROW TABLES OF THE LOGIC CENSUS AND OF THE TOKIO EXIT'S NOTE ARE MERGED BY THEIR ROWS. Lanes

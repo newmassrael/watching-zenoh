@@ -268,13 +268,21 @@ bx --host pc2 -- bash scripts/pico-compare.sh perf 3 8,64,1024
 The two arguments are the repetitions (default 3) and the payload sizes (default `8,64,1024`). The
 mode builds everything it runs: the reference (cached by the cost gate's key under the artifact root),
 `wz-capi-pico` twice as the size gate builds its form, and the probe three times into `target/pico-compare/perf/bin`. With
-`PICO_CMP_NO_BUILD=1` it runs the programs already there.
+`PICO_CMP_NO_BUILD=1` it runs the programs already there, and only when they were built from this tree: a build
+writes the digest of the tree it was made from (its commit's tree, its uncommitted changes to tracked files and its
+submodules' commits) beside what it built, and a run with `PICO_CMP_NO_BUILD=1` whose tree reads as another digest,
+or that finds none (a build of an older script, or one that did not finish), is refused (exit 2) before it measures
+anything. The engine and the standard library the build records do not say whose code it is: a slot that built one
+branch and is then handed another would otherwise measure the first. The other modes that read an earlier build
+(`rtt`, `thr`, `nodrop`, `subprofile`, `opprofile`, `batch`, `fanin`) hold it to the same digest.
 
 | variable | default | what it sets |
 |---|---|---|
 | `PICO_CMP_PERF_TRANSPORTS` | `tcp,udp,multicast,program` | the transports |
 | `PICO_CMP_PERF_BATCHING` | `off,on` | batching off, on, or both |
 | `PICO_CMP_PERF_WORKLOADS` | `rtt,thr` | the workloads |
+| `PICO_CMP_PERF_CELLS` | unset | only these cells, `<transport>/<off\|on>/<workload>/<size>` comma separated (`run --cells`) |
+| `PICO_CMP_PERF_ONLY_DEBTS` | unset | only the cells an earlier run's `perf.json` (a path on the host that runs) did not win (`run --only-debts`) |
 | `PICO_CMP_CLIENT_CPUS` | from the topology | the CPUs ping and pub are pinned to |
 | `PICO_CMP_SERVER_CPUS` | from the topology | the CPUs pong and sub are pinned to |
 | `PICO_CMP_PINGS` | `20000` | the round trips counted per rtt cell |
@@ -326,7 +334,20 @@ the comparison stays fair, but the absolute figures belong to the cores named in
 A full run is every transport, both batching settings, both workloads and three sizes, for both arms,
 three times: 288 cells, of which the 72 of arm P on udp and the program transport are not applicable; arm X
 adds as many again, its program cells not applicable. Narrow it with the variables above when a question
-needs fewer; the gate then reports the rows the run did not measure (section 5). The selftest of the reader
+needs fewer; the gate then reports the rows the run did not measure (section 5).
+
+**Measuring cells again.** The four axes narrow a run only to a product of them, so the losing cells of a run
+are reached by naming them. `PICO_CMP_PERF_CELLS=tcp/on/thr/64,multicast/on/rtt/64` runs exactly those cells,
+each with both arms and the repetitions asked; a cell outside the axes the run is given (a size the second
+argument leaves out) is refused (exit 64), since a caller who names a cell asks for it.
+`PICO_CMP_PERF_ONLY_DEBTS=<run>/perf.json` runs the cells of that earlier run that are not WIN, the meaning of
+`verify-once --only-red` for the matrix: each cell one of whose held rows, of W over P and of W over X when that
+run measured arm X, read as TIE or LOSS or had no ratio (a repetition wz lost, too few repetitions, a reference
+that lost every one), as `debt_cells` of `perf_matrix.py` reads them with the gate's own reading. The axes narrow
+those debts (`PICO_CMP_PERF_TRANSPORTS=tcp` re-measures the tcp ones) and the run prints those they left out;
+a run that owes nothing measures nothing and exits 0. The two cannot be given together. Either run records what
+it was asked for (`selection` in its `perf.json`), and its gate counts the rows of the cells it left out in one
+line, not measured, so it exits 3 when every cell it measured held (section 5). The selftest of the reader
 and of the gate runs anywhere and builds nothing:
 
 ```sh
@@ -510,11 +531,12 @@ only by the rows the gate prints for a run, committed with the run's record.
 | 0 | every row of every pair asked was judged and held |
 | 1 | a row failed: worse than its ratchet, a locked cell not WIN, a missing or null row, a repetition wz lost, a reference that measures a cell its row says it lost, or arm X measured with no table of it |
 | 2 | an input was refused: the result or a table unreadable or malformed, or a table of W over X inside the repository |
-| 3 | nothing failed, but something asked was not measured: a row the run did not measure (a narrowed run), too few repetitions, or arm X |
+| 3 | nothing failed, but something asked was not measured: a row the run did not measure (a narrowed run, or one of a selection of cells, whose rows outside it are counted in one line), too few repetitions, or arm X |
 
 **W over P.** The table is committed: `deploy/pico_perf_ceiling.json`. Its rows are exactly the rows of
 the default matrix (every transport arm P has, both batchings, both workloads, sizes 8, 64 and 1024), which
-Layer C0 holds (`perf_matrix.py --check-table`) with the gate's selftest, on every hosted run. Its rows
+Layer C0hb holds (`perf_matrix.py --check-table`) with the gate's selftest, on every hosted run and, as a presubmit
+lane, before any branch that moves it lands. Its rows
 are null until a run on a quiet host fills them, as above.
 
 **One table per platform.** A run on Windows is judged against a table of its own, never this one (section 6):
@@ -546,8 +568,8 @@ again over the same result to see it pass, and commit the table with the run's r
 `WZ_PERF_EXTERNAL_LIB`, `WZ_PERF_EXTERNAL_INCLUDE` and `WZ_PERF_EXTERNAL_TABLE` set as well, the same run
 prints the W over X table to keep outside the repository.
 
-**Where it runs.** Each run of the matrix judges itself, and Layer C0 holds the gate's selftest and the
-committed table's population on every hosted run. The matrix itself is not a layer of
+**Where it runs.** Each run of the matrix judges itself, and Layer C0hb holds the gate's selftest and the
+committed table's population on every hosted run and before a branch that moves them lands. The matrix itself is not a layer of
 `scripts/run-ci.sh`: every layer there is run by the hosted workflow (`scripts/lib/unwired_lane_lint.py`),
 and a hosted runner can neither pin two sides of four CPUs that share no core nor keep them free of other
 work, which section 4's validity check requires. The host that runs it is one nothing else is admitted to
@@ -567,9 +589,22 @@ warm-up, window, round trips and timeout, the validity rule and its second pass,
 (`wz-pico-perf/1`) and the gate's rule. The plan carries the figures, the reasons a cell is not applicable and
 the rules of a cell from `perf_matrix.py` itself, so the runner states none of its own, the search of a
 reference that loses on a stream among them (`no_drop`: the arms, the offered and overrun shares, the
-resolution, the floor and the most runs). The plan is of schema `wz-pico-perf-windows-plan/8` and the runner
-reads no other, so a plan and the runner it is handed are of one tree. A paced publisher sleeps on a
+resolution, the floor and the most runs) and the sequential rule of a measured lane (`sequential`). The plan is
+of schema `wz-pico-perf-windows-plan/9` and the runner reads no other, so a plan and the runner it is handed
+are of one tree. A paced publisher sleeps on a
 high-resolution waitable timer; a host without one refuses `-r`.
+
+**A measured lane.** A run a gated lane stands on is run with `-Sequential` and judged with
+`perf_matrix.py --gate RESULT --measured-lane`. Before its first cell the runner reads its pinned CPUs idle
+for the plan's `quiet_s` seconds and records the busiest share (`host_quiet`); a host whose busiest CPU is over
+the foreign-use limit a cell is held to is not quiet, and the run measures nothing on it. The repetitions of a
+cell are then not a number chosen beforehand: from the third on, a cell stops once, for every figure it holds,
+two of Wald's tests on the pairs of arm W and arm P in one repetition (`scripts/lib/sequential_rates.py`, arm W
+the costlier and arm P the costlier) have each reached a verdict, and a cell neither decides runs to the
+rule's most repetitions and has no rows. The gate holds the run to the rule: it refuses a run that does not
+say its host was quiet, that ran by another rule, or in which a cell ran past the repetition the rule stops it
+at or stopped before it. The bootstrap interval still gives a row's verdict; the tests decide only when the
+sampling may stop.
 
 **What differs, and why.**
 
@@ -601,7 +636,7 @@ with `platform` `windows-x64`, the engine `coop`, `stdlib` `nostd` and `preset` 
 the platform it was made on (`record.platform`; a reading that states none is Linux's, as every one before the
 field was) and a table the platform its rows were filled on (`platform`, Linux when absent). The gate judges a
 reading only against a table of its own platform and refuses any other (exit 2); without `--table` it reads the
-committed table of the reading's platform. Layer C0 holds the population of every committed table.
+committed table of the reading's platform. Layer C0hb holds the population of every committed table.
 
 **The x86 width.** A package built for `i686-pc-windows-msvc` (`pico_windows_package.py --build OUT --preset
 zenoh-pico --arch x86`, and its udp package with `--with udp-listen --arch x86`) is planned as the platform

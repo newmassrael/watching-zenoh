@@ -248,17 +248,48 @@ bench_lock() {
     flock "$1" "$BUILD_LOCK_FD"
 }
 
-# bench_tree_stamp: what a build is made of: the tree's commit, its uncommitted changes, its submodules and the
-# settings that choose a build.
-bench_tree_stamp() {
-    # A tree git cannot read has no stamp to keep: every build of it is made again.
+# bench_tree_digest: what the tree a build is made from holds: its commit's tree, its uncommitted changes to tracked
+# files and its submodules' commits.
+bench_tree_digest() {
+    # A tree git cannot read has no digest to keep: no build of it matches another, nor itself later.
     git -C "$root" rev-parse HEAD >/dev/null 2>&1 || { echo "unread-$$-$(date +%s%N)"; return 0; }
     {
-        git -C "$root" rev-parse HEAD
+        git -C "$root" rev-parse 'HEAD^{tree}'
         git -C "$root" diff HEAD
         git -C "$root" submodule status 2>/dev/null
+    } | sha256sum | cut -d' ' -f1
+}
+
+# bench_tree_stamp: what a build is made of: the tree (bench_tree_digest) and the settings that choose a build.
+bench_tree_stamp() {
+    {
+        bench_tree_digest
         echo "engine=${PICO_CMP_ENGINE:-} stdlib=${PICO_CMP_STDLIB:-} external=${WZ_PERF_EXTERNAL_LIB:-}"
     } | sha256sum | cut -d' ' -f1
+}
+
+# stamp_tree <file>: the digest of the tree a build was made from, written to <file> once the build has ended, which a
+# run with PICO_CMP_NO_BUILD=1 holds against this tree's (stamped_tree). A build removes its file first, so one that
+# did not finish leaves none.
+stamp_tree() {
+    bench_tree_digest >"$1"
+}
+
+# stamped_tree <file> <what>: a build PICO_CMP_NO_BUILD=1 reads (<what>, its digest in <file>) refused, the run exiting
+# 2, when it was made from another tree than this one or records none (made before the digest was kept, or a build
+# that did not finish): the engine and the standard library it records do not say whose code it is.
+stamped_tree() {
+    local built now
+    built="$(cat "$1" 2>/dev/null)"
+    now="$(bench_tree_digest)"
+    if [ -z "$built" ]; then
+        echo "pico-compare: NOT-MEASURED, PICO_CMP_NO_BUILD=1 reads $2, which records no tree it was made from ($1); build it again"
+        exit 2
+    fi
+    if [ "$built" != "$now" ]; then
+        echo "pico-compare: NOT-MEASURED, PICO_CMP_NO_BUILD=1 reads $2, made from another tree (digest ${built:0:12}, this tree ${now:0:12}); build it again"
+        exit 2
+    fi
 }
 
 # bench_build <set> <command...>: the build <set> made once for this tree: when its stamp ($out/.built-<set>) is not
@@ -336,7 +367,7 @@ build_libraries() {
         || { echo "pico-compare: NOT-MEASURED, the pico library did not build (see $out/build-pico.log)"; exit 2; }
     wz_args="$(wz_cargo_args "")" \
         || { echo "pico-compare: NOT-MEASURED, no cargo words for the $wz_engine engine"; exit 2; }
-    rm -f "$out/wz-engine"
+    rm -f "$out/wz-engine" "$out/wz-tree"
     # shellcheck disable=SC2086 # the cargo words are words on purpose
     (cd crates && cargo build "${wz_pico_args[@]}" -p wz-capi-pico-lib $wz_args) >"$out/build-wz.log" 2>&1 \
         || { echo "pico-compare: NOT-MEASURED, the wz library did not build (see $out/build-wz.log)"; exit 2; }
@@ -345,6 +376,7 @@ build_libraries() {
     python3 -I scripts/lib/wz_config.py --bench-config-h "$wz_engine" >"$out/include-W/zenoh-pico/config.h" \
         || { echo "pico-compare: NOT-MEASURED, the config.h of the wz library did not render"; exit 2; }
     echo "$wz_engine" >"$out/wz-engine"
+    stamp_tree "$out/wz-tree"
 }
 
 # The modes that run the pico family's examples and benches against build_libraries' libraries name themselves
@@ -359,6 +391,7 @@ fi
 wz_include=()
 case "${1:-}" in
     rtt | thr | nodrop | profile | tids)
+        [ "${PICO_CMP_NO_BUILD:-0}" != 1 ] || stamped_tree "$out/wz-tree" "the libraries under $out"
         [ -n "$wz_engine" ] || stamped_engine "$(cat "$out/wz-engine" 2>/dev/null)"
         [ -f "$out/include-W/zenoh-pico/config.h" ] \
             || { echo "pico-compare: NOT-MEASURED, no config.h of the wz library under $out/include-W (build it first)"
@@ -391,10 +424,15 @@ build_shipped() {
         --stdlib "$shipped_stdlib" >"$shipped_dir/build.txt" \
         || { cat "$shipped_dir/build.txt"; grep -m 5 -A 12 -E '^error' "$shipped_dir/build-wz.log"
              echo "pico-compare: NOT-MEASURED, the shipped wz arm did not build (see $shipped_dir/build-wz.log)"; exit 2; }
+    stamp_tree "$shipped_dir/tree-digest"
 }
 case "${1:-}" in
     subprofile | opprofile)
-        [ "${PICO_CMP_NO_BUILD:-0}" = 1 ] || bench_build shipped build_shipped
+        if [ "${PICO_CMP_NO_BUILD:-0}" = 1 ]; then
+            stamped_tree "$shipped_dir/tree-digest" "the shipped wz arm under $shipped_dir"
+        else
+            bench_build shipped build_shipped
+        fi
         [ -f "$shipped_dir/lib-W/libwz_capi_pico.so" ] && [ -f "$shipped_dir/build.txt" ] \
             || { echo "pico-compare: NOT-MEASURED, no shipped wz arm under $shipped_dir (PICO_CMP_NO_BUILD=1 reads an earlier build)"; exit 2; }
         wz_bench_lib="$shipped_dir/lib-W"
@@ -850,10 +888,13 @@ nodrop() {
 
 # profile [size] [rate]: the system calls of the PUBLISHER of scripts/host-bench/paced_pub.c for 3 seconds at
 # a stated rate, counted by `strace -f -c`, for each library. strace slows the process, so no rate is read
-# from it: what it says is how many calls of each kind one put costs (the sent count is the divisor).
+# from it: what it says is how many calls of each kind one put costs (the sent count is the divisor). With
+# PICO_CMP_BATCH=1 the publisher batches (paced_pub -b: one window a 1 ms slot, a full batch leaving inside
+# it), so the calls a put costs are those of a batched put: a batch's send and each hand-off between threads.
 profile() {
-    local size="${1:-1024}" rate="${2:-50000}" variant port dir sub sub_gate
-    echo "system calls of the publisher, $size B at $rate msg/s for 3 s; publisher on $pub_cpus, subscriber on $sub_cpus; wz engine: $wz_engine"
+    local size="${1:-1024}" rate="${2:-50000}" variant port dir sub sub_gate batch=()
+    [ "${PICO_CMP_BATCH:-0}" = 1 ] && batch=(-b)
+    echo "system calls of the publisher, $size B at $rate msg/s for 3 s${batch:+, batching}; publisher on $pub_cpus, subscriber on $sub_cpus; wz engine: $wz_engine"
     for variant in P W; do
         port="$(bench_port)"
         dir="$(mktemp -d)"
@@ -868,7 +909,7 @@ profile() {
         sub="$BENCH_PID"
         sub_gate="$BENCH_GATE_FD"
         compose "$variant" "$pub_cpus" strace -f -c -o "$dir/strace" "$out/bin/paced_pub_$variant" -m peer \
-            -e "tcp/127.0.0.1:$port" -s "$size" -r "$rate" -t 3 ${PICO_CMP_DROP:+-d}
+            -e "tcp/127.0.0.1:$port" -s "$size" -r "$rate" -t 3 ${PICO_CMP_DROP:+-d} "${batch[@]}"
         "${CMD[@]}" >"$dir/pub" 2>&1
         # The publisher has ended: the subscriber's end line lets it count what reached it and leave.
         printf 'end\n' >&"$sub_gate"
@@ -882,12 +923,14 @@ profile() {
     done
 }
 
-# tids [size] [rate]: the calls of `sendto`, `futex` and `epoll_wait` of the publisher for 2 seconds, counted
+# tids [size] [rate]: the calls that send, receive, wait and wake of the publisher for 2 seconds, counted
 # per THREAD (`strace -f -o`, then the thread ids of its own lines): which thread sends, and which threads
-# hand work to each other. The first thread listed is the one that runs `main`.
+# hand work to each other. The first thread listed is the one that runs `main`. PICO_CMP_BATCH=1 batches the
+# puts, as profile does.
 tids() {
-    local size="${1:-1024}" rate="${2:-5000}" variant port dir sub sub_gate
-    echo "calls per thread of the publisher, $size B at $rate msg/s for 2 s; wz engine: $wz_engine"
+    local size="${1:-1024}" rate="${2:-5000}" variant port dir sub sub_gate batch=()
+    [ "${PICO_CMP_BATCH:-0}" = 1 ] && batch=(-b)
+    echo "calls per thread of the publisher, $size B at $rate msg/s for 2 s${batch:+, batching}; wz engine: $wz_engine"
     for variant in P W; do
         port="$(bench_port)"
         dir="$(mktemp -d)"
@@ -901,8 +944,9 @@ tids() {
         fi
         sub="$BENCH_PID"
         sub_gate="$BENCH_GATE_FD"
-        compose "$variant" "$pub_cpus" strace -f -e trace=sendto,futex,epoll_wait,pselect6,poll,recvfrom -o "$dir/strace" \
-            "$out/bin/paced_pub_$variant" -m peer -e "tcp/127.0.0.1:$port" -s "$size" -r "$rate" -t 2 ${PICO_CMP_DROP:+-d}
+        compose "$variant" "$pub_cpus" strace -f -e trace=sendto,sendmsg,write,writev,futex,epoll_wait,pselect6,poll,ppoll,recvfrom,recvmsg,read -o "$dir/strace" \
+            "$out/bin/paced_pub_$variant" -m peer -e "tcp/127.0.0.1:$port" -s "$size" -r "$rate" -t 2 ${PICO_CMP_DROP:+-d} \
+            "${batch[@]}"
         "${CMD[@]}" >"$dir/pub" 2>&1
         # The publisher has ended: the subscriber's end line lets it count what reached it and leave.
         printf 'end\n' >&"$sub_gate"
@@ -974,7 +1018,8 @@ bench_ends() {
 # slow start under valgrind delays the run and cannot leave the publisher late for its instant. Every subscriber
 # listens PICO_CMP_SUBPROF_SLACK_S (10) past the last put, to drain what it is behind. The libraries keep no frame
 # pointers (the `ship` profile, cmake Release), so `perf record` unwinds by their unwind tables
-# (PICO_CMP_SUBPROF_CALLGRAPH, default dwarf; fp for a build that keeps them).
+# (PICO_CMP_SUBPROF_CALLGRAPH, default dwarf; fp for a build that keeps them). With PICO_CMP_BATCH=1 the publisher
+# batches (paced_pub -b, as profile's does), so what a message costs is that of one received in a full batch.
 
 SUBPROF_EVENTS=instructions,cycles,context-switches,cpu-migrations,cache-misses,branch-misses
 
@@ -1253,7 +1298,8 @@ subprofile_pace() {
 # A step that fails ends the run, and why is added to <stem>.pub. Leaves <stem>.sub, <stem>.pub and the tool's files.
 subprofile_trial() {
     local tool="$1" variant="$2" count="$3" seconds="$4" size="$5" slack="$6" stem="$7"
-    local ready="${PICO_CMP_SUBPROF_READY_S:-60}" life sub sub_gate pub="" pub_gate="" why=""
+    local ready="${PICO_CMP_SUBPROF_READY_S:-60}" life sub sub_gate pub="" pub_gate="" why="" batch=()
+    [ "${PICO_CMP_BATCH:-0}" = 1 ] && batch=(-b)
     subprofile_words "$tool" "$stem"
     bench_ends "$(bench_port)"
     rm -f "$stem.sub" "$stem.pub"
@@ -1267,7 +1313,8 @@ subprofile_trial() {
     sub_gate="$BENCH_GATE_FD"
     if [ -z "$why" ]; then
         compose "$variant" "$pub_cpus" timeout "$life" "$subprofile_bin/paced_pub_$variant" -m peer \
-            "${SEND_END[@]}" -s "$size" -r "$(subprofile_pace "$count" "$seconds")" -t "$seconds" -a - -M "$ready"
+            "${SEND_END[@]}" -s "$size" -r "$(subprofile_pace "$count" "$seconds")" -t "$seconds" -a - -M "$ready" \
+            "${batch[@]}"
         bench_launch_ready paced_pub "$stem.pub" "$ready" || why="$BENCH_WHY"
         pub="$BENCH_PID"
         pub_gate="$BENCH_GATE_FD"
@@ -1309,7 +1356,8 @@ subprofile_trial() {
 subprofile_window_trial() {
     local variant="$1" count="$2" seconds="$3" size="$4" slack="$5" guard="$6" stem="$7"
     local ready="${PICO_CMP_SUBPROF_READY_S:-60}" start_ms="${PICO_CMP_SUBPROF_START_MS:-2000}"
-    local tries="${PICO_CMP_SUBPROF_TRIES:-3}" try sub pub sub_gate pub_gate start life why
+    local tries="${PICO_CMP_SUBPROF_TRIES:-3}" try sub pub sub_gate pub_gate start life why batch=()
+    [ "${PICO_CMP_BATCH:-0}" = 1 ] && batch=(-b)
     # What a process of the run may live at most, the readiness bounds included: a bound for timeout(1) only.
     life=$((2 * ready + seconds + slack + (start_ms + 3 * guard) / 1000 + 120))
     for try in $(seq 1 "$tries"); do
@@ -1328,7 +1376,7 @@ subprofile_window_trial() {
         if [ -z "$why" ]; then
             compose "$variant" "$pub_cpus" timeout "$life" "$subprofile_bin/paced_pub_$variant" -m peer \
                 "${SEND_END[@]}" -s "$size" -r "$(subprofile_pace "$count" "$seconds")" -t "$seconds" -a - -M "$ready" \
-                -g $((slack * 1000 + 2 * guard))
+                -g $((slack * 1000 + 2 * guard)) "${batch[@]}"
             bench_launch_ready paced_pub "$stem.pub" "$ready" || why="$BENCH_WHY"
             pub="$BENCH_PID"
             pub_gate="$BENCH_GATE_FD"
@@ -1722,7 +1770,7 @@ subprofile() {
         echo "family=$subprofile_family"
         echo "size=$size base=$base count=$count rate=$rate callgrind_rate=$cg_rate slack_s=$slack guard_ms=$guard"
         echo "ready_s=${PICO_CMP_SUBPROF_READY_S:-60} start_ms=${PICO_CMP_SUBPROF_START_MS:-2000} start=on readiness (count_sub's ready line; under callgrind -a -)"
-        echo "transport=$bench_transport"
+        echo "transport=$bench_transport batching=${PICO_CMP_BATCH:-0}"
         echo "callgraph=${PICO_CMP_SUBPROF_CALLGRAPH:-dwarf} events=$SUBPROF_EVENTS"
         echo "separate_threads=$(subprofile_separate && echo 1 || echo 0) callback=${PICO_CMP_SUBPROF_CALLBACK:-on_sample*}"
         echo "sub_cpus=$sub_cpus pub_cpus=$pub_cpus wz_env=${wz_env:-none} wz_engine=$wz_engine"
@@ -2961,13 +3009,11 @@ perf_probe_build() {
 
 # perf_build <dir>: the arms of the perf matrix built into <dir> (reference.json, lib-<arm>, include-<arm>, bin/),
 # or with PICO_CMP_NO_BUILD=1 the ones an earlier build left there, an engine or a standard library other than its
-# record's refused; then the line that names the engine and the standard library arm W was built with, and whether
-# the run-text list lays out arm W's build (perf_matrix.py run-text-check): the library text a PERF_SMAPS=1 run
-# reads is that layout's, and a list made from the trace of an older build places less of this one.
+# record's refused; then the line that names the engine and the standard library arm W was built with.
 perf_build() {
-    local dir="$1" held=0
+    local dir="$1"
     if [ "${PICO_CMP_NO_BUILD:-0}" != 1 ]; then
-        rm -rf "${dir:?}/bin"
+        rm -rf "${dir:?}/bin" "$dir/tree-digest"
         mkdir -p "$dir/bin"
         bash scripts/provision-kconfiglib.sh >"$dir/build-kconfiglib.log" 2>&1 \
             || perf_fail "kconfiglib did not install (see $dir/build-kconfiglib.log)"
@@ -2986,30 +3032,49 @@ perf_build() {
             -I"$root/crates/wz-capi-core/include"
         perf_probe_build "$dir" Wudp wz_capi_pico -DPERF_WZ_ARM -I"$root/crates/wz-capi-core/include"
         perf_external_arm "$dir"
+        stamp_tree "$dir/tree-digest"
     else
+        stamped_tree "$dir/tree-digest" "the arms under $dir"
         stamped_engine "$(recorded_engine "$dir/reference.json")"
         stamped_stdlib "$(recorded_stdlib "$dir/reference.json")"
     fi
     echo "pico-compare: arm W on the $(recorded_engine "$dir/reference.json") engine, $(recorded_stdlib "$dir/reference.json")"
-    python3 -I "$root/scripts/host-bench/perf_matrix.py" run-text-check "$dir/lib-W/libwz_capi_pico.so" \
-        "$root/crates/wz-capi-pico/link/run-text.ld" || held=$?
-    if [ "$held" -eq 1 ]; then
-        echo "pico-compare: arm W's text is read under a stale run-text list (bash scripts/pico-compare.sh run-text)"
-    fi
+}
+
+# run_text_verdict <exit>: what an exit of perf_matrix.py run-text-check says of the run-text list against arm W's
+# build: held (0), stale (1: a list made from the trace of an older build, which places less of this one), refused
+# (2: an input was refused, and nothing tells whether it holds) or unlaid (3: a build the list does not lay out,
+# as one with the standard library, or an empty list).
+run_text_verdict() {
+    case "$1" in
+        0) echo held ;;
+        1) echo stale ;;
+        3) echo unlaid ;;
+        *) echo refused ;;
+    esac
 }
 
 # perf_matrix [reps] [sizes]: build the arms (unless PICO_CMP_NO_BUILD=1), run the matrix and judge the run. The
 # cells can be narrowed with PICO_CMP_PERF_TRANSPORTS, PICO_CMP_PERF_BATCHING and PICO_CMP_PERF_WORKLOADS (comma
-# lists of perf_matrix.py's words), and a cell's length set with PICO_CMP_PERF_WARMUP_MS and PICO_CMP_PERF_WINDOW_S
-# (perf_matrix.py's own when unset; changed only on a `perf_matrix.py lengths` reading that moves no verdict); the
-# pinning is parity's (pin_sides above). The
-# exit is the gate's (docs/pico-perf-matrix.md section 5): 0 every row held, 1 a row failed, 2 an input refused,
+# lists of perf_matrix.py's words), to the cells PICO_CMP_PERF_CELLS names (tcp/on/thr/64,...; run --cells) or to
+# the cells an earlier run's perf.json PICO_CMP_PERF_ONLY_DEBTS names did not win (run --only-debts, which ends
+# without a run, exit 0, when none is owed), and a cell's length set with PICO_CMP_PERF_WARMUP_MS and
+# PICO_CMP_PERF_WINDOW_S (perf_matrix.py's own when unset; changed only on a `perf_matrix.py lengths` reading that
+# moves no verdict); the pinning is parity's (pin_sides above). The exit is the gate's (docs/pico-perf-matrix.md section 5): 0 every row held, 1 a row failed, 2 an input refused,
 # 3 nothing failed but a row, or arm X when the environment names it, was not measured; a run that did not
 # finish exits as before, 2 when it measured nothing.
 perf_matrix() {
     local reps="${1:-3}" sizes="${2:-8,64,1024}" dir="$out/perf" run rc
-    local external_args=() gate_args=()
+    local external_args=() gate_args=() held=0
     bench_build_locked perf_build "$dir"
+    # Every cell's rss, and the resident text of a PERF_SMAPS=1 run, read arm W's text as the list laid it out: a
+    # list made from the trace of an older build leaves this one's run spread over the text, so it is not measured.
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" run-text-check "$dir/lib-W/libwz_capi_pico.so" \
+        "$root/crates/wz-capi-pico/link/run-text.ld" || held=$?
+    case "$(run_text_verdict "$held")" in
+        stale) perf_fail "arm W is laid out by a stale run-text list; make it again (bash scripts/pico-compare.sh run-text) and commit it" ;;
+        refused) perf_fail "whether the run-text list lays out arm W's build was not read (perf_matrix.py run-text-check said why)" ;;
+    esac
     if [ -f "$dir/external.json" ]; then
         external_args=(--external-record "$dir/external.json")
     fi
@@ -3020,7 +3085,8 @@ perf_matrix() {
         --client-cpus "$client_cpus" --server-cpus "$server_cpus" \
         --pings "${PICO_CMP_PINGS:-20000}" ${PICO_CMP_PERF_WARMUP_MS:+--warmup-ms "$PICO_CMP_PERF_WARMUP_MS"} \
         ${PICO_CMP_PERF_WINDOW_S:+--window-s "$PICO_CMP_PERF_WINDOW_S"} --reference-record "$dir/reference.json" \
-        ${external_args[@]+"${external_args[@]}"}
+        ${PICO_CMP_PERF_CELLS:+--cells "$PICO_CMP_PERF_CELLS"} \
+        ${PICO_CMP_PERF_ONLY_DEBTS:+--only-debts "$PICO_CMP_PERF_ONLY_DEBTS"} ${external_args[@]+"${external_args[@]}"}
     rc=$?
     if [ -f "$run/report.txt" ]; then
         cat "$run/report.txt"
@@ -3028,6 +3094,8 @@ perf_matrix() {
     if [ "$rc" -ne 0 ]; then
         return "$rc"
     fi
+    # A run asked for the debts of one that owes none measures nothing and leaves no result to judge.
+    [ -f "$run/perf.json" ] || return 0
     # The question of a run is W over P, and W over X too when the environment names the external library: with
     # the library unset the gate still prints that arm X was not measured, and does not count it.
     if [ -z "${WZ_PERF_EXTERNAL_LIB:-}" ]; then
@@ -3082,6 +3150,7 @@ batch_control() {
     if [ "${PICO_CMP_NO_BUILD:-0}" != 1 ]; then
         bench_build_locked batch_build_arms
     else
+        stamped_tree "$dir/tree-digest" "the arms under $dir"
         stamped_engine "$(recorded_engine "$dir/reference.json")"
     fi
     run="$(bench_run_dir batch)"
@@ -3092,7 +3161,7 @@ batch_control() {
 # batch_build_arms: batch_control's arms built afresh under its dir; it reads batch_control's dir, sizes and list.
 batch_build_arms() {
     local size
-    rm -rf "${dir:?}/bin"
+    rm -rf "${dir:?}/bin" "$dir/tree-digest"
     mkdir -p "$dir/bin"
     bash scripts/provision-kconfiglib.sh >"$dir/build-kconfiglib.log" 2>&1 \
         || perf_fail "kconfiglib did not install (see $dir/build-kconfiglib.log)"
@@ -3106,6 +3175,7 @@ batch_build_arms() {
         batch_probe_build "$dir" "P$size" zenohpico
     done
     batch_probe_build "$dir" W wz_capi_pico -DBATCH_PROBE_DOCUMENT -I"$root/crates/wz-capi-core/include"
+    stamp_tree "$dir/tree-digest"
 }
 
 # ── fanin: several publishers of large samples to one subscriber ──────────────────────────────────────────────
@@ -3125,6 +3195,7 @@ fanin_build() {
     for arm in "$@"; do
         parity_build_rust_arm "$dir" "$arm" wz_fanin
     done
+    stamp_tree "$dir/tree-digest"
 }
 
 # fanin_arms <pairs>: the arms the comma-separated pairs name, in the order P W C.
@@ -3142,6 +3213,7 @@ fanin() {
     mapfile -t arms < <(fanin_arms "$pairs")
     [[ ",$pairs," != *,WW,* || ",$pairs," != *,CC,* ]] || family=fanin-engines
     if [ "${PICO_CMP_NO_BUILD:-0}" = 1 ]; then
+        stamped_tree "$dir/tree-digest" "the programs under $dir"
         for arm in "${arms[@]}"; do
             [ -x "$dir/bin/wz_fanin_$arm" ] \
                 || parity_fail "PICO_CMP_NO_BUILD=1 and no wz_fanin_$arm of an earlier fanin under $dir/bin"
@@ -3297,6 +3369,17 @@ echo "count_sub: heard a member of the group 9 ms after the start of the program
     selftest_check "bench_heard: on a group a ready line is not a member heard" "$held" \
         "1 count_sub ended before it heard a member of the group"
     bench_transport="$q"
+    selftest_check "bench_tree_digest: the same tree reads as the same digest" "$(bench_tree_digest)" \
+        "$(bench_tree_digest)"
+    bench_tree_digest >"$dir/tree-digest"
+    (stamped_tree "$dir/tree-digest" "a build of this tree" >/dev/null)
+    selftest_check "stamped_tree: a build made from this tree is read" "$?" 0
+    echo 0123456789ab >"$dir/tree-digest"
+    (stamped_tree "$dir/tree-digest" "a build of another tree" >/dev/null)
+    selftest_check "stamped_tree: a build made from another tree is refused" "$?" 2
+    rm -f "$dir/tree-digest"
+    (stamped_tree "$dir/tree-digest" "a build that records no tree" >/dev/null)
+    selftest_check "stamped_tree: a build that records no tree is refused" "$?" 2
     q="$out"
     out="$dir/locked"
     mkdir -p "$out"
@@ -3456,6 +3539,9 @@ time.sleep(30)' "$port" &
     else
         echo "  skip rtt_tool_end: pkill or pgrep is not on PATH"
     fi
+    selftest_check "run_text_verdict: a check's exits 0 to 3 read as held, stale, refused and unlaid; another refused" \
+        "$(run_text_verdict 0)/$(run_text_verdict 1)/$(run_text_verdict 2)/$(run_text_verdict 3)/$(run_text_verdict 127)" \
+        held/stale/refused/unlaid/refused
     rm -rf "$dir"
     if [ "$selftest_failed" = 0 ]; then
         echo "pico-compare: selftest passed"

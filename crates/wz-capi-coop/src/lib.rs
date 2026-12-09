@@ -306,6 +306,10 @@ impl ChainGrowth for wz_session_core::table_growth::GrowingTable {
 // How the engine's calls stand to its threads, and the locks that choice decides.
 mod form;
 
+// What `build.rs` does with each statement of its dependencies, compiled here for its tests.
+#[cfg(test)]
+mod dep_statements;
+
 /// How the handles on the parts of one link of the engine's sessions are counted: what a stack the
 /// engine opens its links over is counted by (`counted_by`) before it is handed to the open. One
 /// task's count where one thread steps the session, or where the build gives no value a lock of its
@@ -377,6 +381,10 @@ pub mod tls;
 /// `app_link::AppLinks`).
 #[cfg(feature = "app-transport")]
 pub use wz_runtime_coop::app_link;
+/// The calls a C program supplies as its transport, as every C ABI over this engine makes the
+/// transport of them, so the ABIs hold one behaviour for what the program answers.
+#[cfg(feature = "app-transport")]
+pub mod program_port;
 /// The host's links and the program's transport as one stack, which an ABI that opens over either
 /// opens this engine with, so the engine it reaches is one type (`either_links::EitherLinks`).
 #[cfg(feature = "app-transport")]
@@ -404,6 +412,13 @@ pub const CARRIES_ADMISSION_RETRY: bool =
 /// its faces' legs are sent apart or under the session's lock. Any other build refuses the form by
 /// name, whatever the session's policy.
 pub const CARRIES_ATOMIC_TX: bool = cfg!(wz_atomic_tx);
+
+/// The word of the calling thread, as the engine names its threads: the reader a C ABI whose
+/// sessions the application may drive makes its transports with (`program_port::transport`),
+/// and names a session's drive thread by.
+pub fn calling_thread() -> usize {
+    wz_platform::os::current_word()
+}
 
 #[cfg(feature = "time-base")]
 pub use engine::ClockMoves;
@@ -434,8 +449,9 @@ pub use engine::{
     DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused,
     LeaseBesideRead, LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds,
     OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal, ScoutAnswerAsk, Session,
-    SessionCompression, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionSampleJudge,
-    SessionShm, SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StepReport,
+    SessionCompression, SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPubKey,
+    SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy, SessionTransport,
+    SessionUsrPwd, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane

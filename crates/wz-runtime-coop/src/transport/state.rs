@@ -368,6 +368,17 @@ pub struct TransportState<T: TransportFaces> {
     /// (`auth-pubkey`).
     #[cfg(feature = "auth-pubkey")]
     pub pubkey: Option<crate::auth::PubKeyAuth>,
+    /// The levels each link the session dials or takes announces on its Init in place of the
+    /// session's own: the request-id resolution in the parameters its handshake reads, the patch
+    /// level on the InitSyn of a link it dials, before it sends anything (`handshake-offer`).
+    #[cfg(feature = "handshake-offer")]
+    pub handshake_offer: wz_session_core::handshake_axes::HandshakeOffer,
+    /// How the node the session is keeps its south apart, which each link the session dials or
+    /// takes is told before it sends or reads anything, so its Open announces the bound the
+    /// partition gives its peer (`south-bound`). The node's router places the face by the same
+    /// partition, so the two cannot place one remote differently.
+    #[cfg(feature = "south-bound")]
+    pub south: wz_session_core::region_partition::SouthPartition,
     /// The multilink extension every link the session dials or takes runs with its peer, `None`
     /// for a session that holds one link to a peer, upstream's default, whose links run none: a
     /// fresh dispatch on each link's actions before it sends or reads anything
@@ -1161,6 +1172,16 @@ impl<T: TransportFaces> TransportState<T> {
                 .unwrap_or(params.seq_num_res),
             ..params
         };
+        // The request-id resolution the session's offer states, in the parameters both the
+        // InitSyn a link dials with and the InitAck a link it takes answers are written from.
+        #[cfg(feature = "handshake-offer")]
+        let params = SessionInitParams {
+            req_id_res: self
+                .handshake_offer
+                .req_id_res()
+                .unwrap_or(params.req_id_res),
+            ..params
+        };
         // Bound hold first, so a refusal below drops the actions' handle before the link's hold,
         // whose retire reads the gate, and both before what was written in the row goes.
         let PlacedActions { held, actions } =
@@ -1171,6 +1192,18 @@ impl<T: TransportFaces> TransportState<T> {
         }
         if let Some(node) = node {
             actions.expect_peer_zid(node);
+        }
+        #[cfg(feature = "south-bound")]
+        actions.set_south_partition(self.south.clone());
+        // The patch level a dialled link's InitSyn announces. A link the session takes answers
+        // from its current level, the lower of it and the dialler's, as upstream's acceptor does.
+        #[cfg(feature = "handshake-offer")]
+        if let (SessionRole::Initiator, Some(level)) = (role, self.handshake_offer.patch()) {
+            let announced = actions.announce_patch(level);
+            debug_assert!(
+                announced,
+                "the open admits a patch offer only in a build that stages the InitSyn"
+            );
         }
         written.0 = Some(at);
         // An acceptor mints a cookie at each InitAck from a nonce its binding draws from the

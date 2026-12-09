@@ -215,6 +215,15 @@ pub trait GroupTransport {
         None
     }
 
+    /// The address the group's datagrams leave from: what a node's stats registry labels the
+    /// group's one link by beside the group ([`Self::group_addr`]), as upstream labels a multicast
+    /// link by its source (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
+    /// `fn get_src(&self) -> &Locator {`). `None`, the provided answer, from a transport that
+    /// sends from no UDP address, whose group a registry then does not count.
+    fn source_addr(&self) -> Option<SocketAddr> {
+        None
+    }
+
     /// Name to `each` the NICs that hold `address`, as the stack the group's sockets live in
     /// knows them, and answer whether the stack could say: asked once per join, for the subject
     /// the group is judged as where its `#iface=` names its NIC by an address
@@ -764,6 +773,10 @@ impl<T: GroupTransport + ?Sized> GroupTransport for alloc::boxed::Box<T> {
         (**self).group_addr()
     }
 
+    fn source_addr(&self) -> Option<SocketAddr> {
+        (**self).source_addr()
+    }
+
     fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
         (**self).interfaces_of(address, each)
     }
@@ -897,6 +910,10 @@ impl<A: GroupTransport, B: GroupTransport> GroupTransport for EitherGroup<A, B> 
 
     fn group_addr(&self) -> Option<SocketAddr> {
         on_group!(self, group => group.group_addr())
+    }
+
+    fn source_addr(&self) -> Option<SocketAddr> {
+        on_group!(self, group => group.source_addr())
     }
 
     fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {

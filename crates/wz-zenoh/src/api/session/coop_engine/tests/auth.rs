@@ -171,3 +171,64 @@ fn a_session_that_holds_an_identity_presents_it_on_the_links_it_dials() {
         "an identity presented to a listener that admits no key"
     );
 }
+
+/// A key added to a listener that holds an identity is admitted from its next handshake: the client
+/// that presents it, refused while the listener's set was empty, opens once the key is added. The
+/// CONTROL is the same client before the add. Turned red by a door that adds to a set the links'
+/// methods do not read, which leaves the client refused.
+#[cfg(feature = "internal")]
+#[test]
+fn a_key_added_to_a_listener_is_admitted_from_its_next_handshake() {
+    let keyed_at = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+    let keyed = crate::open(listener(&keyed_at, &holding_the_identity()))
+        .wait()
+        .expect("a peer that holds an identity opens");
+    let opens = || {
+        crate::open(client(&keyed_at, &holding_the_identity()))
+            .wait()
+            .is_ok()
+    };
+    assert!(!opens(), "CONTROL: the listener admits no key yet");
+    keyed
+        .add_pubkey(PUBLIC_PEM)
+        .expect("a PKCS#1 public key is added to a session that holds an identity");
+    assert!(opens(), "the key the listener was given");
+    keyed
+        .add_pubkey(PUBLIC_PEM)
+        .expect("a key the set holds already is added as it was");
+    assert!(opens(), "the key, added twice, is still admitted");
+}
+
+/// A session whose document names no identity runs no public-key authentication and has no set
+/// to add to; and text that is no PKCS#1 public key, the private half among them, is refused and
+/// admits nobody. Turned red by a door that answers Ok where nothing was added.
+#[cfg(feature = "internal")]
+#[test]
+fn a_key_is_refused_by_a_session_with_no_identity_and_as_text_that_is_no_public_key() {
+    let plain_at = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+    let plain = crate::open(listener(&plain_at, ""))
+        .wait()
+        .expect("a peer that asks for nothing opens");
+    assert!(
+        plain.add_pubkey(PUBLIC_PEM).is_err(),
+        "a session with no identity has no set of peer keys"
+    );
+    let keyed_at = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+    let keyed = crate::open(listener(&keyed_at, &holding_the_identity()))
+        .wait()
+        .expect("a peer that holds an identity opens");
+    assert!(
+        keyed.add_pubkey("not a key").is_err(),
+        "text that is no PEM"
+    );
+    assert!(
+        keyed.add_pubkey(PRIVATE_PEM).is_err(),
+        "a private key is no public key"
+    );
+    assert!(
+        crate::open(client(&keyed_at, &holding_the_identity()))
+            .wait()
+            .is_err(),
+        "a refused add admits nobody"
+    );
+}

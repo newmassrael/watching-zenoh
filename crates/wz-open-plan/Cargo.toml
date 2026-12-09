@@ -24,6 +24,10 @@ license.workspace = true
 authors.workspace = true
 description = "The reader of a node's configuration document and the defaults it plans from; independent of any runtime."
 publish = false
+# The build script states which capabilities' keys the reader reads (`build.rs`), as metadata an
+# engine's build script reads (`DEP_WZ_OPEN_PLAN_<KEY>`): Cargo unifies this crate's features
+# across the graph, so no feature of the engine can say it.
+links = "wz_open_plan"
 
 [lib]
 name = "wz_open_plan"

@@ -507,6 +507,9 @@ router-node = [
     "wz-open-plan/routing-router-hat",
     "wz-capi-core?/router-node",
     "wz-capi-coop?/router",
+    # Each link of the node announces the bound its partition gives the peer on its Open, as
+    # upstream's runtime has its transport do from `gateway/south` whatever its features.
+    "wz-capi-coop?/south-bound",
 ]
 # The `tls/` link, dial and accept. A session reads the certificate material of
 # `transport/link/tls` (`root_ca_certificate`, `listen_certificate`, `listen_private_key`, each a
@@ -786,6 +789,21 @@ resource-snapshot = [
 # `wz-node-time`'s, as the pico ABI's is, and the session's clock over it is the model's.
 # Either engine's session runs on it, so `time-base` selects neither.
 time-base = ["wz-capi-core?/time-base", "wz-capi-coop?/time-base", "wz-node-time/time-base"]
+# A transport the program supplies (`wz_capi_c_transport_*`, `wz_capi_c_config_transport`), which
+# a session opened from the config that names it opens its links over in place of the system's
+# sockets. wz's own, which zenoh-c has not, so off as the reference build is. The pico ABI's
+# `zext_transport_*` doors are the same transport: the program's calls are made one port by
+# `wz-capi-coop`'s `program_port`, and the links over it are the cooperative engine's. The tokio
+# engine carries none of it, and a build of it there is refused by name (`src/lib.rs`).
+app-transport = ["wz-capi-coop?/app-transport", "wz-session-core/app-link"]
+# How a session is driven (`wz_capi_c_config_drive`): by its read task, the default, or by the
+# application on the thread that opened it, with no thread of the session's own. wz's own, off as
+# the reference build is; the pico ABI's `zext_config_set_drive`. The cooperative engine alone.
+config-drive = []
+# One step of a session on the program's thread (`wz_capi_c_session_step`), which a session the
+# application drives is run by. wz's own, off as the reference build is; the pico ABI's
+# `zext_session_step`. The cooperative engine alone.
+session-step = []
 # The batch compression session extension. Off, a session neither offers nor accepts it, as a
 # zenoh-c built without `transport_compression` does.
 # Each engine offers and accepts it on its links as the document states, so it selects neither.

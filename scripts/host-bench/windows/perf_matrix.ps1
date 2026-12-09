@@ -11,7 +11,7 @@ the package), which 'perf_matrix.py --gate' judges against that platform's table
   perf_matrix.ps1 -Mode all -Plan plan.json -PicoSource DIR|ZIP -Package ZIP -UdpPackage ZIP -Probe perf_probe.c -Work DIR
                   [-BasePackage ZIP -BaseUdpPackage ZIP]
                   [-ClientCpus 4-7] [-ServerCpus 8-11] [-Reps 3] [-Sizes 8,64,1024] [-Transports tcp,udp,multicast]
-                  [-Batching off,on] [-Workloads rtt,thr] [-Pings 20000] [-GroupInterface {GUID}]
+                  [-Batching off,on] [-Workloads rtt,thr] [-Pings 20000] [-GroupInterface {GUID}] [-Sequential]
   perf_matrix.ps1 -Mode count -Plan plan.json -Work DIR [-Xperf PATH] [-Sizes 8] [-Transports multicast] [-Batching off]
                   [-Workloads thr] [-ClientCpus 4-7] [-ServerCpus 8-11] [-Pings 2000] [-WindowS 2]
   perf_matrix.ps1 -Mode idle-cpus [-IdleSeconds 10] [-PerSide 4]
@@ -63,6 +63,13 @@ for a short round trip on it; when neither arm forms a group, the host does not 
 members (the adapter, or a firewall that drops the datagrams), the transport is left out, and the
 record says why. No firewall rule is read or changed.
 
+-Sequential runs the matrix as a measured lane does ('perf_matrix.py --gate RESULT --measured-lane'): the pinned
+CPUs are read idle for the plan's sequential.quiet_s seconds before the first cell and the busiest share recorded
+(host_quiet), every run records it, and a run with -Sequential measures nothing on a host whose busiest CPU was over
+the plan's foreign_limit; the repetitions of a cell are those its sequential test takes (Test-CellStops, the plan's
+sequential rule, recorded as the record's sequential), up to sequential.max_reps in place of -Reps, and a cell the
+host disturbed is run again within its repetition, before the cells are read for a verdict.
+
 Every run records the host's timer resolution (NtQueryTimerResolution: the current one, the finest and the
 coarsest) and its power plan as it starts, and each measured cell the resolution read while its two programs
 ran, so the gate refuses a run whose arms of a row waited on different ticks.
@@ -90,6 +97,7 @@ param(
     [string]$Probe = '',
     [string]$Work = '',
     [int]$Reps = 3,
+    [switch]$Sequential,
     [string]$Sizes = '8,64,1024',
     [string]$Transports = 'tcp,udp,multicast',
     [string]$Batching = 'off,on',
@@ -1734,7 +1742,18 @@ $sizeList = @(foreach ($w in (Get-Words $Sizes)) { [int]$w })
 
         $hostRecord = Get-HostRecord
         $resolution = Get-TimerResolution
-        $repsRun = if ($Mode -eq 'count') { 1 } else { $Reps }
+        $repsRun = if ($Mode -eq 'count') { 1 } elseif ($Sequential) { [int]$script:PlanDoc.sequential.max_reps } else { $Reps }
+        # A measured lane's run reads its host quiet before its first cell and measures nothing on one that is not.
+        $hostQuiet = $null
+        if ($Mode -ne 'count') {
+            $hostQuiet = Get-HostQuiet
+            Say ('host {0}: the pinned CPUs idle for {1} s, the busiest {2:F3}% (limit {3:F3}%)' -f
+                 $(if ($hostQuiet.quiet) { 'quiet' } else { 'NOT quiet' }), $hostQuiet.seconds,
+                 ($hostQuiet.busy_share_max * 100), ($hostQuiet.limit * 100))
+            if ($Sequential -and -not $hostQuiet.quiet) {
+                Fail "the host is not quiet: a pinned CPU was busy $('{0:F3}' -f ($hostQuiet.busy_share_max * 100))% with nothing of the run on it; a measured lane measures nothing on it"
+            }
+        }
         $record = [ordered]@{
             tree = $script:PlanDoc.tree; tree_dirty = $script:PlanDoc.tree_dirty
             host = $env:COMPUTERNAME; kernel = $hostRecord.Kernel; cpu = $hostRecord.Cpu; threads = $count
@@ -1757,7 +1776,9 @@ $sizeList = @(foreach ($w in (Get-Words $Sizes)) { [int]$w })
             timer_resolution_coarsest_us = $(if ($null -ne $resolution) { $resolution.Coarsest })
             power_plan = Get-PowerPlan
             started = $started
+            host_quiet = $hostQuiet
         }
+        if ($Sequential) { $record['sequential'] = $script:PlanDoc.sequential }
         # Each repetition starts one arm later than the one before (P W, W P with two arms; P W B, W B P, B P W
         # with three), so over as many repetitions as there are arms each arm runs in each place once, and a
         # drift of the host over a repetition falls on all alike.
@@ -1792,14 +1813,37 @@ $sizeList = @(foreach ($w in (Get-Words $Sizes)) { [int]$w })
         $log = Join-Path $script:RunDir 'cells.jsonl'
         Write-Text $log ''
         $cells = New-Object System.Collections.ArrayList
-        foreach ($spec in $schedule) { [void]$cells.Add((Invoke-PlannedCell $spec $false $log)) }
-        # A host is busy in stretches: a cell disturbed in every run of its first turn is run once more at the
-        # end, and the later result is the cell's.
-        $deferred = @(for ($i = 0; $i -lt $cells.Count; $i++) {
-            if ($cells[$i]['status'] -eq 'lost' -and $cells[$i].Contains('disturbed')) { $i }
-        })
-        if ($deferred.Count -gt 0) { Say "$($deferred.Count) cell(s) were disturbed by the host; one more pass over them" }
-        foreach ($index in $deferred) { $cells[$index] = Invoke-PlannedCell $schedule[$index] $true $log }
+        if ($Sequential) {
+            # Repetition by repetition, each cell until its sequential test lets it stop (Test-CellStops), so the
+            # cells a run carries are those 'perf_matrix.py --gate --measured-lane' finds it stopped at. A cell the
+            # host disturbed is run once more within its repetition, before the cells are read for a verdict.
+            $rules = $script:PlanDoc.sequential
+            $open = New-Object System.Collections.ArrayList
+            foreach ($spec in $schedule) { if ($spec.Rep -eq 1 -and $spec.Arm -eq $arms[0]) { [void]$open.Add($spec) } }
+            for ($rep = 1; $rep -le $repsRun -and $open.Count -gt 0; $rep++) {
+                $round = @($schedule | Where-Object { $_.Rep -eq $rep -and (Test-OpenCell $open $_) })
+                $first = $cells.Count
+                foreach ($spec in $round) { [void]$cells.Add((Invoke-PlannedCell $spec $false $log)) }
+                for ($i = 0; $i -lt $round.Count; $i++) {
+                    $cell = $cells[$first + $i]
+                    if ($cell['status'] -eq 'lost' -and $cell.Contains('disturbed')) { $cells[$first + $i] = Invoke-PlannedCell $round[$i] $true $log }
+                }
+                if ($rep -ge [int]$rules.min_reps) {
+                    $stopped = @($open | Where-Object { Test-CellStops $cells $_ $rules })
+                    foreach ($spec in $stopped) { $open.Remove($spec) }
+                    Say "repetition $($rep): $($stopped.Count) cell(s) stopped, $($open.Count) left"
+                }
+            }
+        } else {
+            foreach ($spec in $schedule) { [void]$cells.Add((Invoke-PlannedCell $spec $false $log)) }
+            # A host is busy in stretches: a cell disturbed in every run of its first turn is run once more at the
+            # end, and the later result is the cell's.
+            $deferred = @(for ($i = 0; $i -lt $cells.Count; $i++) {
+                if ($cells[$i]['status'] -eq 'lost' -and $cells[$i].Contains('disturbed')) { $i }
+            })
+            if ($deferred.Count -gt 0) { Say "$($deferred.Count) cell(s) were disturbed by the host; one more pass over them" }
+            foreach ($index in $deferred) { $cells[$index] = Invoke-PlannedCell $schedule[$index] $true $log }
+        }
     } finally {
         Stop-Live
     }
@@ -1813,6 +1857,86 @@ $sizeList = @(foreach ($w in (Get-Words $Sizes)) { [int]$w })
     $lost = @($cells | Where-Object { $_['status'] -eq 'lost' }).Count
     $na = @($cells | Where-Object { $_['status'] -eq 'not-applicable' }).Count
     Say "$measured measured, $lost lost, $na not applicable; $(Join-Path $script:RunDir 'perf.json')"
+}
+
+# -- a measured lane ------------------------------------------------------------------------------------
+
+# The pinned CPUs read idle before the first cell, nothing of the run on them: the most any of them was busy (kernel
+# less idle, interrupts and DPCs, plus user, as a cell's foreign use is read) and the most its interrupts and DPCs
+# took, over the plan's quiet seconds. The host is quiet when no CPU was busier than the foreign-use limit a cell is
+# held to.
+function Get-HostQuiet {
+    $seconds = [double]$script:PlanDoc.sequential.quiet_s
+    $first = [WzPerfNative]::Sample()
+    Start-Sleep -Milliseconds ([int]($seconds * 1000))
+    $second = [WzPerfNative]::Sample()
+    $most = 0.0
+    $irq = 0.0
+    foreach ($cpu in $script:PinnedCpus) {
+        $whole = $second[1][$cpu] - $first[1][$cpu]
+        $share = if ($whole -gt 0) { ($second[0][$cpu] - $first[0][$cpu]) / $whole } else { 1.0 }
+        $irqShare = if ($whole -gt 0) { ($second[2][$cpu] - $first[2][$cpu]) / $whole } else { 1.0 }
+        $most = [math]::Max($most, $share)
+        $irq = [math]::Max($irq, $irqShare)
+    }
+    $limit = [double]$script:PlanDoc.foreign_limit
+    return [ordered]@{ seconds = $seconds; cpus = ($script:PinnedCpus -join ','); busy_share_max = $most
+                       irq_share_max = $irq; limit = $limit; quiet = ($most -le $limit) }
+}
+
+# Whether the spec is of a cell still open: one of `$open` has its transport, batching, workload and size.
+function Test-OpenCell($open, $spec) {
+    foreach ($cell in $open) {
+        if ($cell.Transport -eq $spec.Transport -and $cell.Batching -eq $spec.Batching -and $cell.Workload -eq $spec.Workload -and
+            $cell.Size -eq $spec.Size) { return $true }
+    }
+    return $false
+}
+
+# sequential_stops of perf_matrix.py for one cell, over the repetitions run so far: whether its sequential test lets
+# it stop. A cell where arm W or P is not applicable, or that holds no figure, is no pair and stops at once; any other
+# stops once, for every figure the plan holds of its workload, the two tests on the pairs of arm W and P in one
+# repetition (W the costlier, P the costlier; Wald's bounds of the plan's alpha and beta, its theta1) have each
+# reached a verdict. A test stops counting at its verdict, as sequential_rates.PairTest does.
+function Test-CellStops($cells, $spec, $rules) {
+    $wz = @{}
+    $ref = @{}
+    $last = 0
+    foreach ($cell in $cells) {
+        if ($cell['transport'] -ne $spec.Transport -or $cell['batching'] -ne $spec.Batching -or
+            $cell['workload'] -ne $spec.Workload -or $cell['size'] -ne $spec.Size) { continue }
+        $last = [math]::Max($last, [int]$cell['rep'])
+        if (@('W', 'P') -notcontains $cell['arm']) { continue }
+        if ($cell['status'] -eq 'not-applicable') { return $true }
+        if ($cell['status'] -ne 'measured') { continue }
+        if ($cell['arm'] -eq 'W') { $wz[[int]$cell['rep']] = $cell['figures'] } else { $ref[[int]$cell['rep']] = $cell['figures'] }
+    }
+    $held = @(Get-Prop $rules.held $spec.Workload | Where-Object { $null -ne $_ })
+    if ($held.Count -eq 0) { return $true }
+    $upper = [math]::Log((1.0 - [double]$rules.beta) / [double]$rules.alpha)
+    $lower = [math]::Log([double]$rules.beta / (1.0 - [double]$rules.alpha))
+    $toward = [math]::Log(2.0 * [double]$rules.theta1)
+    $away = [math]::Log(2.0 * (1.0 - [double]$rules.theta1))
+    foreach ($metric in $held) {
+        $lowerIsBetter = (Get-Prop $script:PlanDoc.metrics $metric) -eq 'lower'
+        $costlier = 0.0
+        $cheaper = 0.0
+        for ($rep = 1; $rep -le $last; $rep++) {
+            if (-not ($wz.ContainsKey($rep) -and $ref.ContainsKey($rep))) { continue }
+            $a = $wz[$rep][$metric]
+            $b = $ref[$rep][$metric]
+            if (-not ((Test-Number $a) -and (Test-Number $b))) { continue }
+            $a = [double]$a
+            $b = [double]$b
+            if ($a -le 0 -or $b -le 0 -or $a -eq $b) { continue }
+            $wzCostlier = if ($lowerIsBetter) { $a -gt $b } else { $a -lt $b }
+            if ($costlier -lt $upper -and $costlier -gt $lower) { $costlier += $(if ($wzCostlier) { $toward } else { $away }) }
+            if ($cheaper -lt $upper -and $cheaper -gt $lower) { $cheaper += $(if ($wzCostlier) { $away } else { $toward }) }
+        }
+        $decided = { param($sum) $sum -ge $upper -or $sum -le $lower }
+        if (-not ((& $decided $costlier) -and (& $decided $cheaper))) { return $false }
+    }
+    return $true
 }
 
 # -- idle CPUs -------------------------------------------------------------------------------------------
@@ -1865,7 +1989,7 @@ if ($Mode -eq 'idle-cpus') {
 if (-not $Plan -or -not (Test-Path -LiteralPath $Plan)) { Fail "-Plan names no plan ('$Plan'); make one with perf_matrix.py windows-plan" }
 if (-not $Work) { Fail '-Work names no directory' }
 $script:PlanDoc = Get-Content -Raw -LiteralPath $Plan | ConvertFrom-Json
-if ($script:PlanDoc.schema -ne 'wz-pico-perf-windows-plan/8') { Fail "$Plan is not a plan of schema wz-pico-perf-windows-plan/8; make it again with perf_matrix.py windows-plan" }
+if ($script:PlanDoc.schema -ne 'wz-pico-perf-windows-plan/9') { Fail "$Plan is not a plan of schema wz-pico-perf-windows-plan/9; make it again with perf_matrix.py windows-plan" }
 if (-not (Test-Path -LiteralPath $Work)) { [void](New-Item -ItemType Directory -Path $Work) }
 $script:WorkDir = (Resolve-Path -LiteralPath $Work).Path
 $script:BinDir = Join-Path $script:WorkDir 'bin'

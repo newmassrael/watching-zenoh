@@ -85,7 +85,7 @@ run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.night && 'CI night' || 'C
 #                         every committed lock (L)
 #   validate-codegen      the store and the gates that read it (Layers A to A5, C0i, U, C0b
 #                         to C0g)
-#   gate-provenance       the static gates of Layer C0
+#   gate-provenance       the static gates of Layer C0, and the host benches' gates (C0hb)
 #   feature-gates-peel-2  clippy over the workspace (C2), and C4, C4b, C1i, C1bo, C1cj
 #   pico-dll-windows      the x64 DLL packages of host-peer-all, every pico extension on, in
 #                         both threading arms, built and tested on Windows, and zenoh-pico's
@@ -578,7 +578,7 @@ jobs:
         # against the InitSyn actually sent, on FOUR parameters: the body's
         # three sizes (enforced since R311kc) and the `0x7` PATCH level on
         # the ext chain, which wz silently min()ed down instead. The whole
-        # `session_fsm_driver_loop` target is count-guarded because no other
+        # `session_fsm_driver_loop` target runs in its own lane because no other
         # lane in run-ci.sh selects it — it otherwise rides only Layer C1's
         # unfiltered workspace run, where a target that stopped compiling
         # would just make a summary number smaller.
@@ -589,8 +589,8 @@ jobs:
         # R311y825 — zenoh isolates five runtimes (app/acc/tx/rx/net) with
         # independently tunable worker and blocking-thread counts; wz spawned
         # onto whichever runtime was ambient, so a saturated RX path starved
-        # TX. The whole `runtime_partition` target is count-guarded because no
-        # other lane selects it. Two of the fourteen are the PRE-fix
+        # TX. The whole `runtime_partition` target runs in its own lane because
+        # no other lane selects it. Two of the fourteen are the PRE-fix
         # measurement, kept green as the discriminator against a "partition"
         # that hands every subsystem the same runtime.
         run: bash scripts/run-ci.sh --layer C1cg
@@ -1947,6 +1947,18 @@ jobs:
           # interpreter (kconfiglib, pinned by version and hash), so this armed run provisions it.
           bash scripts/provision-kconfiglib.sh
           bash scripts/run-ci.sh --layer C0
+
+      - name: Layer C0hb — the gates of the host benches
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        # The host benches' readers and rules (the perf, MCU speed and AP superiority matrices and the
+        # committed tables of each, the parity, batch, fan-in, stage and heap readers, the readiness wait),
+        # once legs of C0. A lane of its own so that it is presubmit, judged for every branch that moves it,
+        # where C0 is judged after the landing. HERE because the perf matrix's readers resolve zenoh-pico's
+        # preset through kconfiglib, which this job provisions for C0 (the step above, which installs it
+        # once for the job).
+        env:
+          WZ_KCONFIG_REQUIRE: "1"
+        run: bash scripts/run-ci.sh --layer C0hb
 
       - name: Budget margin — this job's own clock
         if: always()
@@ -4765,12 +4777,9 @@ jobs:
       # unixsock=C1aa, tls=C1u, ws=C1v, serial=C1t here). It also hosts the two
       # demo/pico --listen ADMIT lanes (C1bl/C1bm). Each was proven to gate BY
       # FALSIFICATION before hosting (measured, not guessed):
-      #  - link-kind e2e (C1aa/C1u/C1v/C1ac/C1aj/C1t): the bare `cargo test --test X`
-      #    steps gained anchored `^test result: ok\. N passed` count-guards with the
-      #    MEASURED count; the multi-binary tls/ws lanes were SPLIT per-binary so a
-      #    single binary going quiet reddens (the combined form hid it). A bogus filter
-      #    -> 0 tests -> the guard reddens. C1t's two whole-crate wz-session-core runs
-      #    stay bare (exact-count impractical; cargo-exit-gated).
+      #  - link-kind e2e (C1aa/C1u/C1v/C1ac/C1aj/C1t): each `cargo test --test X` step
+      #    is a guarded run of one binary, judged by the names it lists, so a single
+      #    binary going quiet reddens. A bogus filter -> 0 tests -> the run reddens.
       #  - C1ab (vsock): a COMPILE + clippy gate (all vsock tests are #[ignore] for the
       #    absent vsock_loopback module); a planted `-D warnings` lint reddens the lane.
       #  - C1bl / C1bm (demo-router / pico --listen admit): flipping
@@ -4909,10 +4918,7 @@ jobs:
 
       # R311y426 — the STORAGE group, the second of the three R311y425 named as
       # remaining. C1z alone carried 16 filtered runs, all bare, which is why it
-      # was not in that batch; C1bg was already guarded but with an inline
-      # `>= 1 passed` form that catches an empty selection and not a shrinking
-      # one, so it moves to exact counts like the three R311y414 converted.
-      # Between them they hold 8 of the 31 remaining orphan selectors.
+      # was not in that batch.
       #
       # Budget check, since this job's ceiling moved to 45 one round ago: it
       # measured 14m37s with C1y, the R311y425 eleven add ~4.6 min at the median
@@ -4943,15 +4949,6 @@ jobs:
       #
       # The disk half is measured too and unchanged: 68G free after the lanes on
       # both of the last two runs, so adding these changes nothing there.
-      #
-      # Hardened first: 42 filtered runs across the six pure-cargo lanes, all
-      # bare, now `_runci_guarded_test` at measured counts. C1ax's four namespace
-      # e2e targets were SPLIT into one guarded run each -- the combined
-      # invocation prints four summaries, two of which read `1 passed`, so an
-      # exact count would have matched the wrong line, and the combined run's
-      # summary ORDER is not the target order. Falsified: a perturbed count reds
-      # (C1ay 171->172, C1am 25->26) and a dropped load-bearing `--features`
-      # reds (C1ax namespace_e2e, C1am compiled_plugins).
       #
       # E7b and E7c stay out: they are `--ignored` integration tests in the
       # interop genre, not pure-cargo lanes, so they belong with the jobs that
@@ -5720,21 +5717,13 @@ jobs:
     # The selection rule is unchanged; only the "and stay local-only" half of
     # the old sentence is now false and is retracted here.
     #
-    # Hosting a lane only helps if the lane can go red, so R311y414 hardened
-    # these first, through the `_runci_guarded_test` helper in run-ci.sh: 47
-    # guarded steps across the 16 lanes, each asserting `^test result: ok\. N
-    # passed` at its MEASURED count. 32 of them were previously BARE, 12 are
-    # new subject-scoped runs, and 3 replace an older inline `grep -q` form.
-    # The hazard is exact: `cargo test <filter>` exits 0 when the filter matches
-    # nothing, and an `--ignored` run selects nothing the moment its
-    # `#[ignore]` is dropped. Eight unfiltered whole-crate runs across four
-    # lanes stay BARE on purpose (C1l x4, C1p x2, C1r, C1s — 126 summary lines
-    # between them, where neither an exact count nor `>=1` asserts anything),
-    # but each of those
-    # lanes now ALSO runs its own subject target-scoped and guarded, which is
-    # what a whole-crate exit code cannot show. Every guard shape was falsified
-    # locally: perturb a count, a filter, a feature or an `#[ignore]` and the
-    # lane reddens with cargo's output intact.
+    # Hosting a lane only helps if the lane can go red: every filtered run in
+    # these 16 lanes goes through the `_runci_guarded_test` helper in run-ci.sh,
+    # because `cargo test <filter>` exits 0 when the filter matches nothing, and
+    # an `--ignored` run selects nothing the moment its `#[ignore]` is dropped.
+    # The unfiltered whole-crate runs of C1l, C1p, C1r and C1s pass on hundreds
+    # of unrelated cases, so each of those lanes also runs its own subject
+    # target-scoped, which a whole-crate exit code cannot show.
     #
     # All 16 are pure cargo on ubuntu-22.04 with NO foreign-binary prerequisite
     # — no zenohd, no zenoh-pico CLI, no vsock module — which is what matters
@@ -5995,18 +5984,16 @@ jobs:
     # wz-runtime-tokio arbitrary-subset BUILD and CLIPPY matrices, the
     # R311y332 gap) and C1bf were the same genre and still local-only.
     # R311y420 hosts those three as well, so the genre this job names is now
-    # covered and hosted lanes go 73 -> 76 -> 79 of 107. That is a claim about
+    # covered. That is a claim about
     # THIS genre only — 28 lanes remain local-only in others (§5.25 ext-pubsub,
     # adminspace, storage, routing, and the singletons), and R311y413 recorded
     # "class closed" being overclaimed twice, so enumerate before extending it.
     #
-    # Hosting only helps if the lane can go red, so R311y419 hardened C1m and
-    # C1n first — 15 `_runci_guarded_test` steps at measured counts. The hazard
-    # is not hypothetical here: `cargo test -p wz-mcu-session-acceptor --test
+    # Hosting only helps if the lane can go red, so the filtered runs of C1m and
+    # C1n go through `_runci_guarded_test`. The hazard is not hypothetical here: `cargo test -p wz-mcu-session-acceptor --test
     # host_acceptor_reassembly_e2e` WITHOUT `--features reassembly` exits 0
     # reporting `0 passed`, so the three reassembly binaries were one cfg slip
-    # away from silently testing nothing. Every guard shape was falsified
-    # locally by perturbing a count, a feature or a target name (9/9 red).
+    # away from silently testing nothing.
     # C3 carries no guard and needs none — it is `clippy -- -D warnings` end to
     # end, which has no "selected nothing" state to hide in.
     #
@@ -7598,6 +7585,11 @@ jobs:
           ref: ${{ inputs.sha }}
           submodules: recursive
 
+      - name: Set up Python (a test leg is judged by scripts/lib/test_legs.py)
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: .github/python-version
+
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         # Windows + macOS. clippy comes from the pin's `components`. Pinning the
         # compiler here also removes a lint-drift class this job was exposed to:
@@ -7674,11 +7666,11 @@ jobs:
       # endianness assumption, a path separator, a socket option macOS rejects, a
       # Windows loopback that needs a bind before connect: every one compiles.
       #
-      # Each step guards on "at least one test passed" rather than an exact
-      # count. R311y569 recorded that a bare `N passed` guard goes stale the
-      # moment a test is added or renamed; the property needed here is only that
-      # the filter matched something, so a zero-test run cannot read green (which
-      # it otherwise would — libtest exits 0 on an empty selection).
+      # Each step runs its tests through `_runci_guarded_test`
+      # (scripts/lib/guarded-test.sh): the run must print every test its listing
+      # names and pass them, and the listing must name one, so a zero-test run
+      # cannot read green (which it otherwise would — libtest exits 0 on an empty
+      # selection) and no number is written by hand.
       - name: cargo test — wz-session-core (the host-independent core)
         # The no_std + alloc core: codecs, key expressions, the session FSM's
         # pure logic, the R311y579 dissector. It touches no socket and no
@@ -7696,13 +7688,10 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          out="$( (cd crates && cargo test -p wz-session-core) 2>&1 )" || { echo "$out"; exit 1; }
-          echo "$out" | grep -E '^test result|skip: WZ_DEPLOY_REPORT_REQUIRE' || true
-          grep -qE '^test result: ok\. [1-9][0-9]* passed' <<< "$out" || {
-            echo "portability FAIL: wz-session-core selected NO tests on ${{ runner.os }}" >&2
-            echo "$out" >&2
-            exit 1
-          }
+          source scripts/lib/guarded-test.sh
+          _runci_guarded_test "portability wz-session-core on ${{ runner.os }}" \
+            cargo test --no-fail-fast -p wz-session-core 2>&1 | tee "$RUNNER_TEMP/session-core.log"
+          grep -E 'skip: WZ_DEPLOY_REPORT_REQUIRE' "$RUNNER_TEMP/session-core.log" || true
 
       - name: cargo test — wz-runtime-tokio AP surface (unit)
         # The default AP feature set, which is deliberately the portable one (tcp
@@ -7712,14 +7701,9 @@ jobs:
         # surfaces.
         shell: bash
         run: |
-          set -o pipefail
-          out="$( (cd crates && cargo test -p wz-runtime-tokio --lib) 2>&1 )" || { echo "$out"; exit 1; }
-          echo "$out" | grep -E '^test result' || true
-          grep -qE '^test result: ok\. [1-9][0-9]* passed' <<< "$out" || {
-            echo "portability FAIL: wz-runtime-tokio --lib selected NO tests on ${{ runner.os }}" >&2
-            echo "$out" >&2
-            exit 1
-          }
+          source scripts/lib/guarded-test.sh
+          _runci_guarded_test "portability wz-runtime-tokio --lib on ${{ runner.os }}" \
+            cargo test -p wz-runtime-tokio --lib
 
       - name: cargo test — a REAL wz<->wz session over loopback TCP
         # THE LOAD-BEARING STEP, and the reason the two above are not enough: it
@@ -7735,17 +7719,13 @@ jobs:
         # provisioned foreign binaries this job has none of.
         shell: bash
         run: |
-          set -o pipefail
-          out="$( (cd crates && cargo test -p wz-runtime-tokio --test accept_and_open_session --test connect_and_open_session) 2>&1 )" || { echo "$out"; exit 1; }
-          echo "$out" | grep -E '^test result' || true
-          # BOTH fixtures must report a passing count: one guard would be
-          # satisfied by one file while the other silently selected nothing.
-          count="$(grep -cE '^test result: ok\. [1-9][0-9]* passed' <<< "$out")"
-          [ "$count" -ge 2 ] || {
-            echo "portability FAIL: expected a passing result from BOTH session fixtures on ${{ runner.os }}, got $count" >&2
-            echo "$out" >&2
-            exit 1
-          }
+          source scripts/lib/guarded-test.sh
+          # One leg a fixture: each must list and pass its own tests, which one leg
+          # over both would not ask of either.
+          _runci_guarded_test "portability accept_and_open_session on ${{ runner.os }}" \
+            cargo test -p wz-runtime-tokio --test accept_and_open_session
+          _runci_guarded_test "portability connect_and_open_session on ${{ runner.os }}" \
+            cargo test -p wz-runtime-tokio --test connect_and_open_session
 
       # ── R2973 — every link upstream serves on this host, not only TCP ────
       #
@@ -7765,8 +7745,8 @@ jobs:
       #
       # `setup-python` rather than the image's `python3`: the gate is python, and
       # whether a bare `python3` resolves in bash on the Windows image is not a
-      # fact this file can check. `RUNNER_OS` is lower-cased with `tr` because
-      # macOS ships bash 3.2, which has no `${var,,}`.
+      # fact this file can check. `RUNNER_OS` is lower-cased with `tr`, which
+      # any bash reads (`${var,,}` needs bash 4).
       - name: Set up Python (the platform-surface matrix gate is python)
         uses: actions/setup-python@v5
         with:

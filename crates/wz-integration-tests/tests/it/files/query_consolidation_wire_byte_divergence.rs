@@ -44,7 +44,6 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wz_capture::Dissection;
@@ -58,18 +57,8 @@ use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 use wz_session_core::passive::Direction;
 
 use wz_codecs::request::RequestOwnedVariant;
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::{QueryOptions, TokioSession};
-use wz_runtime_tokio::session_glue::drive_session_until_terminal;
-use wz_runtime_tokio::session_open::{connect_and_open_session, DialConfig, DEFAULT_OPEN_TICK_MS};
-use wz_runtime_tokio_test_support::zenohd_interop_session_init_params;
 use wz_session_core::inbound::InboundFrame;
-use wz_session_core::locator::parse_any_locator;
-use wz_session_core::session_timeouts::SessionTimeouts;
-
-/// Iteration cap for the open handshake, matching `wz_rest_zenohd_interop.rs`.
-const ITER_CAP: usize = 256;
+use zenoh::{Config, Wait};
 
 /// The synthesised endpoint ports. They are NOT the real ones (the real dialer
 /// port is ephemeral and the proxy sits between); they are named because they
@@ -489,27 +478,24 @@ fn wz_e2e_queryable_sees_a_real_zenoh_pico_write_latest_as_the_consolidation_byt
 ///
 /// # Why the session is IN-PROCESS and not one of the demo binaries
 ///
-/// The subject has to be the path an APPLICATION takes — `Session::query` with a
-/// default `QueryOptions`, which is wz's spelling of the REST plugin's own
-/// unnamed get, so both legs ask their two stacks the same question. Neither
-/// demo binary is that path, and both were tried:
+/// The subject has to be the path an APPLICATION takes — `Session::get` with
+/// nothing named on it, which is the REST plugin's own unnamed get, so both legs
+/// ask their two stacks the same question. Neither demo binary is that path:
 ///
-/// * `wz-ap-demo --query` hand-builds a `QueryMetadata` and calls
-///   `send_request_query_with_meta` directly (`wz-ap-demo/src/tasks.rs:182-189`),
-///   bypassing `QueryOptions` and every resolution rule on it. Measured: it read
+/// * `wz-ap-demo --query` hand-builds the query's metadata and sends it
+///   directly, bypassing every resolution rule of the API. Measured: it read
 ///   `[None]` with the fix in place, which is a fact about the fixture.
-/// * `wz-e2e-zget` DOES call `Session::query`, but its pinned `zget-reply-only`
-///   subset omits `query-consolidation` entirely, so it elides the field by
-///   design. A green run there would have measured the feature being absent.
+/// * `wz-e2e-zget`'s pinned `zget-reply-only` subset omits
+///   `query-consolidation` entirely, so it elides the field by design. A green
+///   run there would have measured the feature being absent.
 ///
-/// So the leg opens the session here, where the crate's own feature set has the
-/// capability, using the same `connect_and_open_session` + `TokioSession` +
-/// `drive_session_until_terminal` shape `wz_rest_zenohd_interop.rs` uses.
+/// So the leg opens a client of the zenoh API on the cooperative engine here,
+/// where the crate's own feature set has the capability.
 // wz-proves: query-consolidation wz->zenohd
 // wz-proves: query-get wz->zenohd
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd); Layer Z runs via --ignored"]
-async fn wz_writes_the_consolidation_byte_a_real_zenohd_writes_for_the_same_get() {
+fn wz_writes_the_consolidation_byte_a_real_zenohd_writes_for_the_same_get() {
     let query_key = "demo/consolidation";
 
     let (mut zenohd, zenohd_port) = spawn_zenohd_dialer_on_ephemeral_tcp_with_cfgs(
@@ -523,78 +509,53 @@ async fn wz_writes_the_consolidation_byte_a_real_zenohd_writes_for_the_same_get(
     // wz dials the proxy, the proxy dials zenohd: wz is the DIALER half.
     let (tap_port, recording) = tap_proxy(zenohd_port);
 
-    let locator = parse_any_locator(&format!("tcp/127.0.0.1:{tap_port}")).expect("parse locator");
-    let mut opened = {
+    let config = format!(
+        r#"{{ mode: "client",
+              connect: {{ endpoints: ["tcp/127.0.0.1:{tap_port}"] }},
+              scouting: {{ multicast: {{ enabled: false }} }} }}"#
+    );
+    let session = {
         let mut last = None;
         let mut got = None;
         for attempt in 1..=20 {
-            match connect_and_open_session(
-                locator.clone(),
-                zenohd_interop_session_init_params(),
-                &DialConfig::default(),
-                TokioTime::new(),
-                Some(ITER_CAP),
-                DEFAULT_OPEN_TICK_MS,
-            )
-            .await
+            match zenoh::open(Config::from_json5(&config).expect("a configuration zenoh reads"))
+                .wait()
             {
-                Ok(o) => {
-                    got = Some(o);
+                Ok(session) => {
+                    got = Some(session);
                     break;
                 }
                 Err(e) => {
                     last = Some(e);
                     if attempt < 20 {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        std::thread::sleep(Duration::from_millis(100));
                     }
                 }
             }
         }
         match got {
-            Some(o) => o,
+            Some(session) => session,
             None => panic!("wz never reached Established against zenohd: {last:?}"),
         }
     };
 
-    let observer = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-        ApplicationLayerObserver::new(),
-    ));
-    let session = TokioSession::new(opened.actions.clone(), observer, Arc::new(opened.clock));
-    let timeouts = SessionTimeouts::spec_defaults();
-    let drive_session = session.clone();
-    let drive = tokio::spawn(async move {
-        drive_session_until_terminal(
-            &mut opened.inbound,
-            &opened.actions,
-            &mut opened.engine,
-            None,
-            &opened.clock,
-            &timeouts,
-            move |event| drive_session.dispatch_iteration_event(event),
-        )
-        .await;
-    });
-
     // THE SUBJECT: one default get. No mode named, no selector parameters —
-    // the ordinary call, which is the whole reason the divergence matters.
-    let handle = session.query(query_key, QueryOptions::default(), |_reply| {}, |_rid| {});
-    let issued = handle.is_ok();
+    // the ordinary call, which is the whole reason the divergence matters. The
+    // replies are held until the wire is read, so the get stays open meanwhile.
+    let replies = session.get(query_key).wait();
+    let issued = replies.is_ok();
 
-    let bytes = tokio::task::spawn_blocking({
-        let recording = recording.clone();
-        move || wait_for_query_consolidation(&recording, false, Duration::from_secs(15))
-    })
-    .await
-    .expect("join the recording poll");
+    let bytes = wait_for_query_consolidation(&recording, false, Duration::from_secs(15));
 
-    drive.abort();
+    drop(replies);
+    let _ = session.close().wait();
     let _ = zenohd.child_mut().kill();
     let _ = zenohd.child_mut().wait();
 
     eprintln!("wz -> zenohd Query consolidation byte(s): {bytes:?}");
     assert!(
         issued,
-        "Session::query was refused, so nothing was put on the wire to measure"
+        "Session::get was refused, so nothing was put on the wire to measure"
     );
     assert!(
         !bytes.is_empty(),

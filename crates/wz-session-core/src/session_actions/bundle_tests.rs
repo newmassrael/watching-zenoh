@@ -10708,3 +10708,105 @@ mod paced_window {
         assert!(!actions.flush_paced(), "nothing is owed after it");
     }
 }
+
+/// What a dialler's InitSyn announces beyond its parameters, and the axes a handshake settled as
+/// one value read off the link's own readers.
+mod handshake_axes {
+    use super::bundle;
+    #[cfg(wz_ext_chains)]
+    use super::{PlainRuntime, StillClock};
+    use crate::handshake_axes::NegotiatedAxes;
+    #[cfg(wz_ext_chains)]
+    use crate::session_actions::SessionLinkActions;
+
+    /// The patch-level entries of the InitSyn chain `actions` hold.
+    #[cfg(wz_ext_chains)]
+    fn init_syn_patch_entries(actions: &SessionLinkActions<PlainRuntime, StillClock>) -> usize {
+        <PlainRuntime as wz_runtime_core::Runtime>::with_mutex_mut(&actions.init_syn_ext, |chain| {
+            chain
+                .iter()
+                .filter(|staged| {
+                    crate::ext_header::ext_id(staged.header)
+                        == crate::ext_header::establishment_ext_id::PATCH
+                })
+                .count()
+        })
+    }
+
+    /// The InitSyn announces the level a dialler offers in place of its own, with no entry at no
+    /// patch level, and the InitAck is judged against it. Turned red by a staging that keeps the
+    /// default entry beside the offered one, which `advertised_patch` reads as the default's.
+    #[cfg(wz_ext_chains)]
+    #[test]
+    fn an_announced_patch_level_is_what_the_init_syn_carries() {
+        use crate::extpatch::{CURRENT_PATCH, NO_PATCH};
+
+        let (actions, _link) = bundle();
+        assert_eq!(
+            actions.advertised_patch(),
+            CURRENT_PATCH,
+            "CONTROL: its own"
+        );
+        assert_eq!(
+            init_syn_patch_entries(&actions),
+            1,
+            "CONTROL: its own entry"
+        );
+        assert!(actions.announce_patch(NO_PATCH));
+        assert_eq!(actions.advertised_patch(), NO_PATCH);
+        assert_eq!(init_syn_patch_entries(&actions), 0, "no entry at no level");
+        assert!(
+            !actions.init_ack_patch_acceptable(CURRENT_PATCH),
+            "an InitAck above the announced level is refused"
+        );
+        assert!(actions.announce_patch(CURRENT_PATCH));
+        assert_eq!(actions.advertised_patch(), CURRENT_PATCH);
+        assert_eq!(init_syn_patch_entries(&actions), 1, "one entry again");
+    }
+
+    /// A build that holds no InitSyn chain writes its current level on every InitSyn, so it
+    /// announces that level and says it cannot announce another. Turned red by a `true` for a
+    /// level the InitSyn does not carry.
+    #[cfg(not(wz_ext_chains))]
+    #[test]
+    fn a_build_without_chains_announces_only_its_current_patch_level() {
+        let (actions, _link) = bundle();
+        assert!(actions.announce_patch(crate::extpatch::CURRENT_PATCH));
+        assert!(!actions.announce_patch(crate::extpatch::NO_PATCH));
+        assert_eq!(actions.advertised_patch(), crate::extpatch::CURRENT_PATCH);
+    }
+
+    /// The axes read off a link are what its own readers answer: the size parameters and the
+    /// ring the lower of the two announcements settled, and a patch level only once an Init set
+    /// one. Turned red by a reading of the session's own advertisement in place of the peer's
+    /// lower one.
+    #[test]
+    fn the_negotiated_axes_are_read_off_the_links_own_readers() {
+        let (actions, _link) = bundle();
+        let before = NegotiatedAxes::of(&*actions);
+        assert!(!before.patch_was_negotiated(), "no Init admitted");
+        assert_eq!(
+            before.init_ack_params().req_id_res,
+            2,
+            "CONTROL: the session's own resolution"
+        );
+        actions.fact_inbound_peer_init_caps(|slot| {
+            *slot = Some(crate::peer_init_caps::PeerInitCaps {
+                seq_num_res: 1,
+                req_id_res: 1,
+                batch_size: 512,
+            })
+        });
+        actions.fact_negotiated_patch(|slot| *slot = Some(crate::extpatch::NO_PATCH));
+        let after = NegotiatedAxes::of(&*actions);
+        let sizes = after.init_ack_params();
+        assert_eq!(sizes.seq_num_res, crate::policy::SnResolution::Bits16);
+        assert_eq!(sizes.req_id_res, 1);
+        assert_eq!(sizes.batch_size, 512);
+        assert_eq!(after.negotiated_sn_mask(), crate::sn::mask_from_res(1));
+        assert_eq!(after.negotiated_sn_mask(), actions.negotiated_sn_mask());
+        assert!(after.patch_was_negotiated());
+        assert_eq!(after.negotiated_patch(), crate::extpatch::NO_PATCH);
+        assert_eq!(after.is_qos(), actions.negotiated_qos());
+    }
+}
