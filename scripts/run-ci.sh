@@ -19009,13 +19009,13 @@ layer_epico_library_oracles() {
 # beside it, built from one feature list by scripts/pico-additional-forms.sh, and one C scenario
 # compiled against each form and held to the same messages on the wire
 # (`crates/wz-integration-tests/tests/it/files/pico_additional_split_wire.rs`). It needs no
-# foreign library. The lane builds the forms, so for the length of the leg their absence is a
-# failure (`WZ_PICO_FORMS_REQUIRE=1`) and not the skip the test takes in a sweep that built none.
+# foreign library. The forms are the `pico-forms` fixture, which the lane and the test ask for
+# alike; one that cannot be made fails both.
 _epico_two_forms_on_the_wire() {
-    bash scripts/pico-additional-forms.sh || return 1
+    _runci_fixture pico-forms || return 1
     wz_test_args wz-integration-tests pico_additional_split_wire
     _runci_guarded_test "Epico the two forms of the pico library on the wire" \
-        env WZ_PICO_FORMS_REQUIRE=1 cargo test -p wz-integration-tests \
+        cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --quiet \
         || return 1
     echo "  Epico: the one library and the core with the doors' library put the same messages on the wire"

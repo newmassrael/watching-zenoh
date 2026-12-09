@@ -115,11 +115,6 @@ const ROWS: &[Row] = &[
             ("file", "/usr/include/google/protobuf/descriptor.proto"),
         ],
     },
-    Row {
-        flag: "WZ_PICO_FORMS_REQUIRE",
-        test: "wz-integration-tests/tests/it/files/pico_additional_split_wire.rs",
-        oracles: &[("program", "cc")],
-    },
 ];
 
 const KINDS: [&str; 3] = ["file", "program", "python-module"];

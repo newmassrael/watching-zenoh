@@ -3332,8 +3332,8 @@ jobs:
         #
         # Its first leg builds the two forms of wz's own pico library (the one
         # library, and the core with the doors' library beside it) and holds them
-        # to the same messages on the wire, with WZ_PICO_FORMS_REQUIRE armed by
-        # the lane (docs/capi-pico-additional-library.md).
+        # to the same messages on the wire; the forms are the `pico-forms` test
+        # fixture (docs/capi-pico-additional-library.md).
         run: bash scripts/run-ci.sh --layer Epico
 
       - name: Layer Ewire — the analyzer, on bytes a real zenoh-pico wrote

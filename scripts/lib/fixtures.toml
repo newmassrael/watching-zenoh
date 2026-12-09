@@ -271,3 +271,19 @@ store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-library", "default"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
 products = ["crates/target/wz-capi-pico-default-nostd"]
+
+# The two forms of wz's own pico library, the one library and the core with the doors' library
+# beside it, built from one feature list with the headers of its arm
+# (scripts/pico-additional-forms.sh, docs/capi-pico-additional-library.md); the recipe replaces
+# them on each run, so cargo's fingerprint is the key and its runs over one tree take turns.
+[[fixture]]
+name = "pico-forms"
+store = "cargo"
+recipe = ["bash", "scripts/pico-additional-forms.sh"]
+inputs = ["scripts/pico-additional-forms.sh", "scripts/lib/artifact-root.sh", "scripts/lib/wz_config.py"]
+products = [
+    "crates/target/pico-forms/single/libwz_capi_pico.so",
+    "crates/target/pico-forms/split/libwz_capi_pico.so",
+    "crates/target/pico-forms/split/libzext_pico.so",
+    "crates/target/pico-forms/include",
+]

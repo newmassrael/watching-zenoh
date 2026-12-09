@@ -72,6 +72,7 @@ consequences:
 | `wz-ap-demo`, `wz-e2e-*` | cargo store | `build-wz-fixture.sh package <package>` (default features) | `crates/target/fixtures/<package>/debug/<package>` | `workspace_binary` (a lane's build in `crates/target/{debug,release}` first) |
 | `wz-hold-a-listener`, `wz-dial-a-listener` | cargo store | `build-wz-fixture.sh hold-a-listener|dial-a-listener` | `crates/target/fixtures/{hold,dial}-a-listener/debug/examples/...` | the two C1co listener tests (a named `WZ_PICO_*_BIN` first); lane C1co |
 | `wz-capi-pico-reference`, `-default` | cargo store, the reference form requires `zenoh-pico` | `build-wz-fixture.sh pico-library <form>` | `crates/target/wz-capi-pico-coop`, `crates/target/wz-capi-pico-default-nostd` | `wz_capi_pico_cdylib_of`; an unstated `WZ_PICO_LIBRARY_FORM` reads the reference form |
+| `pico-forms` | cargo store | `pico-additional-forms.sh` (default feature list), `artifact-root.sh`, `wz_config.py` | `crates/target/pico-forms/{single,split}/...`, `crates/target/pico-forms/include` | `pico_additional_split_wire.rs`; lane Epico |
 | the example cdylibs of `built_fixture.rs` | cargo | builds its own | `crates/target/...` | not yet a fixture |
 
 ## What is left, in order
@@ -99,8 +100,10 @@ consequences:
    absence afterwards is a failure. So M's absent zenohd, C1ce's absent `unstable` arm and FM's
    absent formal tools (the lane now always runs the pinned, idempotent installer) fail. Left: the
    `_*_unavailable` helpers, which decline on host tools under a `WZ_*_REQUIRE` arming, state
-   their class the same way; a test's own skip of a counterparty the tree builds
-   (`pico_additional_split_wire.rs`, the SCE oracle of `link_emitter_b6.rs`) becomes a fixture.
+   their class the same way; the SCE oracle of `link_emitter_b6.rs`, which the test still skips
+   without, becomes a fixture. The two pico library forms of `pico_additional_split_wire.rs` are
+   the `pico-forms` fixture, so `WZ_PICO_FORMS_REQUIRE` is gone. An in-tree recipe (oracle,
+   cargo) runs under a lock of its name in the tree, since it replaces its products in place.
 
 ## E. Choosing less than a lane (design)
 
