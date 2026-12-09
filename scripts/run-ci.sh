@@ -14967,8 +14967,32 @@ layer_c1bf_cargo_clippy_all_features() {
 source "$(dirname "${BASH_SOURCE[0]}")/lib/uring-memlock.sh"
 
 layer_c1br_uring_fixed_buffers() {
-    local rc why
-
+    local skip=0
+    _c1br_cargo() {
+        (cd crates && cargo "$@")
+    }
+    # ⚠ Provision in THIS shell: `ulimit` is a property of the process and its
+    # children, so the cargo runs below inherit it only because they are started
+    # from here: a leg runs in this shell, not in a child of its own.
+    _c1br_provision() {
+        local rc why
+        uring_memlock_provision "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+        rc=$?
+        if (( rc != 0 )); then
+            why="$URING_MEMLOCK_WHY"
+            if (( rc == 4 )); then
+                echo "  C1br FAIL: ${why}" >&2
+                return 1
+            fi
+            if [[ "${WZ_URING_REQUIRE:-0}" == "1" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
+                echo "  C1br FAIL: ${why}, and WZ_URING_REQUIRE/GITHUB_ACTIONS is set" >&2
+                return 1
+            fi
+            echo "  C1br SKIP (${why}; set WZ_URING_REQUIRE=1 to make it a FAIL)"
+            skip=1
+        fi
+    }
+    _runci_legs_open C1br || return 1
     # R2755 — THE SELFTEST RUNS FIRST, and before the SKIP below, because it is
     # the part of this lane that needs no io_uring. `uring_raise_memlock`'s
     # privileged branch is reachable only where passwordless sudo exists, so on
@@ -14977,30 +15001,14 @@ layer_c1br_uring_fixed_buffers() {
     # The selftest drives the branch against a stub `sudo`, so the DECISION is
     # graded wherever this lane is invoked — including on a host that SKIPs
     # everything after this line.
-    bash scripts/lib/uring-memlock.sh --selftest || return 1
-
-    # ⚠ Provision in THIS shell: `ulimit` is a property of the process and its
-    # children, so the cargo runs below inherit it only because they are started
-    # from here.
-    uring_memlock_provision "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-    rc=$?
-    if (( rc != 0 )); then
-        why="$URING_MEMLOCK_WHY"
-        if (( rc == 4 )); then
-            echo "  C1br FAIL: ${why}" >&2
-            return 1
-        fi
-        if [[ "${WZ_URING_REQUIRE:-0}" == "1" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
-            echo "  C1br FAIL: ${why}, and WZ_URING_REQUIRE/GITHUB_ACTIONS is set" >&2
-            return 1
-        fi
-        echo "  C1br SKIP (${why}; set WZ_URING_REQUIRE=1 to make it a FAIL)"
-        return 0
+    _runci_leg uring-memlock.selftest -- bash scripts/lib/uring-memlock.sh --selftest
+    _runci_leg memlock-provision -- _c1br_provision
+    if (( skip )); then
+        _runci_legs_close
+        return
     fi
-
-    (cd crates && cargo clippy -p wz-runtime-tokio \
-        --features runtime-tokio-uring --all-targets --quiet -- -D warnings) || return 1
-
+    _runci_leg clippy-runtime-tokio-alltargets.runtime-tokio-uring -- \
+        _c1br_cargo clippy -p wz-runtime-tokio --features runtime-tokio-uring --all-targets --quiet -- -D warnings
     # SERIALIZED, and that is a resource fact rather than a style choice: each
     # registering test pins the WHOLE pool, so two of them in parallel ask for
     # twice the pool and the second gets ENOMEM. Invisible on a box whose limit
@@ -15060,23 +15068,17 @@ layer_c1br_uring_fixed_buffers() {
     # The datagram link chooses its read body in `udp_pipeline`, so its
     # witnesses are a fourth module path, `udp_pipeline::ring_selection::`,
     # named here for the reason the third one is.
-    _runci_guarded_test "C1br uring" cargo test -p wz-runtime-tokio --features runtime-tokio-uring \
+    _runci_leg uring --after memlock-provision -- _runci_guarded_test "C1br uring" \
+        cargo test -p wz-runtime-tokio --features runtime-tokio-uring \
         --lib --quiet -- --include-ignored --test-threads=1 uring:: uring_reactor:: \
-        stream_link::ring_selection:: udp_pipeline::ring_selection:: || return 1
-    local tests="$_RUNCI_GUARDED_RAN"
-
+        stream_link::ring_selection:: udp_pipeline::ring_selection::
     # The subset that has NO transport. R311y589 found a pre-existing dead-code
     # hole exactly here: `reassembly_config`'s cfg omitted both its callers'
     # gates, and nothing selected a `reassembly`-without-transport build until
     # this feature implied one.
-    (cd crates && cargo build -p wz-runtime-tokio --no-default-features \
-        --features runtime-tokio-uring --quiet) || return 1
-    # R2275 (item 615). Everything above is captured or `--quiet`, so on a box
-    # whose memlock IS provisioned this lane printed nothing at all (SILENT in
-    # hosted run 33568402673, jobs 6 and 39). Its DECLINE path already spoke for
-    # itself — the `C1br SKIP` line above — which is why only the success path
-    # needed a line.
-    _runci_lane_did C1br "$tests" "fixed-buffer test(s), serialized, plus clippy + the transportless build"
+    _runci_leg build-runtime-tokio-nodefault.runtime-tokio-uring -- \
+        _c1br_cargo build -p wz-runtime-tokio --no-default-features --features runtime-tokio-uring --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1bs — live-capture, the AF_PACKET tap (R311y594 / B1) ────
