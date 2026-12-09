@@ -210,6 +210,11 @@ os-host = [
     # The QoS band and class an endpoint states (`prio=`, `rel=`), which upstream reads into every
     # link's QoS state whatever the build, as the tokio engine's runtime carries them.
     "wz-capi-coop/session-extqos",
+    # A link's buffers as zenoh's pipeline shapes them, of the allocator: the batches of each
+    # priority's queue, made at the open or on traffic as `transport/link/tx/queue/allocation/mode`
+    # says, and as many receive buffers as `transport/link/rx/buffer_size` holds batches; the
+    # zenoh-pico preset's one buffer of each in the session's arena is not this preset's.
+    "wz-capi-coop/link-pipeline",
     # A `tcp/` and a `tls/` link's socket buffers, from the endpoint's `#config` laid over the
     # document's `transport/link/{tcp,tls}/so_{sndbuf,rcvbuf}`, as zenoh-c's links size theirs.
     "wz-capi-coop/stream-socket-buffers",
