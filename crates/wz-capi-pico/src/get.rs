@@ -836,9 +836,15 @@ fn lend_copied(view: &ReplyRef<'_>, then: &mut dyn FnMut(Whole<'_>)) -> bool {
     };
     // SAFETY: `kept_parts` wrote each run whole at its start of `block`, which is held until
     // `then` returns, and nothing writes it meanwhile.
-    then(core::array::from_fn(|at| unsafe {
-        core::slice::from_raw_parts(starts[at], runs[at].len())
-    }));
+    let [payload, attachment, schema] = runs;
+    let [at_payload, at_attachment, at_schema] = starts;
+    then(unsafe {
+        [
+            core::slice::from_raw_parts(at_payload, payload.len()),
+            core::slice::from_raw_parts(at_attachment, attachment.len()),
+            core::slice::from_raw_parts(at_schema, schema.len()),
+        ]
+    });
     drop(block);
     true
 }
