@@ -1,0 +1,141 @@
+# Test fixtures: a test provides what it needs, and the lanes use the same door
+
+Status: steps A to D are in place for the zenoh-pico oracle and the zenohd routers. Step E (choosing
+less than a lane) is a design, below, with nothing of it built yet.
+
+## The defect
+
+A test that talks to a foreign implementation found it at a path of the tree and, when nothing was
+there, panicked with a step for someone else to run ("run scripts/build-zenoh-pico-cli.sh first",
+"storage-manager plugin missing ... run scripts/build-zenohd.sh"). The lane that owned the test
+built the artifact in a step of its own, or declined when the step had not run. That had three
+consequences:
+
+1. One test could not be run by name. Checking six Layer E tests meant running the whole lane.
+2. A product built from the same inputs was built again in each worktree and each bx slot.
+   `scripts/mcu-speed.sh` refused with "no zenohd at <worktree>/target/zenohd/zenohd" even though
+   another worktree of the same machine held that router at the pin.
+3. A subagent may not run a lane. So a test that could not provide its own artifact could not be
+   judged outside a lane by anyone, and a lane run on a machine without the artifact declined and
+   passed having run nothing. `run-ci.sh` now ends such a run on exit 5 (`lane_decline_read.py`,
+   `NOWORK_EXIT`). The fixture structure removes the decline itself.
+
+## The structure (textbook: Bazel `data` dependencies, a content-addressed store)
+
+- **A. Declaration.** `scripts/lib/fixtures.toml` names each fixture and gives:
+  - its recipe;
+  - the inputs that decide what the recipe makes: tracked files, submodule source states, the tools
+    it runs, and the variables it reads;
+  - the tree paths its consumers read.
+
+  It reuses the existing stores rather than stating their keys a second time. The zenohd routers
+  are declared with `store = "oracle"`: `scripts/lib/oracle_store.py` keys them (pinned version,
+  digest of `build-zenohd.sh`), builds them under its lock, and copies them into the tree.
+- **B. Content-addressed store.** A fixture kept by this program lives at
+  `<oracle store>/fixtures/<name>/<key>/`. The key is the sha256 of a manifest of its inputs, so
+  every worktree and every bx slot of a machine shares it (`bx.toml` `[view] shared`).
+  - An entry is built **in place** under a lock of its key, by the recipe run with
+    `WZ_ARTIFACT_ROOT` at the entry. It is built in place because a CMake build records its own
+    absolute paths.
+  - An entry is read only once its marker holds the key. The marker is written last, so an
+    unfinished build is started over.
+  - Its products are linked into the tree, at the artifact root, at the paths the consumers
+    already read.
+- **C. A test asks.** `wz_codegen_build::ensure_fixture(name)` runs
+  `python3 scripts/lib/fixtures.py ensure <name>` once per process and name. Every resolver of a
+  fixture's product calls it first. A fixture that cannot be made fails the test with the reason;
+  it is never a skip.
+- **D. A lane asks through the same program.**
+  - `run-ci.sh` calls `_runci_fixture` at the head of each lane that reads a fixture, and
+    `_runci_zenohd_fixture` where a variable may name the caller's own router.
+  - A product still absent after that is a failure (`_pico_fixture_lacks`,
+    `_zenohd_fixture_lacks`), not a decline.
+  - `build-zenoh-pico-cli.sh` and `install-mbedtls.sh` hand a direct call to the store, so no
+    caller can write through a link into an entry that other trees read.
+
+## Inventory
+
+| Fixture | Kept by | Recipe and inputs | Products | Read by |
+|---|---|---|---|---|
+| `zenoh-pico` | fixture store | `build-zenoh-pico-cli.sh`, `install-mbedtls.sh`, `vendored-oracle.sh`, `artifact-root.sh`; `vendor/zenoh-pico` state; cc, cmake, tar; CC, CFLAGS, LDFLAGS | `target/zenoh-pico-cli{,-mcdecl,-reth,-nofrag}`, `target/zenoh-pico-build{,-st,-default,-local,-mcdecl,-reth,-nofrag,-integration}`, `target/mbedtls` | the pico resolvers of wz-integration-tests, `zenoh_pico_build_root` and `mbedtls_prefix` (wz-codegen-build); lanes C1bp, C1cc, C1cd, C1co, Epico, Ewire, Ero, E, E2, E5, E6*, E7*, E8*, E9 to E15, M, Z, the link-QoS lane |
+| `zenohd` | oracle store | `build-zenohd.sh` with `oracle_store.py`, `oracle_pin_gate.py`, `ensure_zenohd_at_pin.py`, `upstream_release_distance.py`, `upstream_releases.json` | `target/zenohd/zenohd`, plus the plugins and examples a source build installs beside it | `zenohd_binary`, the example and plugin resolvers, the capi-c example resolvers; lanes Ewirez, M, Z, E5z, C1cd, Qa, Qza, Qzp; `mcu-speed.sh` |
+| `zenohd-unixpipe`, `-vsock`, `-shm`, `-stats` | oracle store | the same, with `ZENOHD_<VARIANT>=1` | `target/zenohd-<variant>/zenohd` | their resolvers; Layer Z legs. vsock declines only on a host without `vsock_loopback` |
+| sce-codegen | oracle store (`sce_codegen_store_entry`) | `build-sce.sh` | the store entry | codegen build scripts; already per machine |
+| RocksDB engine | `rocksdb_engine.py` store | `build-rocksdb-engine.sh` | the store entry | the non-default test legs; already per machine |
+| zenoh-c | not yet a fixture | `install-zenoh-c.sh` (`WZ_ZENOH_C_PREFIX`, examples dir) | a prefix outside the tree | C1cc, C1cd: still decline on absence |
+| wz-ap-demo and the example cdylibs | cargo | `cargo build -p ...` with per-lane features | `crates/target/<profile>/...` | `wz_ap_demo_binary` panics "run cargo build first"; `built_fixture.rs` builds its own |
+
+## What is left, in order
+
+1. **The shared-memory router in the Rust tests.** `zenohd_shm_binary` and
+   `zenoh_shm_example_binary` return `None`, and 36 call sites skip, unless
+   `WZ_ZENOHD_SHM_REQUIRE` is set. The fixture `zenohd-shm` is declared. The resolvers should
+   ask for it and return a path, and the call sites should lose their skip.
+2. **zenoh-c** as a fixture of the fixture store, keyed by its pinned release and checksum. This
+   removes the C1cc and C1cd declines.
+3. **Binaries cargo builds** (wz-ap-demo with a lane's feature set, the e2e helpers). These are a
+   fixture kind of their own: the recipe is a cargo build of the crate with the lane's feature set, and the key
+   is cargo's own fingerprint, so the store is cargo's target directory. The helper runs the build
+   itself, as `built_fixture.rs` does, instead of naming the command in a panic.
+4. **Decline classes.** Every `_runci_skip` and `_*_unavailable` gets one of two classes:
+   - environment: hardware, a kernel module, a privilege, a host tool of the machine;
+   - unprovisioned: something the tree can build.
+
+   `lane_decline_read.py --audit` (the static gate) then allows only the environment class, each
+   with its reason. An unprovisioned decline is a fixture that has not been declared yet.
+
+## E. Choosing less than a lane (design)
+
+### Today's unit
+
+`verify-once.sh` runs the units of `bx --checks ci` whose digest D(L, t) moved
+(`lane_digest.py`). The digest covers:
+- the lane's spec;
+- its environment;
+- every input the dispatch analysis attributes to the lane.
+
+`wz-plan` is the Rust port of that planner, and `wz-plan parity` holds the two equal. The smallest
+thing judged is a lane, so a change that one test reads runs every test of its lane.
+
+### The finer unit
+
+A test unit is (crate, test target, test name, form), where the form is the feature set and the
+lane environment the lane runs it in. Its digest is
+
+    T(u, t) = H(form, toolchain, C(target, t), Ffile(u, t), K(u, t))
+
+- **C(target, t)** is the compile closure of the test target: the files rustc read, which is the
+  dep-info rustc already writes (`target/<profile>/deps/*.d`), not a hand-kept list. The closure
+  is shared by every test of the target.
+- **Ffile(u, t)** is the module file the test is defined in. `tests/it` is one binary with a
+  module per file, so a change to one test file moves only the tests of that file, while a change
+  to the library moves all of them.
+- **K(u, t)** is the keys of the fixtures the test asks for: `fixtures.py key <name>` for this
+  store, and the oracle store's key for the routers. The tests that ask for a fixture are found the
+  way `crossimpl_corpus.py` finds foreign artifacts: by the named resolvers a test calls, which is
+  why every resolver goes through `ensure_fixture`.
+- **Runtime-read files.** A file a test opens at run time by path is not in dep-info. Like a Bazel
+  `data` dependency, it is declared. A static gate holds each runtime path a test names (the
+  `checkout_root().join(...)` and `artifact(...)` calls) to a declaration, and refuses the
+  undeclared one.
+
+### How it fits the current pieces
+
+- **lane_digest.py.** A lane whose spec runs `cargo test` with a name filter (the `wz_test_args`
+  legs of `run-ci.sh`) is split into its test units. The lane's digest is then the set of
+  T(u, t), plus the digest of whatever else the lane does (builds, scripts), so a lane with no test
+  legs keeps today's D(L, t). `select` returns test units as well as lanes; `plan_for_paths`
+  answers "which tests does this path move".
+- **gate_ledger.py receipts.** These are kept per test unit, under T(u, t). A lane is passed at t
+  when every unit of it has a pass at its digest and its non-test part has a pass at its own digest.
+  A decline is a unit with no pass, so the rule that a lane which ran nothing is not a pass carries
+  over unchanged.
+- **verify-once.sh.** It runs only the moved units: `cargo test -p <crate> --test <target>
+  <name> --exact`, one call per target, all moved names together, inside the lane's form. A
+  lane's setup (its fixtures, its demo builds) runs once for its moved units. `--only-red` becomes
+  "the units whose latest verdict at their digest is a failure".
+- **wz-plan.** It ports the same split, and parity covers the unit list and T(u, t).
+
+The dep-info closure is an over-approximation of what a test reads, which is safe: it can run a
+test that did not need to run, never skip one that did. The one under-approximation is the
+runtime-read file, which is why it has to be declared and gated before E is turned on.
