@@ -524,8 +524,9 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # A capability whose code acts only where a config or an endpoint the program writes asks for it is
 # a door of the release beside the `zext_*` ones: it changes nothing a session of zenoh-pico's
 # default does until asked, as a door changes nothing until called. `config-limits` (a config's
-# limits key), `multicast-locator-keys` (an endpoint's keys) and `udp-listen` (a `udp/` listen
-# endpoint) are such, and so is `tx-expiry-run`, held as a door since before the release carried
+# limits key), `multicast-locator-keys` (an endpoint's keys), `udp-listen` (a `udp/` listen
+# endpoint) and `serialize-quota` (a quota the process's runtime limits state, through
+# `zext_runtime_limits_apply_document`; it exports nothing) are such, and so is `tx-expiry-run`, held as a door since before the release carried
 # a behaviour, whose run only the `tx-expiry-keeps-session` policy asks for; their rows state no
 # budget until the owner approves one. A behaviour is wz's own behaviour of
 # every session, carried in the release and off, as zenoh-pico's session behaves, until a session's
@@ -548,7 +549,7 @@ RELEASE_DOORS = (
     "open-declared", "placed-channels",
     "proto-text", "publication-options", "publish-retry", "publisher-settings", "redeclare",
     "remote-declaration-watch", "replay-cache", "resource-snapshot", "segment-sender",
-    "session-groups", "session-memory", "session-step", "shared-key-ids", "supervision", "switch-doors", "time-base",
+    "serialize-quota", "session-groups", "session-memory", "session-step", "shared-key-ids", "supervision", "switch-doors", "time-base",
     "tls-mbedtls", "token-state", "transfer-receiver", "transfer-sender", "tx-expiry-run",
     "udp-listen",
 )

@@ -583,6 +583,7 @@ build without it does; `why` is what the behaviour does once on.
 | `multicast-locator-keys` | 2548 |  | on | read only from the `#ttl=`, `#bind=` and `#dscp=` of a group endpoint the program writes, which zenoh-pico's link refuses |
 | `multicast-beside-unicast` | 2733 |  | on | acts only for a config that names a group beside a unicast endpoint, or a second group, which zenoh-pico's session refuses; the release carries it with `session-groups` |
 | `udp-listen` | 2622 |  | on | opens a socket only for a `udp/` listen endpoint the program states, which zenoh-pico's link refuses |
+| `serialize-quota` | 1992 |  | on | a serializer refuses a value only once the process's runtime limits state `SERIALIZE_QUOTA_BYTES`, which zenoh-pico's never does; it exports nothing of its own |
 | `tx-expiry-run` | 2360 | `tx-expiry-keeps-session`, `off` | on | closes a session only under the policy `tx-expiry-keeps-session`, whose default `off` keeps no expiry |
 | `accept-cookie` | 2652 | `handshake-cookie`, `fixed` | carried | `stateless`: the InitAck a peer reads carries a sealed cookie, where zenoh-pico's carries an empty one; at `fixed` each accept is held by its link's session until the OpenSyn and the InitAck carries the configured cookie, empty unless a config states one |
 | `accept-pending-close` | 2446 | `accept-pending-close`, `off` | carried | a connection that arrives while as many handshakes are under way as `accept_pending` admits is taken and closed at once, as zenoh's sessions close it, where zenoh-pico's accept task leaves it waiting on its port |
