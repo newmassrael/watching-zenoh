@@ -10186,9 +10186,13 @@ layer_c1av_cargo_test_ext_pubsub_advanced_history() {
 # the keepalive -> unknown-member-GET recovery, needing pubsub-allow-loop); then
 # clippy-gates both crates' surface + validates the wz facade forward target.
 layer_c1aw_cargo_test_ext_pubsub_group_membership() {
-    _runci_guarded_test "C1aw group_membership" \
+    _c1aw_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1aw || return 1
+    _runci_leg group-membership -- _runci_guarded_test "C1aw group_membership" \
         cargo test -p wz-session-core --features ext-pubsub-group-membership \
-        --lib group_membership --quiet || return 1
+        --lib group_membership --quiet
     # This lane carries no `query-consolidation`, so
     # `the_member_query_pin_keeps_every_answer_on_one_key` passes here without
     # discriminating; C1at's query-consolidation leg grades it.
@@ -10199,46 +10203,46 @@ layer_c1aw_cargo_test_ext_pubsub_group_membership() {
     # The `group` filter also selects
     # `link_interfaces::tests::a_group_link_is_on_the_interface_it_was_joined_on`, a
     # multicast-link witness, in every leg below that filters on `group`.
-    _runci_guarded_test "C1aw group" \
+    _runci_leg group -- _runci_guarded_test "C1aw group" \
         cargo test -p wz-runtime-tokio --features ext-pubsub-group-membership,pubsub-allow-loop \
-        --lib group --quiet || return 1
+        --lib group --quiet
     # R2557 — the SAME seven cases with `query-consolidation` ON, which is the
     # only configuration in which the member-query pin can be discriminated.
     # Without this leg the new witness would run only in the feature-off build,
     # where it passes because nothing consolidates — a test green by not being
     # asked the question. The pin's control probe (drop it, `Latest` collapses
     # the two answers, 3 members become 2) reds HERE and nowhere else.
-    _runci_guarded_test "C1aw group (query-consolidation)" \
+    _runci_leg group-query-consolidation -- _runci_guarded_test "C1aw group (query-consolidation)" \
         cargo test -p wz-runtime-tokio \
         --features ext-pubsub-group-membership,query-consolidation,pubsub-allow-loop,query-get \
-        --lib group --quiet || return 1
+        --lib group --quiet
     # R2622 — the same cases with `pubsub-qos` ON, the only configuration in
     # which the event-priority witness is asked its question. Without this leg
     # both of its qos assertions are `#[cfg]`-compiled away and the witness is
     # green for not having been asked -- the shape the R2557 comment above
     # names, and the shape the control for this round (attach the byte
     # unconditionally) reds in. It reds HERE and nowhere else.
-    _runci_guarded_test "C1aw group (pubsub-qos)" \
+    _runci_leg group-pubsub-qos -- _runci_guarded_test "C1aw group (pubsub-qos)" \
         cargo test -p wz-runtime-tokio \
         --features ext-pubsub-group-membership,pubsub-qos,pubsub-allow-loop \
-        --lib group --quiet || return 1
-    (cd crates \
-        && cargo clippy -p wz-session-core \
-            --features ext-pubsub-group-membership --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets \
-            --features ext-pubsub-group-membership,pubsub-allow-loop \
-            --quiet -- -D warnings \
-        && cargo build -p wz --features ext-pubsub-group-membership --quiet \
-        `# R311y445-review (REVIEWER 3, DEFECT 1) — the demo's` \
-        `# --features group arm had NO -D warnings gate anywhere: Layer C2 is` \
-        `# clippy --workspace at DEFAULT features, and the only place group` \
-        `# reached wz-ap-demo was the Layer Z build, which sits past that lane's` \
-        `# zenohd / pico presence guards and so does not even COMPILE it on a box` \
-        `# without the foreign binaries. This is the same hole R311y443-review` \
-        `# closed for --features advanced by moving its clippy into C1aq. Clippy` \
-        `# needs no external binary, so it belongs in a lane that never skips.` \
-        && cargo clippy -p wz-ap-demo --all-targets --features group \
-            --quiet -- -D warnings)
+        --lib group --quiet
+    _runci_leg clippy-session-core.ext-pubsub-group-membership -- \
+        _c1aw_cargo clippy -p wz-session-core --features ext-pubsub-group-membership --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.ext-pubsub-group-membership.pubsub-allow-loop -- \
+        _c1aw_cargo clippy -p wz-runtime-tokio --all-targets --features ext-pubsub-group-membership,pubsub-allow-loop --quiet -- -D warnings
+    _runci_leg build-wz.ext-pubsub-group-membership -- \
+        _c1aw_cargo build -p wz --features ext-pubsub-group-membership --quiet
+    # R311y445-review (REVIEWER 3, DEFECT 1) — the demo's
+    # --features group arm had NO -D warnings gate anywhere: Layer C2 is
+    # clippy --workspace at DEFAULT features, and the only place group
+    # reached wz-ap-demo was the Layer Z build, which sits past that lane's
+    # zenohd / pico presence guards and so does not even COMPILE it on a box
+    # without the foreign binaries. This is the same hole R311y443-review
+    # closed for --features advanced by moving its clippy into C1aq. Clippy
+    # needs no external binary, so it belongs in a lane that never skips.
+    _runci_leg clippy-ap-demo-alltargets.group -- \
+        _c1aw_cargo clippy -p wz-ap-demo --all-targets --features group --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1w — routing-accept: multi-peer accept_loop unit + clippy ─
