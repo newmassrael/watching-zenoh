@@ -148,3 +148,13 @@ One pass over the ring per message, each fact found once:
 A message then takes the ring's hold four times, not ten. Steps 1 and 2 are one commit (they share
 the ring's new operations and the stream link's two holds), measured with `put,declare-sub,get`
 against the tip before it; 3 is designed after.
+
+### 6.4 The cells that judge it
+
+Host instructions per operation (`scripts/pico-compare.sh opprofile`) for put, the declarations and
+get, and the MCU's put (the mps2-an385 execution trace of the speed matrix,
+`docs/mcu-speed-matrix.md`): there W runs 10,790 instructions a put against P's 8,596, its network
+stack and driver within ten of P's, the difference in the library (the wz crates about 3,550 against
+zenoh-pico's 1,157, its heap's 310 and the system library's 593). The put crosses twelve layers on
+W, from the publisher's write to the link's send of the slot, each 60 to 310 instructions; step 3
+reads them against that trace as well as the host's.
