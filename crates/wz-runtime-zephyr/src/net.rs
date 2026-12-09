@@ -1076,8 +1076,10 @@ fn board_address(group: &SocketAddr) -> Option<IpAddr> {
 
 /// `group` as a socket bound at `bound` joined it: on the port the socket was given, which a group
 /// named on port 0 learns only from the bind.
-fn joined_group(group: SocketAddr, bound: SocketAddr) -> SocketAddr {
-    SocketAddr::new(group.ip(), bound.port())
+/// An IPv6 group keeps its scope, the interface it was named on.
+fn joined_group(mut group: SocketAddr, bound: SocketAddr) -> SocketAddr {
+    group.set_port(bound.port());
+    group
 }
 
 /// The source every datagram this member sends to `group` carries: its one socket is bound to the
@@ -1125,7 +1127,8 @@ mod tests {
     }
 
     /// A group named on port 0 is joined on the port its wildcard socket was given, and so is
-    /// the source its member's datagrams carry; a group named on its port keeps it. The CONTROL
+    /// the source its member's datagrams carry; a group named on its port keeps it, and an IPv6
+    /// group its scope. The CONTROL
     /// is the group named on its port. Turned red by a group read as named (`joined_group`),
     /// which labels the group and its source on port 0.
     #[test]
@@ -1148,6 +1151,31 @@ mod tests {
             on_port,
             "CONTROL: named on its port"
         );
+        // An IPv6 group named on an interface's scope keeps it; the source is the board's IPv6
+        // address on the bound port, and an IPv4 board address names none.
+        let scoped = SocketAddr::V6(core::net::SocketAddrV6::new(
+            Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1),
+            0,
+            0,
+            2,
+        ));
+        let bound_v6 = SocketAddr::from((Ipv6Addr::UNSPECIFIED, 40_124));
+        let joined_v6 = joined_group(scoped, bound_v6);
+        assert_eq!(
+            joined_v6,
+            SocketAddr::V6(core::net::SocketAddrV6::new(
+                Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1),
+                40_124,
+                0,
+                2,
+            ))
+        );
+        let board_v6 = IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 5));
+        assert_eq!(
+            own_source(Some(board_v6), joined_v6),
+            Some(SocketAddr::new(board_v6, 40_124))
+        );
+        assert_eq!(own_source(Some(board), joined_v6), None);
     }
 
     /// Whether a stack of `S` opens IPv6 sockets, through a function so that the assertion is on
