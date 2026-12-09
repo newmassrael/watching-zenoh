@@ -38,10 +38,12 @@ SHT_DYNAMIC = 6
 SHT_PROGBITS = 1
 SHT_STRTAB = 3
 SHT_GNU_VERNEED = 0x6FFFFFFE
+SHT_GNU_VERSYM = 0x6FFFFFFF
 SHT_DYNSYM = 11
 SHT_RELA = 4
 SHT_REL = 9
 SHN_UNDEF = 0
+STB_WEAK = 2
 SHF_ALLOC = 0x2
 SHF_EXECINSTR = 0x4
 
@@ -520,11 +522,13 @@ def build_test_elf(
     order: str = "<",
     machine: int = 183,
     dynamic: bool | None = None,
-    symbols: list[tuple[str, bool, bool]] | None = None,
+    symbols: list[tuple] | None = None,
 ) -> bytes:
     """A test ELF: notes as (section, owner, type, desc), a dynamic section when any of its fields is
     given (or `dynamic=True`), an interpreter, version needs as (file, [tags]) and dynamic symbols
-    as (name, defined, bound by a relocation)."""
+    as (name, defined, bound by a relocation), or as (name, defined, bound by a relocation, the
+    version tag it is bound to or None, weak), which gives the file its symbol versions
+    (`.gnu.version`)."""
     parts: list[tuple[str, int, bytes, str | None]] = []
     for section, owner, kind, desc in notes_ or []:
         parts.append((section, SHT_NOTE, note_blob(owner, kind, desc, order), None))
@@ -555,19 +559,28 @@ def build_test_elf(
         entries += struct.pack(fmt, DT_NULL, 0)
         vn = b""
         files = verneed or []
+        # Each tag's version index, the one a symbol bound to it carries in `.gnu.version`.
+        version_index: dict[str, int] = {}
         for fi, (lib, tags) in enumerate(files):
             nxt = 16 + 16 * len(tags) if fi + 1 < len(files) else 0
             vn += struct.pack(order + "HHIII", 1, len(tags), intern(lib), 16, nxt)
             for ti, tag in enumerate(tags):
                 anext = 16 if ti + 1 < len(tags) else 0
-                vn += struct.pack(order + "IHHII", 0, 0, 2 + ti, intern(tag), anext)
+                version_index.setdefault(tag, 2 + len(version_index))
+                vn += struct.pack(order + "IHHII", 0, 0, version_index[tag], intern(tag), anext)
         sym_layout = order + ("IBBHQQ" if cls == 64 else "IIIBBH")
         syms = struct.pack(sym_layout, *([0] * 6))
         relocs = b""
-        for index, (name, defined, relocated) in enumerate(symbols or [], start=1):
+        versioned = any(len(symbol) > 3 for symbol in symbols or [])
+        versym = struct.pack(order + "H", 0)  # the null symbol is local
+        for index, symbol in enumerate(symbols or [], start=1):
+            name, defined, relocated = symbol[:3]
+            tag, weak = (symbol[3], symbol[4]) if len(symbol) > 3 else (None, False)
             shndx = 1 if defined else SHN_UNDEF
-            fields = (intern(name), 0x12, 0, shndx, 0, 0) if cls == 64 else (intern(name), 0, 0, 0x12, 0, shndx)
+            info = (STB_WEAK if weak else 1) << 4 | 2  # a weak or global function
+            fields = (intern(name), info, 0, shndx, 0, 0) if cls == 64 else (intern(name), 0, 0, info, 0, shndx)
             syms += struct.pack(sym_layout, *fields)
+            versym += struct.pack(order + "H", version_index[tag] if tag else 1)
             if relocated:  # a GLOB_DAT slot (type 6), as a call through the GOT has
                 relocs += (struct.pack(order + "QQq", 0, index << 32 | 6, 0) if cls == 64
                            else struct.pack(order + "IIi", 0, index << 8 | 6, 0))
@@ -578,6 +591,8 @@ def build_test_elf(
         if symbols:
             parts.append((".dynsym", SHT_DYNSYM, syms, ".dynstr"))
             parts.append((".rela.dyn", SHT_RELA, relocs, ".dynsym"))
+            if versioned:
+                parts.append((".gnu.version", SHT_GNU_VERSYM, versym, ".dynsym"))
     return build_elf(parts, cls, order, machine)
 
 
@@ -669,6 +684,22 @@ def _selftest() -> int:
                imported_symbols(with_syms) == ["getifaddrs", "socket"])
     expect("a file with no dynamic symbol table imports nothing",
            imported_symbols(build_test_elf(needed=["libc.so.6"])) == [])
+    for cls, order in ((64, "<"), (32, "<"), (64, ">"), (32, ">")):
+        mixed = build_test_elf(needed=["libc.so.6"], verneed=[("libc.so.6", ["GLIBC_2.2.5", "GLIBC_2.34"])],
+                               cls=cls, order=order,
+                               symbols=[("memcpy", False, True, "GLIBC_2.2.5", False),
+                                        ("_critical_section_1_0_acquire", False, False, None, False),
+                                        ("__gmon_start__", False, True, None, True),
+                                        ("wz_export", True, True, None, False),
+                                        ("an_unbound_call", False, True, None, False)])
+        expect(f"the {cls}-bit {order} file leaves unbound its strong undefined symbols no version "
+               "names, a slot or none, and not a versioned, weak or defined one",
+               unbound_imports(mixed) == ["_critical_section_1_0_acquire", "an_unbound_call"])
+    expect("a file with no symbol versions leaves every strong undefined symbol unbound",
+           unbound_imports(build_test_elf(needed=["libc.so.6"], symbols=[("socket", False, True)]))
+           == ["socket"])
+    expect("a file with no dynamic symbol table leaves nothing unbound",
+           unbound_imports(build_test_elf(needed=["libc.so.6"])) == [])
     code = bytearray(build_elf([(".text", SHT_PROGBITS, b"\x90" * 8, None),
                                 (".data", SHT_PROGBITS, b"\x01", None)], machine=62))
     shoff = struct.unpack_from("<Q", code, 0x28)[0]

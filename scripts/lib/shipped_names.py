@@ -776,6 +776,18 @@ def selftest() -> int:
     expect("an ELF with a symbol table and a debug section is two findings, one without them none",
            len(elf_found) == 2 and ".symtab" in elf_found[0] and ".debug_info" in elf_found[1]
            and elf_findings(stripped) == [] and elf_findings(b"MZ\x90\x00") == [])
+    leaves = elf_facts.build_test_elf(needed=["libc.so.6"], verneed=[("libc.so.6", ["GLIBC_2.2.5"])],
+                                      symbols=[("memcpy", False, True, "GLIBC_2.2.5", False),
+                                               ("_critical_section_1_0_release", False, False, None, False),
+                                               ("__gmon_start__", False, True, None, True)])
+    bound = elf_facts.build_test_elf(needed=["libc.so.6"], verneed=[("libc.so.6", ["GLIBC_2.2.5"])],
+                                     symbols=[("memcpy", False, True, "GLIBC_2.2.5", False),
+                                              ("__gmon_start__", False, True, None, True)])
+    expect("a strong undefined symbol no needed library's version names is a finding, and a "
+           "versioned or weak one is not",
+           import_findings(leaves) == [IMPORT_KIND + ": '_critical_section_1_0_release'"]
+           and import_findings(bound) == [] and import_findings(b"MZ\x90\x00") == []
+           and any(IMPORT_KIND in finding for finding in elf_findings(leaves)))
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
         (root / "own").mkdir()
