@@ -108,6 +108,7 @@ async fn a_foreign_scout_is_answered_with_wzs_hello_unicast_to_the_asker() {
     if enter_network(
         "multicast-loopback",
         &libtest_name!(a_foreign_scout_is_answered_with_wzs_hello_unicast_to_the_asker),
+        &[],
     ) == NetworkRun::RanInChild
     {
         return;
@@ -210,6 +211,7 @@ async fn the_hello_leaves_the_interface_nearest_the_asker() {
     if enter_network(
         "multicast-loopback",
         &libtest_name!(the_hello_leaves_the_interface_nearest_the_asker),
+        &[],
     ) == NetworkRun::RanInChild
     {
         return;
@@ -295,6 +297,7 @@ async fn a_scout_for_a_role_wz_does_not_have_gets_no_hello() {
     if enter_network(
         "multicast-loopback",
         &libtest_name!(a_scout_for_a_role_wz_does_not_have_gets_no_hello),
+        &[],
     ) == NetworkRun::RanInChild
     {
         return;

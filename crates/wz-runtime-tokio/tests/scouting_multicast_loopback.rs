@@ -183,6 +183,7 @@ async fn scout_discovers_peer_locator_over_multicast() {
     if enter_network(
         "multicast-loopback",
         &libtest_name!(scout_discovers_peer_locator_over_multicast),
+        &[],
     ) == NetworkRun::RanInChild
     {
         return;
@@ -273,6 +274,7 @@ async fn a_scouter_told_to_use_another_group_joins_that_group_and_only_that_grou
     if enter_network(
         "multicast-loopback",
         &libtest_name!(a_scouter_told_to_use_another_group_joins_that_group_and_only_that_group),
+        &[],
     ) == NetworkRun::RanInChild
     {
         return;
@@ -370,6 +372,7 @@ async fn every_datagram_from_a_real_group_lands_in_exactly_one_accumulator() {
     if enter_network(
         "multicast-loopback",
         &libtest_name!(every_datagram_from_a_real_group_lands_in_exactly_one_accumulator),
+        &[],
     ) == NetworkRun::RanInChild
     {
         return;
@@ -484,6 +487,7 @@ async fn an_empty_answer_from_the_group_does_not_end_an_exit_on_first_window() {
     if enter_network(
         "multicast-loopback",
         &libtest_name!(an_empty_answer_from_the_group_does_not_end_an_exit_on_first_window),
+        &[],
     ) == NetworkRun::RanInChild
     {
         return;
@@ -644,6 +648,7 @@ mod round2 {
         if enter_network(
             "multicast-loopback",
             &libtest_name!(active_scout_then_open_reaches_established),
+            &[],
         ) == NetworkRun::RanInChild
         {
             return;
@@ -787,6 +792,7 @@ mod round3_tls {
         if enter_network(
             "multicast-loopback",
             &libtest_name!(active_scout_then_open_over_tls_reaches_established),
+            &[],
         ) == NetworkRun::RanInChild
         {
             return;

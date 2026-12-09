@@ -20,34 +20,17 @@
 //! question an operator actually asks — *"I moved the group on both boxes; do
 //! they still find each other?"* — had no lane at all. That is item 225.
 //!
-//! ## ⛔ Why a group-only probe cannot answer it (the second test here)
+//! ## The group is the axis that isolates a scouting socket (the second test here)
 //!
-//! The obvious probe is "move the group and see if the stranger goes quiet".
-//! On Linux it does not, and a test built that way reports success for the very
-//! defect it exists to catch. `IP_MULTICAST_ALL` (ip(7), default 1) delivers to
-//! a WILDCARD-bound socket every group joined *globally on the host*, not the
-//! groups that socket itself joined. wz binds `0.0.0.0:port`
-//! (`lib.rs` `bind_multicast`) and so does zenoh
-//! (`io/zenoh-links/zenoh-link-udp/src/multicast.rs:308-312`), and NEITHER sets
-//! `IP_MULTICAST_ALL` — so this is upstream-faithful behaviour, not a wz defect,
-//! and the fix is emphatically NOT to diverge by clearing the option.
-//!
-//! ⚠ The precondition matters and the register entry omitted it: the leak needs
-//! a CO-JOINER — some socket on the host holding the other group on that port.
-//! Measured 2026-08-27 on this machine, all three arms:
-//!
-//! | arrangement                                   | delivered |
-//! |-----------------------------------------------|-----------|
-//! | same port, other group, NO co-joiner          | no        |
-//! | same port, other group, co-joiner present     | **yes**   |
-//! | same port, other group, co-joiner + ALL=0     | no        |
-//!
-//! A loopback two-node lane is exactly the co-joiner case — the node that moved
-//! IS the socket holding the other group — which is why a group-only control
-//! passes there while proving nothing. **The PORT is the axis that isolates.**
-//! The second test below pins both halves of that so the vacuous probe cannot
-//! be rebuilt: moving only the group leaves the responder reachable, moving the
-//! port silences it.
+//! `IP_MULTICAST_ALL` (ip(7), default 1) delivers to a WILDCARD-bound socket every group joined
+//! on the host, not only the groups that socket joined, so on a wildcard bind a responder hears a
+//! Scout to another group whenever some socket of the host holds that group on the port (a
+//! co-joiner, which a loopback two-node lane always has). A scouting socket does not bind the
+//! wildcard on unix: it binds its group's address, as upstream's does
+//! (`zenoh/src/net/runtime/orchestrator.rs`, `bind_mcast_port`), so the kernel hands it only
+//! datagrams addressed to its group (`RxBind::Group`, R3126). The wildcard bind, and the leak
+//! with it, belongs to a multicast LINK. The second test asserts the scouting socket's property:
+//! a Scout to another group on a shared port is not heard, while one to its own group is.
 //!
 //! ## The third test — the `#join=` axis
 //!
@@ -256,6 +239,7 @@ async fn two_nodes_moved_onto_one_socket_find_each_other_and_a_lone_mover_finds_
         &libtest_name!(
             two_nodes_moved_onto_one_socket_find_each_other_and_a_lone_mover_finds_nothing
         ),
+        &[],
     ) == NetworkRun::RanInChild
     {
         return;
@@ -279,34 +263,33 @@ async fn two_nodes_moved_onto_one_socket_find_each_other_and_a_lone_mover_finds_
     );
 }
 
-/// ⛔ THE DAMAGED PROBE, MADE EXECUTABLE — item 225's core.
+/// What a scouting socket hears on a port it shares: its own group, and no other.
 ///
-/// This is not a wz behaviour under test; it is a TEST-DESIGN fact pinned so the
-/// vacuous probe cannot be written again. See the module doc for the mechanism
-/// and the three-arm measurement behind it.
+/// This test asserts that a Scout sent to another group on the same port does not reach a
+/// scouting responder, even while another socket of the host holds that group there.
+/// A scouting socket binds the group address on unix (`RxBind::Group`, R3126), so the kernel
+/// hands it only datagrams addressed to its group; the wildcard bind, under which
+/// `IP_MULTICAST_ALL` would hand it every group the host holds, is the multicast LINK's.
 ///
-///   ARM 1 — group moved, port SHARED, co-joiner present -> still answers.
-///           A control built on the group alone would pass here on a node that
-///           honoured nothing, which is what makes it vacuous.
-///   ARM 2 — group AND port moved                        -> silent.
-///           The same arrangement one axis further, showing the witness CAN
-///           produce a negative — without which ARM 1 would just be a test that
-///           always sees an answer.
+///   ARM 1 — group moved, port SHARED, co-joiner present -> silent.
+///   ARM 2 — the same responder, asked on its own group  -> answers.
+///           The control that the silence of ARM 1 is the bind's and not a responder
+///           that answers nothing.
+///   ARM 3 — group AND port moved                        -> silent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
-async fn moving_only_the_group_leaves_a_responder_reachable_but_moving_the_port_does_not() {
+async fn a_scouting_socket_hears_its_own_group_and_not_another_on_a_shared_port() {
     if enter_network(
         "multicast-loopback",
-        &libtest_name!(
-            moving_only_the_group_leaves_a_responder_reachable_but_moving_the_port_does_not
-        ),
+        &libtest_name!(a_scouting_socket_hears_its_own_group_and_not_another_on_a_shared_port),
+        &[],
     ) == NetworkRun::RanInChild
     {
         return;
     }
     // ── ARM 1: the group differs, the port does not. ──
-    // Held in a binding, not `_`: dropping it drops the membership, and the leak
-    // it creates is the entire point of the arm.
+    // Held in a binding, not `_`: dropping it drops the membership the arm needs the host
+    // to hold.
     let _mover = co_joiner(MOVED_GROUP, B_SHARED_PORT).await;
     let mut stranger =
         ScoutingResponder::new(co_joiner(HOME_GROUP, B_SHARED_PORT).await, wz_identity());
@@ -318,17 +301,37 @@ async fn moving_only_the_group_leaves_a_responder_reachable_but_moving_the_port_
         )
         .await
         .expect("scout the MOVED group");
+    let heard = timeout(Duration::from_secs(2), stranger.answer_next()).await;
+    // On a platform whose scouting socket binds the wildcard (not unix), the property is the
+    // platform's per-socket membership; the assertion is the same.
+    assert!(
+        heard.is_err(),
+        "a scouting responder on {HOME_GROUP}:{B_SHARED_PORT} answered a Scout sent to \
+         {MOVED_GROUP}, a group it never joined, because another socket of the host holds \
+         that group on the port: its socket is not bound to its own group, got {heard:?}"
+    );
 
+    // ── ARM 2: the same responder, asked on its own group. ──
+    asker
+        .send_to(
+            &scout_datagram(WHAT_ROUTER | WHAT_PEER),
+            (HOME_GROUP, B_SHARED_PORT),
+        )
+        .await
+        .expect("scout the HOME group");
     let step = timeout(Duration::from_secs(5), stranger.answer_next()).await;
     assert!(
         matches!(step, Ok(ResponderStep::Answered { .. })),
-        "a responder on {HOME_GROUP} did NOT answer a Scout sent to {MOVED_GROUP} on the \
-         shared port {B_SHARED_PORT}, got {step:?}. If this ever fails, IP_MULTICAST_ALL \
-         no longer holds here and a group-only control has BECOME meaningful — re-read \
-         the module doc before trusting one."
+        "a responder on {HOME_GROUP}:{B_SHARED_PORT} did not answer a Scout sent to its own \
+         group, so ARM 1's silence says nothing, got {step:?}"
+    );
+    assert_eq!(
+        stranger.answered(),
+        1,
+        "the responder must have answered the Scout on its own group and no other"
     );
 
-    // ── ARM 2: the port differs too. ──
+    // ── ARM 3: the port differs too. ──
     let _mover_b = co_joiner(MOVED_GROUP, B_MOVED_PORT).await;
     let mut stranger_b =
         ScoutingResponder::new(co_joiner(HOME_GROUP, B_HOME_PORT).await, wz_identity());
@@ -345,8 +348,7 @@ async fn moving_only_the_group_leaves_a_responder_reachable_but_moving_the_port_
     assert!(
         quiet.is_err(),
         "a responder on {HOME_GROUP}:{B_HOME_PORT} answered a Scout sent to \
-         {MOVED_GROUP}:{B_MOVED_PORT}, so the PORT did not isolate it either and this \
-         file's control axis is gone: got {quiet:?}"
+         {MOVED_GROUP}:{B_MOVED_PORT}, got {quiet:?}"
     );
     assert_eq!(
         stranger_b.answered(),
@@ -380,6 +382,7 @@ async fn a_responder_answers_on_an_extra_joined_group_and_only_because_it_joined
     if enter_network(
         "multicast-loopback",
         &libtest_name!(a_responder_answers_on_an_extra_joined_group_and_only_because_it_joined_it),
+        &[],
     ) == NetworkRun::RanInChild
     {
         return;

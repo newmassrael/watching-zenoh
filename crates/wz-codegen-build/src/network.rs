@@ -98,6 +98,9 @@ fn child_command(checkout: &Path, network: &str, exe: &Path, test: &str) -> Comm
 
 /// Run the calling test in `network`. `test` is the test's name as libtest knows it (spell it
 /// with [`crate::libtest_name!`]; a bare function name matches nothing in a merged executable).
+/// `fixtures` are the test fixtures the test reads ([`crate::ensure_fixture`]): they are made
+/// before the stack is, because a stack of its own has no route out, so a recipe that fetches
+/// could not run in it; inside, the test finds them made.
 ///
 /// Inside the network this returns [`NetworkRun::Here`]. Outside it, it runs the test in a child
 /// in a fresh stack and returns [`NetworkRun::RanInChild`] when the child ran it and it passed,
@@ -105,18 +108,21 @@ fn child_command(checkout: &Path, network: &str, exe: &Path, test: &str) -> Comm
 /// the test failed, skipped or ran nothing. The test returns on `RanInChild`:
 ///
 /// ```ignore
-/// if wz_codegen_build::enter_network("multicast-loopback", &wz_codegen_build::libtest_name!(this_test))
+/// if wz_codegen_build::enter_network("multicast-loopback", &wz_codegen_build::libtest_name!(this_test), &["zenohd"])
 ///     == wz_codegen_build::NetworkRun::RanInChild
 /// {
 ///     return;
 /// }
 /// ```
-pub fn enter_network(network: &str, test: &str) -> NetworkRun {
+pub fn enter_network(network: &str, test: &str, fixtures: &[&str]) -> NetworkRun {
     let current = std::env::var(NET_FIXTURE_ENV).ok();
     match placement(network, current.as_deref()) {
         Ok(NetworkRun::Here) => return NetworkRun::Here,
         Ok(NetworkRun::RanInChild) => {}
         Err(why) => panic!("{why}"),
+    }
+    for fixture in fixtures {
+        crate::ensure_fixture(fixture);
     }
     let exe = std::env::current_exe().expect("the path of this test binary");
     let mut command = child_command(&checkout_root(), network, &exe, test);

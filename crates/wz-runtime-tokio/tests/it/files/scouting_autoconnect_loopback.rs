@@ -322,6 +322,7 @@ async fn a_scouted_responder_the_policy_admits_is_dialed() {
     if enter_network(
         "multicast-loopback",
         &libtest_name!(a_scouted_responder_the_policy_admits_is_dialed),
+        &[],
     ) == NetworkRun::RanInChild
     {
         return;
@@ -366,6 +367,7 @@ async fn a_scouted_responder_the_policy_refuses_is_not_dialed() {
     if enter_network(
         "multicast-loopback",
         &libtest_name!(a_scouted_responder_the_policy_refuses_is_not_dialed),
+        &[],
     ) == NetworkRun::RanInChild
     {
         return;
