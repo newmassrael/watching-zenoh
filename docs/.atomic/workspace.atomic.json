@@ -5013,6 +5013,22 @@
         "Hosted reds left after this push get owners in the next round.",
         "Batch 34 lands lane by lane as queue items."
       ]
+    },
+    "Round 5018": {
+      "decision_summary": "- Read the MCU heap gap by owner: contract, movable, and the measure.\n- heap_peak alone misjudges; ram_bytes is proposed (owner to decide).",
+      "changes_bullets": [
+        "ad456e50da docs(mcu): the MCU heap over pico, by allocation site"
+      ],
+      "verification_bullets": [
+        "Document only; static gates passed. No build or measurement."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Owner ruling: at-open with structural rows, or on-use pools.",
+        "Alloc-trace measurement of the four images (doc section 6)."
+      ]
     }
   },
   "inventory_entries": {
