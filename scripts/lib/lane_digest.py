@@ -125,6 +125,11 @@ to HEAD and are anything `git rev-parse` reads.
   lanes that build its tests and no other. A file a kept file may name (a string literal, which
   is how `#[path]`, `include_str!` and `CARGO_MANIFEST_DIR` reach one, or a `mod`) and a file
   the lane names itself are read whole.
+  What the closure names outside its packages is an input too, read whole
+  (`lane_graph.named_reach`): every tracked file below a place a kept source's literal or a
+  dependency manifest's string may name, followed until nothing new is named. This is how the
+  generated sources an `include!` names under `out/`, and a build script a manifest names outside
+  its package, are in the key of every lane whose builds read them.
 
 The time, the machine's identity, the commit id and the branch are not in the key.
 
@@ -4392,6 +4397,11 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     # A file the lane names itself is read whole, whatever else builds it.
     views = {p: v for p, v in views.items() if p not in files}
     files |= built - dropped
+    # What the closure names outside its packages (an `include!` of a generated source, a build
+    # script a manifest names) is read as the build reads it.
+    named, named_links = lane_graph.named_reach(tree, ctx.spaces, built - dropped, views)
+    files |= named
+    links.update(named_links)
     # What nothing but the graph reads is listed by its being there.
     views.update({p: PRESENT for p in present - files})
     files |= present
@@ -7324,6 +7334,10 @@ def selftest() -> int:
         # Red if `named_reach` is left out: the generated file a dependency includes keeps the key.
         expect("a file the closure names outside its packages moves the build",
                bmoved({"gen/core.txt": "g2\n"}, app_call))
+        # Red if a lane's analysis leaves out what its builds' closure names outside its packages.
+        brevs.append(fx7.commit({"gen/core.txt": "g3\n"}))
+        expect("a file the closure names outside its packages moves the lane that builds it",
+               digest(fx7.root, brevs[-2], "C", env_reader=reader) != digest(fx7.root, brevs[-1], "C", env_reader=reader))
         expect("a package outside the closure does not", not bmoved({"crates/leaf/src/lib.rs": "pub fn g2() {}\n"},
                                                                   app_call))
         # Red if a dependency's test-only code is an input of a build that compiles none of it, or
