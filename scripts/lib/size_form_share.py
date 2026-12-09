@@ -14,8 +14,12 @@ the owner of its file. Given `--lines '.'`, that is every body of the case on bo
 ## What it gives
 
 For each side of each case, by area (the areas of deploy/size_ledger.json, placed by the
-gate's own `side_rules`, `owner_rule` and name rules) and, where cells are named
-(`--cell NAME=RE`: a body goes to the first cell whose expression its name matches), by cell:
+gate's own `side_rules`, `owner_rule` and name rules) and, where cells are named, by cell. A
+cell is `--cell NAME=RE`, which takes a body whose demangled name the expression matches, or
+`--cell NAME@owner=RE`, which takes a row whose owner (a wz module path, a pico file) it
+matches: each row goes to the first cell, in the order given, that takes its body or itself, so a
+cell named for a body's work outranks the owners of the lines inlined into it, and two
+expressions under one name add to one cell:
 
 1. GENERIC COPIES: bodies that are instances of one function, the same name once each list of
    generic arguments is taken out (`generic_identity`): every one but the largest.
@@ -37,7 +41,8 @@ places it. Bytes of a body the listing gives no row stay with its cell and no ar
   listing does not print.
 - That the instances of one function hold the same code: only that one source made them.
 
-    python3 scripts/lib/size_form_share.py --log LOG [--case CASE] [--cell NAME=RE ...] [--json]
+    python3 scripts/lib/size_form_share.py --log LOG [--case CASE] [--cell NAME[@owner]=RE ...]
+        [--json]
     python3 scripts/lib/size_form_share.py --selftest
 """
 
@@ -61,7 +66,7 @@ NO_LINE = re.compile(r"^      \s*(\d+)  \(no source line")
 UNPLACED = "(unplaced)"
 OTHER = "(other)"
 PARTS = ("generic", "inline", "rest")
-Cells = list[tuple[str, "re.Pattern[str]"]]
+Cells = list[tuple[str, "re.Pattern[str]", bool]]
 Shares = dict[str, dict[str, dict[str, int]]]
 
 
@@ -169,9 +174,14 @@ def placed(rules: ledger.Rules, body: Body) -> list[tuple[Row, str]]:
     return [(row, area_of(rules, row.owner) or home) for row in body.rows]
 
 
-def cell_of(cells: Cells, name: str) -> str:
-    """The first cell whose expression `name` matches, or `OTHER`."""
-    return next((cell for cell, pattern in cells if pattern.search(name)), OTHER)
+def cell_of(cells: Cells, name: str, owner: str | None = None) -> str:
+    """The first cell that takes a row of owner `owner` in the body named `name` (a cell of
+    the body by its name, a cell of the row by its owner), or `OTHER`. A row of no owner, and
+    the bytes of a body no row gives, are taken by the body's name alone."""
+    for cell, pattern, of_owner in cells:
+        if pattern.search(name if not of_owner else owner or "") and (not of_owner or owner):
+            return cell
+    return OTHER
 
 
 def shares(listing: Listing, rules: ledger.Rules, cells: Cells) -> Shares:
@@ -192,10 +202,9 @@ def shares(listing: Listing, rules: ledger.Rules, cells: Cells) -> Shares:
         members.sort(key=lambda b: (-b.size, b.name))
         kept.append(members[0])
         for body in members[1:]:
-            cell = cell_of(cells, body.name)
             for row, area in placed(rules, body):
-                add(area, cell, "generic", row.size)
-            add(None, cell, "generic", body.size - sum(row.size for row in body.rows))
+                add(area, cell_of(cells, body.name, row.owner), "generic", row.size)
+            add(None, cell_of(cells, body.name), "generic", body.size - sum(row.size for row in body.rows))
     # The one share of each line that is kept: the first of its largest.
     first: dict[tuple[str, int], tuple[int, int]] = {}
     held: dict[tuple[str, int], int] = {}
@@ -208,12 +217,11 @@ def shares(listing: Listing, rules: ledger.Rules, cells: Cells) -> Shares:
             if key not in first or row.size > kept[first[key][0]].rows[first[key][1]].size:
                 first[key] = (b, r)
     for b, body in enumerate(kept):
-        cell = cell_of(cells, body.name)
         for r, (row, area) in enumerate(placed(rules, body)):
             key = row.key()
             copy = key is not None and held[key] > 1 and first[key] != (b, r)
-            add(area, cell, "inline" if copy else "rest", row.size)
-        add(None, cell, "rest", body.size - sum(row.size for row in body.rows))
+            add(area, cell_of(cells, body.name, row.owner), "inline" if copy else "rest", row.size)
+        add(None, cell_of(cells, body.name), "rest", body.size - sum(row.size for row in body.rows))
     return out
 
 
@@ -230,13 +238,16 @@ def table(title: str, groups: dict[str, dict[str, int]]) -> list[str]:
 
 
 def parse_cells(given: list[str]) -> Cells:
-    """The cells given as NAME=RE, in their order."""
+    """The cells given as NAME=RE (by the body's name) or NAME@owner=RE (by the row's owner), in
+    their order."""
     cells: Cells = []
     for item in given:
         name, sep, expr = item.partition("=")
+        of_owner = name.endswith("@owner")
+        name = name.removesuffix("@owner")
         if not sep or not name:
-            raise ValueError(f"a cell is NAME=RE, not {item!r}")
-        cells.append((name, re.compile(expr)))
+            raise ValueError(f"a cell is NAME=RE or NAME@owner=RE, not {item!r}")
+        cells.append((name, re.compile(expr), of_owner))
     return cells
 
 
@@ -334,6 +345,16 @@ def selftest() -> int:
         expect("a cell with no expression is refused", False, "accepted")
     except ValueError:
         pass
+    by_owner = shares(listings[0], rules, parse_cells([r"g=::g$", r"door@owner=^wz_capi_coop$",
+                                                         r"a@owner=::a$"]))["cell"]
+    expect("a cell of the body's name outranks the owner of a line inlined into it",
+           by_owner["g"] == {"generic": 0, "inline": 30, "rest": 45}, by_owner)
+    expect("a cell of owners takes the rows of its owners, a generic copy's too",
+           by_owner["door"]["rest"] == 20 and by_owner["a"] == {"generic": 80, "inline": 0, "rest": 100},
+           by_owner)
+    expect("two expressions under one name are one cell",
+           shares(listings[0], rules, parse_cells([r"x=::g$", r"x@owner=::a$"]))["cell"]["x"]
+           == {"generic": 80, "inline": 30, "rest": 145}, "cells")
     expect("a log of no listing holds none", read_log("  size-ledger: c: x\n") == [], "listings")
     if failures:
         return 1
