@@ -4221,11 +4221,11 @@ unsafe fn session_write(
             return code;
         }
         let engine = engine_ref(state);
-        // A session closed by `z_close` or by the loss of its link sends nothing and hands its
-        // own subscribers nothing: zenoh-pico's `_z_write` finds the transport cleared and
-        // answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`vendor/zenoh-pico/src/transport/common/tx.c`
+        // A session closed by `z_close`, or a client's by the loss of its link, sends nothing and
+        // hands its own subscribers nothing: zenoh-pico's `_z_write` finds the transport cleared
+        // and answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`vendor/zenoh-pico/src/transport/common/tx.c`
         // @ `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`), and delivers locally only after a send that
-        // succeeded. A write meant for this session's subscribers alone sends nothing there either.
+        // succeeded. A peer's session outlives the peers it loses, and a put with none is sent. A write meant for this session's subscribers alone sends nothing there either.
         if opts.allowed_destination.allows_remote() && engine.is_closed() {
             return Z_ERR_TRANSPORT_NOT_AVAILABLE;
         }
