@@ -202,15 +202,16 @@ FETCH_TRIES = 4
 FETCH_FIRST_WAIT = 2.0
 
 
-def _open(url):
-    return urllib.request.urlopen(url, timeout=300)
+def fetch(url):
+    """The bytes at `url`, from the release host over the network (`asking`)."""
+    return asking(url, lambda u: urllib.request.urlopen(u, timeout=300), time.sleep)
 
 
-def fetch(url, tries=FETCH_TRIES, first_wait=FETCH_FIRST_WAIT, opener=_open, sleep=time.sleep):
-    """The bytes at `url`. A failure of the network or the server (an answer of 5xx or 429, a
-    connection lost or a read cut short) is asked again after `first_wait` s, each wait twice the
-    last, up to `tries` asks; any other answer (a 404) fails at once. What it returns is not
-    trusted yet: the caller admits it by its pinned digest (`admit`)."""
+def asking(url, opener, sleep, tries=FETCH_TRIES, first_wait=FETCH_FIRST_WAIT):
+    """The bytes `opener(url)` answers. A failure of the network or the server (an answer of 5xx
+    or 429, a connection lost or a read cut short) is asked again after `first_wait` s on
+    `sleep`, each wait twice the last, up to `tries` asks; any other answer (a 404) fails at
+    once. What it returns is not trusted yet: the caller admits it by its pinned digest (`admit`)."""
     wait = first_wait
     for ask in range(1, tries + 1):
         try:
@@ -391,7 +392,7 @@ class _Answer:
 
 
 def _selftest_fetch():
-    """The asks and waits of `fetch`, on answers it is handed: no network and no clock."""
+    """The asks and waits of `asking`, on answers it is handed: no network and no clock."""
     fails = []
 
     def host(answers):
@@ -411,14 +412,14 @@ def _selftest_fetch():
     # Red if a passing failure is not asked again, or the waits do not double from the first.
     waits = []
     opener, asked = host([urllib.error.URLError("reset"), status(503), b"jar"])
-    if fetch("u:x", tries=4, first_wait=2.0, opener=opener, sleep=waits.append) != b"jar" \
+    if asking("u:x", opener, waits.append, tries=4, first_wait=2.0) != b"jar" \
             or len(asked) != 3 or waits != [2.0, 4.0]:
         fails.append("fetch does not ask again after a passing failure, waiting 2 s then twice it")
     # Red if a host that keeps failing is asked more than `tries` times, or its failure is lost.
     waits = []
     opener, asked = host([status(502), status(429), _CutShort("read cut short"), TimeoutError("t")])
     try:
-        fetch("u:x", tries=4, first_wait=2.0, opener=opener, sleep=waits.append)
+        asking("u:x", opener, waits.append, tries=4, first_wait=2.0)
         fails.append("fetch returned from a host that failed every ask")
     except TimeoutError:
         if len(asked) != 4 or waits != [2.0, 4.0, 8.0]:
@@ -428,7 +429,7 @@ def _selftest_fetch():
     waits = []
     opener, asked = host([status(404), b"jar"])
     try:
-        fetch("u:x", tries=4, first_wait=2.0, opener=opener, sleep=waits.append)
+        asking("u:x", opener, waits.append, tries=4, first_wait=2.0)
         fails.append("fetch returned after a 404")
     except urllib.error.HTTPError:
         if len(asked) != 1 or waits:
