@@ -118,6 +118,9 @@ transport (`TxRoute::write` 263, `LinkWire::frame_room` 158, `lend_slot` 126, th
 | S3-1 | one walk of the links for a put: the engine hands the core the put once, and the core's walk decides each link's leg, places and writes it, as `_z_send_n_msg` does | `decide_put`, `decide_alone`, `put_leg`, `leg_of`, `LinkLeg`, `fan_out_unheld`, `send_on_links`, `put_on_links`, `link_params`; `send_push_at`, `build_placed`, `route` | -2,000 to -4,000 | hostcpu (`put_on_links`, `put_legs`, `put_leg`, `put_prepared`, `send_prepared`, `put_on_faces`, `legs_unheld`, `fan_out_unheld`); opcost (the same, `ask_legs`); redc1cc (`put_on_links`, `put_on_faces`, `publish_*`); nr-tests (`until_room`, `waits_in_line`, `owed_first`) |
 | S3-2 | one keeper of a frame's room per link: the send place, the transport's route and the link's place keep one record of the open frame | `PlaceState::chain_from`, `push_within`, `resume_chain`, `TxRoute::write`, `LinkWire::frame_room`, `lend_slot`, `LentStaging` | -1,000 to -2,000 | opcost (`send_place.rs` `push_within`, `push_whole`, `link_place.rs` `send_whole`, `tx_ring.rs`) |
 
+S3-1 at the level of code (the function signatures, the bodies it changes and its tests):
+`s3-1-one-put-record.md`.
+
 Tests that read it: wz-session-core `send_place`, `transport_tx`, `session_actions`
 (`bundle_tests`); wz-capi-coop `declared_put`, `congestion`, `group_congested`, `tx_pool`,
 `tx_expiry`, `atomic_tx`, `compression`; lanes: the two crates' suites, Layer E, the pico
