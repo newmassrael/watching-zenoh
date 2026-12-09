@@ -17234,11 +17234,12 @@ layer_c1bt_capture_no_default_features() {
         done
         (( missing == 0 ))
     }
-    # Runs the crate's tests in one build and prints their output only when they fail.
+    # Runs the crate's tests in the build of the features named and prints their output only when
+    # they fail. It takes the features alone, so no filter reaches the run unheld.
     _c1bt_quiet_test() {
         local out
-        out="$(_c1bt_cargo test -p wz-capture --no-default-features "$@" --no-fail-fast --quiet 2>&1)" \
-            || { echo "$out"; return 1; }
+        out="$(_c1bt_cargo test -p wz-capture --no-default-features --features "$1" --no-fail-fast \
+            --quiet 2>&1)" || { echo "$out"; return 1; }
     }
     _c1bt_default_set() {
         local listing
@@ -17431,7 +17432,7 @@ layer_c1bt_capture_no_default_features() {
     # `reassembly`, with only the network codecs, the data plane is still named.
     # That combination is built by no other lane, and it is the one a consumer
     # who wants records and not chains would ask for.
-    _runci_leg test-capture-nodefault.network-codecs -- _c1bt_quiet_test --features network-codecs
+    _runci_leg test-capture-nodefault.network-codecs -- _c1bt_quiet_test network-codecs
     _runci_leg network-codecs-set -- _c1bt_network_set
     # R311y616 — a THIRD arm, for the same reason R311y614 added the second: the
     # filter language's wildcard half exists only where `filter-wildcards` is
@@ -17451,7 +17452,7 @@ layer_c1bt_capture_no_default_features() {
     # traffic, so the plane's whole claim is false unless both are on. The arm
     # above pins what it says when only the first is.
     _runci_leg test-capture-nodefault.network-codecs.filter-wildcards -- \
-        _c1bt_quiet_test --features network-codecs,filter-wildcards
+        _c1bt_quiet_test network-codecs,filter-wildcards
     _runci_leg filter-wildcards-set -- _c1bt_wildcards_set
     _runci_legs_close
 }
