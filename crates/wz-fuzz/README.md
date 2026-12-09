@@ -47,7 +47,7 @@ build the release package makes of the library:
 
 **The release library itself** (`pico-dll/`): the DLL of the release profile as
 the release links it, built on Windows under AddressSanitizer with libFuzzer's
-coverage, and a C program compiled with MSVC's `/fsanitize=address,fuzzer`
+coverage, and a C program compiled with MSVC's `/fsanitize=address /fsanitize=fuzzer`
 that drives it (`scripts/lib/pico_windows_fuzz.py`, the `fuzz-windows` job of
 `.github/workflows/fuzz.yml`). No cargo package builds it, so `scripts/fuzz.sh`
 does not list it:

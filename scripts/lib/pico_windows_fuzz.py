@@ -16,7 +16,7 @@ under a sanitizer alone: the nightly of `crates/wz-fuzz/rust-toolchain.toml` wit
 library rebuilt under the sanitizer, linked by the toolset's link.exe against MSVC's runtime of it,
 the toolset's C runtime giving the DLL its entry (`crates/wz-msvc-runtime`), and the control of a
 DLL's global read past its end passed first. It compiles `HARNESS` with MSVC's
-`/fsanitize=address,fuzzer` against that DLL and zenoh-pico's headers carrying the config.h of that
+`/fsanitize=address /fsanitize=fuzzer` against that DLL and zenoh-pico's headers carrying the config.h of that
 build, seeds the corpus with the seeds the Rust target of the same input reads
 (`fuzz_seeds.py pico_transport`), and fuzzes for N seconds. The run passes when the fuzzer ended 0,
 ran inputs, and loaded the coverage of two modules at least, the program's and the DLL's: a DLL
@@ -71,8 +71,10 @@ COVERAGE = ("-Cpasses=sancov-module", "-Cllvm-args=-sanitizer-coverage-level=4",
             "-Cllvm-args=-sanitizer-coverage-inline-8bit-counters", "-Cllvm-args=-sanitizer-coverage-pc-table",
             "-Cllvm-args=-sanitizer-coverage-trace-compares", "-Cllvm-args=-simplifycfg-branch-fold-threshold=0")
 SANITIZER = "address"
-# What the harness is compiled under: the sanitizer and libFuzzer, whose `main` drives it.
-HARNESS_SANITIZERS = "address,fuzzer"
+# libFuzzer, whose `main` drives the harness, given to cl as an option of its own beside the
+# sanitizer's: cl 14.52 takes one name a `/fsanitize`, and ignores a comma list as an unknown
+# option (D9002), so the link finds no entry (LNK1561).
+HARNESS_FUZZER = "/fsanitize=fuzzer"
 # The longest input, scripts/fuzz.sh's `max_len` (a capture seed of 64 KiB and its arguments).
 MAX_LEN = 64 * 1024 + 64
 # The seconds one input may take before libFuzzer reports it as a hang.
@@ -119,7 +121,7 @@ def harness_args(includes: list[pathlib.Path], link: list[str], exe: pathlib.Pat
     """The `cl` arguments that build `HARNESS` into `exe` against the import library `link`: under
     the sanitizer and libFuzzer with its debug information, the C runtime the DLL takes (`/MD`),
     the headers of `includes` and wz's own (`pwp.EXT_HEADER`), and no incremental linking."""
-    words = [pwp.sanitized_cl(HARNESS_SANITIZERS, work / f"{TARGET}-cl.pdb"), "/MD", "/utf-8",
+    words = [pwp.sanitized_cl(SANITIZER, work / f"{TARGET}-cl.pdb"), HARNESS_FUZZER, "/MD", "/utf-8",
              "/experimental:c11atomics"]
     words += [f'/I"{d}"' for d in [*includes, pwp.EXT_HEADER.parent]]
     words += [f'"{HARNESS}"'] + [f'"{x}"' for x in link] + [f'/Fe:"{exe}"', pwp.SANITIZED_LINK]
@@ -285,7 +287,8 @@ def selftest() -> int:
     args = harness_args([pathlib.Path("inc")], ["lib.lib"], work / "t.exe", work)
     expect("the harness compiles under the sanitizer and libFuzzer, against the DLL's import library and wz's "
            "headers, and links with no incremental linking",
-           args.startswith(pwp.sanitized_cl("address,fuzzer", work / f"{TARGET}-cl.pdb"))
+           args.startswith(pwp.sanitized_cl("address", work / f"{TARGET}-cl.pdb") + " /fsanitize=fuzzer ")
+           and "," not in args.split()[0]
            and f'/I"{pwp.EXT_HEADER.parent}"' in args and '"lib.lib"' in args and "/MD" in args.split()
            and args.endswith(pwp.SANITIZED_LINK), args)
     command = fuzz_command(pathlib.Path("t.exe"), pathlib.Path("c"), pathlib.Path("x"), 30)

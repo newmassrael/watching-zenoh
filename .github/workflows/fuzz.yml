@@ -171,7 +171,7 @@ jobs:
 
   # The release library itself fuzzed on Windows (L37 of docs/release-proof-pico-windows.md): the
   # DLL of the release profile linked as the release links it, under rustc's AddressSanitizer with
-  # libFuzzer's coverage, driven by a C program compiled with MSVC's `/fsanitize=address,fuzzer`
+  # libFuzzer's coverage, driven by a C program compiled with MSVC's `/fsanitize=address /fsanitize=fuzzer`
   # that hands a peer's bytes in through the program's transport (scripts/lib/pico_windows_fuzz.py).
   # Every night beside the third of the Rust targets, since it is the one target of the release DLL
   # itself. Its record of the digest of the build it fuzzed is uploaded with the run, pass or fail;
