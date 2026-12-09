@@ -28,6 +28,12 @@
 # `timeout-minutes` still leaves its diagnostics in the log) and the verdict reads
 # the captured copy.
 #
+# Both commands run with cargo's colour off, as `run-ci.sh` runs every lane: the
+# verdict reads cargo's `Running <target>` lines, which an ANSI escape hides, and
+# a hosted step that sources this file directly runs under the workflow's
+# CARGO_TERM_COLOR=always. Night run 48197397628's macOS leg read "lists no test"
+# beside 2337 passed tests for that reason.
+#
 # The interpreter that runs `test_legs.py` is the first of `python3` and `python` that runs
 # it: a runner's setup may give only one of the two names, and on Windows a name can resolve to a
 # stub that runs no Python at all, so a name is taken when it runs the script, not when it is
@@ -95,13 +101,15 @@ _runci_guarded_leg() {
         rm -rf "$work"
         return 1
     fi
-    if ! (cd "$_wz_gt_root/crates" && "${list_argv[@]}") >"$work/list" 2>&1; then
+    if ! (cd "$_wz_gt_root/crates" && export CARGO_TERM_COLOR=never && "${list_argv[@]}") \
+        >"$work/list" 2>&1; then
         cat "$work/list" >&2
         echo "  ${label} FAIL: '$*' could not list its tests"
         rm -rf "$work"
         return 1
     fi
-    (cd "$_wz_gt_root/crates" && "${run_argv[@]}") 2>&1 | tee /dev/stderr >"$work/run" || rc=$?
+    (cd "$_wz_gt_root/crates" && export CARGO_TERM_COLOR=never && "${run_argv[@]}") 2>&1 |
+        tee /dev/stderr >"$work/run" || rc=$?
     python3 -I "$_wz_gt_root/scripts/lib/test_legs.py" --verdict --list "$work/list" \
         --run "$work/run" --rc "$rc" --label "$label" --layer "$layer" --sets "$sets" \
         --ran "$work/ran" -- "$@" || rc=1
