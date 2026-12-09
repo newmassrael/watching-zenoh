@@ -401,6 +401,14 @@ pub(crate) struct Pipe {
     muted: AtomicBool,
     /// The sends taken while muted, by each side.
     swallowed: [AtomicUsize; 2],
+    /// Whether the listening side's listen is refused, as a port another program holds refuses
+    /// it: what keeps a session's listen locator for it to listen on again behind its open.
+    refusing_listens: AtomicBool,
+    /// The listens refused while `refusing_listens`.
+    listens_refused: AtomicUsize,
+    /// The links the listening session let go that were accepted beside the pair
+    /// (`Pipe::accept_beside`): neither the listener nor its end of the pair.
+    beside_closed: AtomicUsize,
     /// The transports whose drop has run.
     drops: AtomicUsize,
     /// What the listening side did with the link it accepted, and where its stream stands.
@@ -541,6 +549,35 @@ impl Pipe {
         ]
     }
 
+    /// Refuse the listening side's listen from now on when `refuse`, or take it again.
+    pub(crate) fn refuse_listens(&self, refuse: bool) {
+        self.refusing_listens.store(refuse, Ordering::SeqCst);
+    }
+
+    /// The listens refused so far.
+    pub(crate) fn listens_refused(&self) -> usize {
+        self.listens_refused.load(Ordering::SeqCst)
+    }
+
+    /// Hand the listening session a link accepted on its listener beside the pair, as a stack
+    /// hands it a connection whose peer never speaks; whether the session took it.
+    pub(crate) fn accept_beside(&self) -> bool {
+        let mut accepted: zext_link_t = 0;
+        self.through(Side::Listening, |transport| unsafe {
+            zext_transport_accepted(
+                transport,
+                self.listener.load(Ordering::SeqCst),
+                ACCEPTED_REMOTE.as_ptr(),
+                &mut accepted,
+            )
+        }) == Z_OK
+    }
+
+    /// The links accepted beside the pair that the listening session let go so far.
+    pub(crate) fn beside_closed(&self) -> usize {
+        self.beside_closed.load(Ordering::SeqCst)
+    }
+
     /// Whether the two ends are paired: no side has closed its end since the last dial.
     pub(crate) fn paired(&self) -> bool {
         self.ends.iter().all(|end| end.load(Ordering::SeqCst) != 0)
@@ -586,6 +623,12 @@ unsafe extern "C" fn on_open(
         return ZEXT_LINK_CLOSED;
     }
     match (ctx.side, kind) {
+        (Side::Listening, ZEXT_LINK_STREAM_LISTEN)
+            if pipe.refusing_listens.load(Ordering::SeqCst) =>
+        {
+            pipe.listens_refused.fetch_add(1, Ordering::SeqCst);
+            ZEXT_LINK_CLOSED
+        }
         (Side::Listening, ZEXT_LINK_STREAM_LISTEN) => {
             pipe.listener.store(link, Ordering::SeqCst);
             ZEXT_LINK_OK
@@ -693,6 +736,11 @@ unsafe extern "C" fn on_close(context: *mut c_void, link: zext_link_t) {
     let ctx = ctx(context);
     let pipe = &ctx.pipe;
     if ctx.side == Side::Listening {
+        if pipe.listener.load(Ordering::SeqCst) != link
+            && pipe.ends[Side::Listening.index()].load(Ordering::SeqCst) != link
+        {
+            pipe.beside_closed.fetch_add(1, Ordering::SeqCst);
+        }
         let _ = pipe
             .listener
             .compare_exchange(link, 0, Ordering::SeqCst, Ordering::SeqCst);
@@ -1075,7 +1123,19 @@ impl Pair {
 
     /// As `open`, each session's config handed `shape` before it opens.
     pub(crate) unsafe fn open_shaped(dial: bool, shape: Shape) -> Self {
+        Self::open_prepared(dial, shape, |_| {})
+    }
+
+    /// The listening session alone, its config handed `shape`, over a pipe that refuses its
+    /// listen (`Pipe::refuse_listens`) from before it opens.
+    pub(crate) unsafe fn open_refusing_listens(shape: Shape) -> Self {
+        Self::open_prepared(false, shape, |pipe| pipe.refuse_listens(true))
+    }
+
+    /// As `open_shaped`, the pipe handed `prepare` before either session opens.
+    unsafe fn open_prepared(dial: bool, shape: Shape, prepare: impl FnOnce(&Pipe)) -> Self {
         let (pipe, teller) = Pipe::start();
+        prepare(&pipe);
         let counts = Arc::new(Counts::default());
         let listening_transport = make_transport(&pipe, Side::Listening);
         let dialling_transport = make_transport(&pipe, Side::Dialling);
