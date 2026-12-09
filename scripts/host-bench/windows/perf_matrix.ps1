@@ -1952,7 +1952,8 @@ function Invoke-IdleCpus {
         $busy[$cpu] = if ($whole -gt 0) { ($second[0][$cpu] - $first[0][$cpu]) / $whole } else { 1.0 }
         [Console]::Out.WriteLine(('  cpu{0,-3} core {1,-3} busy {2,5:F1}%' -f $cpu, $coreOf[$cpu], ($busy[$cpu] * 100)))
     }
-    # suggest_pinning of perf_matrix.py: whole cores, a core as busy as its busiest CPU, the least busy first.
+    # Windows has no /sys for scripts/host-bench/cpu_layout.py: whole cores, a core as busy as its busiest CPU,
+    # the least busy first.
     $cores = @{}
     foreach ($cpu in @($busy.Keys)) {
         $core = $coreOf[$cpu]
