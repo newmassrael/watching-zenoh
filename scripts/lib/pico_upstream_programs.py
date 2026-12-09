@@ -3989,6 +3989,12 @@ def selftest() -> int:
     expect("each scenario declared not carried for MSVC's C2099 cites the line in the vendored tree",
            all(any(f"vendor/zenoh-pico/{path}:{line}`" in why for path, (line, _) in MSVC_C_INIT_SITES.items())
                for why in HOST_CANNOT_CARRY.values() if "C2099" in why))
+    import lane_decl  # the lanes' declaration, read for what the lane that runs these programs declares
+    entries, _ = lane_decl.parse((ROOT / lane_decl.DECL_PATH).read_text(encoding="utf-8"))
+    lane = [e for e in entries if e.fn == "layer_zpu_pico_upstream_linux"]
+    built_from = {p.relative_to(ROOT).as_posix() for p in (PICO, VENDORED_MBEDTLS, VENDORED_CRYPTO)}
+    expect("the lane that runs these programs declares each submodule they build from, so its pointer keys it",
+           len(lane) == 1 and built_from <= set(lane[0].decl), lane)
     expect("a hosted runner and a sandbox already entered are the run's own network, with no probe",
            linux_network({"GITHUB_ACTIONS": "true"}) == Network("own")
            and linux_network({"WZ_NETNS_SANDBOX": "1"}) == Network("own"))

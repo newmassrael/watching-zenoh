@@ -854,9 +854,11 @@ tier = "postsubmit"
 cadence = "nightly"
 reason = "it plays zenoh-pico's programs beside the router, the Mbed TLS, the C and C++ compilers and the valgrind the machine provides, which the key does not hold"
 # pico_upstream_programs.py builds the library by a cargo argv list its reader cannot follow: the
-# release profile's library without std, by the profile and the configuration named here.
+# release profile's library without std, by the profile and the configuration named here. It
+# builds zenoh-pico and Mbed TLS from their submodules by cmake, which no cargo closure holds, so
+# their pointers are declared: a pin that moves moves the key.
 packages = ["crates:wz-capi-pico-lib"]
-decl = ["configs/profiles/host-peer-ext-admin.conf", "crates/.cargo/capi-nostd.toml"]
+decl = ["configs/profiles/host-peer-ext-admin.conf", "crates/.cargo/capi-nostd.toml", "vendor/zenoh-pico", "vendor/mbedtls", "vendor/tf-psa-crypto"]
 
 [[lane]]
 id = "C1co"
