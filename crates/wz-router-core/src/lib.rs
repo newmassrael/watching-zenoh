@@ -129,6 +129,11 @@ pub mod host_router;
 #[cfg(feature = "router")]
 pub mod router_forward;
 
+// The session as its router's local face: the rows the router fills for the session it speaks for,
+// which an engine that runs the router for its session drives.
+#[cfg(feature = "router")]
+pub mod local_face;
+
 // The route memo of a routing node: a route per (source, keyexpr), computed once and served until
 // a table it was read from changes, upstream's `Routes<T>` on the routing `Resource`. Its locks
 // are the engine's (`plane_lock::RwLockFamily`).
