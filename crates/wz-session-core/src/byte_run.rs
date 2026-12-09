@@ -62,7 +62,8 @@ impl Rest<'_> {
             at = self.chunks.after(id);
             let now = bytes.get(..left).unwrap_or(bytes);
             f(now);
-            left -= now.len();
+            // A slice cut to what is left holds at most that.
+            left = left.wrapping_sub(now.len());
         }
     }
 }
@@ -83,17 +84,19 @@ impl<'t> ChainRun<'t> {
                 len: 0,
             },
         };
-        let (mut at, mut skip) = (Some(head).filter(|_| len != 0), start);
+        let (mut at, mut skip) = ((len != 0).then_some(head), start);
         while let Some(id) = at {
             let bytes = chunks.chained(id);
             at = chunks.after(id);
             if let Some(here) = bytes.get(skip..).filter(|here| !here.is_empty()) {
                 run.first = here.get(..len).unwrap_or(here);
                 run.rest.next = at;
-                run.rest.len = len - run.first.len();
+                // The first slice is cut to the run's length.
+                run.rest.len = len.wrapping_sub(run.first.len());
                 break;
             }
-            skip -= bytes.len();
+            // A chunk the run does not start in ends at or before `skip`.
+            skip = skip.wrapping_sub(bytes.len());
         }
         run
     }
@@ -128,7 +131,8 @@ impl<'a> RunRef<'a> {
     pub fn len(&self) -> usize {
         let len = self.first.len();
         #[cfg(feature = "advanced-cache")]
-        let len = len + self.rest.map_or(0, |rest| rest.len);
+        // A rest is what its run holds past its first slice: the sum is the run's length.
+        let len = len.wrapping_add(self.rest.map_or(0, |rest| rest.len));
         len
     }
 
