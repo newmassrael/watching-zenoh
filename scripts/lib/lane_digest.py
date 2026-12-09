@@ -1795,10 +1795,9 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
     module, lines, consts, bare = parsed.module, parsed.lines, parsed.consts, parsed.bare
     reached = None
     if used is not None:
-        reached = _lib_reached(module, used, lines)
+        reached = _lib_reached_of(text, used)
     elif given is not None:
-        opts = py_options(text)
-        reached = _py_reached(module, opts, given) if opts is not None else None
+        reached = _py_reached_of(text, given)
     consumed: set[int] = set()
     imports: list[str] = []
     found: list[tuple[str, bool]] = []
@@ -3925,6 +3924,22 @@ def _lines_of(node: ast.AST) -> tuple[int, int] | None:
 
 
 @functools.lru_cache(maxsize=None)
+def _lib_reached_of(text: str, used: frozenset[str]) -> list[ast.AST] | None:
+    """`_lib_reached` of a text, once per text and names: what it says and what the key holds of
+    it (`_reached_code`) read the same nodes."""
+    parsed = _py_text(text)
+    return None if parsed is None else _lib_reached(parsed.module, used, parsed.lines)
+
+
+@functools.lru_cache(maxsize=None)
+def _py_reached_of(text: str, given: frozenset[str]) -> list[ast.AST] | None:
+    """`_py_reached` of a text, once per text and run (None where its options cannot be read)."""
+    parsed = _py_text(text)
+    opts = py_options(text)
+    return None if parsed is None or opts is None else _py_reached(parsed.module, opts, given)
+
+
+@functools.lru_cache(maxsize=None)
 def _reached_code(text: str, runs: tuple[frozenset[str], ...], names: tuple[frozenset[str], ...]) -> str | None:
     """What of a python text the runs `runs` and the importers' names `names` reach, as the key
     holds it: "code:" and SHA-256 over its reached lines in order, without their numbers, so an
@@ -3938,16 +3953,13 @@ def _reached_code(text: str, runs: tuple[frozenset[str], ...], names: tuple[froz
         return None
     module, lines = parsed.module, parsed.lines
     nodes: list[ast.AST] = []
-    opts = py_options(text) if runs else None
-    if runs and opts is None:
-        return None
     for given in runs:
-        got = _py_reached(module, opts, given)
+        got = _py_reached_of(text, given)
         if got is None:
             return None
         nodes.extend(got)
     for used in names:
-        got = _lib_reached(module, used, lines)
+        got = _lib_reached_of(text, used)
         if got is None:
             return None
         nodes.extend(got)
