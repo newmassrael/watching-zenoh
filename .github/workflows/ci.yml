@@ -4755,8 +4755,8 @@ jobs:
       # hosted reports success by silence. Both were proven by FALSIFICATION
       # locally (neuter the gate -> the lane goes red), so hosting them converts
       # a real proof into a continuously enforced one.
-      # (R2778 — C1bi, the first of the two, runs in `feature-gates-peel` now,
-      # one of the four lanes peeled for this job's budget; see that job.)
+      # (R2778 — C1bi, the first of the two, runs in `feature-gates-peel-3` now,
+      # peeled for this job's budget; see that job.)
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
@@ -4880,7 +4880,7 @@ jobs:
       - name: Layer C1ab — vsock backend compile + clippy (R311y413)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1ab') }}
         run: bash scripts/run-ci.sh --layer C1ab
-      # (Layer C1t, the serial link e2e, runs in `feature-gates-peel` now: see that job.)
+      # (Layer C1t, the serial link e2e, runs in `feature-gates-peel-3` now: see that job.)
       # (R2778 — C1bl, the demo-router half of this pair, runs in
       # `feature-gates-peel` now; C1bm, the pico half, stays.)
       - name: Layer C1bm — pico unixpipe/quic --listen admit (R311y413)
@@ -4908,7 +4908,7 @@ jobs:
       # group sockets.
       # The name is QUOTED: an unquoted YAML scalar treats ` #` as a comment start, so
       # `locator-iface #iface= honor` would silently truncate to `locator-iface`.
-      # (Layer C1bd, locator-iface `#iface=` honor, runs in `feature-gates-peel` now.)
+      # (Layer C1bd, locator-iface `#iface=` honor, runs in `feature-gates-peel-3` now.)
 
       # R311y424 — routing-peer / access-* / extauth, and it lands here because
       # this job's genre line describes it exactly: an off-default feature subset
@@ -4972,16 +4972,10 @@ jobs:
       - name: Layer C1av — ext-pubsub advanced history (R311y425)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1av') }}
         run: bash scripts/run-ci.sh --layer C1av
-      - name: Layer C1aw — ext-pubsub group membership (R311y425)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1aw') }}
-        run: bash scripts/run-ci.sh --layer C1aw
-      # (Layer C1ah, the time-hlc timestamp source, runs in `feature-gates-peel` now.)
+      # (Layer C1ah, the time-hlc timestamp source, runs in `feature-gates-peel-3` now.)
       - name: Layer C1ai — liveliness effective-history gating (R311y425)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1ai') }}
         run: bash scripts/run-ci.sh --layer C1ai
-      - name: Layer C1k — scouting-static (R311y425)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1k') }}
-        run: bash scripts/run-ci.sh --layer C1k
       - name: Layer C1o — keyexpr wildcard gating (R311y425)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1o') }}
         run: bash scripts/run-ci.sh --layer C1o
@@ -5048,33 +5042,7 @@ jobs:
       # (Layers C1bo and C1cj, the dissection and replay C ABIs driven from real
       # C, run in `feature-gates-peel-2` now, with their reasons: see that job.)
 
-      # R311y589 — runtime-zero-copy stopped being an empty flag and became the
-      # first consumer of an `sce:kind="buffer-pool"` emit. Both arena arms run
-      # here for the reason the lane's own comment gives: the seam's claim is
-      # that swapping the arena changes only where the bytes land, and one arm
-      # cannot state that.
-      - name: Layer C1bq — runtime-zero-copy arena, both arms (R311y589)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1bq') }}
-        run: bash scripts/run-ci.sh --layer C1bq
-
-      # R311y589 — the ARMING FLAG the runtime-tokio-uring inventory entry
-      # demanded before this could be a lane. io_uring is a kernel capability,
-      # so a SKIP is honest locally and a FAIL here: a green SKIP on hosted is
-      # the R311y265 masked-skip burn.
-      - name: Layer C1br — runtime-tokio-uring fixed buffers (R311y589)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1br') }}
-        env:
-          WZ_URING_REQUIRE: "1"
-        run: bash scripts/run-ci.sh --layer C1br
-
-      # R311y594 (B1) — the live AF_PACKET tap. The feed loop is unprivileged
-      # and hard-fails anywhere; the socket half needs CAP_NET_RAW and is armed
-      # here so a green SKIP cannot stand in for it on hosted.
-      - name: Layer C1bs — live-capture AF_PACKET tap (R311y594)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1bs') }}
-        env:
-          WZ_LIVECAP_REQUIRE: "1"
-        run: bash scripts/run-ci.sh --layer C1bs
+      # (C1aw, C1k, C1bq, C1br and C1bs run in `feature-gates-peel-3` now.)
 
       - name: Layer C1as — reply source-info (R311y581 wiring)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1as') }}
@@ -5262,23 +5230,7 @@ jobs:
       - name: Layer C1bl — demo-router unixpipe/quic --listen admit (R311y413)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel/C1bl') }}
         run: bash scripts/run-ci.sh --layer C1bl
-      - name: Layer C1bi — pubsub-qos merged gate (R311y307)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel/C1bi') }}
-        run: bash scripts/run-ci.sh --layer C1bi
-
-      # Three more, peeled from `feature-gates` for its budget: run 41008974420 put that job at
-      # 97% of its 2700s (2464s of lanes over 38, no one hot step; the largest three plain-cargo
-      # lanes without provisioning of their own are these, 114s + 113s + 111s). Taking them
-      # leaves it near 2270s (84%), under the alarm, and this job near 1100s of its 1800s.
-      - name: Layer C1ah — time-hlc timestamp source (R311y425)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel/C1ah') }}
-        run: bash scripts/run-ci.sh --layer C1ah
-      - name: "Layer C1bd — locator-iface #iface= honor (R311y454)"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel/C1bd') }}
-        run: bash scripts/run-ci.sh --layer C1bd
-      - name: Layer C1t — serial (PTY) link e2e (R311y413)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel/C1t') }}
-        run: bash scripts/run-ci.sh --layer C1t
+      # (Layers C1bi, C1ah, C1bd and C1t run in `feature-gates-peel-3` now: see that job.)
 
       - name: Disk headroom after the lanes (measurement, not a gate)
         if: always()
@@ -5293,6 +5245,145 @@ jobs:
         # because the floor, unchanged, was the thing that asked for it.
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
+
+  # ─────────────────────────────────────────────────────────────────
+  # The THIRD peel, by night 48197397628: `feature-gates` was cancelled at 2716s
+  # of 2700 and `feature-gates-peel` at 1817s of 1800. These nine need no cmake,
+  # so they take the first peel's setup. C1aw 143, C1k 137, C1bi 193, C1ah 201s
+  # measured; C1bq 290, C1br 75, C1bs 100, C1bd 250, C1t 165s from run 41667795029
+  # x1.8: near 1890s of 2700 (70%), the parents near 74% and 69%. One job of 45
+  # minutes, not two of 30: ci.yml is near its size ceiling.
+  feature-gates-peel-3:
+    name: feature-gate NEG lanes, arena, uring, capture, group, scouting, QoS, clock, interface and serial (peeled for budget)
+    needs: plan
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-3') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - name: Budget stamp — start this job's own clock
+        run: date +%s > "$RUNNER_TEMP/wz_job_start"
+
+      - name: Checkout (with submodules)
+        # `recursive`: these lanes compile wz-session-core, which resolves
+        # sce_forge_runtime out of vendor/sce.
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: Restore apt archives (R311y882 — keep the mirror off the path)
+        # See the `feature-gates` copy for why this cache exists and why its
+        # RESTORE and SAVE are split.
+        id: apt-archives
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
+          restore-keys: |
+            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
+
+      - name: Install system dependencies
+        # No `cmake`: no lane here reaches zenoh-pico-sys or the RocksDB engine
+        # (scripts/lib/apt_package_census.py derives that). No `libxml2-dev`: only the
+        # jobs that run `xtask` need it.
+        run: |
+          bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
+
+      - name: Save apt archives
+        # See the `feature-gates` copy for why `always()` and why the dirty gate.
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Cache Cargo registry + build artifacts
+        # A READER of the `ci` job's entry (class `rust-ci`); see there. A
+        # private 418 MB entry saved under a minute of a 13 minute job.
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+          add-job-id-key: "false"
+          save-if: "false"
+          workspaces: |
+            crates -> target
+            vendor/sce -> target
+
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
+      - name: Layer C1aw — ext-pubsub group membership (R311y425)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1aw') }}
+        run: bash scripts/run-ci.sh --layer C1aw
+
+      - name: Layer C1k — scouting-static (R311y425)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1k') }}
+        run: bash scripts/run-ci.sh --layer C1k
+
+      # R311y589 — runtime-zero-copy stopped being an empty flag and became the
+      # first consumer of an `sce:kind="buffer-pool"` emit. Both arena arms run
+      # here for the reason the lane's own comment gives: the seam's claim is
+      # that swapping the arena changes only where the bytes land, and one arm
+      # cannot state that.
+      - name: Layer C1bq — runtime-zero-copy arena, both arms (R311y589)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1bq') }}
+        run: bash scripts/run-ci.sh --layer C1bq
+
+      # R311y589 — the ARMING FLAG the runtime-tokio-uring inventory entry
+      # demanded before this could be a lane. io_uring is a kernel capability,
+      # so a SKIP is honest locally and a FAIL here: a green SKIP on hosted is
+      # the R311y265 masked-skip burn.
+      - name: Layer C1br — runtime-tokio-uring fixed buffers (R311y589)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1br') }}
+        env:
+          WZ_URING_REQUIRE: "1"
+        run: bash scripts/run-ci.sh --layer C1br
+
+      # R311y594 (B1) — the live AF_PACKET tap. The feed loop is unprivileged
+      # and hard-fails anywhere; the socket half needs CAP_NET_RAW and is armed
+      # here so a green SKIP cannot stand in for it on hosted.
+      - name: Layer C1bs — live-capture AF_PACKET tap (R311y594)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1bs') }}
+        env:
+          WZ_LIVECAP_REQUIRE: "1"
+        run: bash scripts/run-ci.sh --layer C1bs
+
+      - name: Layer C1bi — pubsub-qos merged gate (R311y307)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1bi') }}
+        run: bash scripts/run-ci.sh --layer C1bi
+
+      - name: Layer C1ah — time-hlc timestamp source (R311y425)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1ah') }}
+        run: bash scripts/run-ci.sh --layer C1ah
+
+      - name: "Layer C1bd — locator-iface #iface= honor (R311y454)"
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1bd') }}
+        run: bash scripts/run-ci.sh --layer C1bd
+
+      - name: Layer C1t — serial (PTY) link e2e (R311y413)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1t') }}
+        run: bash scripts/run-ci.sh --layer C1t
+
+      - name: Disk headroom after the lanes (measurement, not a gate)
+        if: always()
+        run: df -h /
+
+      - name: Budget margin — this job may not approach its timeout in silence
+        # 2700 is `timeout-minutes: 45` in seconds; `scripts/lib/job_budget_binding.py`
+        # holds the two together. 90 / 20 are the parent job's alarm and floor.
+        if: always()
+        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 2700 90 20 '${{ job.status }}'
+
 
   # ─────────────────────────────────────────────────────────────────
   # The SECOND feature-gates peel. Run 41667795029 put `feature-gates` at 2471s
