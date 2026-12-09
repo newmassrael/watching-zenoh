@@ -1973,6 +1973,37 @@ fn digest_a_word_under_a_variable_is_read_from_where_the_variable_points() {
     );
 }
 
+/// A variable two located lines bind to different directories, one a climb leaves the tree by,
+/// and one bound from a variable no located line binds, hold no directory: each word under them
+/// is read as its tails. Turned red by a reader that keeps the last of two directories or climbs
+/// above the root; the variable bound from one no line binds is held off twice (its bind and the
+/// loop over the variables it is bound from).
+#[test]
+fn digest_a_variable_of_no_one_directory_holds_none() {
+    let unknown = concat!(
+        "TWICE=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\n",
+        "TWICE=\"$(cd \"$(dirname \"$0\")/..\" && pwd)\"\n",
+        "ABOVE=\"$(cd \"$(dirname \"$0\")/../..\" && pwd)\"\n",
+        "FROM=\"$(cd \"$UNSET/lib\" && pwd)\"\n",
+        "cat \"$TWICE/lib/a.txt\" \"$ABOVE/lib/b.txt\" \"$FROM/c/d.txt\"\n",
+    );
+    assert!(
+        located(unknown, "scripts").is_empty(),
+        "no variable of the text holds one directory: {:?}",
+        located(unknown, "scripts")
+    );
+    let paths = shell_paths(unknown, "scripts", &|_| true);
+    assert!(
+        ["lib/a.txt", "lib/b.txt", "c/d.txt"]
+            .iter()
+            .all(|p| paths.contains(*p))
+            && !["scripts/lib/a.txt", "scripts/lib/c/d.txt", "lib/c/d.txt"]
+                .iter()
+                .any(|p| paths.contains(*p)),
+        "a word under a variable of no one directory is read as its tails: {paths:?}"
+    );
+}
+
 #[test]
 fn digest_a_name_after_a_backslash_in_a_string_names_no_file() {
     let quoted = r"grep -aE '^\.github/workflows/' log";

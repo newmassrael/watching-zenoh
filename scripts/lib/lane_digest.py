@@ -9760,6 +9760,20 @@ def selftest() -> int:
     expect("a variable bound another way too, and one bound from it, hold no directory",
            _located(rebound, "scripts") == {} and "scripts/lib/x.py" not in paths and "scripts" not in paths
            and {"lib/x.py", "deploy/t.json"} <= paths, sorted(paths))
+    # A variable two located lines bind to different directories, one a climb leaves the tree by,
+    # and one bound from a variable no located line binds, hold no directory: each word under them
+    # is read as its tails.
+    unknown = ('TWICE="$(cd "$(dirname "$0")" && pwd)"\n'
+               'TWICE="$(cd "$(dirname "$0")/.." && pwd)"\n'
+               'ABOVE="$(cd "$(dirname "$0")/../.." && pwd)"\n'
+               'FROM="$(cd "$UNSET/lib" && pwd)"\n'
+               'cat "$TWICE/lib/a.txt" "$ABOVE/lib/b.txt" "$FROM/c/d.txt"\n')
+    paths = _shell_paths(unknown, "scripts", anywhere)
+    # Red if `_located` keeps the last of two directories or climbs above the root. The variable
+    # bound from one no line binds is held off twice (its bind and the loop over `vias`).
+    expect("a variable bound to two directories, above the root, or from an unknown one holds none",
+           _located(unknown, "scripts") == {} and {"lib/a.txt", "lib/b.txt", "c/d.txt"} <= paths
+           and not paths & {"scripts/lib/a.txt", "scripts/lib/c/d.txt", "lib/c/d.txt"}, sorted(paths))
     pattern = python_refs('import re\n\nP = re.compile(r"^\\.github/workflows/")\nQ = ".github/workflows"\n')
     expect("a python pattern names no file and a plain string does",
            pattern is not None and [f for f, _ in pattern.found if f.startswith(".github")] == [".github/workflows"],
