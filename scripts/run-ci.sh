@@ -8358,15 +8358,20 @@ layer_c1bd_locator_iface() {
 #      lint-gated by nothing. Layer Z `cargo build`s the same feature, which catches
 #      a compile error but no lint.
 layer_c1ae_cargo_test_compression() {
-    _runci_guarded_test "C1ae compression" cargo test -p wz-session-core --features session-extcompression --lib compression --quiet \
-        || return 1
+    _c1ae_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1ae || return 1
+    _runci_leg compression -- _runci_guarded_test "C1ae compression" cargo test -p wz-session-core --features session-extcompression --lib compression --quiet
     wz_test_args wz-runtime-tokio compression_e2e
-    _runci_guarded_test "C1ae compression_e2e" cargo test -p wz-runtime-tokio --features session-extcompression,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features session-extcompression,transport-unicast,transport-link-tcp --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --no-default-features --features transport-compression --quiet -- -D warnings \
-        && cargo clippy -p wz-ap-demo --all-targets --features session-extcompression --quiet -- -D warnings)
+    _runci_leg compression-e2e -- _runci_guarded_test "C1ae compression_e2e" cargo test -p wz-runtime-tokio --features session-extcompression,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.session-extcompression.transport-unicast.transport-link-tcp -- \
+        _c1ae_cargo clippy -p wz-runtime-tokio --all-targets --features session-extcompression,transport-unicast,transport-link-tcp --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault.transport-compression -- \
+        _c1ae_cargo clippy -p wz-session-core --no-default-features --features transport-compression --quiet -- -D warnings
+    _runci_leg clippy-ap-demo-alltargets.session-extcompression -- \
+        _c1ae_cargo clippy -p wz-ap-demo --all-targets --features session-extcompression --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1ax — §5.21 routing-namespace (R311y106 unicast + R311y107 multicast) ─
