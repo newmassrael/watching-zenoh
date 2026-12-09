@@ -104,7 +104,10 @@ jobs:
         # Its exit is read, not raised: a planner that cannot start (an argument, an import, its
         # syntax) leaves the outputs to their fallback above, and failing this job would skip every
         # job that needs it. scripts/lib/lane_verdicts.py --check holds the call to the parser.
+        # The runner is this job's alone, so the plan's workers take each of its CPUs (WZ_PLAN_JOBS,
+        # scripts/lib/lane_digest.py); unset, a plan starts one.
         run: |
+          export WZ_PLAN_JOBS="$(nproc)"
           rc=0
           python3 scripts/lib/lane_verdicts.py --plan --workflow mutation.yml --out lane-verdicts-plan \
             --table lane-table/table.json \

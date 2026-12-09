@@ -629,14 +629,764 @@ pub fn reverse_closure(ws: &Workspace, keys: &BTreeSet<String>) -> BTreeSet<Stri
     out
 }
 
-/// What every cargo call of the workspace reads besides packages.
-pub fn workspace_files(tree: &Corpus, ws: &Workspace) -> BTreeSet<String> {
-    let mut out: BTreeSet<String> = ws
-        .manifests
+// -- features: what of the closure a build with its features compiles (`lane_graph.py`) ----------
+
+/// A value of a manifest as [`read_toml`] reads it; a number, a date and the like is its text.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Toml {
+    Str(String),
+    Bool(bool),
+    Arr(Vec<Toml>),
+    Table(IndexMap<String, Toml>),
+}
+
+impl Toml {
+    fn truthy(&self) -> bool {
+        match self {
+            Toml::Str(s) => !s.is_empty(),
+            Toml::Bool(b) => *b,
+            Toml::Arr(a) => !a.is_empty(),
+            Toml::Table(t) => !t.is_empty(),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&Toml> {
+        match self {
+            Toml::Table(t) => t.get(key),
+            _ => None,
+        }
+    }
+}
+
+/// `TomlError`: a manifest shape [`read_toml`] does not read.
+#[derive(Debug)]
+pub struct TomlError(pub String);
+
+struct TomlReader {
+    text: Vec<char>,
+    i: usize,
+}
+
+fn bare_key_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+fn atom_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "_.:+-".contains(c)
+}
+
+impl TomlReader {
+    fn fail<T>(&self, what: &str) -> Result<T, TomlError> {
+        Err(TomlError(format!("{what} at offset {}", self.i)))
+    }
+
+    fn at(&self, s: &str) -> bool {
+        let chars: Vec<char> = s.chars().collect();
+        self.text.len() >= self.i + chars.len()
+            && self.text[self.i..self.i + chars.len()] == chars[..]
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.text.get(self.i).copied()
+    }
+
+    fn skip(&mut self, newlines: bool) {
+        while let Some(c) = self.peek() {
+            if c == ' ' || c == '\t' || c == '\r' || (newlines && c == '\n') {
+                self.i += 1;
+            } else if c == '#' {
+                while self.peek().is_some_and(|c| c != '\n') {
+                    self.i += 1;
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn string(&mut self) -> Result<String, TomlError> {
+        if self.at("\"\"\"") || self.at("'''") {
+            let quote = self.text[self.i];
+            self.i += 3;
+            if self.at("\r\n") {
+                self.i += 2;
+            } else if self.at("\n") {
+                self.i += 1;
+            }
+            let triple = [quote; 3];
+            let mut end = self.i;
+            loop {
+                if end + 3 > self.text.len() {
+                    return self.fail("an unclosed multi-line string");
+                }
+                if self.text[end..end + 3] == triple {
+                    break;
+                }
+                end += 1;
+            }
+            while self.text.get(end + 3) == Some(&quote) {
+                end += 1;
+            }
+            let body: String = self.text[self.i..end].iter().collect();
+            self.i = end + 3;
+            if quote == '"' && body.contains('\\') {
+                return self.fail("an escape in a multi-line string");
+            }
+            return Ok(body);
+        }
+        let quote = self.text[self.i];
+        self.i += 1;
+        let mut out = String::new();
+        loop {
+            let Some(c) = self.peek() else {
+                return self.fail("an unclosed string");
+            };
+            if c == '\n' {
+                return self.fail("an unclosed string");
+            }
+            if c == quote {
+                self.i += 1;
+                return Ok(out);
+            }
+            if c == '\\' && quote == '"' {
+                let got = match self.text.get(self.i + 1).copied() {
+                    Some('b') => '\u{8}',
+                    Some('t') => '\t',
+                    Some('n') => '\n',
+                    Some('f') => '\u{c}',
+                    Some('r') => '\r',
+                    Some('"') => '"',
+                    Some('\\') => '\\',
+                    _ => return self.fail("an escape this reader does not read"),
+                };
+                out.push(got);
+                self.i += 2;
+                continue;
+            }
+            out.push(c);
+            self.i += 1;
+        }
+    }
+
+    fn key(&mut self) -> Result<Vec<String>, TomlError> {
+        let mut parts = vec![];
+        loop {
+            self.skip(false);
+            if self.peek().is_some_and(|c| c == '"' || c == '\'') {
+                parts.push(self.string()?);
+            } else {
+                let start = self.i;
+                while self.peek().is_some_and(bare_key_char) {
+                    self.i += 1;
+                }
+                if self.i == start {
+                    return self.fail("no key");
+                }
+                parts.push(self.text[start..self.i].iter().collect());
+            }
+            self.skip(false);
+            if self.peek() == Some('.') {
+                self.i += 1;
+                continue;
+            }
+            return Ok(parts);
+        }
+    }
+
+    fn put(
+        &self,
+        table: &mut IndexMap<String, Toml>,
+        parts: &[String],
+        value: Toml,
+    ) -> Result<(), TomlError> {
+        let (last, path) = parts.split_last().expect("a key has a part");
+        let mut table = table;
+        for p in path {
+            let nxt = table
+                .entry(p.clone())
+                .or_insert_with(|| Toml::Table(IndexMap::new()));
+            let Toml::Table(t) = nxt else {
+                return self.fail(&format!("key {p:?} is not a table"));
+            };
+            table = t;
+        }
+        if table.contains_key(last) {
+            return self.fail(&format!("key {last:?} given twice"));
+        }
+        table.insert(last.clone(), value);
+        Ok(())
+    }
+
+    fn value(&mut self) -> Result<Toml, TomlError> {
+        self.skip(false);
+        let Some(c) = self.peek() else {
+            return self.fail("no value");
+        };
+        if c == '"' || c == '\'' {
+            return Ok(Toml::Str(self.string()?));
+        }
+        if c == '[' {
+            self.i += 1;
+            let mut items = vec![];
+            loop {
+                self.skip(true);
+                if self.peek() == Some(']') {
+                    self.i += 1;
+                    return Ok(Toml::Arr(items));
+                }
+                items.push(self.value()?);
+                self.skip(true);
+                match self.peek() {
+                    Some(',') => self.i += 1,
+                    Some(']') => {
+                        self.i += 1;
+                        return Ok(Toml::Arr(items));
+                    }
+                    _ => return self.fail("an array item not followed by , or ]"),
+                }
+            }
+        }
+        if c == '{' {
+            self.i += 1;
+            let mut table = IndexMap::new();
+            self.skip(false);
+            if self.peek() == Some('}') {
+                self.i += 1;
+                return Ok(Toml::Table(table));
+            }
+            loop {
+                let parts = self.key()?;
+                if self.peek() != Some('=') {
+                    return self.fail("an inline key without =");
+                }
+                self.i += 1;
+                let v = self.value()?;
+                self.put(&mut table, &parts, v)?;
+                self.skip(false);
+                match self.peek() {
+                    Some(',') => self.i += 1,
+                    Some('}') => {
+                        self.i += 1;
+                        return Ok(Toml::Table(table));
+                    }
+                    _ => return self.fail("an inline item not followed by , or }"),
+                }
+            }
+        }
+        let start = self.i;
+        while self.peek().is_some_and(atom_char) {
+            self.i += 1;
+        }
+        if self.i == start {
+            return self.fail("a value this reader does not read");
+        }
+        let word: String = self.text[start..self.i].iter().collect();
+        Ok(match word.as_str() {
+            "true" => Toml::Bool(true),
+            "false" => Toml::Bool(false),
+            _ => Toml::Str(word),
+        })
+    }
+}
+
+/// The table at a path of keys from the root, each step a table or the last table of an array.
+fn table_at<'t>(
+    root: &'t mut IndexMap<String, Toml>,
+    path: &[String],
+) -> Option<&'t mut IndexMap<String, Toml>> {
+    let mut table = root;
+    for p in path {
+        table = match table.get_mut(p)? {
+            Toml::Table(t) => t,
+            Toml::Arr(items) => match items.last_mut()? {
+                Toml::Table(t) => t,
+                _ => return None,
+            },
+            _ => return None,
+        };
+    }
+    Some(table)
+}
+
+/// `read_toml`: a cargo manifest as nested tables, arrays and scalars.
+pub fn read_toml(text: &str) -> Result<IndexMap<String, Toml>, TomlError> {
+    let mut r = TomlReader {
+        text: text.chars().collect(),
+        i: 0,
+    };
+    let mut root: IndexMap<String, Toml> = IndexMap::new();
+    let mut cur: Vec<String> = vec![];
+    loop {
+        r.skip(true);
+        if r.i >= r.text.len() {
+            return Ok(root);
+        }
+        if r.peek() == Some('[') {
+            let array = r.at("[[");
+            r.i += if array { 2 } else { 1 };
+            let parts = r.key()?;
+            if !r.at(if array { "]]" } else { "]" }) {
+                return r.fail("an unclosed header");
+            }
+            r.i += if array { 2 } else { 1 };
+            let (last, head) = parts.split_last().expect("a key has a part");
+            let mut table = &mut root;
+            for p in head {
+                let nxt = table
+                    .entry(p.clone())
+                    .or_insert_with(|| Toml::Table(IndexMap::new()));
+                table = match nxt {
+                    Toml::Arr(items) => match items.last_mut() {
+                        Some(Toml::Table(t)) => t,
+                        _ => return r.fail(&format!("header part {p:?} is not a table")),
+                    },
+                    Toml::Table(t) => t,
+                    _ => return r.fail(&format!("header part {p:?} is not a table")),
+                };
+            }
+            if array {
+                let seq = table
+                    .entry(last.clone())
+                    .or_insert_with(|| Toml::Arr(vec![]));
+                let Toml::Arr(items) = seq else {
+                    return r.fail(&format!("{last:?} is not an array of tables"));
+                };
+                items.push(Toml::Table(IndexMap::new()));
+            } else {
+                let nxt = table
+                    .entry(last.clone())
+                    .or_insert_with(|| Toml::Table(IndexMap::new()));
+                if !matches!(nxt, Toml::Table(_)) {
+                    return r.fail(&format!("header {last:?} is not a table"));
+                }
+            }
+            cur = parts;
+        } else {
+            let parts = r.key()?;
+            if r.peek() != Some('=') {
+                return r.fail("a key without =");
+            }
+            r.i += 1;
+            let v = r.value()?;
+            let Some(table) = table_at(&mut root, &cur) else {
+                return r.fail("a header's table is gone");
+            };
+            r.put(table, &parts, v)?;
+        }
+        r.skip(false);
+        if r.i < r.text.len() && r.text[r.i] != '\n' {
+            return r.fail("more after a line's item");
+        }
+    }
+}
+
+/// `Dep`: one dependency of a manifest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dep {
+    /// the name the manifest and its features call it by
+    pub name: String,
+    /// the package it is
+    pub package: String,
+    pub kind: &'static str,
+    pub optional: bool,
+    pub default: bool,
+    pub features: Vec<String>,
+}
+
+/// `FeatureModel`: the features and dependencies of a package's manifest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeatureModel {
+    pub features: IndexMap<String, Vec<String>>,
+    pub deps: Vec<Dep>,
+}
+
+const DEP_TABLES: [(&str, &str); 5] = [
+    ("normal", "dependencies"),
+    ("dev", "dev-dependencies"),
+    ("dev", "dev_dependencies"),
+    ("build", "build-dependencies"),
+    ("build", "build_dependencies"),
+];
+
+fn toml_strings(value: Option<&Toml>) -> Option<Vec<String>> {
+    match value {
+        None => Some(vec![]),
+        Some(Toml::Arr(items)) => items
+            .iter()
+            .map(|v| match v {
+                Toml::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect(),
+        Some(_) => None,
+    }
+}
+
+fn toml_flag(value: Option<&Toml>, default: bool) -> Option<bool> {
+    match value {
+        None => Some(default),
+        Some(Toml::Bool(b)) => Some(*b),
+        Some(_) => None,
+    }
+}
+
+/// `feature_model`: the features and dependencies of a package's manifest, the workspace's
+/// `[workspace.dependencies]` filled in; None for a manifest this reader does not read.
+pub fn feature_model(text: &str, workspace_text: &str) -> Option<FeatureModel> {
+    let doc = Toml::Table(read_toml(text).ok()?);
+    let ws_doc = Toml::Table(read_toml(workspace_text).ok()?);
+    let inherited = match ws_doc.get("workspace").filter(|v| v.truthy()) {
+        None => None,
+        Some(Toml::Table(t)) => t.get("dependencies").filter(|v| v.truthy()),
+        Some(_) => return None,
+    };
+    let empty = IndexMap::new();
+    let inherited = match inherited {
+        None => &empty,
+        Some(Toml::Table(t)) => t,
+        Some(_) => return None,
+    };
+    let mut features = IndexMap::new();
+    match doc.get("features").filter(|v| v.truthy()) {
+        None => {}
+        Some(Toml::Table(t)) => {
+            for (k, v) in t {
+                features.insert(k.clone(), toml_strings(Some(v))?);
+            }
+        }
+        Some(_) => return None,
+    }
+    let mut tables: Vec<(&'static str, Option<&Toml>)> = DEP_TABLES
         .iter()
-        .filter(|p| tree.entries().contains_key(*p))
-        .cloned()
+        .map(|(kind, name)| (*kind, doc.get(name)))
         .collect();
+    match doc.get("target").filter(|v| v.truthy()) {
+        None => {}
+        Some(Toml::Table(targets)) => {
+            for spec in targets.values() {
+                if !matches!(spec, Toml::Table(_)) {
+                    return None;
+                }
+                tables.extend(
+                    DEP_TABLES
+                        .iter()
+                        .map(|(kind, name)| (*kind, spec.get(name))),
+                );
+            }
+        }
+        Some(_) => return None,
+    }
+    let mut deps = vec![];
+    for (kind, table) in tables {
+        let Some(table) = table else { continue };
+        let Toml::Table(table) = table else {
+            return None;
+        };
+        for (name, spec) in table {
+            let spec = match spec {
+                Toml::Str(_) => {
+                    deps.push(Dep {
+                        name: name.clone(),
+                        package: name.clone(),
+                        kind,
+                        optional: false,
+                        default: true,
+                        features: vec![],
+                    });
+                    continue;
+                }
+                Toml::Table(t) => t,
+                _ => return None,
+            };
+            let mut own: IndexMap<String, Toml> = spec.clone();
+            if spec.get("workspace") == Some(&Toml::Bool(true)) {
+                let base = match inherited.get(name)? {
+                    Toml::Str(v) => {
+                        let mut t = IndexMap::new();
+                        t.insert("version".to_string(), Toml::Str(v.clone()));
+                        t
+                    }
+                    Toml::Table(t) => t.clone(),
+                    _ => return None,
+                };
+                let mut merged = base.clone();
+                for (k, v) in spec {
+                    if k != "features" && k != "workspace" {
+                        merged.insert(k.clone(), v.clone());
+                    }
+                }
+                let mut feats = toml_strings(base.get("features"))?;
+                feats.extend(toml_strings(spec.get("features"))?);
+                merged.insert(
+                    "features".to_string(),
+                    Toml::Arr(feats.into_iter().map(Toml::Str).collect()),
+                );
+                own = merged;
+            }
+            let default_word = own
+                .get("default-features")
+                .or_else(|| own.get("default_features"));
+            let package = match own.get("package") {
+                None => name.clone(),
+                Some(Toml::Str(p)) => p.clone(),
+                Some(_) => return None,
+            };
+            deps.push(Dep {
+                name: name.clone(),
+                package,
+                kind,
+                optional: toml_flag(own.get("optional"), false)?,
+                default: toml_flag(default_word, true)?,
+                features: toml_strings(own.get("features"))?,
+            });
+        }
+    }
+    Some(FeatureModel { features, deps })
+}
+
+/// `Ask`: what a build asks of a package it names: its features (None for every one) and
+/// whether with the default set.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Ask {
+    pub features: Option<BTreeSet<String>>,
+    pub default: bool,
+}
+
+/// `EVERY_FEATURE`: what a call this reader does not read the features of asks.
+pub fn every_feature() -> Ask {
+    Ask {
+        features: None,
+        default: true,
+    }
+}
+
+/// `merge_asks`: one ask for a package two builds name: their union.
+pub fn merge_asks(a: &Ask, b: &Ask) -> Ask {
+    let features = match (&a.features, &b.features) {
+        (Some(x), Some(y)) => Some(x.union(y).cloned().collect()),
+        _ => None,
+    };
+    Ask {
+        features,
+        default: a.default || b.default,
+    }
+}
+
+/// `_enabled`: {dependency name: the features asked of it} of every dependency a package's
+/// features turn on; None where a feature is not one this reader finds.
+fn enabled(
+    m: &FeatureModel,
+    asked: &BTreeSet<String>,
+    default: bool,
+    every: bool,
+) -> Option<BTreeMap<String, BTreeSet<String>>> {
+    let names: BTreeSet<&str> = m.deps.iter().map(|d| d.name.as_str()).collect();
+    let optional: BTreeSet<&str> = m
+        .deps
+        .iter()
+        .filter(|d| d.optional)
+        .map(|d| d.name.as_str())
+        .collect();
+    let explicit: BTreeSet<&str> = m
+        .features
+        .values()
+        .flatten()
+        .filter_map(|item| item.strip_prefix("dep:"))
+        .collect();
+    let mut out: BTreeMap<String, BTreeSet<String>> = m
+        .deps
+        .iter()
+        .filter(|d| !d.optional)
+        .map(|d| (d.name.clone(), BTreeSet::new()))
+        .collect();
+    let mut stack: Vec<String> = asked.iter().cloned().collect();
+    if default && m.features.contains_key("default") {
+        stack.push("default".into());
+    }
+    if every {
+        stack.extend(m.features.keys().cloned());
+        stack.extend(optional.iter().map(|d| format!("dep:{d}")));
+    }
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut weak: Vec<(String, String)> = vec![];
+    while let Some(f) = stack.pop() {
+        if !seen.insert(f.clone()) {
+            continue;
+        }
+        if let Some(dep) = f.strip_prefix("dep:") {
+            if !names.contains(dep) {
+                return None;
+            }
+            out.entry(dep.to_string()).or_default();
+        } else if let Some((dep, feat)) = f.split_once('/') {
+            if let Some(dep) = dep.strip_suffix('?') {
+                if !names.contains(dep) {
+                    return None;
+                }
+                weak.push((dep.to_string(), feat.to_string()));
+            } else if names.contains(dep) {
+                out.entry(dep.to_string())
+                    .or_default()
+                    .insert(feat.to_string());
+            } else {
+                return None;
+            }
+        } else if let Some(items) = m.features.get(&f) {
+            stack.extend(items.iter().cloned());
+        } else if optional.contains(f.as_str()) && !explicit.contains(f.as_str()) {
+            out.entry(f.clone()).or_default();
+        } else if f != "default" {
+            return None;
+        }
+    }
+    for (dep, feat) in weak {
+        if let Some(set) = out.get_mut(&dep) {
+            set.insert(feat);
+        }
+    }
+    Some(out)
+}
+
+/// What [`feature_closure`] has asked of each package so far, and the packages still to read.
+#[derive(Default)]
+struct Asked {
+    feats: BTreeMap<String, BTreeSet<String>>,
+    default: BTreeMap<String, bool>,
+    every: BTreeSet<String>,
+    work: Vec<String>,
+}
+
+impl Asked {
+    fn ask(&mut self, key: &str, features: &BTreeSet<String>, with_default: bool, all: bool) {
+        let mut changed = !self.feats.contains_key(key);
+        if changed {
+            self.feats.insert(key.to_string(), BTreeSet::new());
+            self.default.insert(key.to_string(), false);
+        }
+        if all && self.every.insert(key.to_string()) {
+            changed = true;
+        }
+        let held = self.feats.get_mut(key).expect("asked above");
+        if !features.is_subset(held) {
+            held.extend(features.iter().cloned());
+            changed = true;
+        }
+        if with_default && !self.default[key] {
+            self.default.insert(key.to_string(), true);
+            changed = true;
+        }
+        if changed {
+            self.work.push(key.to_string());
+        }
+    }
+}
+
+/// `feature_closure`: the packages a build of `asks` (key -> what is asked of it) compiles,
+/// never more than [`closure`] of its keys.
+pub fn feature_closure(
+    tree: &Corpus,
+    ws: &Workspace,
+    asks: &BTreeMap<String, Ask>,
+) -> Result<BTreeSet<String>, Error> {
+    let root_manifest = if ws.root.is_empty() {
+        "Cargo.toml".to_string()
+    } else {
+        format!("{}/Cargo.toml", ws.root)
+    };
+    let workspace_text = tree.text(&root_manifest)?.unwrap_or_default();
+    let mut models: HashMap<String, Option<Rc<FeatureModel>>> = HashMap::new();
+    let mut s = Asked::default();
+    let none = BTreeSet::new();
+    for (key, a) in asks {
+        s.ask(
+            key,
+            a.features.as_ref().unwrap_or(&none),
+            a.default,
+            a.features.is_none(),
+        );
+    }
+    while let Some(key) = s.work.pop() {
+        let root = asks.contains_key(&key);
+        let followed: BTreeSet<String> = if root {
+            ws.edges[&key].clone()
+        } else {
+            ws.edges[&key]
+                .difference(&ws.dev_only[&key])
+                .cloned()
+                .collect()
+        };
+        if !models.contains_key(&key) {
+            let p = &ws.packages[&key];
+            let model = if p.source.is_empty() && p.dirs.len() == 1 && p.gitlinks.is_empty() {
+                let path = if p.dirs[0].is_empty() {
+                    "Cargo.toml".to_string()
+                } else {
+                    format!("{}/Cargo.toml", p.dirs[0])
+                };
+                tree.text(&path)?
+                    .and_then(|text| feature_model(text, workspace_text))
+                    .map(Rc::new)
+            } else {
+                None
+            };
+            models.insert(key.clone(), model);
+        }
+        let m = models[&key].clone();
+        let on = m
+            .as_ref()
+            .and_then(|m| enabled(m, &s.feats[&key], s.default[&key], s.every.contains(&key)));
+        let (Some(m), Some(on)) = (m, on) else {
+            for t in &followed {
+                s.ask(t, &none, true, true);
+            }
+            continue;
+        };
+        let mut by_name: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+        for t in &ws.edges[&key] {
+            by_name
+                .entry(ws.packages[t].name.as_str())
+                .or_default()
+                .push(t);
+        }
+        let mut named: BTreeSet<String> = BTreeSet::new();
+        for d in &m.deps {
+            let targets = by_name.get(d.package.as_str()).cloned().unwrap_or_default();
+            named.extend(targets.iter().map(|t| (*t).clone()));
+            let Some(on_dep) = on.get(&d.name) else {
+                continue;
+            };
+            if d.kind == "dev" && !root {
+                continue;
+            }
+            let mut asked: BTreeSet<String> = d.features.iter().cloned().collect();
+            asked.extend(on_dep.iter().cloned());
+            for t in targets {
+                s.ask(t, &asked, d.default, false);
+            }
+        }
+        // A lock edge no dependency of the manifest names is read as built, whole.
+        for t in followed.difference(&named) {
+            s.ask(t, &none, true, true);
+        }
+    }
+    let keys: BTreeSet<String> = asks.keys().cloned().collect();
+    let lock = closure(ws, &keys);
+    Ok(s.feats.into_keys().filter(|k| lock.contains(k)).collect())
+}
+
+/// What every cargo call of the workspace reads besides packages: the root's manifest, the
+/// toolchain pin and the cargo configuration; a member's manifest outside a build's closure is
+/// not read for it (lane_graph.py's `workspace_files`).
+pub fn workspace_files(tree: &Corpus, ws: &Workspace) -> BTreeSet<String> {
+    let root_manifest = if ws.root.is_empty() {
+        "Cargo.toml".to_string()
+    } else {
+        format!("{}/Cargo.toml", ws.root)
+    };
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    if tree.entries().contains_key(&root_manifest) {
+        out.insert(root_manifest);
+    }
     let bases: BTreeSet<&str> = ["", ws.root.as_str()].into_iter().collect();
     for name in ["rust-toolchain.toml", "rust-toolchain"] {
         for base in &bases {
@@ -721,17 +1471,26 @@ pub fn manifest_inputs(tree: &Corpus) -> (BTreeSet<String>, IndexMap<String, Str
     (paths, links)
 }
 
-/// What the closure of `keys` reads: (tracked paths, {gitlink: commit}, lock entries).
+/// What a build reads: (tracked paths, {gitlink: commit}, lock entries).
+pub type Inputs = (BTreeSet<String>, IndexMap<String, String>, Vec<String>);
+
+/// What the closure of `keys` reads ([`Inputs`]); with
+/// `asks`, of the closure those features build ([`feature_closure`]).
 pub fn inputs(
     tree: &Corpus,
     ws: &Workspace,
     keys: &BTreeSet<String>,
-) -> (BTreeSet<String>, IndexMap<String, String>, Vec<String>) {
+    asks: Option<&BTreeMap<String, Ask>>,
+) -> Result<Inputs, Error> {
     let mut paths = workspace_files(tree, ws);
     let mut links = IndexMap::new();
     let mut lock_entries = vec![];
     let all_links = tree.gitlinks();
-    for k in closure(ws, keys) {
+    let reached = match asks {
+        None => closure(ws, keys),
+        Some(asks) => feature_closure(tree, ws, asks)?,
+    };
+    for k in reached {
         let p = &ws.packages[&k];
         lock_entries.push(
             py::rstrip(&format!(
@@ -753,7 +1512,7 @@ pub fn inputs(
             links.insert(g.clone(), all_links[g].clone());
         }
     }
-    (paths, links, lock_entries)
+    Ok((paths, links, lock_entries))
 }
 
 /// Below a package's directory, the targets a build of the package as a dependency never compiles.
@@ -1200,19 +1959,21 @@ mod tests {
             vec!["core", "leaf"]
         );
         assert_eq!(names(&reverse_closure(ws, &app)), vec!["app"]);
-        let (paths, links, lock) = inputs(&tree, ws, &app);
+        let (paths, links, lock) = inputs(&tree, ws, &app, None).unwrap();
         assert!(
             paths.contains("crates/core/src/lib.rs") && paths.contains("crates/support/src/lib.rs")
         );
         assert!(!paths.contains("crates/leaf/src/lib.rs") && !paths.contains("README.md"));
         for p in [
             "crates/Cargo.toml",
-            "crates/leaf/Cargo.toml",
             "rust-toolchain.toml",
             ".cargo/config.toml",
         ] {
             assert!(paths.contains(p), "{p}");
         }
+        // Red if a member's manifest outside the closure is read again (`workspace_files`
+        // holding every member's): its edit would move every lane of the workspace.
+        assert!(!paths.contains("crates/leaf/Cargo.toml"), "{paths:?}");
         assert_eq!(
             links.into_iter().collect::<Vec<_>>(),
             vec![("vendor/sub".to_string(), "1".repeat(40))]
@@ -1332,11 +2093,163 @@ mod tests {
             ["zed"].iter().map(|s| s.to_string()).collect()
         );
     }
+
+    fn names_of(ws: &Workspace, keys: &BTreeSet<String>) -> Vec<String> {
+        let mut v: Vec<String> = keys.iter().map(|k| ws.packages[k].name.clone()).collect();
+        v.sort();
+        v
+    }
+
+    fn ask_of(features: Option<&[&str]>) -> Ask {
+        Ask {
+            features: features.map(|f| f.iter().map(|s| s.to_string()).collect()),
+            default: true,
+        }
+    }
+
+    #[test]
+    fn feature_closure_builds_what_the_features_turn_on() {
+        let fx = Fixture::new();
+        let files: Vec<(&str, Option<&str>)> = fixture::FEATURE_FILES
+            .iter()
+            .map(|(p, t)| (*p, Some(*t)))
+            .collect();
+        let rev = fx.commit(&files, &[]);
+        let tree = Corpus::commit(fx.root(), &rev).unwrap();
+        let spaces = read(&tree).unwrap();
+        let ws = &spaces.good["feat"];
+        let top = ws.find("top")[0].clone();
+        let asks_of = |features: Option<&[&str]>| -> BTreeMap<String, Ask> {
+            [(top.clone(), ask_of(features))].into_iter().collect()
+        };
+        let built = |features: Option<&[&str]>| -> Vec<String> {
+            names_of(ws, &feature_closure(&tree, ws, &asks_of(features)).unwrap())
+        };
+        // Red if an optional dependency no feature turns on is built (the lock's closure), or one
+        // a dependency's own features turn on is not.
+        assert_eq!(built(Some(&[])), ["deep", "mid", "top"]);
+        assert_eq!(built(Some(&["extra"])), ["deep", "mid", "never", "top"]);
+        assert_eq!(built(None), ["deep", "mid", "never", "top"]);
+        // Red if a weak feature (x?/f) turns on x.
+        assert_eq!(built(Some(&["mid/v"])), ["deep", "mid", "top"]);
+        assert_eq!(built(Some(&["mid/imp"])), ["deep", "imp", "mid", "top"]);
+        // Red if a feature this reader does not find narrows anything: mid's w names a
+        // dependency mid does not have, so mid is built with everything but its dev edges.
+        assert_eq!(
+            built(Some(&["mid/w"])),
+            ["deep", "imp", "mid", "top", "weak"]
+        );
+        assert!(built(Some(&["nope"])).contains(&"never".to_string()));
+        let model =
+            feature_model(fixture::FEATURE_FILES[2].1, fixture::FEATURE_FILES[0].1).unwrap();
+        let deep = model.deps.iter().find(|d| d.name == "deep").unwrap();
+        assert!(deep.optional && !deep.default, "{deep:?}");
+        assert!(model
+            .deps
+            .iter()
+            .any(|d| d.name == "never" && d.kind == "dev"));
+        let top_set: BTreeSet<String> = [top.clone()].into_iter().collect();
+        let (paths, _, lock) = inputs(&tree, ws, &top_set, Some(&asks_of(Some(&[])))).unwrap();
+        // Red if the asks are not passed on to the closure the inputs list.
+        assert!(
+            !paths.contains("feat/never/Cargo.toml")
+                && paths.contains("feat/deep/Cargo.toml")
+                && !lock.iter().any(|e| e.starts_with("never ")),
+            "{paths:?} {lock:?}"
+        );
+        let broken = format!("{}bad = {{ path = \n", fixture::FEATURE_FILES[1].1);
+        let bad_rev = fx.commit(&[("feat/top/Cargo.toml", Some(&broken))], &[]);
+        let bad_tree = Corpus::commit(fx.root(), &bad_rev).unwrap();
+        let bad_spaces = read(&bad_tree).unwrap();
+        let bws = &bad_spaces.good["feat"];
+        let got = names_of(
+            bws,
+            &feature_closure(&bad_tree, bws, &asks_of(Some(&[]))).unwrap(),
+        );
+        // Red if a manifest this reader cannot read narrows its package's build.
+        assert_eq!(got, names_of(bws, &closure(bws, &top_set)));
+    }
+
+    fn s(v: &str) -> Toml {
+        Toml::Str(v.to_string())
+    }
+
+    #[test]
+    fn read_toml_reads_the_manifest_shapes_and_refuses_the_rest() {
+        let doc = Toml::Table(
+            read_toml(
+                "a = \"x\"\nb.c = [\n  \"1\", # c\n  \"2\",\n]\n[t]\nd = { e = true, f = ['g'] }\n",
+            )
+            .unwrap(),
+        );
+        assert_eq!(doc.get("a"), Some(&s("x")));
+        assert_eq!(
+            doc.get("b").and_then(|b| b.get("c")),
+            Some(&Toml::Arr(vec![s("1"), s("2")]))
+        );
+        let d = doc.get("t").and_then(|t| t.get("d")).unwrap();
+        assert_eq!(d.get("e"), Some(&Toml::Bool(true)));
+        assert_eq!(d.get("f"), Some(&Toml::Arr(vec![s("g")])));
+        let bins = Toml::Table(read_toml("[[bin]]\nname = 'a'\n[[bin]]\nname = 'b'\n").unwrap());
+        let Some(Toml::Arr(items)) = bins.get("bin") else {
+            panic!("{bins:?}");
+        };
+        let names: Vec<Option<&Toml>> = items.iter().map(|t| t.get("name")).collect();
+        assert_eq!(names, vec![Some(&s("a")), Some(&s("b"))]);
+        let multi = Toml::Table(read_toml("s = \"\"\"\nl1\nl2\"\"\"\nn = 1979-05-27\n").unwrap());
+        assert_eq!(multi.get("s"), Some(&s("l1\nl2")));
+        assert_eq!(multi.get("n"), Some(&s("1979-05-27")));
+        for text in [
+            "a = { b = 1\n",
+            "a = \"x\n",
+            "a = 1 2\n",
+            "a = \"\\q\"\n",
+            "a = 1\na = 2\n",
+        ] {
+            assert!(read_toml(text).is_err(), "{text:?}");
+        }
+    }
 }
 
 /// The fixture of the Python module's selftest.
 #[cfg(test)]
 pub mod fixture {
+    /// The workspace whose packages are reached through features (`feature_closure`).
+    pub const FEATURE_FILES: &[(&str, &str)] = &[
+        (
+            "feat/Cargo.toml",
+            "[workspace]\nmembers = [\"top\", \"mid\", \"deep\", \"never\", \"weak\", \"imp\"]\n\n[workspace.dependencies]\ndeep = { path = \"deep\", default-features = false }\n",
+        ),
+        (
+            "feat/top/Cargo.toml",
+            "[package]\nname = \"top\"\nversion = \"0.1.0\"\ndescription = \"\"\"\nA top.\n\"\"\"\n\n[dependencies]\nmid = { path = \"../mid\", features = [\"x\"] }\nopt = { path = '../never', optional = true, package = \"never\" }\n\n[features]\ndefault = []\nextra = [\"dep:opt\"]\n",
+        ),
+        (
+            "feat/mid/Cargo.toml",
+            "[package]\nname = \"mid\"\nversion = \"0.1.0\"\n\n[dependencies]\ndeep = { workspace = true, optional = true }\nweak = { path = \"../weak\", optional = true }\nimp = { path = \"../imp\", optional = true }\n\n[dev-dependencies.never]\npath = \"../never\"\n\n[features]\nx = [\"dep:deep\", \"deep/d\"]\nw = [\"weak?/z\", \"dep:weak2\"]\nv = [\"weak?/z\"]\n",
+        ),
+        (
+            "feat/deep/Cargo.toml",
+            "[package]\nname = \"deep\"\nversion = \"0.1.0\"\n\n[features]\nd = []\n",
+        ),
+        (
+            "feat/never/Cargo.toml",
+            "[package]\nname = \"never\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "feat/weak/Cargo.toml",
+            "[package]\nname = \"weak\"\nversion = \"0.1.0\"\n\n[features]\nz = []\n",
+        ),
+        (
+            "feat/imp/Cargo.toml",
+            "[package]\nname = \"imp\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "feat/Cargo.lock",
+            "version = 3\n\n[[package]]\nname = \"deep\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"imp\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"mid\"\nversion = \"0.1.0\"\ndependencies = [\n \"deep\",\n \"imp\",\n \"never\",\n \"weak\",\n]\n\n[[package]]\nname = \"never\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"top\"\nversion = \"0.1.0\"\ndependencies = [\n \"mid\",\n \"never\",\n]\n\n[[package]]\nname = \"weak\"\nversion = \"0.1.0\"\n",
+        ),
+    ];
+
     pub const FILES: &[(&str, &str)] = &[
         ("crates/Cargo.toml", "[workspace]\nresolver = \"2\"\nmembers = [\n    # the members\n    \"app\", \"core\",\n    \"leaf\",\n    \"support\",\n]\n"),
         (

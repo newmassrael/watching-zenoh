@@ -103,7 +103,9 @@ to HEAD and are anything `git rev-parse` reads.
   of every submodule gitlink in it, and the lock entries of the packages it builds.
   inputs(L, t) is the union of: the cargo closure (`lane_graph.py`) of every package the lane's
   cargo calls name (`-p`, `--manifest-path`, `--workspace` after a `cd` to a workspace, or the
-  words of a script's argv list that say what it builds, `_cargo_argv`), of every member of every
+  words of a script's argv list that say what it builds, `_cargo_argv`), narrowed to what the
+  call's features build (`--features`, `-F`, `--no-default-features`; `lane_graph.feature_closure`;
+  an argv list, `--all-features` or a computed value asks every feature), of every member of every
   workspace and every submodule for an argv list whose words leave that open (`_every_package`),
   and of its declared `packages` and `legs`; every tracked file
   and directory its executed lines name; its declared `decl` globs; what the port of each gate
@@ -2850,6 +2852,13 @@ class Call(NamedTuple):
     whole: bool
     cwd: str | None
     unresolved: str
+    #: the features it asks (`--features`, `-F`), None for every one (`--all-features`, or a
+    #: value this reader cannot read), and whether the default set too (no `--no-default-features`)
+    features: tuple[str, ...] | None = None
+    default: bool = True
+
+    def ask(self) -> lane_graph.Ask:
+        return lane_graph.Ask(None if self.features is None else frozenset(self.features), self.default)
 
 
 _ASSIGN = re.compile(r"^\s*(?:local\s+|export\s+|readonly\s+)?([A-Za-z_]\w*)=([\"']?)([^\"'\s;()`]*)\2\s*$")
@@ -2902,6 +2911,90 @@ def _constant_words(body: str) -> dict[str, list[str]]:
         else:
             out[name] = sorted(words[name])
     return out
+
+
+def _shell_words(text: str) -> list[str] | None:
+    """The words of a shell text as the shell splits them, quotes taken off; None for a quote
+    left open (a value that runs past what the call's pattern holds)."""
+    words: list[str] = []
+    cur: list[str] = []
+    started = False
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in " \t\n":
+            if started:
+                words.append("".join(cur))
+                cur, started = [], False
+            i += 1
+            continue
+        started = True
+        if c == "'":
+            end = text.find("'", i + 1)
+            if end < 0:
+                return None
+            cur.append(text[i + 1:end])
+            i = end + 1
+        elif c == '"':
+            i += 1
+            while True:
+                if i >= n:
+                    return None
+                if text[i] == '"':
+                    i += 1
+                    break
+                if text[i] == "\\" and i + 1 < n and text[i + 1] in '"\\$`':
+                    cur.append(text[i + 1])
+                    i += 2
+                    continue
+                cur.append(text[i])
+                i += 1
+        elif c == "\\" and i + 1 < n:
+            cur.append(text[i + 1])
+            i += 2
+        else:
+            cur.append(c)
+            i += 1
+    if started:
+        words.append("".join(cur))
+    return words
+
+
+def _features_of(args: str, assigned: dict[str, str]) -> tuple[tuple[str, ...] | None, bool]:
+    """(the features a cargo call's words ask, None for every one or for a value this reader cannot
+    read; whether with the default set) (see `Call`). Words after `--` are the program's."""
+    words = _shell_words(args)
+    if words is None:
+        return None, True
+    values: list[str] = []
+    every, default = False, True
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w == "--":
+            break
+        if w == "--all-features":
+            every = True
+        elif w == "--no-default-features":
+            default = False
+        elif w in ("--features", "-F"):
+            if i + 1 >= len(words):
+                every = True
+            else:
+                values.append(words[i + 1])
+                i += 1
+        elif w.startswith("--features="):
+            values.append(w.split("=", 1)[1])
+        elif w.startswith("-F") and len(w) > 2:
+            values.append(w[2:])
+        i += 1
+    out: list[str] = []
+    for v in values:
+        v = _expand(v, assigned)
+        if "$" in v or "`" in v:
+            return None, default
+        out.extend(x for x in re.split(r"[\s,]+", v) if x)
+    return (None if every else tuple(out)), default
 
 
 def cargo_calls(text: str) -> list[Call]:
@@ -2985,7 +3078,8 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
             cwd = _expand(cds[-1], assigned) if cds else last_cd
             if quoted and not packages and manifest is None:
                 continue
-            out.append(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad))
+            features, default = _features_of(m.group(2), assigned)
+            out.append(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad, features, default))
     return tuple(out)
 
 
@@ -3388,38 +3482,32 @@ def _made(commit: str, lane: str, canon: bytes, part: str | None, a: Analysis) -
 
 #: Fewer analyses to make than this are made in this process: starting workers costs more.
 _POOL_FLOOR = 8
-#: At most this many workers: a plan shares its machine with builds and other runs, and each
-#: worker past the cores it is given only slows the others.
-_POOL_CAP = 16
+#: How many workers a plan may start (`_cpus`). Unset, one: a plan shares its machine with
+#: builds and other runs, and takes more of it only where its caller asks.
+JOBS_ENV = "WZ_PLAN_JOBS"
 
 
 def _cpus() -> int:
-    """How many workers `_make_all` starts: the cores bx granted the run (`BX_GRANT_CORES`), else
-    the CPUs this process may run on less the machine's load over the last minute, but a quarter
-    of them however loaded the machine is; at least one and at most `_POOL_CAP`."""
+    """How many workers a plan starts (`_make_all`, `_prescan`, the part listers of `_planned`):
+    what `WZ_PLAN_JOBS` asks, one when it is unset or no count, and never more than the CPUs this
+    process may run on (`os.sched_getaffinity`, the mask bx sets to the cores it grants). What a
+    plan finds does not depend on it (`_make_all`)."""
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
-    try:
-        load = os.getloadavg()[0]
-    except OSError:
-        load = 0.0
-    return _workers(os.environ.get("BX_GRANT_CORES", ""), cpus, load)
+    return _workers(os.environ.get(JOBS_ENV, ""), cpus)
 
 
-def _workers(granted: str, cpus: int, load: float) -> int:
-    """`_cpus` of what it reads: bx's grant as its env spells it, the CPUs, the load."""
-    if granted.isdigit() and int(granted) > 0:
-        cores = int(granted)
-    else:
-        cores = max(cpus - int(load), cpus // 4)
-    return max(1, min(cores, _POOL_CAP))
+def _workers(asked: str, cpus: int) -> int:
+    """`_cpus` of what it reads: the count the variable spells and the CPUs of the mask."""
+    wanted = int(asked) if asked.isdigit() and int(asked) > 0 else 1
+    return max(1, min(wanted, cpus))
 
 
 def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None = None) -> list[Analysis | None]:
     """`_analyse` of each (lane, part) of `wanted` at ctx's tree, None where it raises. From
     `_POOL_FLOOR` of them on, the Rust sources not yet scanned are scanned side by side first
-    (`_prescan`), the first analysis is made here and the rest in `jobs` forked processes (one per
-    CPU of `_cpus` unless given), each starting from this process's tree and caches and taking
-    the next one in turn. What a worker that dies held is made here."""
+    (`_prescan`), the first analysis is made here and the rest in `jobs` forked processes (`_cpus`
+    unless given), each starting from this process's tree and caches and taking the next one in
+    turn. What a worker that dies held is made here; what is made is the same for any `jobs`."""
     if jobs is None:
         jobs = _cpus() if len(wanted) >= _POOL_FLOOR else 1
     jobs = min(jobs, len(wanted) - 1)
@@ -3872,12 +3960,20 @@ def gate_reads(tree, gate: str, selftest: bool = False) -> tuple[bool, list[str]
 class _Reach:
     """What a walk of texts from their seeds reached (`_walk`)."""
 
+    def build(self, root: str, key: str, ask: lane_graph.Ask) -> None:
+        """A package a cargo call builds, and what the call asks of it (merged with every other's)."""
+        self.builds.setdefault(root, set()).add(key)
+        held = self.asks.setdefault(root, {})
+        held[key] = lane_graph.merge_asks(held[key], ask) if key in held else ask
+
     def __init__(self, whole: list[str] | None = None) -> None:
         self.scripts: dict[str, str] = {}
         self.files: set[str] = set()
         self.links: dict[str, str] = {}
         self.named_dirs: set[str] = set()
         self.builds: dict[str, set[str]] = {}
+        #: what the builds ask of each package they name (`lane_graph.Ask`), by workspace
+        self.asks: dict[str, dict[str, lane_graph.Ask]] = {}
         self.unresolved: list[str] = []
         #: why the dispatch script is an input whole
         self.whole: list[str] = [] if whole is None else whole
@@ -4105,7 +4201,10 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                         # in a directory this reader does not see; a call they leave open builds
                         # what any call of cargo in the tree can (`_every_package`).
                         plain = sub != "?" and words is not None and all(_PLAIN_WORD.fullmatch(w) for w in words)
-                        calls = cargo_calls("cargo " + " ".join(words or ())) if plain else []
+                        # A computed `--features` value is left out of the words (`_CARGO_HOW`), so
+                        # what they say of features is not read: every feature.
+                        calls = [c._replace(features=None, default=True)
+                                 for c in cargo_calls("cargo " + " ".join(words or ()))] if plain else []
                         resolved = [_resolve_call(ctx, call) for call in calls]
                         if calls and not any(why for _, _, why in resolved):
                             pairs = [pair for got, _, _ in resolved for pair in got]
@@ -4113,7 +4212,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                         else:
                             pairs, built_links = _every_package(ctx)
                         for root, key in pairs:
-                            r.builds.setdefault(root, set()).add(key)
+                            r.build(root, key, lane_graph.EVERY_FEATURE)
                         for link in built_links:
                             r.links[link] = gitlinks[link]
             if refs is not None and refs.runs_lane:
@@ -4132,7 +4231,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                     continue
                 got, call_links, why = _resolve_call(ctx, call)
                 for root, key in got:
-                    r.builds.setdefault(root, set()).add(key)
+                    r.build(root, key, call.ask())
                 for link in call_links:
                     r.links[link] = gitlinks[link]
                 if why:
@@ -4272,7 +4371,7 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         if not got:
             opaque.append(f"declared package {spec} resolves to no package")
         for root, key in got:
-            builds.setdefault(root, set()).add(key)
+            r.build(root, key, lane_graph.EVERY_FEATURE)
     if entry.legs and entry.legs in tree.entries:
         try:
             for name in lane_decl.leg_packages(tree.text(entry.legs) or ""):
@@ -4280,7 +4379,7 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
                 if not got:
                     opaque.append(f"leg package {name} of {entry.legs} resolves to no package")
                 for root, key in got:
-                    builds.setdefault(root, set()).add(key)
+                    r.build(root, key, lane_graph.EVERY_FEATURE)
         except ValueError as err:
             opaque.append(f"{entry.legs}: {err}")
     present: set[str] = set()
@@ -4297,7 +4396,7 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     lock: set[str] = set()
     built: set[str] = set()
     for root, keys in sorted(builds.items()):
-        paths, ws_links, entries = lane_graph.inputs(tree, ctx.spaces[root], keys)
+        paths, ws_links, entries = lane_graph.inputs(tree, ctx.spaces[root], keys, r.asks.get(root))
         built |= paths
         links.update(ws_links)
         lock.update(f"{root}: {e}" for e in entries)
@@ -4744,8 +4843,9 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
                     # The planner lists it again in its own order of checks and refuses the tree.
                     return None
 
-            # Each lister is a process of its own, which reads the checkout and writes nothing.
-            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(todo))) as listers:
+            # Each lister is a process of its own, which reads the checkout and writes nothing; as
+            # many at once as the plan has workers (`_cpus`).
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(len(todo), _cpus()))) as listers:
                 got = list(listers.map(lambda ask: read(*ask), todo))
             for (lane, argv), parts in zip(todo, got):
                 if parts is None:
@@ -4956,7 +5056,7 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
         _walk(ctx, [(text, posixpath.dirname(path), "shell", path, None, None, "")], r)
         # What the wrapper builds is the binary the gate runs in: its sources are read by the run.
         for space, keys in sorted(r.builds.items()):
-            built, space_links, _ = lane_graph.inputs(tree, ctx.spaces[space], keys)
+            built, space_links, _ = lane_graph.inputs(tree, ctx.spaces[space], keys, r.asks.get(space))
             r.files |= built
             r.links.update(space_links)
         r.builds = {}
@@ -6658,10 +6758,12 @@ def selftest() -> int:
         ctx3 = context(fx3.root, noted)
         wanted3 = [(lane, None) for lane in ctx3.dispatch] + [("Nope", None)]
         pooled = _make_all(ctx3, wanted3, jobs=2)
+        pooled3 = _make_all(ctx3, wanted3, jobs=3)
         alone = [_try_analyse(ctx3, lane, part) for lane, part in wanted3]
-        expect("analyses made by workers are the ones made in this process, and a failing one is none",
-               pooled == alone and pooled[-1] is None and any(a is not None for a in pooled),
-               (pooled, alone))
+        expect("analyses made by workers are the ones made in this process, whatever the number of "
+               "workers, and a failing one is none",
+               pooled == pooled3 == alone and pooled[-1] is None and any(a is not None for a in pooled),
+               (pooled, pooled3, alone))
         # Red if an analysis is carried to a commit where it is not the analysis made there: each
         # step of revs3 changes one Rust source, a test body, a test module or a kept line.
         stood = []
@@ -6717,11 +6819,25 @@ def selftest() -> int:
                bool(sources3) and all(lane_graph.scan_known(ctx3.tree, p)
                                       and lane_graph.scan_of(ctx3.tree, p) == lane_graph.rust_scan(ctx3.tree.text(p) or "")
                                       for p in sources3), sources3)
-        # Red if bx's grant is not followed, a loaded machine is given every CPU, an idle one more
-        # than the cap, or a machine loaded past its CPUs no worker or every CPU.
-        expect("workers: the grant, else the idle CPUs, at least a quarter, at most the cap",
-               [_workers("6", 32, 40.0), _workers("", 32, 20.5), _workers("", 64, 0.0), _workers("", 32, 90.0),
-                _workers("0", 2, 5.0), _workers("x", 8, 0.0)] == [6, 12, _POOL_CAP, 8, 1, 8])
+        # Red if a plan starts more than one worker unasked, more than its variable asks, or more
+        # than the CPUs of its mask.
+        expect("workers: what WZ_PLAN_JOBS asks, one unset or no count, at most the CPUs of the mask",
+               [_workers("", 32), _workers("4", 32), _workers("64", 8), _workers("0", 8), _workers("x", 8)]
+               == [1, 4, 8, 1, 1])
+        mask = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+        saved_jobs = os.environ.pop(JOBS_ENV, None)
+        try:
+            unset_jobs = _cpus()
+            os.environ[JOBS_ENV] = str(mask + 7)
+            wide_jobs = _cpus()
+        finally:
+            if saved_jobs is None:
+                os.environ.pop(JOBS_ENV, None)
+            else:
+                os.environ[JOBS_ENV] = saved_jobs
+        # Red if `_cpus` reads another variable than WZ_PLAN_JOBS, or not this process's CPU mask.
+        expect("a plan reads WZ_PLAN_JOBS and this process's CPU mask", (unset_jobs, wide_jobs) == (1, mask),
+               (unset_jobs, wide_jobs, mask))
         with tempfile.TemporaryDirectory(prefix="wz-lane-digest-kept-") as kept_dir:
             CONTEXT_STORE = DIGEST_STORE = Path(kept_dir)
             readings = []
@@ -7108,6 +7224,34 @@ def selftest() -> int:
                stored_output(key) == "out\n" and stored_output(keys[1]) == 2 and stored_output(keys[2]) is None
                and stored_output("not a key") is None)
         PROGRAMS_STORE = None
+    fcalls = cargo_calls('cargo test -p wz-capi-core --features "x y" -F z,w --no-default-features -- --features advanced\n'
+                         'cargo build -p b --all-features\ncargo build -p c --features "$F"\ncargo build -p d\n'
+                         "F2=m\ncargo test -p e --features=$F2\n")
+    # Red if a computed or an all-features value narrows a build, or words after `--` are read.
+    expect("a call's features are read, and every one where they are computed or all asked",
+           [(c.features, c.default) for c in fcalls] == [(("x", "y", "z", "w"), False), (None, True), (None, True),
+                                                       ((), True), (("m",), True)], fcalls)
+    feat_runci = _RUNCI_FIXTURE.replace(
+        'exit "$overall"', 'layer_f_feat() {\n    (cd feat && cargo test -p top) || return 1\n}\n'
+        'run_layer F layer_f_feat || overall=1\nexit "$overall"')
+    feat_decl = _DECL_FIXTURE + '\n[[lane]]\nid = "F"\nfn = "layer_f_feat"\nclass = "D"\n'
+    with Fixture() as fx6:
+        frevs = [fx6.commit({**FIXTURE, **lane_graph.FEATURE_FIXTURE, RUNCI: feat_runci, lane_decl.DECL_PATH: feat_decl,
+                             "feat/never/src/lib.rs": "pub fn n() {}\n", "feat/deep/src/lib.rs": "pub fn d() {}\n",
+                             "feat/imp/src/lib.rs": "pub fn i() {}\n"}, lane_graph.FIXTURE_LINKS)]
+
+        def fmoved(files: dict[str, str], lane: str) -> bool:
+            frevs.append(fx6.commit(files))
+            return digest(fx6.root, frevs[-2], lane, env_reader=reader) != digest(fx6.root, frevs[-1], lane, env_reader=reader)
+        # Red if the lane's inputs are the lock's closure (`asks` not passed to `lane_graph.inputs`).
+        expect("a source of an optional dependency the lane's features leave off does not move it",
+               not fmoved({"feat/never/src/lib.rs": "pub fn n2() {}\n"}, "F"))
+        expect("one its features turn on does", fmoved({"feat/deep/src/lib.rs": "pub fn d2() {}\n"}, "F"))
+        # Red if every member's manifest is an input of every lane (`workspace_files`).
+        expect("the manifest of a member outside the closure does not move it",
+               not fmoved({"feat/imp/Cargo.toml": lane_graph.FEATURE_FIXTURE["feat/imp/Cargo.toml"] + "# note\n"}, "F"))
+        expect("the workspace's own manifest does",
+               fmoved({"feat/Cargo.toml": lane_graph.FEATURE_FIXTURE["feat/Cargo.toml"] + "# note\n"}, "F"))
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
 
