@@ -19042,8 +19042,8 @@ _zenohd_fixture_lacks() {
 
 # A zenoh-pico program or library the lane looks for is absent although the lane asked for the
 # zenoh-pico fixture first (`_runci_fixture`): the declaration and its recipe disagree, which is a
-# failure of the tree. Until 2026-12-09 this was a decline ("SKIP (zenoh-pico CLI not built)"),
-# and a lane run on a machine that had not built the CLI passed having run nothing.
+# failure of the tree, not a decline: a decline here let a lane run on a machine that had not
+# built the CLI pass having run nothing.
 _pico_fixture_lacks() {
     echo "  $1 FAIL — the zenoh-pico fixture was made and lacks what this lane runs" \
          "(scripts/lib/fixtures.toml and scripts/build-zenoh-pico-cli.sh disagree)" >&2
@@ -23460,10 +23460,9 @@ layer_z_zenohd_interop() {
     # `default` feature set omits `shared-memory` (zenoh/Cargo.toml:34-46) and
     # zenohd's default is `zenoh/default`, so the stock binary above has no
     # `init::ext::Shm` compiled in and can neither send the challenge nor react to
-    # wz's offer. Built by `ZENOHD_SHM=1 scripts/build-zenohd.sh` into
-    # target/zenohd-shm/; ABSENT is a SKIP inside the test on a machine that has
-    # not built it, and a FAIL under WZ_ZENOHD_SHM_REQUIRE, which the hosted
-    # `interop` job sets because it provisions this oracle for this lane.
+    # wz's offer. It is the `zenohd-shm` fixture (scripts/lib/fixtures.toml), in
+    # target/zenohd-shm/, which the lane asks for below and each test asks for
+    # again; an oracle that cannot be had fails the test.
     #
     # The demo is rebuilt with `session-extshm` for these two legs alone, and the
     # test asserts the BUILD FEATURES line rather than trusting this invocation
@@ -23495,6 +23494,7 @@ layer_z_zenohd_interop() {
     wz_test_args wz-integration-tests wz_qos_link_zenohd_interop
     _runci_leg wz-qos-link-zenohd-interop --after demo.extqos -- _runci_guarded_test "Z wz_qos_link_zenohd_interop" env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+    _runci_leg zenohd-shm.fixture -- _runci_zenohd_fixture zenohd-shm WZ_ZENOHD_SHM_BIN
     _runci_leg demo.extshm -- _z_in_crates cargo build -p wz-ap-demo --features session-extshm --quiet
     wz_test_args wz-integration-tests wz_shm_establishment_zenohd_interop
     _runci_leg wz-shm-establishment-zenohd-interop --after demo.extshm -- _runci_guarded_test "Z wz_shm_establishment_zenohd_interop" cargo test -p wz-integration-tests \
@@ -23506,9 +23506,8 @@ layer_z_zenohd_interop() {
     # build above only in the sense that the oracle is the same build: the test
     # drives the wz node IN PROCESS through the library entry points and spawns
     # no demo, so it needs no feature restatement and cannot disturb the shared
-    # `--bin` path. ABSENT oracle is a SKIP inside each leg, as for establishment
-    # (a FAIL under the hosted job's WZ_ZENOHD_SHM_REQUIRE), and a skip still
-    # prints `ok`, which is why this carries a COUNT:
+    # `--bin` path. The oracle is the `zenohd-shm` fixture asked for above, and
+    # this carries a COUNT:
     # four legs must report, so a dropped `#[ignore]` or a rename cannot select
     # zero tests and pass. R3038: leg 3 was a PIN of the provider-lifecycle
     # defect of open-debt item 823 (6) until the provider held a chunk by

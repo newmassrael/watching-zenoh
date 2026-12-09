@@ -32,9 +32,9 @@
 //! The wz end of a leg that is not the router is a zenoh session of the cooperative engine,
 //! opened from a configuration that enables shared memory as an application opens one.
 //!
-//! Requires `ZENOHD_SHM=1 scripts/build-zenohd.sh`, and for the wz-router legs a
-//! `wz-ap-demo` built with `router-hat-router,session-extshm`. SKIPs where the oracle is
-//! absent: hosted CI does not provision a source build for it.
+//! Requires the `zenohd-shm` test fixture (scripts/lib/fixtures.toml), which each leg asks for
+//! and fails without, and for the wz-router legs a `wz-ap-demo` built with
+//! `router-hat-router,session-extshm`.
 
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -197,15 +197,8 @@ fn in_shm(provider: &ShmProvider<PosixShmProviderBackend>, text: &[u8]) -> ZByte
 /// and `z_sub_shm`, a client of that router, prints what it received. Returns what
 /// the subscriber printed and what the router printed, and whether wz's session
 /// with the router negotiated shared memory.
-fn wz_publishes_through_router(key: &str, text: &str) -> Option<(bool, String, String)> {
-    let (Some(zenohd), Some(z_sub)) = (zenohd_shm_binary(), zenoh_shm_example_binary("z_sub_shm"))
-    else {
-        eprintln!(
-            "SKIP: no shared-memory zenohd or z_sub_shm at target/zenohd-shm \
-             (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return None;
-    };
+fn wz_publishes_through_router(key: &str, text: &str) -> (bool, String, String) {
+    let (zenohd, z_sub) = (zenohd_shm_binary(), zenoh_shm_example_binary("z_sub_shm"));
     let mut router = spawn_router(&zenohd);
     let (_sub, mut sub_log) = spawn_zenoh(
         &z_sub,
@@ -249,7 +242,7 @@ fn wz_publishes_through_router(key: &str, text: &str) -> Option<(bool, String, S
     let _ = session.close().wait();
     let printed = read_captured(&mut sub_log);
     let routed = read_captured(&mut router.log);
-    Some((negotiated, printed, routed))
+    (negotiated, printed, routed)
 }
 
 /// A wz publisher puts a payload through shared memory to a shared-memory router and
@@ -265,11 +258,7 @@ fn wz_publishes_through_router(key: &str, text: &str) -> Option<(bool, String, S
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: zenohd + z_sub_shm); Layer Z runs via --ignored"]
 fn zenohd_shm_router_relays_a_wz_publishers_payload_to_a_subscriber_through_shared_memory() {
     let text = "wz-through-the-router";
-    let Some((negotiated, printed, routed)) =
-        wz_publishes_through_router("demo/example/wz-router", text)
-    else {
-        return;
-    };
+    let (negotiated, printed, routed) = wz_publishes_through_router("demo/example/wz-router", text);
     assert!(
         negotiated,
         "wz and the router did not negotiate SHM, so this leg measured nothing about shared \
@@ -305,15 +294,8 @@ struct SubscriberRun {
 /// the same router. `offer_shm` says whether wz offers shared memory to it; when it
 /// does not, the router must send what it routes as bytes, which is this helper's
 /// own control.
-fn zenoh_publishes_through_router_to_wz(offer_shm: bool) -> Option<SubscriberRun> {
-    let (Some(zenohd), Some(z_pub)) = (zenohd_shm_binary(), zenoh_shm_example_binary("z_pub_shm"))
-    else {
-        eprintln!(
-            "SKIP: no shared-memory zenohd or z_pub_shm at target/zenohd-shm \
-             (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return None;
-    };
+fn zenoh_publishes_through_router_to_wz(offer_shm: bool) -> SubscriberRun {
+    let (zenohd, z_pub) = (zenohd_shm_binary(), zenoh_shm_example_binary("z_pub_shm"));
     let mut router = spawn_router(&zenohd);
     let maps = Arc::new(AtomicUsize::new(0));
     let (session, negotiated) = wz_dials_router(&mut router, offer_shm, &maps);
@@ -357,14 +339,14 @@ fn zenoh_publishes_through_router_to_wz(offer_shm: bool) -> Option<SubscriberRun
     drop(subscriber);
     let _ = session.close().wait();
     let received = received.lock().expect("received").clone();
-    Some(SubscriberRun {
+    SubscriberRun {
         negotiated,
         received,
         in_shm: in_shm.load(Ordering::SeqCst),
         data_segment_maps: maps.load(Ordering::SeqCst),
         router_log: read_captured(&mut router.log),
         publisher_log: read_captured(&mut publisher_log),
-    })
+    }
 }
 
 /// A zenoh publisher puts a payload through shared memory to a shared-memory router
@@ -377,9 +359,7 @@ fn zenoh_publishes_through_router_to_wz(offer_shm: bool) -> Option<SubscriberRun
 #[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: zenohd + z_pub_shm); Layer Z runs via --ignored"]
 fn zenohd_shm_router_relays_a_zenoh_publishers_payload_to_a_wz_subscriber_through_shared_memory() {
-    let Some(run) = zenoh_publishes_through_router_to_wz(true) else {
-        return;
-    };
+    let run = zenoh_publishes_through_router_to_wz(true);
     assert!(
         run.negotiated,
         "wz and the router did not negotiate SHM, so this leg measured nothing about shared \
@@ -425,9 +405,7 @@ fn zenohd_shm_router_relays_a_zenoh_publishers_payload_to_a_wz_subscriber_throug
 #[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: zenohd + z_pub_shm); Layer Z runs via --ignored"]
 fn zenohd_router_sends_a_zenoh_publishers_payload_to_a_wz_subscriber_raw_when_shm_is_not_offered() {
-    let Some(run) = zenoh_publishes_through_router_to_wz(false) else {
-        return;
-    };
+    let run = zenoh_publishes_through_router_to_wz(false);
     assert!(
         !run.negotiated,
         "the session negotiated SHM although wz offered none:\n{}",
@@ -468,17 +446,11 @@ const WZ_QUERY_VALUE: &str = "Query from wz through the router";
 
 /// Ask the queryable behind a shared-memory router from a wz getter whose query carries
 /// a value in shared memory, until a reply arrives.
-fn wz_getter_through_router() -> Option<GetterRun> {
-    let (Some(zenohd), Some(z_queryable)) = (
+fn wz_getter_through_router() -> GetterRun {
+    let (zenohd, z_queryable) = (
         zenohd_shm_binary(),
         zenoh_shm_example_binary("z_queryable_shm"),
-    ) else {
-        eprintln!(
-            "SKIP: no shared-memory zenohd or z_queryable_shm at target/zenohd-shm \
-             (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return None;
-    };
+    );
     let mut router = spawn_router(&zenohd);
     let (_queryable, mut queryable_log) = spawn_zenoh(
         &z_queryable,
@@ -510,12 +482,12 @@ fn wz_getter_through_router() -> Option<GetterRun> {
         }
     }
     let _ = session.close().wait();
-    Some(GetterRun {
+    GetterRun {
         negotiated,
         replies,
         queryable_log: read_captured(&mut queryable_log),
         router_log: read_captured(&mut router.log),
-    })
+    }
 }
 
 /// A wz getter sends the value of its query through shared memory to a shared-memory
@@ -527,9 +499,7 @@ fn wz_getter_through_router() -> Option<GetterRun> {
 #[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: zenohd + z_queryable_shm); Layer Z runs via --ignored"]
 fn zenohd_shm_router_relays_a_wz_getters_query_value_to_a_queryable_through_shared_memory() {
-    let Some(run) = wz_getter_through_router() else {
-        return;
-    };
+    let run = wz_getter_through_router();
     assert!(
         run.negotiated,
         "wz and the router did not negotiate SHM, so this leg measured nothing about shared \
@@ -583,11 +553,10 @@ enum RouterKind {
     Wz,
 }
 
-/// Start the router of `kind`, listening on a port of its own, or `None` where the oracle is
-/// absent.
-fn spawn_router_of(kind: RouterKind) -> Option<Router> {
+/// Start the router of `kind`, listening on a port of its own.
+fn spawn_router_of(kind: RouterKind) -> Router {
     match kind {
-        RouterKind::Zenohd => Some(spawn_router(&zenohd_shm_binary()?)),
+        RouterKind::Zenohd => spawn_router(&zenohd_shm_binary()),
         RouterKind::Wz => {
             let demo = wz_ap_demo_binary();
             // The demo prints the same feature banner whether or not it carries the relay under
@@ -602,11 +571,11 @@ fn spawn_router_of(kind: RouterKind) -> Option<Router> {
                 "wz-ap-demo --router-hat --shm",
                 tempfile::tempfile().expect("capture"),
             );
-            Some(Router {
+            Router {
                 port,
                 log,
                 _guard: guard,
-            })
+            }
         }
     }
 }
@@ -656,25 +625,19 @@ struct RelayRun {
 
 /// Run `z_pub_shm`, putting `payload_len` bytes at a time (the example's own text when `0`), and
 /// one `z_sub_shm` per entry of `readers`, as clients of the router of `kind`, until the publisher
-/// has put `until_puts` times or `give_up` has passed. `None` where an oracle is absent.
+/// has put `until_puts` times or `give_up` has passed.
 fn publisher_through_router(
     kind: RouterKind,
     readers: &[Reader],
     payload_len: usize,
     until_puts: usize,
     give_up: Duration,
-) -> Option<RelayRun> {
-    let (Some(z_pub), Some(z_sub)) = (
+) -> RelayRun {
+    let (z_pub, z_sub) = (
         zenoh_shm_example_binary("z_pub_shm"),
         zenoh_shm_example_binary("z_sub_shm"),
-    ) else {
-        eprintln!(
-            "SKIP: no z_pub_shm or z_sub_shm at target/zenohd-shm \
-             (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return None;
-    };
-    let mut router = spawn_router_of(kind)?;
+    );
+    let mut router = spawn_router_of(kind);
     let mut subscribers = Vec::new();
     for (index, reader) in readers.iter().enumerate() {
         let mut args: Vec<String> = vec![
@@ -721,22 +684,19 @@ fn publisher_through_router(
         .iter_mut()
         .map(|(_, log)| printed_samples(&read_captured(log)))
         .collect();
-    Some(RelayRun {
+    RelayRun {
         puts: put_count,
         printed,
         publisher_log: read_captured(&mut publisher_log),
         router_log: read_captured(&mut router.log),
-    })
+    }
 }
 
 /// A publisher behind a router with ONE reader of shared memory: the payload arrives, as a
 /// shared-memory buffer, and is the publisher's.
 fn assert_one_reader_gets_the_chunk(kind: RouterKind) {
-    let Some(run) =
-        publisher_through_router(kind, &[Reader::SharedMemory], 0, 3, Duration::from_secs(40))
-    else {
-        return;
-    };
+    let run =
+        publisher_through_router(kind, &[Reader::SharedMemory], 0, 3, Duration::from_secs(40));
     let printed = &run.printed[0];
     assert!(
         printed.len() >= 3,
@@ -764,15 +724,13 @@ fn assert_one_reader_gets_the_chunk(kind: RouterKind) {
 /// the router took for it.
 fn assert_two_readers_return_the_chunks(kind: RouterKind) {
     const WANTED: usize = 12;
-    let Some(run) = publisher_through_router(
+    let run = publisher_through_router(
         kind,
         &[Reader::SharedMemory, Reader::SharedMemory],
         CHUNK_BYTES,
         WANTED,
         Duration::from_secs(60),
-    ) else {
-        return;
-    };
+    );
     assert!(
         run.puts >= WANTED,
         "the publisher stopped after {} puts, and a pool of eight chunks stops there when no \
@@ -801,15 +759,13 @@ fn assert_two_readers_return_the_chunks(kind: RouterKind) {
 /// sent the chunk's BYTES, whole and in order, and prints them as ordinary bytes.
 fn assert_a_reader_without_shared_memory_gets_the_bytes(kind: RouterKind) {
     const WANTED: usize = 3;
-    let Some(run) = publisher_through_router(
+    let run = publisher_through_router(
         kind,
         &[Reader::SharedMemory, Reader::BytesOnly],
         CHUNK_BYTES,
         WANTED,
         Duration::from_secs(40),
-    ) else {
-        return;
-    };
+    );
     let (shared, bytes) = (&run.printed[0], &run.printed[1]);
     assert!(
         shared.len() >= WANTED && bytes.len() >= WANTED,
@@ -934,8 +890,8 @@ struct QueryRun {
 
 /// Start `z_queryable_shm` as a client of `router`, with shared memory or without, and wait until it
 /// has declared.
-fn queryable_behind(router: &Router, reader: Reader) -> Option<(ChildGuard, std::fs::File)> {
-    let z_queryable = zenoh_shm_example_binary("z_queryable_shm")?;
+fn queryable_behind(router: &Router, reader: Reader) -> (ChildGuard, std::fs::File) {
+    let z_queryable = zenoh_shm_example_binary("z_queryable_shm");
     let mut args: Vec<String> = vec![
         "-m".into(),
         "client".into(),
@@ -954,31 +910,20 @@ fn queryable_behind(router: &Router, reader: Reader) -> Option<(ChildGuard, std:
         .unwrap_or_else(|e| panic!("z_queryable_shm never became ready: {e}"));
     // The declaration has to reach the router before a query is routed to it.
     std::thread::sleep(Duration::from_millis(1000));
-    Some((guard, log))
+    (guard, log)
 }
 
 /// Run `z_get_shm`, whose value is a buffer of shared memory, against the queryables behind the
 /// router of `kind`, asking `target` of them (`BEST_MATCHING` reaches one, `ALL` reaches each).
-/// `None` where an oracle is absent.
-fn zenoh_getter_through_router(
-    kind: RouterKind,
-    queryables: &[Reader],
-    target: &str,
-) -> Option<QueryRun> {
-    let (Some(z_get), Some(_)) = (
+fn zenoh_getter_through_router(kind: RouterKind, queryables: &[Reader], target: &str) -> QueryRun {
+    let (z_get, _) = (
         zenoh_shm_example_binary("z_get_shm"),
         zenoh_shm_example_binary("z_queryable_shm"),
-    ) else {
-        eprintln!(
-            "SKIP: no z_get_shm or z_queryable_shm at target/zenohd-shm \
-             (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return None;
-    };
-    let mut router = spawn_router_of(kind)?;
+    );
+    let mut router = spawn_router_of(kind);
     let mut behind_router = Vec::new();
     for queryable in queryables {
-        behind_router.push(queryable_behind(&router, *queryable)?);
+        behind_router.push(queryable_behind(&router, *queryable));
     }
     let (_getter, mut getter_log) = spawn_zenoh(
         &z_get,
@@ -1000,14 +945,14 @@ fn zenoh_getter_through_router(
     // A getter that is handed no reply prints nothing more, and says so by the wait running out.
     let _ = wait_for_substring(&mut getter_log, ">> Received (", Duration::from_secs(15));
     std::thread::sleep(Duration::from_millis(1000));
-    Some(QueryRun {
+    QueryRun {
         queryable_logs: behind_router
             .iter_mut()
             .map(|(_, log)| read_captured(log))
             .collect(),
         getter_log: read_captured(&mut getter_log),
         router_log: read_captured(&mut router.log),
-    })
+    }
 }
 
 /// Whether `z_queryable_shm` printed the query it was asked with the getter's text at the front of
@@ -1024,10 +969,7 @@ fn queryable_printed_the_value(log: &str, label: &str) -> bool {
 /// A queryable of shared memory behind a router is handed the getter's value as a buffer of shared
 /// memory, and the getter is handed the queryable's reply as one.
 fn assert_a_queryable_of_shared_memory_is_handed_the_value_as_a_chunk(kind: RouterKind) {
-    let Some(run) = zenoh_getter_through_router(kind, &[Reader::SharedMemory], "BEST_MATCHING")
-    else {
-        return;
-    };
+    let run = zenoh_getter_through_router(kind, &[Reader::SharedMemory], "BEST_MATCHING");
     assert!(
         queryable_printed_the_value(&run.queryable_logs[0], "SHM"),
         "the queryable was not handed the getter's value as a buffer of shared memory:\n--- \
@@ -1051,11 +993,8 @@ fn assert_a_queryable_of_shared_memory_is_handed_the_value_as_a_chunk(kind: Rout
 /// getter's value as a buffer of shared memory, and the reply the getter is handed is a buffer. The
 /// router sends the value to two links, which is a reference of its own for each.
 fn assert_two_queryables_of_shared_memory_are_each_handed_the_value_as_a_chunk(kind: RouterKind) {
-    let Some(run) =
-        zenoh_getter_through_router(kind, &[Reader::SharedMemory, Reader::SharedMemory], "ALL")
-    else {
-        return;
-    };
+    let run =
+        zenoh_getter_through_router(kind, &[Reader::SharedMemory, Reader::SharedMemory], "ALL");
     for (index, log) in run.queryable_logs.iter().enumerate() {
         assert!(
             queryable_printed_the_value(log, "SHM"),
@@ -1080,9 +1019,7 @@ fn assert_two_queryables_of_shared_memory_are_each_handed_the_value_as_a_chunk(k
 /// A queryable without shared memory behind a router is handed the getter's value as its BYTES, and
 /// prints the text the getter sent.
 fn assert_a_queryable_without_shared_memory_is_handed_the_value_as_bytes(kind: RouterKind) {
-    let Some(run) = zenoh_getter_through_router(kind, &[Reader::BytesOnly], "BEST_MATCHING") else {
-        return;
-    };
+    let run = zenoh_getter_through_router(kind, &[Reader::BytesOnly], "BEST_MATCHING");
     assert!(
         queryable_printed_the_value(&run.queryable_logs[0], "RAW"),
         "a queryable without shared memory was not handed the getter's value as its bytes; a \
@@ -1101,15 +1038,9 @@ fn assert_a_queryable_without_shared_memory_is_handed_the_value_as_bytes(kind: R
 }
 
 /// What a wz getter that offered NO shared memory was handed by the queryable behind a router.
-fn wz_getter_without_shared_memory_behind(kind: RouterKind) -> Option<(Vec<Vec<u8>>, String)> {
-    if zenoh_shm_example_binary("z_queryable_shm").is_none() {
-        eprintln!(
-            "SKIP: no z_queryable_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return None;
-    }
-    let mut router = spawn_router_of(kind)?;
-    let (_queryable, _queryable_log) = queryable_behind(&router, Reader::SharedMemory)?;
+fn wz_getter_without_shared_memory_behind(kind: RouterKind) -> (Vec<Vec<u8>>, String) {
+    let mut router = spawn_router_of(kind);
+    let (_queryable, _queryable_log) = queryable_behind(&router, Reader::SharedMemory);
     let (session, _) = wz_dials_router(&mut router, false, &Arc::default());
     let mut replies = Vec::new();
     // The queryable's declaration may still be on its way to the router, so ask again until a
@@ -1124,15 +1055,13 @@ fn wz_getter_without_shared_memory_behind(kind: RouterKind) -> Option<(Vec<Vec<u
         }
     }
     let _ = session.close().wait();
-    Some((replies, read_captured(&mut router.log)))
+    (replies, read_captured(&mut router.log))
 }
 
 /// A getter without shared memory behind a router is handed the queryable's reply as its BYTES: the
 /// 1024 bytes of the buffer the queryable allocated, with its text at the front.
 fn assert_a_getter_without_shared_memory_is_handed_the_reply_as_bytes(kind: RouterKind) {
-    let Some((replies, router_log)) = wz_getter_without_shared_memory_behind(kind) else {
-        return;
-    };
+    let (replies, router_log) = wz_getter_without_shared_memory_behind(kind);
     assert!(
         !replies.is_empty(),
         "the queryable answered no query:\n--- router ---\n{router_log}"

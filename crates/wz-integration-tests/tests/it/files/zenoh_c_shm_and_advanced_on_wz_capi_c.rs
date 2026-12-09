@@ -686,12 +686,7 @@ fn upstream_z_sub_shm_on_wz_capi_c_reports_the_same_buffer_type_for_a_shared_mem
     let Some((include, libdir_ref, examples)) = oracle_or_note() else {
         return;
     };
-    let Some(z_pub_shm) = zenoh_shm_example_binary("z_pub_shm") else {
-        eprintln!(
-            "skip: no z_pub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let z_pub_shm = zenoh_shm_example_binary("z_pub_shm");
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let (on_wz, libdir_wz) = arm_binary(
         "z_sub_shm",
@@ -890,12 +885,7 @@ fn upstream_z_pub_shm_on_wz_capi_c_reaches_a_real_z_sub_shm_as_shared_memory() {
     let Some((include, libdir_ref, examples)) = oracle_or_note() else {
         return;
     };
-    let Some(z_sub_shm) = zenoh_shm_example_binary("z_sub_shm") else {
-        eprintln!(
-            "skip: no z_sub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let z_sub_shm = zenoh_shm_example_binary("z_sub_shm");
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let (on_wz, libdir_wz) = arm_binary(
         "z_pub_shm",
@@ -1022,12 +1012,7 @@ fn a_chunk_put_on_a_declared_keyexpr_reaches_a_real_z_sub_shm_as_shared_memory_o
     let Some((include, libdir_ref, _examples)) = oracle_or_note() else {
         return;
     };
-    let Some(z_sub_shm) = zenoh_shm_example_binary("z_sub_shm") else {
-        eprintln!(
-            "skip: no z_sub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let z_sub_shm = zenoh_shm_example_binary("z_sub_shm");
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let src_dir = dir.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("source dir");
@@ -1685,12 +1670,7 @@ fn a_get_whose_value_is_a_chunk_reaches_a_real_z_queryable_shm_as_shared_memory_
     let Some((include, libdir_ref, examples)) = oracle_or_note() else {
         return;
     };
-    let Some(z_queryable_shm) = zenoh_shm_example_binary("z_queryable_shm") else {
-        eprintln!(
-            "skip: no z_queryable_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let z_queryable_shm = zenoh_shm_example_binary("z_queryable_shm");
     let dir = tempfile::tempdir().expect("tempdir for the derived program");
     let ((on_wz, libdir_wz), (on_ref, libdir_r)) =
         derived_get_shm_arms(dir.path(), &include, &libdir_ref, &examples);
@@ -1828,12 +1808,7 @@ fn a_querier_get_whose_value_is_a_chunk_reaches_a_real_z_queryable_shm_as_shared
     let Some((include, libdir_ref, _examples)) = oracle_or_note() else {
         return;
     };
-    let Some(z_queryable_shm) = zenoh_shm_example_binary("z_queryable_shm") else {
-        eprintln!(
-            "skip: no z_queryable_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let z_queryable_shm = zenoh_shm_example_binary("z_queryable_shm");
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let src_dir = dir.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("source dir");
@@ -2093,12 +2068,7 @@ fn a_c_queryable_is_handed_a_value_from_shared_memory_as_shared_memory_on_wz_cap
     let Some((include, libdir_ref, _examples)) = oracle_or_note() else {
         return;
     };
-    let Some(z_get_shm) = zenoh_shm_example_binary("z_get_shm") else {
-        eprintln!(
-            "skip: no z_get_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let z_get_shm = zenoh_shm_example_binary("z_get_shm");
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let src_dir = dir.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("source dir");
@@ -2286,12 +2256,7 @@ fn a_c_queryable_reply_that_is_a_chunk_reaches_a_real_z_get_shm_as_shared_memory
     let Some((include, libdir_ref, _examples)) = oracle_or_note() else {
         return;
     };
-    let Some(z_get_shm) = zenoh_shm_example_binary("z_get_shm") else {
-        eprintln!(
-            "skip: no z_get_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let z_get_shm = zenoh_shm_example_binary("z_get_shm");
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let src_dir = dir.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("source dir");
@@ -2434,12 +2399,7 @@ fn a_c_getter_is_handed_a_real_z_queryable_shm_reply_as_shared_memory_on_wz_capi
     let Some((include, libdir_ref, _examples)) = oracle_or_note() else {
         return;
     };
-    let Some(z_queryable_shm) = zenoh_shm_example_binary("z_queryable_shm") else {
-        eprintln!(
-            "skip: no z_queryable_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let z_queryable_shm = zenoh_shm_example_binary("z_queryable_shm");
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let src_dir = dir.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("source dir");
@@ -2622,12 +2582,7 @@ fn a_cache_only_advanced_publisher_reaches_a_real_z_sub_shm_on_wz_capi_c() {
     let Some((include, libdir_ref, _examples)) = oracle_or_note() else {
         return;
     };
-    let Some(z_sub_shm) = zenoh_shm_example_binary("z_sub_shm") else {
-        eprintln!(
-            "skip: no z_sub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let z_sub_shm = zenoh_shm_example_binary("z_sub_shm");
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let src_dir = dir.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("source dir");
@@ -2699,12 +2654,7 @@ fn a_chunk_put_through_an_advanced_publisher_reaches_a_real_z_sub_shm_as_shared_
     let Some((include, libdir_ref, _examples)) = oracle_or_note() else {
         return;
     };
-    let Some(z_sub_shm) = zenoh_shm_example_binary("z_sub_shm") else {
-        eprintln!(
-            "skip: no z_sub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let z_sub_shm = zenoh_shm_example_binary("z_sub_shm");
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let src_dir = dir.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("source dir");
