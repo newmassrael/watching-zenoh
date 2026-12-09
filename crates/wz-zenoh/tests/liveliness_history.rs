@@ -13,7 +13,7 @@
 //
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 // Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, file
-// zenoh/tests/liveliness.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a
+// tests/liveliness.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a
 // partial derivative and a modified one: the one scenario here is that file's two history
 // subscribers of a client, written again against this crate; none of its code is upstream's.
 

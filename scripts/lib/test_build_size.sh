@@ -34,7 +34,7 @@ du -sk "$T/debug" >"$T/size.txt"
 echo "AB debug_kb $(cut -f1 "$T/size.txt")"
 find "$T/debug/deps" -maxdepth 1 -type f -perm -u+x ! -name '*.*' -printf '%s\n' >"$T/exe.txt"
 awk '{n++; s+=$1} END {printf "AB executables=%d bytes=%d\n", n, s}' "$T/exe.txt"
-cargo test -p "$crate" "$@" --quiet -- --list >"$T/list.txt" 2>&1
+cargo test --no-fail-fast -p "$crate" "$@" --quiet -- --list >"$T/list.txt" 2>&1
 echo "LISTBEGIN"
 cat "$T/list.txt"
 echo "LISTEND"

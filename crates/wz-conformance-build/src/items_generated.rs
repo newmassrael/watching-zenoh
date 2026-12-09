@@ -997,6 +997,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["deliver", "discard"],
         "deliver",
     ),
+    (
+        "redeclared-key-announce",
+        "WZ_POLICY_REDECLARED_KEY_ANNOUNCE",
+        &["once", "again"],
+        "once",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
@@ -1087,6 +1093,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
         "zenoh-pico",
         "discard",
     ),
+    ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh-pico", "again"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.

@@ -138,7 +138,7 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
 A preset is a defconfig fragment that opens with `# wz-preset: 1`, `# catalog: <version>` and
 `# base: <original>` and then lists only what differs from the defaults. It is resolved by the
 one pinned interpreter (kconfiglib, scripts/requirements-kconfig.txt, provisioned by
-scripts/provision-kconfiglib.sh into target/kconfig-venv): merged onto the generated Kconfig's
+scripts/provision-kconfiglib.sh into the machine's ~/.local/share/kconfiglib/<version>): merged onto the generated Kconfig's
 defaults in the order given, strictly. A symbol the tree does not have, a value its type or
 range refuses, an assignment its dependencies do not allow and a header of another catalogue
 are each an error, not a warning.
@@ -278,8 +278,8 @@ import sys
 import textwrap
 from collections.abc import Callable
 
+# The siblings this module imports where it needs them.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DECL =ROOT / "deploy" / "wz-config.toml"
@@ -288,8 +288,6 @@ KCONFIG_AXES = ROOT / "deploy" / "Kconfig.axes"
 KCONFIG_CAPS = ROOT / "deploy" / "Kconfig.capabilities"
 CONFIGS = ROOT / "configs"
 PROFILES = CONFIGS / "profiles"
-# A product of scripts/provision-kconfiglib.sh, so it is where the artifact root rule puts it.
-KCONFIG_VENV = artifact("target/kconfig-venv")
 # The build fleet's declaration of the tools a machine holds, and the entry of the pinned
 # kconfiglib there (`kconfig_tool_prefix`).
 BX_TOML = ROOT / "bx.toml"
@@ -1767,8 +1765,8 @@ def validate_upstream_defaults(cap: dict) -> list[str]:
     return out
 
 
-SWITCH_KEYS = {"original", "switch", "class", "anchor", "note", "macro", "sense", "upstream_absent_on",
-               "absent_reason", "header_unstated", "unstated_reason"}
+SWITCH_KEYS = {"original", "switch", "class", "anchor", "note", "macro", "sense", "carries",
+               "upstream_absent_on", "absent_reason", "header_unstated", "unstated_reason"}
 # The originals whose build switches are rows here; the zenoh crate's cargo features are
 # `upstream_feature_census.py`'s.
 SWITCH_ORIGINALS = ("zenoh-pico", "zenoh-c")
@@ -1955,6 +1953,31 @@ def absent_findings(where: str, row: dict, platforms: set[str]) -> list[str]:
     return out
 
 
+def carried_findings(where: str, row: dict, capabilities: list[dict]) -> list[str]:
+    """A row's `carries`: the capabilities the zenoh-c ABI exports that the original builds wherever
+    the switch is on, beside the layout the row's macro selects. Only a row that names its macro
+    carries any, since the header states nothing else, and each is a capability of the zenoh-c ABI
+    that its default build has not: one the default has needs no switch to reach it."""
+    carries = row.get("carries")
+    if carries is None:
+        return []
+    if "macro" not in row:
+        return [f"{where}: only a row that names its macro carries capabilities"]
+    if not isinstance(carries, list) or not carries:
+        return [f"{where}: carries is a list of the capabilities the switch builds"]
+    caps = {cap.get("id"): cap for cap in capabilities}
+    out: list[str] = []
+    for cid in carries:
+        cap = caps.get(cid)
+        if cap is None:
+            out.append(f"{where}: carries `{cid}`, which no [[capability]] declares")
+        elif "c" not in cap.get("abis", []):
+            out.append(f"{where}: carries `{cid}`, which the zenoh-c ABI does not export")
+        elif default_on(cap, "c"):
+            out.append(f"{where}: carries `{cid}`, which the zenoh-c ABI's default build has already")
+    return out
+
+
 def validate_switches(data: dict) -> list[str]:
     """The rows' shape, and how the capabilities read them. What each anchor names is held by
     `upstream_switch_map.py`, which asks cargo for the drop-ins' features."""
@@ -1984,6 +2007,7 @@ def validate_switches(data: dict) -> list[str]:
             out.append(f"{where}: only a zenoh-c `maps` row names a macro, and it is Z_FEATURE_*")
         if "sense" in row and (row["sense"] != "inverse" or "macro" not in row):
             out.append(f"{where}: sense is only \"inverse\", on a row that names its macro")
+        out += carried_findings(where, row, data.get("capability", []))
         out += absent_findings(where, row, {p.get("id") for p in data.get("platform", [])})
         out += unstated_findings(where, row)
         key = (row.get("original"), row.get("switch"))
@@ -3484,7 +3508,7 @@ def drop_in_arm(decl: dict, text: str) -> list[str]:
     dependent that enables it. A link or a handshake zenoh-c was built without moves no type, so
     the drop-in keeps its own defaults for them.
     """
-    defined = {m.group(1) for line in text.splitlines() if (m := MACRO_DEFINE_RE.match(line))}
+    defined = zenoh_c_header_macros(text)
     out: list[str] = []
     for row in decl["switches"]:
         if row.get("original") != "zenoh-c" or "macro" not in row:
@@ -3494,11 +3518,32 @@ def drop_in_arm(decl: dict, text: str) -> list[str]:
     return out
 
 
+def zenoh_c_header_macros(text: str) -> set[str]:
+    """The `Z_FEATURE_*` switches an installed zenoh-c's `zenoh_configure.h` states on."""
+    return {m.group(1) for line in text.splitlines() if (m := MACRO_DEFINE_RE.match(line))}
+
+
+def drop_in_capabilities(decl: dict, text: str) -> list[str]:
+    """The capabilities the zenoh-c this `zenoh_configure.h` belongs to was built with beyond its
+    layout: those a row `carries` whose switch the header states on, in the declaration's order.
+    zenoh-c's `unstable` builds the advanced publisher and subscriber with the unstable layout
+    (`src/lib.rs` @ `mod advanced_publisher;`, under `#[cfg(feature = "unstable")]`), which the
+    drop-in exports only with its `advanced` capability; the arm alone would hand a program
+    compiled against that header a library without the doors it names."""
+    defined = zenoh_c_header_macros(text)
+    out: list[str] = []
+    for row in decl["switches"]:
+        if row.get("original") == "zenoh-c" and row.get("macro") in defined:
+            out += [cid for cid in row.get("carries", []) if cid not in out]
+    return out
+
+
 def drop_in_features(decl: dict, text: str) -> str:
-    """`drop_in_arm` as cargo arguments, each feature qualified by its package so the same words
-    serve a build of wz-capi-c alone and one of several packages; empty for the default arm."""
-    arm = drop_in_arm(decl, text)
-    return f"--features {','.join(ZENOH_C_DROP_IN + f for f in arm)}" if arm else ""
+    """The arm (`drop_in_arm`) and the capabilities (`drop_in_capabilities`) a header selects, as
+    cargo arguments, each feature qualified by its package so the same words serve a build of
+    wz-capi-c alone and one of several packages; empty for the default build."""
+    added = drop_in_arm(decl, text) + drop_in_capabilities(decl, text)
+    return f"--features {','.join(ZENOH_C_DROP_IN + f for f in added)}" if added else ""
 
 
 def pico_header_conflicts(decl: dict, abi: str, text: str) -> list[str]:
@@ -7414,21 +7459,21 @@ def kconfig_tool_prefix() -> pathlib.Path | None:
 
 
 def kconfiglib_module():
-    """The pinned kconfiglib, from the interpreter, this checkout's venv or bx's tool store
-    (`kconfig_tool_prefix`); None if none holds it.
+    """The pinned kconfiglib, from the interpreter or the machine's venv (`kconfig_tool_prefix`);
+    None if neither holds it.
 
-    scripts/provision-kconfiglib.sh installs it in target/kconfig-venv, or in the tool store's
-    prefix for bx, at the version and hashes scripts/requirements-kconfig.txt pins. kconfiglib is
-    pure Python, so a venv's site-packages serves the interpreter that runs this tool. A venv
-    keeps it in lib/python*/site-packages on Linux and macOS and in Lib/site-packages on Windows.
+    scripts/provision-kconfiglib.sh installs it there, at the version and hashes
+    scripts/requirements-kconfig.txt pins, for every checkout of the machine; bx-provision runs
+    the same script for `[tools.kconfiglib]`. kconfiglib is pure Python, so a venv's site-packages
+    serves the interpreter that runs this tool. A venv keeps it in lib/python*/site-packages on
+    Linux and macOS and in Lib/site-packages on Windows.
     """
     try:
         return importlib.import_module("kconfiglib")
     except ImportError:
         pass
-    for venv in (KCONFIG_VENV, kconfig_tool_prefix()):
-        if venv is None:
-            continue
+    venv = kconfig_tool_prefix()
+    if venv is not None:
         sites = sorted(venv.glob("lib/python*/site-packages")) + sorted(venv.glob("Lib/site-packages"))
         for site in sites:
             sys.path.insert(0, str(site))
@@ -8043,14 +8088,16 @@ def statement_route_findings(decl: dict, abi: str, features: list[str], kconf,
 
 def zenoh_c_header_statement(decl: dict, text: str, name: str) -> dict:
     """The conformance statement of the zenoh-c drop-in a program compiled against an installed
-    zenoh-c's `zenoh_configure.h` links: `wz-capi-c`'s default build with the arm the header
-    selects added (`drop_in_arm`, the build `--drop-in-features c` describes). A link or a
+    zenoh-c's `zenoh_configure.h` links: `wz-capi-c`'s default build with the arm and the
+    capabilities the header selects added (`drop_in_arm`, `drop_in_capabilities`, the build
+    `--drop-in-features c` describes). A link or a
     handshake zenoh-c was built without moves no type, so the drop-in keeps its own defaults for
     them and the statement says so; the header states no limit and no policy, so each is the
     catalogue's default and upstream's."""
     default = {cid for cid, cap in decl["caps"].items() if default_on(cap, "c")}
+    on = default | set(drop_in_capabilities(decl, text))
     return conformance_statement(
-        decl, "c", features_for(decl, "c", default) + drop_in_arm(decl, text),
+        decl, "c", features_for(decl, "c", on) + drop_in_arm(decl, text),
         {lim["id"]: lim["default"] for lim in decl["limits"]},
         {pol["id"]: pol["default"] for pol in decl["policies"]},
         {"kind": "zenoh-c-header", "inputs": [name]})
@@ -8733,11 +8780,14 @@ def cmd_selftest() -> int:
     expect("either advanced switch asks for the advanced plane",
            "advanced" in read_config(decl, "#define Z_FEATURE_ADVANCED_SUBSCRIPTION 1\n")
            and "advanced" in read_config(decl, "#define Z_FEATURE_ADVANCED_PUBLICATION 1\n"))
-    expect("an installed zenoh-c's arm is added to the drop-in's default, each axis by its macro",
+    expect("an installed zenoh-c's arm and what its switches carry are added to the drop-in's "
+           "default, each axis by its macro",
            drop_in_features(decl, "#define Z_FEATURE_UNSTABLE_API\n#define Z_FEATURE_SHARED_MEMORY\n")
-           == "--features wz-capi-c/zenoh-c-shared-memory"
-           and drop_in_features(decl, "#define Z_FEATURE_UNSTABLE_API\n") == ""
+           == "--features wz-capi-c/zenoh-c-shared-memory,wz-capi-c/advanced"
+           and drop_in_features(decl, "#define Z_FEATURE_UNSTABLE_API\n") == "--features wz-capi-c/advanced"
+           and drop_in_arm(decl, "#define Z_FEATURE_UNSTABLE_API\n") == []
            and drop_in_arm(decl, "#define Z_FEATURE_TRANSPORT_TCP\n") == ["zenoh-c-no-unstable-api"]
+           and drop_in_capabilities(decl, "#define Z_FEATURE_TRANSPORT_TCP\n") == []
            and drop_in_arm(decl, "// #define Z_FEATURE_UNSTABLE_API\n#define Z_FEATURE_SHARED_MEMORY\n")
            == ["zenoh-c-shared-memory", "zenoh-c-no-unstable-api"])
     sub_only = "#define Z_FEATURE_ADVANCED_PUBLICATION 0\n#define Z_FEATURE_ADVANCED_SUBSCRIPTION 1\n"
@@ -11906,6 +11956,30 @@ Close early.
     expect("a macro on a zenoh-pico row, or a sense with no macro, is refused",
            row_refused(with_row.replace('note = "a"', 'note = "a"\nmacro = "Z_FEATURE_A"'), "names a macro")
            and row_refused(with_row.replace('note = "a"', 'note = "a"\nsense = "inverse"'), "sense"))
+    carried_caps = [{"id": "x", "abis": ["core", "c"], "default": "off"},
+                    {"id": "y", "abis": ["core", "c"]},
+                    {"id": "z", "abis": ["core", "pico"], "default": "off"}]
+    c_row = {"original": "zenoh-c", "switch": "u", "class": "maps", "anchor": "wz-capi-c/u",
+             "macro": "Z_FEATURE_U", "note": "u"}
+    no_macro = {k: v for k, v in c_row.items() if k != "macro"}
+    expect("a row that names its macro carries capabilities of the zenoh-c ABI its default build "
+           "has not, and nothing else is carried",
+           carried_findings("r", {**c_row, "carries": ["x"]}, carried_caps) == []
+           and carried_findings("r", c_row, carried_caps) == []
+           and any("names its macro" in f for f in carried_findings(
+               "r", {**no_macro, "carries": ["x"]}, carried_caps))
+           and any("no [[capability]]" in f for f in carried_findings(
+               "r", {**c_row, "carries": ["w"]}, carried_caps))
+           and any("has already" in f for f in carried_findings(
+               "r", {**c_row, "carries": ["y"]}, carried_caps))
+           and any("does not export" in f for f in carried_findings(
+               "r", {**c_row, "carries": ["z"]}, carried_caps))
+           and carried_findings("r", {**c_row, "carries": []}, carried_caps) != [])
+    carried_decl = {"switches": [{**c_row, "carries": ["x"]},
+                                 {**c_row, "switch": "v", "macro": "Z_FEATURE_V", "carries": ["x"]}]}
+    expect("a header carries what the rows of the switches it states on carry, once each",
+           drop_in_capabilities(carried_decl, "#define Z_FEATURE_U\n#define Z_FEATURE_V\n") == ["x"]
+           and drop_in_capabilities(carried_decl, "// #define Z_FEATURE_U\n") == [])
     expect("a pico row to a capability the pico ABI does not export is refused",
            row_refused(with_row.replace('abis = ["core", "pico"]', 'abis = ["core"]')
                        .replace('upstream_on = ["zenoh-pico"]\n', ""), "pico ABI does not export"))

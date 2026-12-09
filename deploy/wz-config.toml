@@ -3071,9 +3071,10 @@ help = "A peer whose link refuses a change of the session's declarations leaves 
 #
 # A zenoh-c row whose switch moves the C ABI's type layouts names the `macro` by which an installed
 # zenoh-c's `zenoh_configure.h` states it (zenoh-c's own table, `buildrs/cbindgen_generator.rs`),
-# and `sense = "inverse"` where the drop-in's feature is on when the switch is off. From those
-# rows `wz_config.py --drop-in-features c <zenoh_configure.h>` derives the wz-capi-c build a
-# program compiled against that header links. The other zenoh-c switches (the links, the
+# and `sense = "inverse"` where the drop-in's feature is on when the switch is off; `carries` names
+# the capabilities of the zenoh-c ABI that zenoh-c builds wherever the switch is on, beside the
+# layout. From those rows `wz_config.py --drop-in-features c <zenoh_configure.h>` derives the
+# wz-capi-c build a program compiled against that header links. The other zenoh-c switches (the links, the
 # handshakes) move no type, and the drop-in keeps its own defaults for them.
 #
 # A zenoh-pico `maps` row to a capability is that capability's pico switch: a pico `config.h`
@@ -3452,7 +3453,8 @@ class = "maps"
 anchor = "wz-capi-c/zenoh-c-no-unstable-api"
 macro = "Z_FEATURE_UNSTABLE_API"
 sense = "inverse"
-note = "in the inverse sense: the unstable surface is built unless this feature removes it, where upstream's default is without it"
+carries = ["advanced"]
+note = "in the inverse sense: the unstable surface is built unless this feature removes it, where upstream's default is without it; a zenoh-c built with it exports the advanced publisher and subscriber too (src/lib.rs, mod advanced_publisher under the unstable cfg), so it carries advanced"
 
 [[upstream_switch]]
 original = "zenoh-c"
@@ -9095,6 +9097,38 @@ The library is built with one value, which no session or document chooses.
 # `zn->_pending_queries = _z_pending_query_slist_drop_all_filter(zn->_pending_queries, _z_pending_query_timeout, NULL);`).
 zenoh-pico = "discard"
 
+[[policy]]
+id = "redeclared-key-announce"
+kind = "choice"
+kconfig = "WZ_POLICY_REDECLARED_KEY_ANNOUNCE"
+choices = ["once", "again"]
+default = "once"
+upstream = "Counts one more holder of a key expression the session declared already and sends no declaration of it again (`zenoh/src/api/session.rs` @ `Some((expr_id, res)) if force || res.declared => {`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: a peer receives the key's declaration once more, or does not.
+wire = "visible"
+since = 2
+help = '''
+What a session sends when its program declares a key the session declared
+already, for another publisher, subscriber, queryable or token, or for a part
+of an advanced publisher or subscriber. `once` is upstream's: the key's
+declaration gains one more holder and nothing is sent. `again`, as zenoh-pico
+does, sends the key's declaration once more under the id it already has, so a
+peer reads the bytes zenoh-pico's session sends. Either way the key keeps one
+id and one declaration in the session.
+'''
+
+[policy.original_default]
+# zenoh-pico answers a key its session holds already with the same id and one more holder
+# (`vendor/zenoh-pico/src/session/resource.c` @
+# `if (res != NULL) {  // declaration of already declared resource`), and its declaration of a
+# resource sends the key's declaration whenever that answer is a success
+# (`vendor/zenoh-pico/src/net/primitives.c` @
+# `_z_declaration_t declaration = _z_make_decl_keyexpr(*out_id, &expr);`).
+zenoh-pico = "again"
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and
@@ -9187,6 +9221,7 @@ outbound-key-canon = "off"
 tls-material-at-link = "off"
 tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
+redeclared-key-announce = "once"
 
 # `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
 # and send no declarations needs, each argued in docs/design/fixed-keys-profile.md.
@@ -9272,6 +9307,7 @@ outbound-key-canon = "off"
 tls-material-at-link = "off"
 tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
+redeclared-key-announce = "once"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
 # on wz's own behaviours in one line. A build that leaves out one of those capabilities refuses the
@@ -9354,6 +9390,7 @@ outbound-key-canon = "on"
 tls-material-at-link = "off"
 tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
+redeclared-key-announce = "once"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────
 #

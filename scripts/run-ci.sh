@@ -7573,7 +7573,7 @@ layer_c1cap_capture_shard() {
     }
     _c1cap_tests() {
         _runci_guarded_test "C1cap wz-capture at Layer C1's features" \
-            cargo test -p wz-capture --features "$feats" --quiet
+            cargo test --no-fail-fast -p wz-capture --features "$feats" --quiet
     }
 
     # The one test behind wz-capture's `message-payload`, which Layer C1's selection does not
@@ -16009,7 +16009,8 @@ layer_c1cj_replay_c_abi() {
         (cd crates && cargo clippy -p wz-capi-replay --all-targets --quiet -- -D warnings)
     }
     _c1cj_tests() {
-        _runci_guarded_test "C1cj wz-capi-replay" cargo test -p wz-capi-replay --quiet || return 1
+        _runci_guarded_test "C1cj wz-capi-replay" \
+            cargo test --no-fail-fast -p wz-capi-replay --quiet || return 1
     }
     # The cdylib the C side links. `--release` on purpose: it is the artifact a
     # consumer ships against.
@@ -16113,7 +16114,8 @@ layer_c1bo_dissect_c_abi() {
         (cd crates && cargo clippy -p wz-capi-dissect --all-targets --quiet -- -D warnings)
     }
     _c1bo_tests() {
-        _runci_guarded_test "C1bo wz-capi-dissect" cargo test -p wz-capi-dissect --quiet || return 1
+        _runci_guarded_test "C1bo wz-capi-dissect" \
+            cargo test --no-fail-fast -p wz-capi-dissect --quiet || return 1
     }
     # The cdylib the C side links. `--release` on purpose: it is the artifact a
     # consumer ships against, and a debug-only link would not exercise the
@@ -16791,7 +16793,8 @@ layer_c1bn_passive_dissection_features() {
         (cd crates && cargo clippy "$@" --all-targets --quiet -- -D warnings)
     }
     _runci_leg capture-clippy -- _c1bn_clippy -p wz-capture
-    _runci_leg capture-tests -- _runci_guarded_test "C1bn wz-capture" cargo test -p wz-capture --quiet
+    _runci_leg capture-tests -- _runci_guarded_test "C1bn wz-capture" \
+        cargo test --no-fail-fast -p wz-capture --quiet
 
     # R2107 (open-debt item 527) — the DECODE-COST instrument, both arms.
     #
@@ -16981,7 +16984,7 @@ layer_c1bn_passive_dissection_features() {
     # behind one more `#[cfg]` still leaves a green suite behind it.
     _c1bn_capture_list() {
         local listing name
-        listing="$(cd crates && cargo test -p wz-capture -- --list 2>/dev/null)" \
+        listing="$(cd crates && cargo test --no-fail-fast -p wz-capture -- --list 2>/dev/null)" \
             || { echo "  C1bn FAIL: the wz-capture --list did not run"; return 1; }
         for name in \
             agg::tests::a_reassembled_record_declines_the_offset_it_never_had \
@@ -17010,10 +17013,11 @@ layer_c1bn_passive_dissection_features() {
     # what R311y636 showed to be a gate in its own right.
     _runci_leg dissect-clippy -- _c1bn_clippy -p wz-capture --features dissect
     _runci_leg dissect-fields-json -- _runci_guarded_test "C1bn dissect fields_json" \
-        cargo test -p wz-capture --features dissect fields_json --quiet
+        cargo test --no-fail-fast -p wz-capture --features dissect fields_json --quiet
     _c1bn_dissect_list() {
         local listing name
-        listing="$(cd crates && cargo test -p wz-capture --features dissect -- --list \
+        listing="$(cd crates && cargo test --no-fail-fast -p wz-capture --features dissect \
+            -- --list \
             2>/dev/null)" \
             || { echo "  C1bn FAIL: the dissect --list did not run"; return 1; }
         for name in \
@@ -17051,7 +17055,7 @@ layer_c1bn_passive_dissection_features() {
     _runci_leg dissect-list -- _c1bn_dissect_list
 
     _runci_leg session-core-dissect -- _runci_guarded_test "C1bn dissect" \
-        cargo test -p wz-session-core --features dissect-serde dissect:: --quiet
+        cargo test --no-fail-fast -p wz-session-core --features dissect-serde dissect:: --quiet
 
     # R311y898 — the two SWEEPS of the extension-body axes, pinned BY NAME
     # rather than left to the count above. Each one is the gate that decides a
@@ -17064,7 +17068,8 @@ layer_c1bn_passive_dissection_features() {
     # case arrived, in this same lane.
     _c1bn_session_core_dissect_list() {
         local listing name
-        listing="$(cd crates && cargo test -p wz-session-core --features dissect-serde \
+        listing="$(cd crates && cargo test --no-fail-fast -p wz-session-core \
+            --features dissect-serde \
             dissect:: -- --list 2>/dev/null)" \
             || { echo "  C1bn FAIL: the dissect --list did not run"; return 1; }
         for name in \
@@ -17094,14 +17099,14 @@ layer_c1bn_passive_dissection_features() {
     # walker to that method's own body is wz-auth's (`tests/dissect_usrpwd.rs`) and runs below.
     _c1bn_auth_union() {
         local listing name
-        listing="$(cd crates && cargo test -p wz-session-core \
+        listing="$(cd crates && cargo test --no-fail-fast -p wz-session-core \
             --features dissect,session-extauth,transport-multilink dissect:: -- --list 2>&1)" \
             || { echo "$listing"; return 1; }
         name=dissect::tests::the_auth_walker_agrees_with_this_trees_own_mux
         grep -qF "$name: test" <<<"$listing" || {
             echo "  C1bn FAIL: $name is absent from the auth-union dissect build"
             echo "$listing"; return 1; }
-        _runci_guarded_test "C1bn auth-union dissect" cargo test -p wz-session-core \
+        _runci_guarded_test "C1bn auth-union dissect" cargo test --no-fail-fast -p wz-session-core \
             --features dissect,session-extauth,transport-multilink dissect:: --quiet
     }
     _runci_leg auth-union -- _c1bn_auth_union
@@ -17122,7 +17127,7 @@ layer_c1bn_passive_dissection_features() {
     # test is pinned BY NAME rather than left to the count.
     _c1bn_multicast_union() {
         local listing gate_name
-        listing="$(cd crates && cargo test -p wz-session-core \
+        listing="$(cd crates && cargo test --no-fail-fast -p wz-session-core \
             --features dissect,session-multicast,codec-join,transport-qos dissect:: -- --list 2>&1)" \
             || { echo "$listing"; return 1; }
         # ONE name, so no loop: shellcheck's SC2043 refuses a `for` over a single
@@ -17133,7 +17138,8 @@ layer_c1bn_passive_dissection_features() {
         grep -qF "$gate_name: test" <<<"$listing" || {
             echo "  C1bn FAIL: $gate_name is absent from the multicast-union dissect build"
             echo "$listing"; return 1; }
-        _runci_guarded_test "C1bn multicast-union dissect" cargo test -p wz-session-core \
+        _runci_guarded_test "C1bn multicast-union dissect" \
+            cargo test --no-fail-fast -p wz-session-core \
             --features dissect,session-multicast,codec-join,transport-qos dissect:: --quiet
     }
     _runci_leg multicast-union -- _c1bn_multicast_union
@@ -17144,10 +17150,12 @@ layer_c1bn_passive_dissection_features() {
     # multicast peer announcement as `Unknown { mid: 7 }` — a SUCCESSFUL parse,
     # which is why no coarse assertion anywhere noticed.
     _runci_leg join-tests -- _runci_guarded_test "C1bn join_tests" \
-        cargo test -p wz-session-core --features dissect,session-unicast inbound::join_tests:: --quiet
+        cargo test --no-fail-fast -p wz-session-core --features dissect,session-unicast \
+        inbound::join_tests:: --quiet
 
     _runci_leg raweth-link -- _runci_guarded_test "C1bn raweth_link" \
-        cargo test -p wz-session-core --features transport-link-raweth raweth_link:: --quiet
+        cargo test --no-fail-fast -p wz-session-core --features transport-link-raweth \
+        raweth_link:: --quiet
 
     # Round 2002 — the crate MOVED (Round 1998, item 470) and this lane did not.
     # Its own carry named the hazard: a lane locates tests by crate, so a split
@@ -17156,7 +17164,7 @@ layer_c1bn_passive_dissection_features() {
     # exactly what it is for -- a filter that matches no test is a FAIL here,
     # so the miss surfaced as a red rather than as a green that meant nothing.
     _runci_leg raweth-socket -- _runci_guarded_test "C1bn raweth_socket" \
-        cargo test -p wz-packet-socket raweth_socket:: --quiet
+        cargo test --no-fail-fast -p wz-packet-socket raweth_socket:: --quiet
 
     # R2153 (unregistered open-debt item 542) — this leg MOVED into
     # `scripts/lib/nondefault-tests-gate.sh`, which pre-push gate 2h also calls.
@@ -18903,7 +18911,7 @@ layer_e_ap_demo_round_trip() {
         # libtest names each test it runs only when it is not quiet, so the sweep is not.
         local coop_legs out coop_ran
         coop_legs="$(python3 scripts/lib/layer_e_oracle_scope_gate.py --selected coop_engine)" || return 1
-        out="$( (cd crates && cargo test -p wz-integration-tests -- --ignored \
+        out="$( (cd crates && cargo test --no-fail-fast -p wz-integration-tests -- --ignored \
             --skip wz_e2e_ --skip multicast --skip zenohd --skip wz_router --skip wz_peer \
             --skip wz_storage_host --skip zenoh_ext --skip inert --skip apfull \
             --skip wz_plugin --skip capi_c --skip analyzer --skip zenoh_zget \
@@ -24924,7 +24932,7 @@ layer_e7b_router_connect_reconcile() {
         wz_router_hat_reconcile_dials_new_endpoint \
         wz_router_hat_reconcile_dedups_already_dialed \
         wz_router_hat_reconnect_redials_dropped_peer; do
-        wz_test_args wz-integration-tests wz_router_hat_connect_reconcile || return 1
+        wz_test_args wz-integration-tests wz_router_hat_connect_reconcile
         _runci_guarded_test "E7b reconcile $e7b_test" cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
             --exact "${WZ_TEST_PREFIX}$e7b_test" || return 1
@@ -24932,8 +24940,7 @@ layer_e7b_router_connect_reconcile() {
     # NEGATIVE (feature OFF): --connect-after inert on the router-hat-router-only
     # binary (rebuilt here so it never shares the reconcile build).
     (cd crates && cargo build -p wz-ap-demo --features router-hat-router --quiet) || return 1
-    wz_test_args wz-integration-tests wz_router_hat_connect_reconcile wz_router_hat_reconcile_requires_feature \
-        || return 1
+    wz_test_args wz-integration-tests wz_router_hat_connect_reconcile wz_router_hat_reconcile_requires_feature
     _runci_guarded_test "E7b requires feature" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" \
         -- --ignored --exact --quiet || return 1
@@ -24999,7 +25006,7 @@ layer_e7b2_router_connect_add_over_the_wire() {
         wz_router_hat_config_key_write_applies_a_link_weight_over_the_wire \
         wz_router_hat_config_key_write_is_denied_without_the_write_permit \
         wz_router_hat_config_key_delete_restores_the_default_over_the_wire; do
-        wz_test_args wz-integration-tests wz_router_hat_connect_reconcile || return 1
+        wz_test_args wz-integration-tests wz_router_hat_connect_reconcile
         _runci_guarded_test "E7b2 $e7b2_test" cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" \
             -- --ignored --test-threads=1 --quiet \
@@ -27205,7 +27212,7 @@ layer_c1bv_dynamic_volume_loading() {
     # ABI needs a volume built against a different contract. It checks TWO layout
     # fingerprints (vtable AND StoredEntry), unlike the plugin ABI, because this
     # one passes a struct BY POINTER.
-    _runci_leg volume-abi-tests -- _c1bv_cargo test -p wz-volume-abi --quiet
+    _runci_leg volume-abi-tests -- _c1bv_cargo test --no-fail-fast -p wz-volume-abi --quiet
     # The host: dlopen, the gate, the mirror rebuild, put/delete/entries across the
     # boundary, and the out-of-band counters that establish the host really called
     # THROUGH the vtable. Drives the REAL `.so` built above.

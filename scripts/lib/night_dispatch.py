@@ -33,6 +33,17 @@ runners are shared, and two nights at once only queue against each other; the sc
 them twelve hours apart for the same reason. A dispatch is confirmed by the run it made appearing
 (`seen`), so the next dispatcher reads it as in flight and asks for no second.
 
+## The push tier goes first
+
+The account's runners are one queue served in the order jobs become ready, with no priority. A
+night (43 to 52 jobs) or an asked run dispatched while a push run of `main` is in flight puts its
+jobs ahead of the push jobs that become ready after them, and the push verdict waits for the night
+to drain. So a night or an ask that is due yields while a push run of `main` is in flight
+(`push_in_flight`, `yields`), and goes when the push group is idle: the dispatcher runs when a CI
+run ends and every hour, so it is asked again at each gap. A run that has been due `AGING_H` hours
+goes anyway (aging): a day of landings with no gap cannot keep the nights from running. Why the
+bound is what it is: docs/design/hosted-verdict-flow.md, 4.2, "The push tier goes first".
+
 ## A candidate
 
 A release is judged on one commit, with no ref of its own: a package pins the commit, and every
@@ -162,6 +173,13 @@ PERIOD_H = 24
 IN_FLIGHT = ("queued", "in_progress", "requested", "waiting", "pending")
 #: How many of the dispatcher's dispatched runs are read for asks.
 ASKS_READ = 100
+#: How long a night or an asked run due while a push run of `main` is in flight yields to it, at
+#: most, in hours; past it, it is dispatched though the push run is in flight
+#: (docs/design/hosted-verdict-flow.md, 4.2, "The push tier goes first").
+AGING_H = 12
+#: The push runs of `main` the dispatcher yields to, and how many of the newest are read.
+PUSH_WORKFLOW = "ci.yml"
+PUSH_READ = 20
 #: How long a dispatch waits for the run it made to appear, and how often it looks.
 SEEN_WITHIN_S = 90
 SEEN_EVERY_S = 10
@@ -305,20 +323,67 @@ def busy(dispatched: dict[str, list[dict]], table: tuple[Night, ...] = CANDIDATE
     return None
 
 
+def push_in_flight(runs: list[dict]) -> dict | None:
+    """The newest push run of `main` that has not ended (`runs` newest first), or None."""
+    for run in runs:
+        if run.get("event") == "push" and run.get("status") in IN_FLIGHT:
+            return run
+    return None
+
+
+def waited_since(night: Night, runs: Runs, sha: str, owed_runs: list[tuple[Ask, Night]]) -> dt.datetime | None:
+    """Since when the run `next_run` chose has been due: an asked run since its ask, a night since its
+    newest night that ran turned `PERIOD_H` old. None for a night that has never run, which has
+    waited longer than any bound."""
+    if sha:
+        return _when(owed_runs[0][0].created_at)
+    last = newest_ran(runs)
+    if last is None:
+        return None
+    return _when(last["created_at"]) + dt.timedelta(hours=PERIOD_H)
+
+
+def yields(push: dict | None, since: dt.datetime | None, now: dt.datetime,
+           aging_h: int = AGING_H) -> tuple[bool, str]:
+    """Whether a run due since `since` yields to the push run in flight, and why. The push tier goes
+    first: a night's or an ask's jobs enter the one queue of the account's runners ahead of the push
+    jobs that become ready after them. A run that has waited `aging_h` hours goes anyway, so a day of
+    landings without a gap cannot keep the nights from running."""
+    if push is None:
+        return False, "no push run of main is in flight"
+    waited = None if since is None else (now - since).total_seconds() / 3600
+    if waited is not None and waited < aging_h:
+        return True, (f"push run {push['id']} is {push['status']}: the push tier goes first "
+                      f"(due {waited:.1f} h, under the {aging_h} h it yields at most)")
+    said = "never ran" if waited is None else f"due {waited:.1f} h"
+    return False, (f"push run {push['id']} is {push['status']}, and this {said}, past the {aging_h} h it "
+                   "yields at most: dispatched")
+
+
 def next_run(flying: dict | None, owed_runs: list[tuple[Ask, Night]], states: list[tuple[Night, Runs]],
-             head: str, now: dt.datetime) -> tuple[Night | None, str, list[str]]:
+             head: str, now: dt.datetime, push: dict | None = None) -> tuple[Night | None, str, list[str]]:
     """What to dispatch now: nothing while a run is in flight; else the oldest asked run owed, at its
     commit, before any night (a release's verdict, or a culprit search's step, waits on it); else the
-    night `choose` names, at the branch's head (""). With a line for each reason."""
+    night `choose` names, at the branch's head (""). Either yields to a push run of `main` in flight
+    (`push`) until it has waited `AGING_H` (`yields`). With a line for each reason."""
     if flying is not None:
         return None, "", [f"run {flying['id']} ('{flying.get('display_title')}') is {flying['status']}: "
                           "one night or asked run at a time"]
     if owed_runs:
         first, night = owed_runs[0]
-        return night, first.sha, [f"ask {first.id} goes before the nights: '{candidate_title(night, first.sha)}'"
-                                  f" ({len(owed_runs)} asked run(s) owed)"]
-    night, lines = choose(states, head, now)
-    return night, "", lines
+        sha, runs = first.sha, []
+        lines = [f"ask {first.id} goes before the nights: '{candidate_title(night, first.sha)}'"
+                 f" ({len(owed_runs)} asked run(s) owed)"]
+    else:
+        chosen, lines = choose(states, head, now)
+        if chosen is None:
+            return None, "", lines
+        night, sha = chosen, ""
+        runs = next(r for n, r in states if n == night)
+    wait, why = yields(push, waited_since(night, runs, sha, owed_runs), now)
+    if push is not None:
+        lines = lines + [why]
+    return (None, "", lines) if wait else (night, sha, lines)
 
 
 #: A job that ended so did not pass.
@@ -537,12 +602,15 @@ def dispatch(repo: str, apply: bool) -> int:
         states = [(night, with_jobs(repo, read_runs(repo, night))) for night in NIGHTS]
         dispatched = {w: read_dispatched(repo, w) for w in dict.fromkeys(night.workflow for night in CANDIDATE)}
         asks = asks_of(read_dispatched(repo, DISPATCHER, ASKS_READ))
+        push = push_in_flight(json.loads(gh(
+            "api", f"repos/{repo}/actions/workflows/{PUSH_WORKFLOW}/runs?branch={BRANCH}&event=push"
+            f"&per_page={PUSH_READ}"))["workflow_runs"])
     except (subprocess.CalledProcessError, KeyError, ValueError) as err:
         print(f"night-dispatch: the nights could not be read ({err}); nothing dispatched")
         return 1
     now = dt.datetime.now(dt.timezone.utc)
     owed_runs, notes = owed(asks, dispatched)
-    night, sha, lines = next_run(busy(dispatched), owed_runs, states, head, now)
+    night, sha, lines = next_run(busy(dispatched), owed_runs, states, head, now, push)
     for line in notes + lines:
         print(f"night-dispatch: {line}")
     if night is None:
@@ -870,6 +938,28 @@ def selftest() -> int:
     check("with nothing asked the nights go as before", got is nightly and got_sha == "", got)
     got, _, lines = next_run(busy(flying_ask), pending, states_due, head, now)
     check("nothing goes while a night or an asked run is in flight", got is None, lines)
+    # Red if a night or an ask goes ahead of a push run in flight before it has waited AGING_H, waits
+    # past it, or waits when no push run is in flight.
+    push = {"id": 90, "event": "push", "status": "in_progress"}
+    got, _, lines = next_run(None, [], states_due, head, now, push)
+    check("a night due 1 h yields to a push run in flight", got is None and "push tier goes first" in lines[-1], lines)
+    got, got_sha, lines = next_run(None, pending, states_due, head, now, push)
+    check("an ask made 1 h ago yields to a push run in flight", got is None and got_sha == "", lines)
+    aged = [(nightly, [(run(3, "2026-12-06T08:00:00Z"), None)])]
+    got, _, lines = next_run(None, [], aged, head, now, push)
+    check("a night due past AGING_H goes though a push run is in flight", got is nightly and "dispatched" in lines[-1],
+          lines)
+    got, _, lines = next_run(None, [], [(nightly, [])], head, now, push)
+    check("a night that never ran goes though a push run is in flight", got is nightly, lines)
+    got, _, _ = next_run(None, [], states_due, head, now, None)
+    check("with no push run in flight a due night goes", got is nightly, got)
+    check("a push run that ended is not in flight, nor a dispatched run",
+          push_in_flight([{"id": 1, "event": "push", "status": "completed"},
+                          {"id": 2, "event": "workflow_dispatch", "status": "queued"}]) is None
+          and push_in_flight([{"id": 3, "event": "push", "status": "pending"}])["id"] == 3)
+    check("a run due under AGING_H yields, one past it does not",
+          yields(push, now - dt.timedelta(hours=AGING_H - 1), now)[0]
+          and not yields(push, now - dt.timedelta(hours=AGING_H + 1), now)[0])
     # Red if the dispatcher stops taking asks or stops running when a run of the table ends.
     names = ["CI", "Nightly"]
     dispatcher = {True: {"workflow_run": {"workflows": list(names)},

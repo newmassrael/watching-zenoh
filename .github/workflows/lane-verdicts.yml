@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# Lane verdicts -- when a run of CI or Nightly on main ends, the lane steps it passed enter the
+# manifest of hosted passes, keyed by the lane's digest and the runner it ran on
+# (docs/design/hosted-verdict-flow.md, 2.7; scripts/lib/lane_verdicts.py).
+#
+# OBSERVING FIRST. The plan is made here, after the run, for the run's head and against the manifest
+# as it stood before the run, with --observe: it reuses nothing and says what it would have reused
+# and how long it took on a hosted runner. A run of CI or Nightly skips nothing on its account until
+# that time and that share are read and the plan moves to the head of those workflows.
+#
+# WHEN IT RUNS. When a run of CI or Nightly ends on main, from this repository and by a push, the
+# schedule or a dispatch: a fork's pull request never writes a pass main reads. A run that ended
+# `cancelled` was replaced waiting and ran nothing.
+#
+# WHAT IT HOLDS. `actions: read` (the run's jobs, their steps and the head of each job's log, where
+# the runner image it ran on is named) and `contents: read` (the checkout); the workflow-level token
+# is empty. The manifest is an Actions cache entry of class `lane-verdicts`, saved under this run's
+# id: an entry is immutable, so each run saves the manifest it read with its own passes added, and
+# the pruner keeps the newest.
+#
+# ONE AT A TIME. Two runs that read the same manifest would each save it without the other's passes;
+# the group keeps one running. One that waits can be replaced by the next, and the passes of the
+# replaced one are then run again by a later run, never reused falsely.
+name: Lane verdicts
+
+on:
+  workflow_run:
+    workflows: [CI, Nightly]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: lane-verdicts
+  cancel-in-progress: false
+
+jobs:
+  record:
+    name: record the run's lane passes by their digest
+    if: >-
+      github.event.workflow_run.conclusion != 'cancelled'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+      && contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event.workflow_run.event)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout the run's head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 1
+
+      - name: Restore the manifest of hosted passes
+        uses: actions/cache/restore@v4
+        with:
+          path: lane-verdicts-store
+          key: lane-verdicts-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            lane-verdicts-
+
+      - name: Plan the run's head against the manifest it read (observing)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        shell: bash
+        run: |
+          mkdir -p lane-verdicts-store
+          rc=0
+          python3 scripts/lib/lane_verdicts.py --plan --observe --out "$RUNNER_TEMP/plan" \
+            --manifest lane-verdicts-store/manifest.json --run "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            > "$RUNNER_TEMP/plan.txt" || rc=$?
+          cat "$RUNNER_TEMP/plan.txt" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/plan.txt"
+          exit "$rc"
+
+      - name: Record the run's passes
+        id: record
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        shell: bash
+        run: |
+          rc=0
+          python3 scripts/lib/lane_verdicts.py --record --run "$RUN_ID" --attempt "$RUN_ATTEMPT" \
+            --plan-file "$RUNNER_TEMP/plan/lane-plan.json" --repo "$GITHUB_REPOSITORY" \
+            --manifest lane-verdicts-store/manifest.json --out lane-verdicts-store/manifest.json \
+            > "$RUNNER_TEMP/record.txt" || rc=$?
+          cat "$RUNNER_TEMP/record.txt" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/record.txt"
+          exit "$rc"
+
+      - name: Save the manifest
+        # An audit red fails the record and still distrusts its key, so the manifest is saved then too.
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && hashFiles('lane-verdicts-store/manifest.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: lane-verdicts-store
+          key: lane-verdicts-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Keep the plan
+        if: ${{ !cancelled() && hashFiles(format('{0}/plan/lane-plan.json', runner.temp)) != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: lane-plan
+          path: ${{ runner.temp }}/plan/lane-plan.json
+          retention-days: 30
