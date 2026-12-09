@@ -6268,6 +6268,11 @@ std::thread_local! {
 
 #[cfg(all(wz_send_lock, debug_assertions, feature = "std"))]
 impl SendHere {
+    /// Whether the calling thread holds a session's send lock.
+    fn any() -> bool {
+        SENDS_HERE.with(|here| !here.borrow().is_empty())
+    }
+
     /// The mark of the lock at `lock`, checked before its take waits.
     #[track_caller]
     fn enter<T>(lock: &T) -> Self {
@@ -7702,6 +7707,13 @@ fn found_held<U>(lent: &Lend<U>) {
     debug_assert!(
         !matches!(lent, Lend::Held),
         "a send on a face's link found it held"
+    );
+    // Where the faces share the session's send lock, a send may hold a face's place with the
+    // session's lock let go of: only a send under the send lock finds every place free.
+    #[cfg(all(wz_send_lock, debug_assertions, feature = "std"))]
+    debug_assert!(
+        SendHere::any(),
+        "a send on a face's link is made without the session's send lock"
     );
 }
 
