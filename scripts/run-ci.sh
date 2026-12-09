@@ -20727,6 +20727,16 @@ layer_m_scouting_multicast() {
         echo "Layer M SKIP (opt-in environment-flaky lane; --layer M or WZ_RUN_LAYER_M=1)"
         return 0
     fi
+    _m_in_crates() {
+        (cd crates && "$@")
+    }
+    # What a required run was promised and did not get fails a leg of its own with the lane's
+    # message, so the legs that do not need it still run.
+    _m_absent() {
+        printf '%s\n' "$@" >&2
+        return 1
+    }
+    _runci_legs_open M || return 1
     # PREFLIGHT — report the multicast capability of THIS host before any test
     # runs, so a failure downstream can be read as "the environment cannot join"
     # versus "the code broke". Purely diagnostic: it never decides the lane,
@@ -20763,26 +20773,26 @@ PY
     # feature compiles an EMPTY target and `cargo test` exits 0 having run
     # nothing — the shape that reports green for a lane that did not run.
     wz_test_args wz-runtime-tokio scouting_multicast_loopback
-    _runci_guarded_test "M scouting multicast loopback" \
+    _runci_leg scouting-multicast-loopback -- _runci_guarded_test "M scouting multicast loopback" \
         cargo test -p wz-runtime-tokio --features scouting-active,transport-link-tls \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # R311of — clippy-gate the scouting-active + transport-link-tls combo so the
     # round3_tls module (and round2) get clippy coverage, not only the rustc-deny
     # the test build above already applies (mirrors the C1u/C1v all-targets
     # clippy shape). This is the one lane that builds this feature combination.
-    (cd crates && cargo clippy -p wz-runtime-tokio --all-targets \
-        --features scouting-active,transport-link-tls --quiet -- -D warnings) || return 1
+    _runci_leg clippy.scouting-active -- _m_in_crates cargo clippy -p wz-runtime-tokio --all-targets \
+        --features scouting-active,transport-link-tls --quiet -- -D warnings
     # R311y846 — the ANSWERING half's own loopback e2e: a foreign scouter's
     # Scout is answered with wz's Hello, UNICAST back to the asker, plus the
     # `what`-gate control that gets no reply.
     wz_test_args wz-runtime-tokio scouting_responder_multicast
-    _runci_guarded_test "M responder multicast" \
+    _runci_leg responder-multicast -- _runci_guarded_test "M responder multicast" \
         cargo test -p wz-runtime-tokio --features scouting-responder \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # And clippy over that feature, which no other lane builds — the same
     # gate-skew argument as the scouting-active clippy above.
-    (cd crates && cargo clippy -p wz-runtime-tokio --all-targets \
-        --features scouting-responder --quiet -- -D warnings) || return 1
+    _runci_leg clippy.scouting-responder -- _m_in_crates cargo clippy -p wz-runtime-tokio --all-targets \
+        --features scouting-responder --quiet -- -D warnings
     # R2141 (open-debt item 223) — the DIALLING half, which is the one wz did not
     # have: a wz node scouts the group, a wz responder answers, and the scouter
     # OPENS A SESSION to the node that answered — gated by
@@ -20796,13 +20806,13 @@ PY
     # an intent into a dial and reports `scout_dialed`. KEEP ON ONE LINE for the
     # `feature_closure.py` reason the demo build below states.
     wz_test_args wz-runtime-tokio scouting_autoconnect_loopback
-    _runci_guarded_test "M scout autoconnect dials what answered" \
+    _runci_leg scout-autoconnect-dials-what-answered -- _runci_guarded_test "M scout autoconnect dials what answered" \
         cargo test -p wz-runtime-tokio --features scouting-active,scouting-responder,routing-peer \
-        "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored
     # Clippy over that combination, which no other lane builds — the same
     # gate-skew argument as the two clippy legs above.
-    (cd crates && cargo clippy -p wz-runtime-tokio --all-targets \
-        --features scouting-active,scouting-responder,routing-peer --quiet -- -D warnings) || return 1
+    _runci_leg clippy.autoconnect -- _m_in_crates cargo clippy -p wz-runtime-tokio --all-targets \
+        --features scouting-active,scouting-responder,routing-peer --quiet -- -D warnings
     # R2142 (open-debt item 225) — the MOVED scouting socket, witnessed from BOTH
     # ends. The three lanes that already touch `scouting/multicast/address` each
     # drive ONE wz node and hand-roll the other side, so "we moved the group on
@@ -20823,9 +20833,9 @@ PY
     # The third test pays this round's same-seam residue: the `#join=` axis,
     # whose refusal path had a unit test and whose DELIVERY had no witness.
     wz_test_args wz-runtime-tokio scouting_socket_move_loopback
-    _runci_guarded_test "M moved scouting socket, both ends" \
+    _runci_leg moved-scouting-socket-both-ends -- _runci_guarded_test "M moved scouting socket, both ends" \
         cargo test -p wz-runtime-tokio --features scouting-active,scouting-responder \
-        "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored
     # R2089 (open-debt item 222) — the RUN-MODE half of the same subsystem: a wz
     # `--router-hat` answers a Scout, and the Hello says `router`. y846 wired the
     # responder into `run_peer` alone, so the one role a stock client's
@@ -20842,14 +20852,14 @@ PY
     # actually performs. KEEP ON ONE LINE: `feature_closure.py`'s scraper cannot
     # cross a newline, and all four claims must sit inside this build's closure
     # or A4-5 containment reds.
-    (cd crates && cargo build -p wz-ap-demo --features router-hat-router,routing-peer,scouting-responder,zenoh-config --quiet) || return 1
+    _runci_leg demo.router-hat-config -- _m_in_crates cargo build -p wz-ap-demo --features router-hat-router,routing-peer,scouting-responder,zenoh-config --quiet
     # Guarded through the helper rather than a bare `| grep -q` (R2074): the
     # binary is one target with one test, and a rename would otherwise select
     # nothing and exit 0.
     wz_test_args wz-integration-tests wz_router_hat_answers_a_scout
-    _runci_guarded_test "M router-hat answers a scout" \
+    _runci_leg router-hat-answers-a-scout --after demo.router-hat-config -- _runci_guarded_test "M router-hat answers a scout" \
         cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored
     # R2307 (open-debt item 515) — THE SAME CLAIM WITH A FOREIGN ADJUDICATOR.
     # The leg above proves the config spelling wz<->wz, and A4-3 refuses it a
     # cross-impl marker for exactly that; R2094's foreign leg proves the ARGV
@@ -20863,52 +20873,52 @@ PY
     # here reuses the build above, whose four features ARE the minimal set for a
     # claim about what a config document selects.
     wz_test_args wz-integration-tests zenohd_scouts_wz_config_router_interop
-    _runci_guarded_test "M zenohd->wz config-router scout" \
+    _runci_leg zenohd-to-wz-config-router-scout --after demo.router-hat-config -- _runci_guarded_test "M zenohd->wz config-router scout" \
         cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored
     wz_test_args wz-runtime-tokio multicast_pubsub_loopback
-    (cd crates && cargo test -p wz-runtime-tokio \
+    _runci_leg multicast-pubsub-loopback -- _m_in_crates cargo test -p wz-runtime-tokio \
         --features transport-multicast,transport-fragmentation \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # `transport/multicast/compression/enabled` — a group whose members both carry
     # their datagrams as batches: the beacon admits, a compressible publish is read
     # back whole. The case is `transport-compression`-gated, which the build above
     # does not select, so it has a line of its own.
     wz_test_args wz-runtime-tokio multicast_pubsub_loopback compressing_group
-    _runci_guarded_test "M compressing group" \
+    _runci_leg compressing-group -- _runci_guarded_test "M compressing group" \
         cargo test -p wz-runtime-tokio \
         --features transport-multicast,transport-compression \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # R2850 (open-debt item 821) — a router's GROUP face is one member: its
     # beacons and forwarded frames leave from one source address, its send
     # socket, and the same face reads what a member publishes. The face is
     # `routing-accept`-gated (its ingress is the accept loop's item), which the
     # line above does not compose, so these two need their own build.
     wz_test_args wz-runtime-tokio multicast_pubsub_loopback a_router_group_face
-    _runci_guarded_test "M router group face" \
+    _runci_leg router-group-face -- _runci_guarded_test "M router group face" \
         cargo test -p wz-runtime-tokio \
         --features transport-multicast,transport-fragmentation,routing-accept \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # R2852 (`transport-stats`) — the same group face records its traffic into
     # the node registry it is handed: one opened transport labelled by the group,
     # the member's Put on the member, disconnected once the face stops. The
     # registry half is `transport-stats`-gated, which the leg above does not
     # compose, so the witness is compiled out there and runs here.
     wz_test_args wz-runtime-tokio multicast_pubsub_loopback a_router_group_face_counts
-    _runci_guarded_test "M router group face stats" \
+    _runci_leg router-group-face-stats -- _runci_guarded_test "M router group face stats" \
         cargo test -p wz-runtime-tokio \
         --features transport-multicast,transport-fragmentation,routing-accept,transport-stats \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # `resource-snapshot` (the observation plane's resources) — the same group face spaces the
     # transport messages its members send, on the same recorder seam the registry counts them on,
     # into a meter its host reads for the node's snapshot. The meter half is
     # `resource-snapshot`-gated, which the legs above do not compose, so the witness is compiled
     # out there and runs here.
     wz_test_args wz-runtime-tokio multicast_pubsub_loopback a_router_group_face_spaces
-    _runci_guarded_test "M router group face meter" \
+    _runci_leg router-group-face-meter -- _runci_guarded_test "M router group face meter" \
         cargo test -p wz-runtime-tokio \
         --features transport-multicast,transport-fragmentation,routing-accept,resource-snapshot \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # R311y232/y234 — the transport-qos ARM of the multicast e2e (BOTH qos tests, the
     # `qos` filter): the POSITIVE arm (both-is_qos group, a direct
     # TokioMulticastSession::publish_qos prioritized publish delivers -- the composed
@@ -20920,10 +20930,10 @@ PY
     # under load (the --ignored no-flaky discipline). The deterministic per-priority
     # band-survival proof runs unconditionally in default CI via C1bc's qos_emit_tests.
     wz_test_args wz-runtime-tokio multicast_pubsub_loopback qos
-    (cd crates && cargo test -p wz-runtime-tokio \
+    _runci_leg multicast-pubsub-loopback.qos -- _m_in_crates cargo test -p wz-runtime-tokio \
         --features transport-multicast,transport-qos \
         "${WZ_TEST_ARGS[@]}" \
-        -- --ignored --quiet) || return 1
+        -- --ignored --quiet
     # R311y454 — the `locator-iface` MULTICAST honor arm (IP_MULTICAST_IF on the
     # sender + imr_interface on the join). Its own invocation because the multicast
     # honor needs the `locator-iface` feature, which the sets above omit: without it
@@ -20938,11 +20948,11 @@ PY
     # dedicated 239.0.0.0/8 group for exactly that reason. The sibling legs above
     # select whole binaries and do not need it.
     wz_test_args wz-runtime-tokio multicast_pubsub_loopback a_multicast_iface
-    _runci_guarded_test "M multicast iface" \
+    _runci_leg multicast-iface -- _runci_guarded_test "M multicast iface" \
         cargo test -p wz-runtime-tokio \
         --features transport-multicast,locator-iface \
         "${WZ_TEST_ARGS[@]}" \
-        -- --ignored --quiet || return 1
+        -- --ignored --quiet
     # R2584 — the IPv6 multicast group, on real sockets: a datagram arrives through
     # the group's membership and through a `#join=` membership, and a group nobody
     # joined does not arrive. Same build as the leg above, because every arm pins
@@ -20950,10 +20960,10 @@ PY
     # interface with IFF_MULTICAST and an IPv6 address, and PANICS without one
     # rather than skipping.
     wz_test_args wz-runtime-tokio multicast_pubsub_loopback an_ipv6_group
-    _runci_guarded_test "M v6 multicast membership" \
+    _runci_leg v6-multicast-membership -- _runci_guarded_test "M v6 multicast membership" \
         cargo test -p wz-runtime-tokio \
         --features transport-multicast,locator-iface \
-        "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored
     # R3014 — the HOST facets of multicast, with wz's own two drivers and no raw
     # socket: a datagram sent to the group reaches a member on the same host. It
     # is the one multicast witness the Platform lane runs on macOS and Windows
@@ -20965,10 +20975,10 @@ PY
     # `#join=` witness: a datagram sent to a group the member joined as its
     # locator's extra group is read off the locator's own socket.
     wz_test_args wz-runtime-tokio multicast_host_roundtrip
-    _runci_guarded_test "M host multicast roundtrip" \
+    _runci_leg host-multicast-roundtrip -- _runci_guarded_test "M host multicast roundtrip" \
         cargo test -p wz-runtime-tokio \
         --features transport-multicast,locator-iface \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # R311y428 — ACTIVE SCOUTING cross-impl: a wz `--scout` discovers a
     # multicast-scouting zenohd on 224.0.0.224:7446 and opens a session on the
     # locator that router's HELLO advertised. The first cross-impl witness for
@@ -20994,20 +21004,21 @@ PY
     local m_zenohd="${WZ_ZENOHD_BIN:-$WZ_ARTIFACTS/target/zenohd/zenohd}"
     if [[ ! -x "$m_zenohd" ]]; then
         if (( m_required )); then
-            echo "  Layer M FAIL: zenohd absent ($m_zenohd) but WZ_M_REQUIRE=1 — the" >&2
-            echo "    hosted job builds it for Layer Z, so its absence here is a" >&2
-            echo "    provisioning regression, not a reason to skip the only cross-impl" >&2
-            echo "    witness scouting-active and scouting-multicast have." >&2
-            return 1
-        fi
-        echo "Layer M SKIP wz scout->zenohd interop (zenohd not built; \
+            _runci_leg zenohd.scout-interop -- _m_absent \
+                "  Layer M FAIL: zenohd absent ($m_zenohd) but WZ_M_REQUIRE=1 — the" \
+                "    hosted job builds it for Layer Z, so its absence here is a" \
+                "    provisioning regression, not a reason to skip the only cross-impl" \
+                "    witness scouting-active and scouting-multicast have."
+        else
+            echo "Layer M SKIP wz scout->zenohd interop (zenohd not built; \
 run: bash scripts/build-zenohd.sh)"
+        fi
     else
-        (cd crates && cargo build -p wz-ap-demo --features scouting-active --quiet) || return 1
+        _runci_leg demo.scouting-active -- _m_in_crates cargo build -p wz-ap-demo --features scouting-active --quiet
         wz_test_args wz-integration-tests wz_scout_zenohd_interop
-        _runci_guarded_test "M scout->zenohd" \
+        _runci_leg scout-to-zenohd --after demo.scouting-active -- _runci_guarded_test "M scout->zenohd" \
             cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
+            "${WZ_TEST_ARGS[@]}" -- --ignored
         # R311y846 — THE MIRROR: a stock zenohd, told nothing about wz,
         # DISCOVERS it and dials the locator wz's own Hello advertised. The leg
         # above proves wz can find a zenohd; this proves a zenohd can find wz,
@@ -21023,11 +21034,11 @@ run: bash scripts/build-zenohd.sh)"
         # `feature_closure.py`'s scraper cannot cross a newline, and the
         # `scouting-responder` claim must sit inside this build's closure or
         # A4-5 containment reds.
-        (cd crates && cargo build -p wz-ap-demo --features scouting-responder,routing-peer --quiet) || return 1
+        _runci_leg demo.responder-peer -- _m_in_crates cargo build -p wz-ap-demo --features scouting-responder,routing-peer --quiet
         wz_test_args wz-integration-tests zenohd_scouts_wz_interop
-        _runci_guarded_test "M zenohd->wz scout" \
+        _runci_leg zenohd-to-wz-scout --after demo.responder-peer -- _runci_guarded_test "M zenohd->wz scout" \
             cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
+            "${WZ_TEST_ARGS[@]}" -- --ignored
         # R2094 (open-debt item 510) — THE SAME MIRROR, ON THE ROUTER ROLE. The
         # leg above builds the demo WITHOUT `router-hat-router`, so the binary it
         # drives has no `--router-hat` in it: until this round the only reader of
@@ -21045,11 +21056,11 @@ run: bash scripts/build-zenohd.sh)"
         # together. KEEP ON ONE LINE — `feature_closure.py`'s scraper cannot
         # cross a newline, and every claim the file makes must sit inside a
         # build's closure or A4-5 containment reds.
-        (cd crates && cargo build -p wz-ap-demo --features router-hat-router,scouting-responder --quiet) || return 1
+        _runci_leg demo.router-hat-responder -- _m_in_crates cargo build -p wz-ap-demo --features router-hat-router,scouting-responder --quiet
         wz_test_args wz-integration-tests zenohd_scouts_wz_router_interop
-        _runci_guarded_test "M zenohd->wz router scout" \
+        _runci_leg zenohd-to-wz-router-scout --after demo.router-hat-responder -- _runci_guarded_test "M zenohd->wz router scout" \
             cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
+            "${WZ_TEST_ARGS[@]}" -- --ignored
     fi
     # R311nm — wz->pico multicast JOIN+Push interop e2e: a wz in-library
     # multicast publisher's JOIN beacon + framed Push are admitted and
@@ -21066,18 +21077,20 @@ run: bash scripts/build-zenohd.sh)"
     # closing. Same shape as the WZ_QZ_REQUIRE / WZ_A3_REQUIRE arming.
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub ]]; then
         if (( m_required )); then
-            echo "  Layer M FAIL: zenoh-pico CLI absent but WZ_M_REQUIRE=1 — this job" >&2
-            echo "    provisions it, so its absence is a provisioning regression, not a" >&2
-            echo "    reason to skip the only witnesses two atoms have." >&2
-            return 1
-        fi
-        echo "Layer M SKIP wz->pico multicast interop (zenoh-pico CLI not built; \
+            _runci_leg pico-cli.provisioned -- _m_absent \
+                "  Layer M FAIL: zenoh-pico CLI absent but WZ_M_REQUIRE=1 — this job" \
+                "    provisions it, so its absence is a provisioning regression, not a" \
+                "    reason to skip the only witnesses two atoms have."
+        else
+            echo "Layer M SKIP wz->pico multicast interop (zenoh-pico CLI not built; \
 run: bash scripts/build-zenoh-pico-cli.sh)"
-        return 0
+        fi
+        _runci_legs_close
+        return
     fi
     wz_test_args wz-integration-tests wz_publisher_to_pico_multicast_zsub
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+    _runci_leg wz-publisher-to-pico-multicast-zsub -- _m_in_crates cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # R311no — pico -> wz multicast dial-in (the reverse of the lane
     # above): an external zenoh-pico `z_pub -m peer` multicast publisher's
     # JOIN beacon + framed Push are admitted (dispatcher active_peers==1,
@@ -21087,8 +21100,8 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # `UdpDriver::bind_multicast` this round. Needs the pico `z_pub` CLI
     # (the z_sub check above covers it — the same build script emits both).
     wz_test_args wz-integration-tests wz_subscriber_from_pico_multicast
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+    _runci_leg wz-subscriber-from-pico-multicast -- _m_in_crates cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # A node built from its declaration that is a MEMBER of the group, against the same pico peers:
     # the file the ENTRY packages (`wz_package.py --node slot-group`, whose manifest verifies) joins
     # `udp/224.0.0.224:7490`, puts a document on one key for a pico `z_sub` (and for no `z_sub` of
@@ -21096,19 +21109,21 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # as pico joins and as its lease runs out, and puts back together a put pico cuts into a
     # Fragment chain (and drops one past the reassembly slot), and says its member table is full
     # when a peer past its rows is turned away.
-    local group_pkg group_rc=0
-    group_pkg="$(mktemp -d)" || return 1
-    python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc --artifact declared-node \
-        --node slot-group --out "$group_pkg/slot-group" || group_rc=1
-    [ "$group_rc" -eq 0 ] && { [ -x "$group_pkg/slot-group/bin/declared-node" ] \
-        || { echo "  Mgrp FAIL: the packaged slot-group is not executable"; group_rc=1; }; }
+    local group_pkg=""
+    _m_group_package() {
+        group_pkg="$(_runci_lane_mktemp -d)" || return 1
+        python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc --artifact declared-node \
+            --node slot-group --out "$group_pkg/slot-group" || return 1
+        [ -x "$group_pkg/slot-group/bin/declared-node" ] && return 0
+        echo "  Mgrp FAIL: the packaged slot-group is not executable"
+        return 1
+    }
+    _runci_leg group-package -- _m_group_package
     wz_test_args wz-integration-tests wz_declared_group_pico_interop
-    [ "$group_rc" -eq 0 ] && { _runci_guarded_test Mgrp env \
+    _runci_leg mgrp --after group-package -- _runci_guarded_test Mgrp env \
         WZ_DECLARED_NODE_GROUP="$group_pkg/slot-group/bin/declared-node" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
-        -- --ignored --quiet --test-threads=1 || group_rc=1; }
-    rm -rf "$group_pkg"
-    [ "$group_rc" -eq 0 ] || return 1
+        -- --ignored --quiet --test-threads=1
     # Open-debt item 913 — upstream's own multicast peer test (`tests/z_test_peer_multicast.c`):
     # four sessions in one process join `udp/224.0.0.224:7447#iface=lo` and put and get among
     # themselves, first against the real libzenohpico (the calibration: can this host carry the
@@ -21129,30 +21144,32 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # turns on the `multicast-declarations` policy its switch carries, as every header arm's build
     # does; it is the C library's crate without `std` (`pico_nostd_args`), the one form the
     # library has.
-    pico_build_coop_reference || return 1
-    local mcdecl_header mcdecl_features mcdecl_env nostd_args
-    local -a mcdecl_args
-    nostd_args="$(pico_nostd_args)" || return 1
-    mcdecl_header="$WZ_ARTIFACTS/target/zenoh-pico-build-mcdecl/zenohpico/include/zenoh-pico/config.h"
-    mcdecl_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
-        "$mcdecl_header")" || return 1
-    mcdecl_env="$(python3 scripts/lib/wz_config.py --env pico "$mcdecl_header")" || return 1
-    read -ra mcdecl_args <<< "$(pico_lib_args "$mcdecl_features")"
-    # shellcheck disable=SC2086 # the cargo arguments and the policies are words on purpose
-    (cd crates && env $mcdecl_env cargo build -p wz-capi-pico-lib "${mcdecl_args[@]}" \
-        $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-mcdecl-coop" --quiet) \
-        || return 1
+    _runci_leg pico.coop-reference -- pico_build_coop_reference
+    _m_mcdecl_build() {
+        local mcdecl_header mcdecl_features mcdecl_env nostd_args
+        local -a mcdecl_args
+        nostd_args="$(pico_nostd_args)" || return 1
+        mcdecl_header="$WZ_ARTIFACTS/target/zenoh-pico-build-mcdecl/zenohpico/include/zenoh-pico/config.h"
+        mcdecl_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
+            "$mcdecl_header")" || return 1
+        mcdecl_env="$(python3 scripts/lib/wz_config.py --env pico "$mcdecl_header")" || return 1
+        read -ra mcdecl_args <<< "$(pico_lib_args "$mcdecl_features")"
+        # shellcheck disable=SC2086 # the cargo arguments and the policies are words on purpose
+        (cd crates && env $mcdecl_env cargo build -p wz-capi-pico-lib "${mcdecl_args[@]}" \
+            $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-mcdecl-coop" --quiet)
+    }
+    _runci_leg pico.mcdecl -- _m_mcdecl_build
     wz_test_args wz-integration-tests pico_peer_multicast_on_wz_capi
-    _runci_guarded_test "M pico multicast peer test on wz" \
+    _runci_leg pico-multicast-peer-test-on-wz --after pico.coop-reference,pico.mcdecl -- _runci_guarded_test "M pico multicast peer test on wz" \
         cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
     # Open-debt item 911 (found on the way) — what `z_open` returns when it cannot open, case by
     # case (a listen on a held port, a connect to a closed one, a scheme no link serves), on
     # both libraries; past the same pico guard, since it compiles a probe against the library.
     wz_test_args wz-integration-tests pico_open_failure_on_wz_capi
-    _runci_guarded_test "M pico open failure codes on wz" \
+    _runci_leg pico-open-failure-codes-on-wz --after pico.coop-reference -- _runci_guarded_test "M pico open failure codes on wz" \
         cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored
     # Open-debt items 911 and 913 — zenoh-pico's raw Ethernet transport: upstream's own scenario
     # (`tests/raweth.py`) across the real library and wz's drop-in both ways, and `z_info.c`
     # reporting the real publisher as a member line for line. Each program runs under `sudo -n`,
@@ -21165,42 +21182,44 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # CAP_NET_RAW itself, and `lo` is its own, so the programs run as they are inside it
     # (`netns_sandbox_probe`: 0 = it can be built, 2 = this host cannot, 4 = it broke).
     local -a reth_wrap=()
-    local reth_can=0
+    local reth_can=0 reth_sandbox_rc=0
     if sudo -n true 2>/dev/null; then
         reth_can=1
     else
-        local reth_sandbox_rc=0
         # shellcheck source=scripts/lib/netns-topology.sh
         (source scripts/lib/netns-topology.sh && netns_sandbox_probe) || reth_sandbox_rc=$?
         if (( reth_sandbox_rc == 0 )); then
             reth_wrap=(bash "$PWD/scripts/lib/netns-sandbox.sh")
             reth_can=1
-        elif (( reth_sandbox_rc != 2 )); then
-            echo "  Layer M FAIL: the namespace sandbox broke (rc=$reth_sandbox_rc) for the raweth legs" >&2
-            return 1
         fi
     fi
     if (( reth_can )); then
-        local reth_header reth_features reth_env
         # The arm is built with the policies its header runs (`--env pico`), as every header
         # arm's build, as the C library's crate without `std` (`pico_nostd_args`).
-        reth_header="$WZ_ARTIFACTS/target/zenoh-pico-build-reth/zenohpico/include/zenoh-pico/config.h"
-        reth_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
-            "$reth_header")" || return 1
-        reth_env="$(python3 scripts/lib/wz_config.py --env pico "$reth_header")" || return 1
-        local -a reth_args
-        read -ra reth_args <<< "$(pico_lib_args "$reth_features")"
-        # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
-        (cd crates && env $reth_env cargo build -p wz-capi-pico-lib "${reth_args[@]}" \
-            $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-reth-coop" --quiet) \
-            || return 1
+        _m_reth_build() {
+            local reth_header reth_features reth_env nostd_args
+            local -a reth_args
+            nostd_args="$(pico_nostd_args)" || return 1
+            reth_header="$WZ_ARTIFACTS/target/zenoh-pico-build-reth/zenohpico/include/zenoh-pico/config.h"
+            reth_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
+                "$reth_header")" || return 1
+            reth_env="$(python3 scripts/lib/wz_config.py --env pico "$reth_header")" || return 1
+            read -ra reth_args <<< "$(pico_lib_args "$reth_features")"
+            # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
+            (cd crates && env $reth_env cargo build -p wz-capi-pico-lib "${reth_args[@]}" \
+                $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-reth-coop" --quiet)
+        }
+        _runci_leg pico.reth -- _m_reth_build
         wz_test_args wz-integration-tests pico_raweth_on_wz_capi
-        _runci_guarded_test "M pico raweth scenario on wz" \
+        _runci_leg pico-raweth-scenario-on-wz --after pico.reth -- _runci_guarded_test "M pico raweth scenario on wz" \
             "${reth_wrap[@]}" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 || return 1
+            "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
+    elif (( reth_sandbox_rc != 2 )); then
+        _runci_leg pico-raweth.sandbox -- _m_absent \
+            "  Layer M FAIL: the namespace sandbox broke (rc=$reth_sandbox_rc) for the raweth legs"
     elif (( m_required )); then
-        echo "  Layer M FAIL: no non-interactive sudo for the raweth legs, but WZ_M_REQUIRE=1" >&2
-        return 1
+        _runci_leg pico-raweth.sudo -- _m_absent \
+            "  Layer M FAIL: no non-interactive sudo for the raweth legs, but WZ_M_REQUIRE=1"
     else
         echo "Layer M SKIP pico raweth scenario on wz (neither non-interactive sudo nor a bwrap sandbox for CAP_NET_RAW)"
     fi
@@ -21215,24 +21234,25 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     local m_zenoh_c="${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include/zenoh.h"
     if [[ ! -f "$m_zenoh_c" || ! -x "$m_zenohd" ]]; then
         if (( m_required )); then
-            echo "  Layer M FAIL: the zenoh-c oracle ($m_zenoh_c) or zenohd ($m_zenohd) is" >&2
-            echo "    absent but WZ_M_REQUIRE=1 — the hosted interop job provisions both." >&2
-            return 1
+            _runci_leg zenoh-c.provisioned -- _m_absent \
+                "  Layer M FAIL: the zenoh-c oracle ($m_zenoh_c) or zenohd ($m_zenohd) is" \
+                "    absent but WZ_M_REQUIRE=1 — the hosted interop job provisions both."
+        else
+            echo "Layer M SKIP zenoh-c multicast group on wz (zenoh-c oracle or zenohd absent)"
         fi
-        echo "Layer M SKIP zenoh-c multicast group on wz (zenoh-c oracle or zenohd absent)"
     else
-        _runci_build_capi_c_for_oracle M || return 1
+        _runci_leg capi-c.oracle -- _runci_build_capi_c_for_oracle M
         wz_test_args wz-integration-tests zenoh_c_peer_multicast_on_wz_capi
-        _runci_guarded_test "M zenoh-c multicast group on wz" \
+        _runci_leg zenoh-c-multicast-group-on-wz --after capi-c.oracle -- _runci_guarded_test "M zenoh-c multicast group on wz" \
             env WZ_ZENOHD_BIN="$m_zenohd" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 || return 1
+            "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
         # `transport/multicast/max_sessions` from one config document: upstream's `z_sub.c`
         # held to one member hears the first `z_pub.c` on its group and not the second, on
         # libzenohc first and on wz, and the same document without the cap hears both.
         wz_test_args wz-integration-tests zenoh_c_multicast_max_sessions_twice_and_diff
-        _runci_guarded_test "M zenoh-c multicast member cap" \
+        _runci_leg zenoh-c-multicast-member-cap --after capi-c.oracle -- _runci_guarded_test "M zenoh-c multicast member cap" \
             cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 || return 1
+            "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
     fi
     # R2586 — the `#join=` key with a FOREIGN sender: pico `z_pub` in its own
     # network namespace publishes to a group wz reaches only through `#join=` on
@@ -21256,14 +21276,13 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
         echo "Layer M SKIP pico->wz #join= across a namespace (this host cannot build" \
              "a network namespace: no ip, or neither non-interactive sudo nor a bwrap sandbox)"
     elif (( netns_rc != 0 )); then
-        echo "  Layer M FAIL: netns-topology probe rc=$netns_rc (4 = the build broke;" \
-             "2 under WZ_M_REQUIRE = this job was meant to provision it)" >&2
-        return 1
+        _runci_leg netns.probe -- _m_absent \
+            "  Layer M FAIL: netns-topology probe rc=$netns_rc (4 = the build broke; 2 under WZ_M_REQUIRE = this job was meant to provision it)"
     else
         wz_test_args wz-integration-tests wz_multicast_extra_join_pico_netns_interop
-        _runci_guarded_test "M pico->wz #join= across a namespace" \
+        _runci_leg pico-to-wz-join-across-a-namespace -- _runci_guarded_test "M pico->wz #join= across a namespace" \
             "${netns_wrap[@]}" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
+            "${WZ_TEST_ARGS[@]}" -- --ignored
         # R2612 — the scouting fan-out's DELIVERY witness, on the same substrate
         # and behind the same probe. The veth host end is a second
         # multicast-capable interface in THIS namespace and is not the default
@@ -21271,18 +21290,18 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
         # every interface from one sent on the kernel's choice. Its control is
         # the pre-R2611 product -- a single group socket -- and runs first.
         wz_test_args wz-integration-tests wz_scout_fanout_netns
-        _runci_guarded_test "M scout fan-out reaches a second interface" \
+        _runci_leg scout-fan-out-reaches-a-second-interface -- _runci_guarded_test "M scout fan-out reaches a second interface" \
             "${netns_wrap[@]}" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
+            "${WZ_TEST_ARGS[@]}" -- --ignored
         # Open-debt item 902 -- a datagram link whose interface is removed is LOST
         # at its next failed write, group link and dial link both. Behind the same
         # probe, because removing the interface is the point and needs the same
         # privilege. Each leg asserts that the read half stays silent after the
         # removal, so a stack whose `recvfrom` does fail cannot pass it.
         wz_test_args wz-integration-tests wz_datagram_carrier_loss_netns
-        _runci_guarded_test "M datagram link lost at a failed write" \
+        _runci_leg datagram-link-lost-at-a-failed-write -- _runci_guarded_test "M datagram link lost at a failed write" \
             "${netns_wrap[@]}" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 || return 1
+            "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
     fi
     # R311y193 — router-multicast-faces S4: a wz `--router-hat` egresses a routed,
     # re-literalized Put over the data-plane multicast group to a foreign pico
@@ -21299,18 +21318,18 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # and a build without the feature only WARNS and sends out the default route,
     # which R2587's first run measured as a reader in the namespace hearing nothing.
     # Additive for the legs above: none of them names an interface.
-    (cd crates && cargo build -p wz-ap-demo --features router-multicast-faces,locator-iface --quiet) || return 1
+    _runci_leg demo.router-group -- _m_in_crates cargo build -p wz-ap-demo --features router-multicast-faces,locator-iface --quiet
     wz_test_args wz-integration-tests wz_router_hat_multicast_pico_interop
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+    _runci_leg wz-router-hat-multicast-pico-interop --after demo.router-group -- _m_in_crates cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # R311y195 — router-multicast-faces INGRESS I2 (the reverse of S4): a real pico
     # `z_pub -m peer` (LITERAL) publishes over the group; the wz `--router-hat`
     # RECEIVES it on its ingress group face and routes it to a wz unicast
     # subscriber. Reuses the demo built just above (--features
     # router-multicast-faces); reached only past the pico-CLI presence guard.
     wz_test_args wz-integration-tests wz_router_hat_multicast_ingress_pico_interop
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+    _runci_leg wz-router-hat-multicast-ingress-pico-interop --after demo.router-group -- _m_in_crates cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # R311y198 — router-multicast-faces INGRESS I3c: TWO wz `--router-hat` processes
     # share the data-plane group AND mesh-peer over TCP; a foreign pico `z_pub -m peer`
     # injects a Put; an off-group `--peer` subscriber receives the DR-federated copy.
@@ -21320,8 +21339,8 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # mesh). Reuses the demo built above (--features router-multicast-faces); reached
     # only past the pico-CLI presence guard.
     wz_test_args wz-integration-tests wz_router_hat_multicast_ingress_federation_interop
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+    _runci_leg wz-router-hat-multicast-ingress-federation-interop --after demo.router-group -- _m_in_crates cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # Open-debt item 751 — a router's multicast group is in its south PEER region, so a
     # Put that arrives on the group is not relayed to the router's unicast peers (they
     # are one region), while a client of the router receives it. The calibration leg
@@ -21330,14 +21349,14 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # above.
     if [[ -x "$m_zenohd" ]]; then
         wz_test_args wz-integration-tests wz_router_hat_multicast_region_zenohd_interop
-        _runci_guarded_test "M router group put stays out of its peer region" \
+        _runci_leg router-group-put-stays-out-of-its-peer-region --after demo.router-group -- _runci_guarded_test "M router group put stays out of its peer region" \
             cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 || return 1
+            "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
     elif (( m_required )); then
-        echo "  Layer M FAIL: zenohd absent ($m_zenohd) but WZ_M_REQUIRE=1 — the router" >&2
-        echo "    group region witness adjudicates against it, so its absence is a" >&2
-        echo "    provisioning regression, not a reason to skip." >&2
-        return 1
+        _runci_leg zenohd.region-witness -- _m_absent \
+            "  Layer M FAIL: zenohd absent ($m_zenohd) but WZ_M_REQUIRE=1 — the router" \
+            "    group region witness adjudicates against it, so its absence is a" \
+            "    provisioning regression, not a reason to skip."
     else
         echo "Layer M SKIP router group region witness (zenohd not built; run: bash scripts/build-zenohd.sh)"
     fi
@@ -21349,8 +21368,8 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # cross-router reachability limit (a) against a foreign, unmodified pico subscriber.
     # Reuses the demo built above (--features router-multicast-faces); past the pico guard.
     wz_test_args wz-integration-tests wz_router_hat_multicast_reach_pico_zsub
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+    _runci_leg wz-router-hat-multicast-reach-pico-zsub --after demo.router-group -- _m_in_crates cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
 
     # R2565 (paying R2562's lane-reach red) — the multicast DEPARTURE witnesses.
     # R2562 added this fixture and registered it with no lane, which `lane_reach_gate`
@@ -21369,8 +21388,8 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # Reuses the demo and the pico CLI provisioned above; reached only past the
     # pico-CLI presence guard, so it never runs when the lane is SKIPping.
     wz_test_args wz-integration-tests wz_multicast_departure_witnessed_by_pico
-    _runci_guarded_test M cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet || return 1
+    _runci_leg departure-witnessed-by-pico -- _runci_guarded_test M cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
 
     # R2588 — `--multicast-locator ...#iface=<device>;join=<extra>` installs kernel
     # memberships for the locator's group AND the extra one, in both address
@@ -21382,9 +21401,9 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # router's group face loses its socket and the membership at its first write),
     # and the test PANICS on a host with none.
     wz_test_args wz-integration-tests wz_multicast_locator_flag_installs_its_memberships
-    _runci_guarded_test "M multicast locator flag installs its memberships" \
+    _runci_leg multicast-locator-flag-installs-its-memberships --after demo.router-group -- _runci_guarded_test "M multicast locator flag installs its memberships" \
         cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored
 
     # R2587 — the multicast `ttl` key, adjudicated by zenohd ON THE WIRE. zenohd
     # and this lane's router demo each get `#iface=<veth>;ttl=5` and then no key,
@@ -21397,19 +21416,20 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # the `#join=` leg).
     if [[ ! -x "$m_zenohd" ]]; then
         if (( m_required )); then
-            echo "  Layer M FAIL: zenohd absent ($m_zenohd) under WZ_M_REQUIRE=1; the ttl" >&2
-            echo "    witness has no other adjudicator." >&2
-            return 1
+            _runci_leg zenohd.ttl-witness -- _m_absent \
+                "  Layer M FAIL: zenohd absent ($m_zenohd) under WZ_M_REQUIRE=1; the ttl" \
+                "    witness has no other adjudicator."
+        else
+            echo "Layer M SKIP multicast ttl on the wire (zenohd not built)"
         fi
-        echo "Layer M SKIP multicast ttl on the wire (zenohd not built)"
     elif (( netns_rc != 0 )); then
         echo "Layer M SKIP multicast ttl on the wire (no network namespace on this host)"
     else
         wz_test_args wz-integration-tests wz_multicast_ttl_on_the_wire_netns_zenohd_interop
-        _runci_guarded_test "M multicast ttl on the wire vs zenohd" \
+        _runci_leg multicast-ttl-on-the-wire-vs-zenohd --after demo.router-group -- _runci_guarded_test "M multicast ttl on the wire vs zenohd" \
             "${netns_wrap[@]}" cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" \
-            -- --ignored --test-threads=1 || return 1
+            -- --ignored --test-threads=1
     fi
 
     # One process, two sessions of different transport modes at once (AP): a
@@ -21419,17 +21439,18 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # zenohd's readiness probe execs the demo this layer built above.
     if [[ ! -x "$m_zenohd" ]]; then
         if (( m_required )); then
-            echo "  Layer M FAIL: zenohd absent ($m_zenohd) under WZ_M_REQUIRE=1; the" >&2
-            echo "    two-session leg has no router to dial." >&2
-            return 1
+            _runci_leg zenohd.two-sessions -- _m_absent \
+                "  Layer M FAIL: zenohd absent ($m_zenohd) under WZ_M_REQUIRE=1; the" \
+                "    two-session leg has no router to dial."
+        else
+            echo "Layer M SKIP client + multicast peer sessions in one process (zenohd not built)"
         fi
-        echo "Layer M SKIP client + multicast peer sessions in one process (zenohd not built)"
     else
         wz_test_args wz-integration-tests wz_client_and_multicast_peer_sessions_in_one_process_zenohd
-        _runci_guarded_test "M client + multicast peer sessions in one process" \
+        _runci_leg client-multicast-peer-sessions-in-one-process --after demo.router-group -- _runci_guarded_test "M client + multicast peer sessions in one process" \
             env WZ_ZENOHD_BIN="$m_zenohd" cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" \
-            -- --ignored || return 1
+            -- --ignored
     fi
     # Open-debt item 900 — the same two sessions from the INPUT a lab authors:
     # one `wz-ap-demo --sessions` process, a client session to zenohd and a
@@ -21439,16 +21460,17 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # demo's `transport-multicast`).
     if [[ ! -x "$m_zenohd" ]]; then
         if (( m_required )); then
-            echo "  Layer M FAIL: zenohd absent ($m_zenohd) under WZ_M_REQUIRE=1; the" >&2
-            echo "    sessions-file leg has no router to dial." >&2
-            return 1
+            _runci_leg zenohd.sessions-file -- _m_absent \
+                "  Layer M FAIL: zenohd absent ($m_zenohd) under WZ_M_REQUIRE=1; the" \
+                "    sessions-file leg has no router to dial."
+        else
+            echo "Layer M SKIP sessions file: zenohd client + group peer (zenohd not built)"
         fi
-        echo "Layer M SKIP sessions file: zenohd client + group peer (zenohd not built)"
     else
         wz_test_args wz-integration-tests wz_ap_demo_sessions_client_and_group_zenohd
-        _runci_guarded_test "M sessions file: zenohd client + group peer" \
+        _runci_leg sessions-file-zenohd-client-group-peer --after demo.router-group -- _runci_guarded_test "M sessions file: zenohd client + group peer" \
             env WZ_ZENOHD_BIN="$m_zenohd" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
+            "${WZ_TEST_ARGS[@]}" -- --ignored
     fi
     # Open-debt item 902 — a group session of a demo PROCESS over a device that is removed and
     # re-attached: link lost, a re-join refused while the device is absent, rejoined once it is
@@ -21459,9 +21481,9 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
         echo "Layer M SKIP group session re-joins a re-attached device (no network namespace on this host)"
     else
         wz_test_args wz-integration-tests wz_ap_demo_group_rejoin_netns
-        _runci_guarded_test "M group session re-joins a re-attached device" \
+        _runci_leg group-session-re-joins-a-re-attached-device --after demo.router-group -- _runci_guarded_test "M group session re-joins a re-attached device" \
             "${netns_wrap[@]}" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 || return 1
+            "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
     fi
 
     # R2854 (`adminspace-metrics`, `transport-stats`) — a router PROCESS serves
@@ -21472,27 +21494,25 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # counters, a superset of the build the legs above were written for. Needs
     # no foreign binary and no namespace (`#iface=lo`), so it is not behind
     # either guard above.
-    (cd crates \
-        && cargo build -p wz-ap-demo --quiet --features \
-            router-multicast-faces,locator-iface,adminspace-router-linkstate,adminspace-metrics,wz/transport-stats \
-        && cargo build -p wz-e2e-admin-probe --quiet) || return 1
+    _runci_leg demo.router-group-metrics -- _m_in_crates cargo build -p wz-ap-demo --quiet --features \
+        router-multicast-faces,locator-iface,adminspace-router-linkstate,adminspace-metrics,wz/transport-stats
+    _runci_leg admin-probe.1 -- _m_in_crates cargo build -p wz-e2e-admin-probe --quiet
     wz_test_args wz-integration-tests wz_router_serves_its_multicast_group_in_its_node_registry
-    _runci_guarded_test "M router multicast group in its node registry" \
+    _runci_leg router-multicast-group-in-its-node-registry --after demo.router-group-metrics,admin-probe.1 -- _runci_guarded_test "M router multicast group in its node registry" \
         cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored
     # The same router PROCESS counts what its group delivers in its resource snapshot
     # (`resource-snapshot`): a router alone in a group, then with a second member whose beacons
     # arrive on `lo`, and the count rises by what they are. It rebuilds the demo with the admin
     # read permit and the snapshot, a different feature set from the build above, so it is built
     # here and not shared. Needs no foreign binary and no namespace (`#iface=lo`).
-    (cd crates \
-        && cargo build -p wz-ap-demo --quiet --features \
-            router-multicast-faces,locator-iface,adminspace-router-linkstate,adminspace-read,resource-snapshot \
-        && cargo build -p wz-e2e-admin-probe --quiet) || return 1
+    _runci_leg demo.router-group-snapshot -- _m_in_crates cargo build -p wz-ap-demo --quiet --features \
+        router-multicast-faces,locator-iface,adminspace-router-linkstate,adminspace-read,resource-snapshot
+    _runci_leg admin-probe.2 -- _m_in_crates cargo build -p wz-e2e-admin-probe --quiet
     wz_test_args wz-integration-tests wz_router_hat_counts_its_multicast_group_in_its_snapshot
-    _runci_guarded_test "M router multicast group in its snapshot" \
+    _runci_leg router-multicast-group-in-its-snapshot --after demo.router-group-snapshot,admin-probe.2 -- _runci_guarded_test "M router multicast group in its snapshot" \
         cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored
     # R2859 (`adminspace-core`) — the same router PROCESS lists a foreign pico
     # multicast member in its adminspace `sessions[]`, as a row of upstream's
     # multicast shape: the group face the router joins with is the one its
@@ -21500,9 +21520,9 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # superset of this leg's); needs the pico CLI, which the presence guard at
     # the head of this layer has already required.
     wz_test_args wz-integration-tests wz_router_lists_a_pico_multicast_member_in_its_sessions
-    _runci_guarded_test "M router lists a pico multicast member" \
+    _runci_leg router-lists-a-pico-multicast-member --after demo.router-group-snapshot,admin-probe.2 -- _runci_guarded_test "M router lists a pico multicast member" \
         cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored
     # R3070/R3071 -- the C ABI's own sessions, over the group: a session that is told no endpoint
     # scouts and connects to what answers, a session that listens answers and is found, a client
     # does not open to a node that holds another zid or that refuses its locator, and a session
@@ -21513,46 +21533,46 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # not a witness. The Linux rows read the real library (`C1cc`); these read no oracle.
     #
     wz_test_args wz-capi-c scouting_open
-    _runci_guarded_test "M a C ABI session scouts and is found" \
-        cargo test -p wz-capi-c "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 || return 1
+    _runci_leg a-c-abi-session-scouts-and-is-found -- _runci_guarded_test "M a C ABI session scouts and is found" \
+        cargo test -p wz-capi-c "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
     # R3362 -- two config keys read off the datagrams a scouting session sends and the nodes it
     # dials, each as a pair with a control: the IP TTL of a Scout is the key's (and 1 without it),
     # and a peer whose `autoconnect` leaves its role out does not dial a node that answers while
     # the same peer without the key does. One ignored test per file, serial for the group space.
     wz_test_args wz-capi-c scouting_ttl
-    _runci_guarded_test "M a Scout carries the configured multicast TTL" \
-        cargo test -p wz-capi-c "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 || return 1
+    _runci_leg a-scout-carries-the-configured-multicast-ttl -- _runci_guarded_test "M a Scout carries the configured multicast TTL" \
+        cargo test -p wz-capi-c "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
     wz_test_args wz-capi-c scouting_autoconnect
-    _runci_guarded_test "M autoconnect decides which answering node a peer dials" \
-        cargo test -p wz-capi-c "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 || return 1
+    _runci_leg autoconnect-decides-which-answering-node-a-peer-dials -- _runci_guarded_test "M autoconnect decides which answering node a peer dials" \
+        cargo test -p wz-capi-c "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
     # The cooperative engine's groups on the host's own sockets (`group-host`): one member's
     # datagram reaches another from the sender's own send socket, and two sessions learn each
     # other by their JOINs and a put of one crosses the group to the other. With two groups of one
     # session on one port (`group-shared-port`), each group's datagrams reach its own group's
     # subscriber alone, beside a control of one group on that port. Serial, for the group space.
-    _runci_guarded_test "M cooperative groups on the host's sockets" \
+    _runci_leg cooperative-groups-on-the-host-s-sockets -- _runci_guarded_test "M cooperative groups on the host's sockets" \
         cargo test -p wz-capi-coop --features group-host,group-shared-port --lib host_group:: \
-        -- --ignored --test-threads=1 || return 1
+        -- --ignored --test-threads=1
     # The host's group links that read where each datagram was sent (`wz-runtime-posix`'s
     # `group-destinations`): two links on one port each read their own group's datagram, and a
     # link whose socket also joined another group drops that group's, each judged beside its
     # unjudged twin that reports what the host hands over.
-    _runci_guarded_test "M group links on one port read their own groups" \
+    _runci_leg group-links-on-one-port-read-their-own-groups -- _runci_guarded_test "M group links on one port read their own groups" \
         cargo test -p wz-runtime-posix --features host-multicast,group-destinations \
-        --lib multicast::tests:: -- --ignored --test-threads=1 || return 1
+        --lib multicast::tests:: -- --ignored --test-threads=1
     # The same groups in the form of one thread (no `threads`): no read task, each session opened,
     # called and read on a thread of its own.
-    _runci_guarded_test "M cooperative groups on the host's sockets, one thread" \
+    _runci_leg cooperative-groups-on-the-host-s-sockets-one-thread -- _runci_guarded_test "M cooperative groups on the host's sockets, one thread" \
         cargo test -p wz-capi-coop --no-default-features --features std,group-host \
-        --lib host_group:: -- --ignored --test-threads=1 || return 1
+        --lib host_group:: -- --ignored --test-threads=1
     # The pico C ABI's default build on the cooperative engine joins the group a connect locator
     # names as its one transport, as pico's client does: a client that connects to a group beside a
     # peer that listens on it, and two clients that both connect to it, exchange puts through the
     # exported symbols. Serial, for the group space.
     wz_test_args wz-capi-pico connect_group_roundtrip
-    _runci_guarded_test "M a pico C ABI session joins the group its connect names" \
+    _runci_leg a-pico-c-abi-session-joins-the-group-its-connect-names -- _runci_guarded_test "M a pico C ABI session joins the group its connect names" \
         cargo test -p wz-capi-pico --features object-pool "${WZ_TEST_ARGS[@]}" \
-        -- --ignored --test-threads=1 || return 1
+        -- --ignored --test-threads=1
     # The `scout` role of a `--sessions` driver: one process answers Scouts from a
     # `scouting.multicast` block, a second asks from inside its own session and
     # prints the Hello it hears. It needs a multicast route and nothing else.
@@ -21564,9 +21584,10 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # legs below it running a demo with no `zenoh-config` (`--config requires the
     # zenoh-config feature`, exit 2), a red only a host with zenohd can show.
     wz_test_args wz-ap-demo sessions_driver_scout_binary
-    _runci_guarded_test "M sessions scout role" \
+    _runci_leg sessions-scout-role -- _runci_guarded_test "M sessions scout role" \
         cargo test -p wz-ap-demo --features scouting-active,scouting-responder \
-        "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored
+    _runci_legs_close
 }
 
 # ─── Layer Z — wz <-> zenohd (zenoh-full reference router) interop ────
