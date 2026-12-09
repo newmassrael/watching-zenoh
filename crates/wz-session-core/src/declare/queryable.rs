@@ -1019,7 +1019,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     /// Re-evaluate every matching watch after a change this registry cannot see: a queryable
     /// declared or undeclared on THIS session. `local_matching` supplies the local half. Returns
     /// the number of watches whose verdict flipped. An inbound declaration needs no such call:
-    /// [`Self::dispatch_declare_with_local`] re-evaluates.
+    /// `Self::dispatch_declare_with_local` re-evaluates.
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     pub fn reevaluate_matching<Q: Storage>(
         &mut self,
