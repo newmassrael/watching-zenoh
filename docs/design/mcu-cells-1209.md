@@ -73,8 +73,7 @@ the parts a limit states alone):
 | receive buffers | one a link (`crates/wz-capi-coop/src/arena.rs` @ `const fn receive_buffers`) x the batch 2,048 | 2,048 |
 | reassembly buffers | `REASSEMBLY_CHAINS` 3 (no value of the pico preset, the default) x `PICO_FRAG_MAX_BYTES` 4,096 | 12,288 |
 | send buffer | `LINK_TX_SLOTS` 1 x the batch | 2,048 |
-| delivery lane | `DELIVERY_LANE_BYTES` 4,180, and its 8 event slots | 4,180 + slots |
-| the rest: state, tables, key arena (1,024), engine | | about 7,000 |
+| the rest: state, tables, key arena (1,024), engine | | about 11,000, by difference |
 
 **Arm P** asks 14,232 B in its open, some of it let go before the workload (two of the three
 1,450-byte write buffers and two of the three 2,048-byte read buffers the handshake used); what
@@ -183,16 +182,25 @@ proposed derive nothing, and are recorded here so they are not proposed again.
   short payloads, 8 of 1,024 bytes and 4 of 4,096 and keeps them all is within the promise and fills
   every pool. The region shrinks only when the held values do, which is the owner's to decide and not
   this lane's.
-- **The delivery lane and the third chain are the receive design's** (handed on, with figures).
-  Of the session's image, 8,276 B exist because a received message is delivered later, from a
-  place it was copied or kept in: the delivery lane, `DELIVERY_LANE_BYTES` 4,180 and its event slots,
-  and the third reassembly buffer, 4,096, which `REASSEMBLY_CHAINS`' help gives to "the message it
-  rejoined keeps it until its records are handed out". zenoh-pico calls its subscribers from the
-  buffer it read, and rejoins in one buffer a reliability
-  (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `*dbuf = _z_wbuf_make(Z_FRAG_MAX_SIZE, false);`). Direct
-  delivery (`docs/design/receive-one-reader.md`, D1.3 and D1.11) and the pico shape of reassembly
-  (`docs/design/d1-10-pico-face-reassembly.md`) remove both; their measure is this cell's
-  `heap_peak_bytes`, 8,276 B lower if both terms go.
+- **No delivery lane; the third chain is derived from what claims the pool (H5).** No delivery
+  lane is in arm W's image: `DeliveryLane` is read only by the tokio host's and the C ABI's
+  offload, no row of the cooperative engine's arena is sized by a `DELIVERY_LANE_*` limit, and the
+  image names none of its symbols (the 4,180 read earlier was the absolute symbol
+  `CONFIG_WZ_LIMIT_DELIVERY_LANE_BYTES`). The engine already delivers directly
+  (`receive-one-reader.md` 8.6: a hand makes the calls a record pinned before it returns), and a
+  rejoined message's buffer goes back when its walk ends (`EventSink::end_rejoined`'s default,
+  which no sink overrides). The pool of chain buffers was laid at the stated `REASSEMBLY_CHAINS`,
+  3, whose third buffer is the Router's: it frees its slot for a message it hands kept, so a chain
+  that starts meanwhile needs one more. Arm W holds no Router (`reassembly-router` off): a link
+  rejoins in its own buffers, one a reliability, and hands the message in that buffer, so no chain
+  of a one-link session can take a third, as zenoh-pico holds one buffer a reliability
+  (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `*dbuf = _z_wbuf_make(Z_FRAG_MAX_SIZE, false);`).
+  Each claimant now declares the most it holds at once (`ChainClaims`: a link's own buffers 2, a
+  Router its slots and the kept message, a group's member rows 2 each, `None` for a table that
+  grows), and the arena lays the stated count up to their sum over the session's links and
+  groups, as it lays no receive buffer past the links. What stays, 8,192 B, is the price of
+  reserving at the open what zenoh-pico allocates at a first fragment, the no-heap-after-open
+  contract, which is the owner's.
 
 ### 5.3 The stack
 
@@ -214,9 +222,15 @@ proposed derive nothing, and are recorded here so they are not proposed again.
 | S1 | the open's parts made where they stay, not in its frame | the STAGE line's `main_stack` at the open, `stack_bytes` | not lower |
 | M1 | an ignored test of `wz-capi-coop` that prints the session arena's rows under arm W's limits, so the about 7,000 B of section 2's last table are read row by row | the test's output | |
 | S2 | after S1: the reader's chain in the multi-threaded arm, read frame by frame | `stack_bytes` of the mt cells | not lower |
+| H4 | the lookup's place laid only for a shape whose dial role looks its node up; a scouting pico build lays that shape as a region of its own | `heap_peak_bytes`, the images' text | heap not lower, or text grown past the heap given back |
+| H5 | the pool of chain buffers sized by what its claimants hold at once | `heap_peak_bytes` | not lower |
 
-The receive buffers, the payload pools, the delivery lane and the third chain take no step here
-(section 5.2).
+H4, read against `83b62fa217` (three repetitions each): `heap_peak_bytes` 1,216 B lower in every
+W cell (st 64,208 to 62,992, mt 64,752 to 63,536); text 324 B more in the st image and 344 B in
+the mt one (the second region); `stack_bytes` within the runs' spread (st put 6,224 to 6,248, as
+6,240 and 6,224 were read for one tree before). Kept.
+
+The receive buffers and the payload pools take no step here (section 5.2).
 
 ## 7. Settled with the coordinator, 2026-12-09
 
@@ -225,5 +239,6 @@ The receive buffers, the payload pools, the delivery lane and the third chain ta
    short. Section 5.2 found no term where that derivation is smaller than today's.
 2. The put path and the receive path's instructions (section 4) are the send path's lane's and the
    receive design's; this lane keeps the tool, the heap reading and the stack steps.
-3. The delivery lane and the third chain (8,276 B) go to the owner of direct delivery, whom the
-   coordinator names.
+3. The delivery lane is not in the image and its 4,180 B were misread (section 5.2); the third
+   chain is this lane's, sized by what the pool's claimants declare (H5), not by a branch of each
+   form.
