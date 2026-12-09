@@ -11,8 +11,8 @@ use crate::error::Error;
 use crate::lane_decl::{self, LaneDecl};
 use crate::lane_graph::{self, Workspace};
 use crate::pyrefs::{
-    self, call_modes, escaped, path_re, root_vars_re, sibling_re, Names, PyOptions, PyRefs, Runs,
-    CARGO_ASKS, CARGO_READS,
+    self, call_modes, escaped, path_re, root_vars_re, said, sibling_re, Names, PyOptions, PyRefs,
+    Runs, CARGO_ASKS, CARGO_READS,
 };
 use crate::runci_plan::{self, Asks, Env, Hosted, Parted, PlanError, Table};
 use indexmap::IndexMap;
@@ -78,6 +78,74 @@ fn commit_of(tree: &Corpus) -> &str {
 }
 
 /// The object id of a path the tree lists (`tree.entries[path].oid`).
+/// `_reached_code`: "code:" and SHA-256 over what of a python text the runs and the importers'
+/// names reach ([`pyrefs::reached_lines`]); None, the blob, where that is the whole text.
+pub fn reached_code(
+    text: &str,
+    runs: &[BTreeSet<String>],
+    names: &[BTreeSet<String>],
+) -> Option<String> {
+    pyrefs::reached_lines(text, runs, names).map(|body| format!("code:{}", sha(body.as_bytes())))
+}
+
+/// A text, the runs and the importers' names `_reached_code` is asked of.
+type ReachedKey = (Rc<str>, Vec<BTreeSet<String>>, Vec<BTreeSet<String>>);
+
+/// `_narrow_scripts`: each python text of `r.scripts` read only in runs and for names that reach
+/// part of it, keyed by that part in place of its blob; every other text by its blob. `cache`
+/// keeps each answer by its text, runs and names.
+fn narrow_scripts(
+    tree: &Corpus,
+    r: &mut Reach,
+    cache: &mut HashMap<ReachedKey, Option<String>>,
+) -> Result<(), Error> {
+    let mut runs: BTreeMap<String, Vec<BTreeSet<String>>> = BTreeMap::new();
+    let mut names: BTreeMap<String, Vec<BTreeSet<String>>> = BTreeMap::new();
+    let mut whole: HashSet<String> = HashSet::new();
+    for ((path, _), mode) in &r.modes_read {
+        match mode {
+            Some(mode) if !mode.is_empty() => {
+                runs.entry(path.clone())
+                    .or_default()
+                    .extend(mode.iter().cloned());
+            }
+            _ => {
+                whole.insert(path.clone());
+            }
+        }
+    }
+    for ((path, _), used) in &r.names_read {
+        names.entry(path.clone()).or_default().push(used.clone());
+    }
+    let paths: Vec<String> = r.scripts.keys().cloned().collect();
+    for path in paths {
+        if whole.contains(&path) || !(runs.contains_key(&path) || names.contains_key(&path)) {
+            continue;
+        }
+        if tree.oid(&path)?.is_none() {
+            continue;
+        }
+        let text: Rc<str> = Rc::from(tree.text(&path)?.unwrap_or_default());
+        let key: ReachedKey = (
+            text,
+            runs.get(&path).cloned().unwrap_or_default(),
+            names.get(&path).cloned().unwrap_or_default(),
+        );
+        let view = match cache.get(&key) {
+            Some(view) => view.clone(),
+            None => {
+                let view = reached_code(&key.0, &key.1, &key.2);
+                cache.insert(key, view.clone());
+                view
+            }
+        };
+        if let Some(view) = view {
+            r.scripts.insert(path, view);
+        }
+    }
+    Ok(())
+}
+
 fn listed_oid(tree: &Corpus, path: &str) -> Result<String, Error> {
     tree.oid(path)?
         .ok_or_else(|| Error::Uncaught(format!("KeyError: {}", py::py_repr_str(path))))
@@ -227,6 +295,72 @@ fn channel_re() -> &'static Re {
 fn tools_re() -> &'static Re {
     static RE: OnceLock<Re> = OnceLock::new();
     re(&RE, r"(?ms)^\[tools\.[^\]]+\]\n.*?(?=^\[|\Z)")
+}
+
+/// `_asks_tool`: whether a tool's `needed_by` names the lane: its id, `--layer <id>`, or a
+/// script the lane runs, by its path or the end of it.
+fn asks_tool(needed_by: Option<&J>, lane: &str, scripts: &[&String]) -> bool {
+    let Some(J::List(named)) = needed_by else {
+        return false;
+    };
+    let layer = format!("--layer {lane}");
+    named.iter().filter_map(J::as_str).any(|n| {
+        n == lane
+            || n == layer
+            || scripts
+                .iter()
+                .any(|p| p.as_str() == n || p.ends_with(&format!("/{n}")))
+    })
+}
+
+/// `_lane_tools`: the tool tables of bx.toml a lane's key holds, each as read with the version
+/// its `version_file` holds; a bx.toml the reader refuses keys every lane by all its tables.
+fn lane_tools<'s>(
+    tree: &Corpus,
+    lane: &str,
+    unit: &J,
+    scripts: impl Iterator<Item = &'s String>,
+) -> Result<J, Error> {
+    let bx = tree.text(BX_TOML)?.unwrap_or_default();
+    let Ok(doc) = lane_decl::read_decl_toml(bx) else {
+        let all = tools_re().findall(bx).join("\n");
+        return Ok(J::Dict(vec![("*".into(), J::s(sha(all.as_bytes())))]));
+    };
+    let asked: BTreeSet<&str> = match unit.get("tools") {
+        Some(J::List(names)) => names.iter().filter_map(J::as_str).collect(),
+        _ => BTreeSet::new(),
+    };
+    let scripts: Vec<&String> = scripts.collect();
+    let mut out = Vec::new();
+    if let Some(J::Dict(tables)) = doc.get("tools") {
+        for (name, table) in tables {
+            if !matches!(table, J::Dict(_))
+                || !(asked.contains(name.as_str())
+                    || asks_tool(table.get("needed_by"), lane, &scripts))
+            {
+                continue;
+            }
+            let mut version = BTreeSet::new();
+            if let (Some(path), Some(pattern)) = (
+                table.get("version_file").and_then(J::as_str),
+                table.get("version_pattern").and_then(J::as_str),
+            ) {
+                let text = tree.text(path)?.unwrap_or_default();
+                let found = Re::new(pattern, pyre::M);
+                for m in found.finditer(text) {
+                    version.insert(m.get(1).unwrap_or_else(|| m.whole()).to_string());
+                }
+            }
+            out.push((
+                name.clone(),
+                J::Dict(vec![
+                    ("table".into(), table.clone()),
+                    ("version".into(), J::strs(version)),
+                ]),
+            ));
+        }
+    }
+    Ok(J::Dict(out))
 }
 
 fn upstream_re() -> &'static Re {
@@ -955,6 +1089,8 @@ pub struct Digester {
     machine: HashMap<Option<String>, Machine>,
     refs: HashMap<RefsKey, Option<Rc<PyRefs>>>,
     options: HashMap<String, Option<PyOptions>>,
+    /// `_reached_code` of each text, runs and names asked: every lane reads the planner alike.
+    reached: HashMap<ReachedKey, Option<String>>,
     /// the commit each full object id names
     commits: HashMap<String, String>,
     /// the planner's units of each tree, by its commit and the tables it was planned under
@@ -980,6 +1116,7 @@ impl Digester {
             machine: HashMap::new(),
             refs: HashMap::new(),
             options: HashMap::new(),
+            reached: HashMap::new(),
             commits: HashMap::new(),
             plans: Vec::new(),
             texts: HashMap::new(),
@@ -1153,8 +1290,9 @@ impl Digester {
         let mut named = Named::default();
         if kind == "shell" {
             let body = executed(text);
+            let said = said(&body);
             for m in path_re().finditer(&body) {
-                if !escaped(&body, m.start(), true) {
+                if !escaped(&body, m.start(), true) && !said[m.start()] {
                     take(
                         b,
                         &mut named,
@@ -1165,7 +1303,7 @@ impl Digester {
                 }
             }
             for m in sibling_re().finditer(&body) {
-                if !escaped(&body, m.start(), true) {
+                if !escaped(&body, m.start(), true) && !said[m.start()] {
                     take(b, &mut named, base, m.g(1), true);
                 }
             }
@@ -1439,6 +1577,7 @@ impl Digester {
         }
         let since = Instant::now();
         self.walk(&b, queue, &mut r)?;
+        narrow_scripts(&b.tree, &mut r, &mut self.reached)?;
         self.spent.add("analyse: walk", since);
         let since = Instant::now();
         let Reach {
@@ -1985,6 +2124,7 @@ impl Digester {
                 String::new(),
             );
             self.walk(&b, vec![seed], &mut r)?;
+            narrow_scripts(tree, &mut r, &mut self.reached)?;
         }
         if !r.unresolved.is_empty() || !r.builds.is_empty() || r.runs_runci || !r.environ.is_empty()
         {
@@ -2149,12 +2289,12 @@ impl Digester {
         out
     }
 
-    fn env(&mut self, b: &Base, entry: &LaneDecl, reader: Option<EnvReader>) -> Result<J, Error> {
+    /// `_env`: no lane's key holds the identity of the machine that reads it, which plans the
+    /// lane and does not run it.
+    fn env(&mut self, b: &Base, reader: Option<EnvReader>, tools: J) -> Result<J, Error> {
         let tree = &b.tree;
         let toolchain = tree.text(TOOLCHAIN)?.unwrap_or_default();
         let channel = channel_re().search(toolchain).map(|m| m.g(1).to_string());
-        let bx = tree.text(BX_TOML)?.unwrap_or_default();
-        let tools = tools_re().findall(bx).join("\n");
         let upstream_text = tree.text(UPSTREAM)?.unwrap_or_default();
         let upstream = upstream_re()
             .search(upstream_text)
@@ -2163,13 +2303,11 @@ impl Digester {
             Some(read) => read(channel.as_deref()),
             None => self.machine_reader(channel.as_deref()),
         };
-        if entry.cls != "E" {
-            machine.shift_remove("machine");
-        }
+        machine.shift_remove("machine");
         let oid = |path: &str| -> Result<J, Error> { Ok(tree.oid(path)?.map_or(J::Null, J::s)) };
         Ok(J::Dict(vec![
             ("toolchain".into(), oid(TOOLCHAIN)?),
-            ("tools".into(), J::s(sha(tools.as_bytes()))),
+            ("tools".into(), tools),
             ("oracle_pin".into(), oid(ORACLE_PIN)?),
             ("upstream_version".into(), upstream.map_or(J::Null, J::s)),
             ("machine".into(), env_json(&machine)),
@@ -2237,12 +2375,14 @@ impl Digester {
         });
         let mut scripts: Vec<(&String, &String)> = a.scripts.iter().collect();
         scripts.sort();
+        let unit = self.unit(&b, &lane, part.as_deref())?;
+        let tools = lane_tools(&b.tree, &lane, &unit, a.scripts.keys())?;
         let spec = J::Dict(vec![
             ("lane".into(), J::s(lane.clone())),
             ("part".into(), part.clone().map_or(J::Null, J::s)),
             ("fn".into(), J::s(b.dispatch[&lane].clone())),
             ("decl".into(), lane_decl::canonical(&entry)),
-            ("unit".into(), self.unit(&b, &lane, part.as_deref())?),
+            ("unit".into(), unit),
             ("hosted".into(), hosted),
             ("runci".into(), a.runci.clone()),
             (
@@ -2296,7 +2436,7 @@ impl Digester {
         links.sort();
         self.spent.add("record: listing", since);
         let since = Instant::now();
-        let env = self.env(&b, &entry, reader)?;
+        let env = self.env(&b, reader, tools)?;
         self.spent.add("record: env", since);
         Ok(J::Dict(vec![
             ("schema".into(), J::s(SCHEMA)),
