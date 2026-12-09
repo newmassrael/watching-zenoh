@@ -14569,6 +14569,32 @@
       "carry_forward_bullets": [
         "P2c and P3 follow: fixture legs, then the no-fail-fast census with its 88 calls."
       ]
+    },
+    "Round 4993": {
+      "decision_summary": "Three lane branches land as one batch on main.\nTargets without atomic read-modify-write build the counters on critical sections.\nThe Zephyr TLS loopback names its listener, so the board build compiles.\nA dial claims its receive and transmit buffers in one body.\nC0b runs each of its six arms as a ledger leg.",
+      "changes_bullets": [
+        "nightbuild-1209: Counter and Gauge use portable atomics without atomic ptr.",
+        "nightbuild-1209: the coop TLS stream flag uses the crate atomic alias.",
+        "nightbuild-1209: SteppingDial declares Listener as NoListen of its socket.",
+        "r2claim-1209: LinkShape::claim is the one body every dial and link claims through.",
+        "legs-c0b-1209: the six C0b arms are legs; each passes its stamp as a pipe."
+      ],
+      "verification_bullets": [
+        "nightbuild-1209: thumbv6m check of session-core and runtime-zephyr pass.",
+        "nightbuild-1209: clippy of session-core, runtime-coop and the thumbv7m loopback pass.",
+        "r2claim-1209: four wz-runtime-coop claim tests passed; clippy and check pass.",
+        "legs-c0b-1209: the leg ledger gate over this repository passed.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The Zephyr QEMU boot of Layer Qz runs in the night tier.",
+        "The size reading of the claim change is taken after landing."
+      ]
     }
   },
   "inventory_entries": {
