@@ -7,8 +7,9 @@
 //! [`read_turns`] is the read: it calls the session's turn ([`DrivenSession::turn`]), which steps
 //! the session with no wait and names the handles its read would wait on next, waits until one of
 //! them is ready by the reactor's readiness ([`AsyncFd`]) or the turn's bound has passed, and turns
-//! again, until a turn says the run is over. [`lease_turns`] sends the keep-alives of a session that
-//! sends them beside its read, each turn at the time the last named. [`owner_turns`] turns an owner
+//! again, until a turn says the run is over. [`lease_turns`] makes the turns beside the read of a
+//! session that sends its keep-alives there: those keep-alives, the write of what its senders left
+//! in the windows they pace, and a get's deadline, as the engine's own thread makes them. [`owner_turns`] turns an owner
 //! of faces of the engine's read team ([`DrivenOwner`]) the same way, waiting on its readiness set
 //! ([`DriveHandle::Set`]). None holds a rule of the protocol nor wakes a future of the API's: the
 //! session core's wakers do.
@@ -27,12 +28,18 @@
 
 use std::future::{poll_fn, Future};
 use std::os::fd::{AsRawFd, RawFd};
-use std::task::Poll;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::task::{Poll, Wake, Waker};
 use std::time::Duration;
 
 use tokio::io::unix::AsyncFd;
 use tokio::io::Interest;
-use wz_capi_port::{DriveHandle, DrivenOwner, DrivenRun, DrivenSession, DrivenTurn};
+use tokio::sync::Notify;
+use tokio::time::Instant;
+use wz_capi_port::{
+    BesideNext, BesideTurns, DriveHandle, DrivenOwner, DrivenRun, DrivenSession, DrivenTurn,
+};
 
 /// The milliseconds a wait beside a handle the reactor cannot wait on is bounded at, after which
 /// the driver turns and looks again: the engine's own bound of a wait beside one.
@@ -51,11 +58,115 @@ pub fn read_turns<S: DrivenSession>(
     async move { reader.turns(most_ms).await }
 }
 
-/// The keep-alives' turns of `session`, each made at the time the one before named, until the
-/// session answers none (one that sends them in its read, or is closed).
+/// The turns beside `session`'s read, until the session answers none of its keep-alives (one
+/// that sends them in its read, or is closed): the keep-alives at the time each turn names; where
+/// its senders pace their links' windows, the write of what they left the batching time limit after
+/// the first was left, as upstream's transmit task writes the batches its producers stage; and a
+/// turn of the keep-alives at once where a get falls due before the next. The engine's own thread
+/// makes the same turns (`BesideTurns` decides for both), so a session this driver turns batches a
+/// stream as one its thread turns does. The paced windows are closed, what they hold written, when
+/// the turns end or their future is dropped.
 pub async fn lease_turns<S: DrivenSession>(session: S) {
-    while let Some(next_ms) = session.lease_turn() {
-        tokio::time::sleep(Duration::from_millis(next_ms.max(1))).await;
+    let beside = Beside {
+        session,
+        told: Arc::new(Told::default()),
+    };
+    let started = Instant::now();
+    let now_us = || u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    let limit_us = beside.session.pace_batches(beside.told.batch_wake());
+    beside
+        .session
+        .watch_lease(Waker::from(Arc::clone(&beside.told)));
+    let mut turns = BesideTurns::new(now_us(), limit_us);
+    loop {
+        let now = now_us();
+        if beside.told.lease_owed.swap(false, Ordering::AcqRel) {
+            turns.owe_lease(now);
+        }
+        let owed = beside.told.batch_owed.load(Ordering::Acquire);
+        // The turns' stop is the drop of this future, so they are never told to stop here.
+        match turns.next(now, owed, false) {
+            BesideNext::End => break,
+            BesideNext::LeaseTurn => match beside.session.lease_turn() {
+                Some(next_ms) => turns.leased(now_us(), next_ms),
+                None => break,
+            },
+            BesideNext::BatchTurn => {
+                beside.told.batch_owed.store(false, Ordering::Release);
+                if !beside.session.batch_turn() {
+                    break;
+                }
+            }
+            BesideNext::Wait { at_us, wakes } => beside.told.wait(started, at_us, wakes).await,
+        }
+    }
+}
+
+/// The turns beside a session's read as they run: the session, and what its senders' wake and its
+/// gets' waker raise. Its drop closes the paced windows, whether the turns ended or their future
+/// was dropped, so no message stays in a window nobody writes any more.
+struct Beside<S: DrivenSession> {
+    session: S,
+    told: Arc<Told>,
+}
+
+impl<S: DrivenSession> Drop for Beside<S> {
+    fn drop(&mut self) {
+        self.session.end_paced_batches();
+    }
+}
+
+/// What ends a wait of the turns beside the read early: a batch a sender left in a paced window,
+/// and a get that falls due before the next turn of the keep-alives.
+#[derive(Default)]
+struct Told {
+    notify: Notify,
+    /// Raised by the wake the windows are given, lowered before the windows are written.
+    batch_owed: AtomicBool,
+    /// Raised by the waker the session's gets are given, lowered before the turn it owes.
+    lease_owed: AtomicBool,
+}
+
+impl Told {
+    /// The wake the paced windows call: the first since the windows were last written rings.
+    fn batch_wake(self: &Arc<Self>) -> Arc<dyn Fn() + Send + Sync> {
+        let told = Arc::clone(self);
+        Arc::new(move || {
+            if !told.batch_owed.swap(true, Ordering::AcqRel) {
+                told.notify.notify_one();
+            }
+        })
+    }
+
+    /// Wait until `at_us` on the clock started at `started`, a turn of the keep-alives owed early,
+    /// or, where `wakes`, a batch owed. A ring between the look at the flags and the wait is kept
+    /// by `Notify` as a permit, so the wait ends at once rather than at its bound.
+    async fn wait(&self, started: Instant, at_us: u64, wakes: bool) {
+        if self.lease_owed.load(Ordering::Acquire)
+            || (wakes && self.batch_owed.load(Ordering::Acquire))
+        {
+            return;
+        }
+        let rung = self.notify.notified();
+        match started.checked_add(Duration::from_micros(at_us)) {
+            Some(at) => {
+                let _ = tokio::time::timeout_at(at, rung).await;
+            }
+            // An instant past the clock's reach is never come to: the wait is rung.
+            None => rung.await,
+        }
+    }
+}
+
+impl Wake for Told {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        if !self.lease_owed.swap(true, Ordering::AcqRel) {
+            self.notify.notify_one();
+        }
     }
 }
 
