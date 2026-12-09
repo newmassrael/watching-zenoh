@@ -365,6 +365,12 @@
 #   0  every required layer passed
 #   1  one or more required layers failed
 #   2  setup error (sce-codegen binary missing, wrong cwd, etc.)
+#   5  no layer failed, but a lane ran nothing (it declined, or its tests
+#      selected none) and WZ_DECLINED_EXPECT did not name it: not a pass.
+#      Name the lane in WZ_DECLINED_EXPECT where its decline is the expected
+#      state of the machine (hardware or a privilege it lacks); a decline
+#      for something the tree can build is a provisioning defect to repair
+#      (scripts/lib/lane_decline_read.py, NOWORK_EXIT)
 #
 # Usage:
 #   scripts/run-ci.sh                  # full default sweep (= CI mirror)
@@ -1710,6 +1716,7 @@ _runci_read_lane() {
             # and recorded so the final verdict has to carry it.
             echo "[$(_runci_ts)] WARN  Layer $name ran nothing: ${out}" >&2
             NOWORK_LAYERS+=("$name(${out%% *})")
+            return 3
             ;;
         *)
             echo "[$(_runci_ts)] ERROR Layer $name: the decline reading FAILED: ${out}" >&2
@@ -1869,7 +1876,12 @@ run_layer() {
         # printed nothing at all). It has already named the lane in
         # FAILED_LAYERS; not checkpointing it is the other half, so a `--resume`
         # cannot carry an unevidenced pass forward.
-        _runci_read_lane "$name" || return 1
+        local reading=0
+        _runci_read_lane "$name" || reading=$?
+        (( reading == 1 )) && return 1
+        # A lane that ran nothing is neither carried forward by `--resume` nor
+        # printed as the layer that verified its rows: there were none.
+        (( reading == 3 )) && return 0
         _ckpt_mark "$name"
         # The layer's verdict after the last reading that can refuse it: `Layer $name pass` above
         # is printed before that reading, which reads the lane's output up to it. A reader of a
@@ -3795,9 +3807,10 @@ layer_c0_test_discipline() {
     # The selftest's last two arms drive `run-ci.sh` itself, which is what
     # proves the reading is WIRED rather than merely written. The first points
     # Layer Qz's Zephyr venv at a path that does not exist — N57's own
-    # reproduction — and fails unless the run says the lane ran nothing AND
-    # still exits 0, because a decline is a lane SAYING it did not run and a
-    # caller may legitimately expect one. The second (R2275, open-debt item 615)
+    # reproduction — and fails unless the run says the lane ran nothing and
+    # ends on 5, not 0: a lane that ran nothing is no pass. Named in
+    # WZ_DECLINED_EXPECT the same run ends on 0, and armed with an empty
+    # expectation on 1. The second (R2275, open-debt item 615)
     # runs a MUTATED copy of this script with the one `echo` that is Qz's whole
     # output deleted, and fails unless that run goes RED naming the lane as
     # having printed nothing. That is the arm that keeps SILENT a finding: item
@@ -30185,6 +30198,14 @@ if [[ -n "${WZ_DECLINED_EXPECT+set}" ]]; then
         fi
     fi
 fi
+# A LANE THAT RAN NOTHING IS NOT A PASS, armed or not. Unarmed, no expectation
+# names it, so the run ends on its own status rather than 0: a green that ran
+# nothing was the verdict `run-ci.sh --layer E` gave on a machine with no pico
+# CLI. Armed, the assertion above has judged it already.
+if [[ -z "${WZ_DECLINED_EXPECT+set}" && $overall -eq 0 && -z "$DECLINE_READ_OFF" ]] \
+    && (( ${#NOWORK_LAYERS[@]} > 0 )); then
+    overall=5
+fi
 # The qualification carried by BOTH verdicts below. Empty in the ordinary case,
 # so the historical `run-ci: all required layers pass` token is unchanged for
 # every grep that matches it.
@@ -30201,6 +30222,8 @@ _runci_nowork_suffix() {
 }
 if [[ $overall -eq 0 ]]; then
     echo "[$(_runci_ts)] INFO  run-ci: all required layers pass$(_runci_nowork_suffix)"
+elif [[ $overall -eq 5 ]]; then
+    echo "[$(_runci_ts)] ERROR run-ci: no layer failed, and this is NOT a pass: ${#NOWORK_LAYERS[@]} of the ${#RAN_LAYERS[@]} lane(s) ran nothing: ${NOWORK_LAYERS[*]}. Provide what each declined for, or name it in WZ_DECLINED_EXPECT where its decline is this machine's expected state (exit 5)" >&2
 else
     # Name every failed lane so the verdict is unmissable regardless of how large
     # the log is or how it was captured — no hunting for a buried FAIL line.

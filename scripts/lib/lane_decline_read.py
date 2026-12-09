@@ -90,6 +90,19 @@ measurement: the N42 reading does not fire spuriously on real output, including
 the `cargo test --workspace` runs whose per-target summaries are individually
 `0 passed`. It is the SUM over the lane that decides.
 
+## A lane that ran nothing is no pass, armed or not
+
+Until 2026-12-09 an unarmed run (`WZ_DECLINED_EXPECT` unset, which every run a
+person types is) ended on 0 with a footnote when a lane declined: `run-ci.sh
+--layer E` on a machine with no zenoh-pico CLI printed `Layer E pass (0s)` and
+exited 0 having run nothing. Now such a run ends on `NOWORK_EXIT`, which is
+neither the 0 of a pass nor the 1 of code that ran and failed, and the lane is
+neither checkpointed for `--resume` nor printed as the layer that verified
+its test rows. A decline the machine is expected to make (hardware or a
+privilege it lacks) is declared by naming the lane in `WZ_DECLINED_EXPECT`;
+the units `verify-once.sh` runs arm it empty, so no receipt there is a pass
+for a lane that ran nothing.
+
 ## Why the reading is a SLICE of the run's own log, and not a capture
 
 `run-ci.sh` already self-tees all output to `RUNCI_LOG_FILE`, so the evidence is
@@ -156,6 +169,11 @@ FRAMING = re.compile(r"^\[\d{4}-\d{2}-\d{2}T[\d:+\-]+\]\s+(?:INFO|ERROR|WARN)\b"
 # the lane's legs ran and the line that closes them (`test_legs.py --close`). The runner prints it
 # for every lane that passes, one that ran no test included, so it is no evidence of the lane's.
 TEST_SETS_BLOCK = re.compile(rf"^(?:{re.escape(test_legs.RAN)}|{re.escape(test_legs.CLOSED)}): ")
+
+#: The status `run-ci.sh` ends on when no lane failed and a lane ran nothing
+#: that no `WZ_DECLINED_EXPECT` named: neither a pass nor a failure of code that
+#: ran. pytest gives a run that collected no test the same number.
+NOWORK_EXIT = 5
 
 # The decline vocabulary. One token, because that is what run-ci.sh actually
 # writes -- and `--audit` is what keeps this sentence true rather than a
@@ -506,22 +524,21 @@ def _selftest_audit(root: Path) -> list[str]:
     return bad
 
 
-def _selftest_witness(root: Path) -> list[str]:
-    """The end-to-end arm: run-ci.sh itself, with an oracle pointed away.
+def _run_declining_qz(root: Path, runci: Path, expect: str | None) -> subprocess.CompletedProcess | None:
+    """`run-ci.sh --layer Qz` with its Zephyr venv pointed away, so the lane declines.
 
-    This is the only arm that proves the READING is wired rather than merely
-    written. A missing `run-ci.sh` is reported as a finding, never as a pass.
+    `expect` is the value of `WZ_DECLINED_EXPECT`, or None to leave it unset.
+    None when the run did not end in time.
     """
-    runci = root / "scripts" / "run-ci.sh"
-    if not runci.is_file():
-        return [f"{runci} absent -- the end-to-end arm could not run"]
     env = dict(os.environ)
     env["WZ_ZEPHYR_VENV"] = "/nonexistent-venv-for-the-selftest"
     env.pop("WZ_QZ_REQUIRE", None)
     env.pop("WZ_DECLINED_EXPECT", None)
+    if expect is not None:
+        env["WZ_DECLINED_EXPECT"] = expect
     env["RUNCI_LOG_DIR"] = tempfile.mkdtemp(prefix="lane-decline-selftest-")
     try:
-        proc = subprocess.run(
+        return subprocess.run(
             ["bash", str(runci), "--layer", "Qz"],
             cwd=root,
             env=env,
@@ -530,27 +547,67 @@ def _selftest_witness(root: Path) -> list[str]:
             timeout=300,
         )
     except subprocess.TimeoutExpired:  # pragma: no cover
-        return ["the end-to-end arm timed out"]
+        return None
     finally:
         shutil.rmtree(env["RUNCI_LOG_DIR"], ignore_errors=True)
-    out = proc.stdout + proc.stderr
+
+
+def _selftest_witness(root: Path) -> list[str]:
+    """The end-to-end arm: run-ci.sh itself, with an oracle pointed away.
+
+    This is the only arm that proves the READING is wired rather than merely
+    written. A missing `run-ci.sh` is reported as a finding, never as a pass.
+
+    A lane that ran nothing is not a pass in any run: unarmed, the run ends on
+    its own status (`NOWORK_EXIT`) rather than 0, and armed with an
+    expectation that does not name the lane it fails. Only a caller that
+    names the lane in `WZ_DECLINED_EXPECT`, declaring the decline the expected
+    state of the machine, gets a 0.
+    """
+    runci = root / "scripts" / "run-ci.sh"
+    if not runci.is_file():
+        return [f"{runci} absent -- the end-to-end arm could not run"]
     bad = []
+    unarmed = _run_declining_qz(root, runci, None)
+    if unarmed is None:
+        return ["the end-to-end arm timed out"]
+    out = unarmed.stdout + unarmed.stderr
     if "ran nothing" not in out:
         bad.append(
             "run-ci.sh --layer Qz with its oracle removed did not report that "
             "the lane ran nothing -- the reading is not wired into run_layer"
         )
-    if re.search(r"all required layers pass\s*$", out, re.M):
+    if re.search(r"all required layers pass", out):
         bad.append(
-            "the run still ended on an unqualified `all required layers pass` "
-            "while a lane had run nothing"
+            "the run still ended on `all required layers pass` while a lane "
+            "had run nothing"
         )
-    if proc.returncode != 0:
+    if unarmed.returncode != NOWORK_EXIT:
         bad.append(
-            "a DECLINE failed the run outright. It must not: a decline is a "
-            "lane saying it did not run, which a caller may legitimately "
-            "expect, and `WZ_DECLINED_EXPECT` is where that is asserted"
+            f"an unarmed run whose one lane declined exited {unarmed.returncode}, "
+            f"not {NOWORK_EXIT}: a lane that ran nothing must not read as a pass, "
+            "nor as a failure of the code it did not run"
         )
+    named = _run_declining_qz(root, runci, "Qz")
+    if named is None:
+        bad.append("the end-to-end arm timed out with the decline declared")
+    elif named.returncode != 0:
+        bad.append(
+            f"a run whose caller declared the decline (WZ_DECLINED_EXPECT=Qz) "
+            f"exited {named.returncode}, not 0"
+        )
+    none_expected = _run_declining_qz(root, runci, "")
+    if none_expected is None:
+        bad.append("the end-to-end arm timed out with no decline expected")
+    elif none_expected.returncode != 1:
+        bad.append(
+            f"a run that expected no decline (WZ_DECLINED_EXPECT=) exited "
+            f"{none_expected.returncode} on one, not 1"
+        )
+    env = dict(os.environ)
+    env["WZ_ZEPHYR_VENV"] = "/nonexistent-venv-for-the-selftest"
+    env.pop("WZ_QZ_REQUIRE", None)
+    env.pop("WZ_DECLINED_EXPECT", None)
     bad += _selftest_silent_lane_reds(root, runci, env)
     return bad
 
