@@ -4783,6 +4783,11 @@ layer_c0_test_discipline() {
     # be the same bytes function by function: its symbol keys, its difference and its ratchet on
     # synthetic input, and the committed table held to its own rules.
     _runci_leg capacity_text_gate.selftest -- python3 scripts/lib/capacity_text_gate.py --selftest
+    # The no-panic gate (decision Q5 of docs/c-abi-engine-and-memory.md), which reads the same
+    # cases' call graphs from each door to a panic entry: its graph rules on a synthetic
+    # disassembly, its ratchet and the committed table, and the whole reader on two libraries it
+    # compiles with the pinned toolchain, one with a door that panics and one without.
+    _runci_leg no_panic_gate.selftest -- python3 scripts/lib/no_panic_gate.py --selftest
     # Z8 -- the harness that runs upstream's tests against the family (Layer Z8) and the gate that
     # holds its report to the table of what each file must still do: the parsers and the verdicts,
     # on synthetic text, before the lane that needs a network and an hour uses them.
@@ -12599,6 +12604,14 @@ layer_c1cf_reduced_features() {
 # function. A function whose bytes differ between the two and that the table does not carry fails,
 # and a carried row that no longer differs as much fails too, so the carry only shrinks. It builds its own two directories and reads nothing
 # of the other legs.
+#
+# The fifth leg is the no-panic gate (decision Q5 of docs/c-abi-engine-and-memory.md):
+# `no_panic_gate.py` reads the call graph of each case of `deploy/no_panic_reach.json`, the
+# library the first leg builds (its own build of the case is cargo's no-op after that one), and
+# counts the doors with a path to a panic entry, the doors that reach one only through a call it
+# cannot resolve, and the places where wz code hands control to something that can panic. Each count
+# is held to its row as a ratchet, so a change that makes a door reach a panic is refused by name;
+# every row at zero is what lets the shipped profile abort.
 layer_c1cs_capability_cost() {
     local c1cs_shard_args=()
     if [[ -n "${WZ_C1CS_PART:-}" && -n "${WZ_C1CS_SHARDS:-}" ]]; then
@@ -12619,6 +12632,7 @@ layer_c1cs_capability_cost() {
     _runci_leg size_ledger_gate --after kconfig -- python3 scripts/lib/size_ledger_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
     _runci_leg inline_copies_gate --after kconfig -- python3 scripts/lib/inline_copies_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
     _runci_leg capacity_text_gate --after kconfig -- python3 scripts/lib/capacity_text_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
+    _runci_leg no_panic_gate --after kconfig -- python3 scripts/lib/no_panic_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
     _runci_legs_close
 }
 

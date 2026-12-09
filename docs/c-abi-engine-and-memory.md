@@ -351,7 +351,13 @@ The questions this record left open, decided. Each keeps its number, so a refere
   panic entry is reachable from the exported doors. Until then the library unwinds and the
   doors' `catch_unwind` (`ffi::guarded`) stays. Reason: with abort, a panic that reaches a door
   ends the process where it returns an error code today; the gate makes "no door panics" a
-  measured property before the unwinding share of section 5 is taken.
+  measured property before the unwinding share of section 5 is taken. The gate is
+  `scripts/lib/no_panic_gate.py` (Layer C1cs): it reads the call graph of each shipped library
+  (the zenoh-c ABI's `capic-default` and the pico ABI's `pico-client`, rows of
+  `deploy/no_panic_reach.json`) from every door to the panic entries, counts a call it cannot
+  resolve (a `dyn` method, a C callback) as reaching one, and holds the doors that reach a panic,
+  the doors that reach one only through such a call and the sites where wz code hands control to
+  something that can panic to a ratchet. The switch to abort waits for every row at zero.
 - **Q6. Every link moves to the cooperative engine.** `unixpipe`, `quic`, `ws`, `serial`, `tls`
   and raw Ethernet become link drivers of the cooperative runtime. The pico preset's default
   enables zenoh-pico's own set of links; the others are opt-in. Reason: wz is a framework and

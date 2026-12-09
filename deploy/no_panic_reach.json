@@ -1,0 +1,16 @@
+{
+ "about": "The doors of each shipped C library that reach a panic (decision Q5 of docs/c-abi-engine-and-memory.md; the gate is scripts/lib/no_panic_gate.py, Layer C1cs). Each row is a ratchet of the case's reading: the doors with a path to a panic entry, the doors that reach one only through an unresolved call, and the sites where wz code hands control to something that can panic. A row only goes down; every row at zero is the condition for the shipped profile to abort. A null row is unfilled: the gate fails with the row its run reads, which is committed.",
+ "schema": 1,
+ "cases": {
+  "capic-default": {
+   "reaching": 244,
+   "indirect_only": 69,
+   "sites": 18738
+  },
+  "pico-client": {
+   "reaching": 53,
+   "indirect_only": 82,
+   "sites": 19
+  }
+ }
+}
