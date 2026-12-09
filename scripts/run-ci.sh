@@ -10279,30 +10279,32 @@ layer_c1aw_cargo_test_ext_pubsub_group_membership() {
 # (`tests::router_links`). tcp and a unixsock path are the family's own; udp, streamed quic and
 # quic datagrams are named, each a feature off by default there.
 layer_c1w_cargo_test_routing_accept() {
-    _runci_guarded_test "C1w accept_loop" cargo test -p wz-runtime-tokio --features routing-accept --lib accept_loop --quiet \
-        || return 1
-    _runci_guarded_test "C1w mesh_accept_loop_holds_two_udp_peers" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-udp --lib mesh_accept_loop_holds_two_udp_peers --quiet \
-        || return 1
-    _runci_guarded_test "C1w mesh_accept_loop_holds_two_unixsock_peers" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-unixsock --lib mesh_accept_loop_holds_two_unixsock_peers --quiet \
-        || return 1
-    _runci_guarded_test "C1w mesh_accept_loop_holds_two_quic_peers" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-quic --lib mesh_accept_loop_holds_two_quic_peers --quiet \
-        || return 1
-    _runci_guarded_test "C1w boundlistener_quic_is_mesh_capable" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-quic --lib boundlistener_quic_is_mesh_capable --quiet \
-        || return 1
-    _runci_guarded_test "C1w mesh_accept_loop_holds_two_quic_datagram_peers" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-quic-datagram --lib mesh_accept_loop_holds_two_quic_datagram_peers --quiet \
-        || return 1
-    _runci_guarded_test "C1w boundlistener_quic_datagram_is_mesh_capable" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-quic-datagram --lib boundlistener_quic_datagram_is_mesh_capable --quiet \
-        || return 1
-    _runci_guarded_test "C1w coop router links" \
-        cargo test -p wz-capi-coop --features router --lib tests::router_links:: --quiet || return 1
-    _runci_guarded_test "C1w coop router opt-in links" \
-        cargo test -p wz-capi-coop --features router,udp-listen,quic-datagram --lib tests::router_links:: --quiet || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features routing-accept --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features routing-accept,transport-link-unixsock --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features routing-accept,transport-link-quic --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features routing-accept,transport-link-quic-datagram --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features routing-accept --quiet -- -D warnings)
+    _c1w_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1w || return 1
+    _runci_leg accept-loop -- _runci_guarded_test "C1w accept_loop" cargo test -p wz-runtime-tokio --features routing-accept --lib accept_loop --quiet
+    _runci_leg mesh-accept-loop-holds-two-udp-peers -- _runci_guarded_test "C1w mesh_accept_loop_holds_two_udp_peers" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-udp --lib mesh_accept_loop_holds_two_udp_peers --quiet
+    _runci_leg mesh-accept-loop-holds-two-unixsock-peers -- _runci_guarded_test "C1w mesh_accept_loop_holds_two_unixsock_peers" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-unixsock --lib mesh_accept_loop_holds_two_unixsock_peers --quiet
+    _runci_leg mesh-accept-loop-holds-two-quic-peers -- _runci_guarded_test "C1w mesh_accept_loop_holds_two_quic_peers" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-quic --lib mesh_accept_loop_holds_two_quic_peers --quiet
+    _runci_leg boundlistener-quic-is-mesh-capable -- _runci_guarded_test "C1w boundlistener_quic_is_mesh_capable" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-quic --lib boundlistener_quic_is_mesh_capable --quiet
+    _runci_leg mesh-accept-loop-holds-two-quic-datagram-peers -- _runci_guarded_test "C1w mesh_accept_loop_holds_two_quic_datagram_peers" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-quic-datagram --lib mesh_accept_loop_holds_two_quic_datagram_peers --quiet
+    _runci_leg boundlistener-quic-datagram-is-mesh-capable -- _runci_guarded_test "C1w boundlistener_quic_datagram_is_mesh_capable" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-quic-datagram --lib boundlistener_quic_datagram_is_mesh_capable --quiet
+    _runci_leg coop-router-links -- _runci_guarded_test "C1w coop router links" \
+        cargo test -p wz-capi-coop --features router --lib tests::router_links:: --quiet
+    _runci_leg coop-router-opt-in-links -- _runci_guarded_test "C1w coop router opt-in links" \
+        cargo test -p wz-capi-coop --features router,udp-listen,quic-datagram --lib tests::router_links:: --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.routing-accept -- \
+        _c1w_cargo clippy -p wz-runtime-tokio --all-targets --features routing-accept --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.routing-accept.transport-link-unixsock -- \
+        _c1w_cargo clippy -p wz-runtime-tokio --all-targets --features routing-accept,transport-link-unixsock --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.routing-accept.transport-link-quic -- \
+        _c1w_cargo clippy -p wz-runtime-tokio --all-targets --features routing-accept,transport-link-quic --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.routing-accept.transport-link-quic-datagram -- \
+        _c1w_cargo clippy -p wz-runtime-tokio --all-targets --features routing-accept,transport-link-quic-datagram --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault.routing-accept -- \
+        _c1w_cargo clippy -p wz-runtime-tokio --no-default-features --features routing-accept --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1bl — the mesh router admits a multi-client unixpipe --listen (R311y392) ─
