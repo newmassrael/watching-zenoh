@@ -341,3 +341,62 @@ takes, and the place keeps the key's alias as zenoh-pico does.
 
 Measured with `get`, `put` and `declare-qbl` on the host and the MCU put, against the tip before
 each step.
+
+## 11. The door and the get's place: not structures of their own
+
+The door's 573 (`get_family` 311, `session_source` 220, the moved parts' read 114, at
+`9e3dd95d61`) lies thin over the reads of the options and the key, no line above 40, so no one
+structure makes it. The get's place copies the key (`BudgetKeys::key` 248), as zenoh-pico copies it
+into its pending query (`vendor/zenoh-pico/src/net/primitives.c` @
+`_Z_CLEAN_RETURN_IF_ERR(_z_keyexpr_copy(&ke_query, &keyexpr->_inner), _z_drop_handler_execute(dropper, arg));`):
+the same work, not a layer W adds. Neither is taken as a step; the send path is.
+
+## 12. Step 6: the send path specialised by data
+
+### 12.1 The decision
+
+A link's send is not compiled once per kind of link (text a body per kind), and not left as eight
+bodies that each read the message's lane again: the terms a link's send reads are settled into one
+record when the link is established, and a message is written by one body that reads that record.
+A call through a trait object stays only where a batch leaves (its reservation in the link's ring
+and its hand-over), once a batch, none a message that joins one. The place keeps its one body (the
+size the one body bought stays), and loses the calls through its adapter that each message made.
+zenoh-pico's send is the same shape: lock, write into the buffer, count, and flush a batch
+(`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_send_n_msg_inner(`).
+
+### 12.2 The eight bodies and where each goes
+
+| now (Ir a message, `get` at `9e3dd95d61`) | after |
+|---|---|
+| the session's dispatch reads the gate, the budget and ring, the reassembly bound, the conduit's priority, the lean flag and the deadline's waits (177) | one read of the link's send record behind the gate |
+| the route's write sets the place's budget, ring and frame size each message (119) | set on the place when the record is settled |
+| the place's push calls its adapter for the batch's bytes, capacity, claim, held claim and room (457 with the adapter) | the claimed batch is the place's data: where it lies, how long, how much is written |
+| the link's room, then the claim of its slot: two calls (171 with `frame_room`, `claim`) | one reservation of the frame in the link's ring |
+| the batch's send through `send_batch`, `offer_lent`, `emit_on_link`, `tx_slot_send`, `hand_over` (188) | one hand-over of the reserved frame |
+| the ring's record: a hold to reserve, a hold to hand back (275) | as now, until the hand-over is one call |
+| the frame header's number (106), the encode's frame (76) | as now: the work zenoh-pico does too |
+| the face's lend of its wire (237) | the engine's, the host CPU lane's (`put_on_faces`, its closures) |
+
+### 12.3 The record and its contract
+
+The link's send record (`TxLimits` now holds the budget and the ring of each class) holds besides:
+whether the link carries priorities (the conduit a message of a priority rides), whether it is lean,
+the reassembly bound, the waits of a droppable and of a blocking message, and each class's frame
+header (flags, and the QoS extension of each conduit). It is settled where `TxLimits` is, at the
+link's establishment (`settle_tx_limits`), read only behind the data-send gate, and withdrawn with
+it at a reopen; a link that a set of links routes a conduit to settles its own. A message reads the
+record once, before its conduit's lock; a record withdrawn between the gate and the read is the
+gate's refusal, as a `None` of `TxLimits` is now.
+
+### 12.4 Steps and what each is measured by
+
+Each a commit, measured with `put`, `get` and `declare-qbl` on the host against the tip before it,
+and the shipped library's text; one that does not lower the instructions is reverted.
+
+1. The claimed batch held as the place's data, the adapter's calls a message makes gone.
+2. The room and the slot asked as one reservation.
+3. The send record settled at establishment and read once a message; the place's terms set with it.
+4. The batch's hand-over as one call.
+
+The text is expected to fall with each (adapter methods and per-message reads removed); it is
+measured, not assumed.
