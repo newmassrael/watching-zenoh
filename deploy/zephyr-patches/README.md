@@ -17,6 +17,9 @@ Zephyr's own source, and not beside the tree.
   pin's date, so the same queue is the same commits on every host. Zephyr's build finds its west
   workspace from the tree, so the tree sits in a workspace of its own: the shared one's
   `.west/config` and a link to each of its other projects. A checkout in no workspace is refused.
+  The entry's name ends in its layout (`w1`): a change of what an entry holds is a new layout, an
+  entry of an earlier one is simply not read, and `zephyr_patch_queue.py --prune HOME` removes those;
+  an entry of this layout that is not what its name says is damaged, and refused.
 - **One module set.** `scripts/mcu-speed.sh` names the shared workspace's modules to CMake in both
   trees and refuses an image built with any other; the run records the set and its digest
   (`zephyr_modules`), so a run on each tree is compared on the tree alone.

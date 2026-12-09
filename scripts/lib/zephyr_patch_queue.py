@@ -32,9 +32,10 @@ Each patch's message carries two trailers, and its body says why:
                                              patches committed on it, in order, 1 when not
     zephyr_patch_queue.py --describe DIR     one line: what DIR is against the pin and the queue
     zephyr_patch_queue.py --materialize SRC HOME
-                                             print the path of the pin with the queue, HOME/<pin>-<digest>/
+                                             print the path of the pin with the queue, HOME/<pin>-<digest>-<layout>/
                                              zephyr, built from the checkout SRC when it is not there;
                                              SRC is read and never moved
+    zephyr_patch_queue.py --prune HOME       remove the entries under HOME of another layout
 
 Patches and commits are compared by `git patch-id --stable`, which reads the change and not the message
 or the dates. Exit 2 is an input this cannot read (no pin, two pins, a broken queue, a usage error).
@@ -59,8 +60,13 @@ APPLIES_TO = "Applies-to"
 UPSTREAM = "Upstream"
 #: The committer of the queue's commits; with the pin's date it makes the commits the same everywhere.
 COMMITTER = ("wz zephyr patch queue", "zephyr-patch-queue@localhost")
+#: The form of an entry --materialize makes, the last part of its name: a change of what an entry holds
+#: is a new layout, so an entry of an earlier one is never read as this one; `--prune` removes those.
+#: w1: a west workspace (`.west/config`, the patched tree, a link to each other project).
+LAYOUT = "w1"
+ENTRY_NAME = re.compile(r"^[0-9a-f]{12}-[0-9a-f]{16}(?:-(wd+))?$")
 USAGE = ("usage: zephyr_patch_queue.py --check | --selftest | --digest | --tree DIR | --describe DIR | "
-         "--materialize SRC HOME")
+         "--materialize SRC HOME | --prune HOME")
 
 
 class QueueError(Exception):
@@ -204,7 +210,7 @@ def materialize(src: pathlib.Path, home: pathlib.Path, ref: str, files: list[pat
     place = src.relative_to(top)
     if not place.parts:
         raise QueueError(f"{src} is the workspace {top} itself, not its zephyr project")
-    entry = home / f"{ref[:12]}-{digest_of(ref, files)}"
+    entry = home / f"{ref[:12]}-{digest_of(ref, files)}-{LAYOUT}"
     tree = entry / place
     if not entry.exists():
         home.mkdir(parents=True, exist_ok=True)
@@ -230,6 +236,19 @@ def materialize(src: pathlib.Path, home: pathlib.Path, ref: str, files: list[pat
         why = why if not whole else f"not in the west workspace {entry}"
         raise QueueError(f"{tree} is named for the queue but is {why}; remove {entry} to build it again")
     return tree
+
+
+def prune(home: pathlib.Path) -> list[pathlib.Path]:
+    """Remove the entries under `home` of a layout other than this one's, which no command reads, and
+    say which. An entry of this layout, of any pin or queue, and a build under way (a hidden
+    directory) are left."""
+    removed = []
+    for entry in sorted(home.iterdir()) if home.is_dir() else []:
+        name = ENTRY_NAME.match(entry.name)
+        if name is not None and name.group(1) != LAYOUT and entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+            removed.append(entry)
+    return removed
 
 
 # -- selftest -----------------------------------------------------------------------------------------------
@@ -310,8 +329,14 @@ def selftest() -> int:
                and raises(lambda: materialize(alone, base / "home0", ref, files))
                and not (base / "home0").exists())
 
+        stale = home / f"{ref[:12]}-{digest}"
+        (stale / "zephyr").mkdir(parents=True)
+        (stale / "zephyr" / "drv.c").write_text("an entry of an earlier layout\n", encoding="utf-8")
         tree = materialize(src, home, ref, files)
-        expect("the tree is named by the pin and the digest", tree == home / f"{ref[:12]}-{digest}" / "zephyr")
+        expect("the tree is named by the pin, the digest and the layout",
+               tree == home / f"{ref[:12]}-{digest}-{LAYOUT}" / "zephyr")
+        expect("an entry of an earlier layout is not used, nor touched",
+               tree.parent != stale and (stale / "zephyr" / "drv.c").is_file())
         expect("it is the pin with the queue", state_of(tree, ref, files)[0])
         expect("its entry is a west workspace with the shared one's config",
                (tree.parent / ".west" / "config").is_file()
@@ -328,7 +353,13 @@ def selftest() -> int:
                run("log", "-2", "--format=%cn %cI", tree=tree).splitlines()
                == [f"{COMMITTER[0]} {run('show', '-s', '--format=%cI', ref)}"] * 2)
         head = run("rev-parse", "HEAD", tree=tree)
-        expect("no scratch directory is left beside it", sorted(p.name for p in home.iterdir()) == [tree.parent.name])
+        expect("no scratch directory is left beside it",
+               sorted(p.name for p in home.iterdir()) == sorted([tree.parent.name, stale.name]))
+        live = home / f".{tree.parent.name}.building"
+        live.mkdir()
+        expect("pruning removes the entries of other layouts and nothing else",
+               prune(home) == [stale] and not stale.exists() and tree.is_dir() and live.is_dir())
+        live.rmdir()
         expect("asking again reuses it", materialize(src, home, ref, files) == tree
                and run("rev-parse", "HEAD", tree=tree) == head)
         again = materialize(src, base / "home2", ref, files)
@@ -356,7 +387,7 @@ def selftest() -> int:
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
-    known = (argv in (["--check"], ["--digest"]) or (len(argv) == 2 and argv[0] in ("--tree", "--describe"))
+    known = (argv in (["--check"], ["--digest"]) or (len(argv) == 2 and argv[0] in ("--tree", "--describe", "--prune"))
              or (len(argv) == 3 and argv[0] == "--materialize"))
     if not known:
         print(USAGE, file=sys.stderr)
@@ -367,6 +398,10 @@ def main(argv: list[str]) -> int:
         print(f"zephyr_patch_queue: {why}", file=sys.stderr)
         return 2
     files = patches_of(QUEUE)
+    if argv[0] == "--prune":
+        for entry in prune(pathlib.Path(argv[1])):
+            print(f"removed {entry}")
+        return 0
     problems = queue_problems(QUEUE, ref)
     if argv == ["--check"]:
         for line in problems:
