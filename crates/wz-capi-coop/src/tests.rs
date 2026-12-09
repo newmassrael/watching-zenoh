@@ -2461,7 +2461,7 @@ fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says()
         match announce {
             DeclaredKeyAnnounce::AtDeclare => {
                 assert_eq!(named, id, "upstream: the put names the declaration");
-                assert_eq!(router.seen(|s| s.keyexprs.clone()), [id]);
+                assert_eq!(router.seen(|s| s.keyexprs.clone()), [u64::from(id)]);
             }
             DeclaredKeyAnnounce::AtFirstEntity => {
                 assert_eq!(
@@ -2495,13 +2495,17 @@ fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says()
             ["keyexpr", "subscriber"],
             "{announce:?}: the key once, before the entity named by it"
         );
-        assert_eq!(router.seen(|s| s.keyexprs.clone()), [id], "{announce:?}");
+        assert_eq!(
+            router.seen(|s| s.keyexprs.clone()),
+            [u64::from(id)],
+            "{announce:?}"
+        );
         let (named, _) = put(b"after");
         assert_eq!(named, id, "{announce:?}: a told declaration names the put");
         engine.undeclare_entity(subscriber);
         hold.release(&*engine);
         until(&engine, "the router to hear the key go", || {
-            router.seen(|s| s.undeclared_keyexprs == [id])
+            router.seen(|s| s.undeclared_keyexprs == [u64::from(id)])
         });
     }
 }
@@ -2554,12 +2558,15 @@ fn a_released_key_stays_declared_until_the_close_where_the_policy_says() {
             router.seen(|s| (s.keyexprs.clone(), s.undeclared_keyexprs.clone()));
         match retire {
             DeclaredKeyRetire::AtUndeclare => {
-                assert_eq!(undeclared, [id], "upstream retracts it");
+                assert_eq!(undeclared, [u64::from(id)], "upstream retracts it");
                 assert_eq!(declared.len(), 2, "and declares it again");
             }
             DeclaredKeyRetire::AtClose => {
                 assert_eq!(again.mapping_id(), id, "the same declaration");
-                assert_eq!((declared, undeclared), (std::vec![id], Vec::new()));
+                assert_eq!(
+                    (declared, undeclared),
+                    (std::vec![u64::from(id)], Vec::new())
+                );
             }
         }
         again.release(&*engine);
