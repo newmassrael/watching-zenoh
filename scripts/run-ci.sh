@@ -7841,18 +7841,19 @@ layer_c1u_cargo_test_tls() {
 # R311y413 — HOSTED on ci.yml's feature-gates job. ws loopback is pure
 # cargo, hostable.
 layer_c1v_cargo_test_ws() {
+    _c1v_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1v || return 1
     # Converted to `_runci_guarded_test` for the reason C1u states at length: a
     # bare `grep -q` fails without saying what it wanted, which is why the first
     # instance survived behind another lane's failure instead of being read off
     # its own message.
-    _runci_guarded_test "C1v locator" cargo test -p wz-session-core --features alloc --lib locator --quiet \
-        || return 1
+    _runci_leg locator -- _runci_guarded_test "C1v locator" cargo test -p wz-session-core --features alloc --lib locator --quiet
     wz_test_args wz-runtime-tokio ws_e2e
-    _runci_guarded_test "C1v ws_e2e" cargo test -p wz-runtime-tokio --features transport-link-ws "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg ws-e2e -- _runci_guarded_test "C1v ws_e2e" cargo test -p wz-runtime-tokio --features transport-link-ws "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio session_reconnect_e2e
-    _runci_guarded_test "C1v session_reconnect_e2e" cargo test -p wz-runtime-tokio --features transport-link-ws "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg session-reconnect-e2e -- _runci_guarded_test "C1v session_reconnect_e2e" cargo test -p wz-runtime-tokio --features transport-link-ws "${WZ_TEST_ARGS[@]}" --quiet
     # R2355 — the MULTI-PEER ws accept, which no lane ran until now. The
     # `transport-link-ws` registry entry carried "the multi-peer `--router ws/`
     # path stays tcp-only" as an open residual; R311y376 generalized
@@ -7865,11 +7866,12 @@ layer_c1v_cargo_test_ws() {
     # is gated on `routing-accept`, which `transport-link-ws` does not pull, so
     # this same filter under the lane's own feature set reported `running 0
     # tests ... ok` — 408 filtered out and a green lane that had run nothing.
-    _runci_guarded_test "C1v accept_loop" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-ws --lib accept_loop --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-ws --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features transport-link-ws --quiet -- -D warnings)
+    _runci_leg accept-loop -- _runci_guarded_test "C1v accept_loop" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-ws --lib accept_loop --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.transport-link-ws -- \
+        _c1v_cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-ws --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault.transport-link-ws -- \
+        _c1v_cargo clippy -p wz-runtime-tokio --no-default-features --features transport-link-ws --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1aa — UNIXSOCK link: locator parse + wz-runtime-tokio backend ─
