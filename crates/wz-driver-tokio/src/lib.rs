@@ -186,6 +186,7 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::task::Waker;
     use std::time::Instant;
 
     /// How long a test waits for a driver before calling the run stalled: a guard against a hang,
@@ -208,6 +209,15 @@ mod tests {
         ended: Mutex<Vec<DrivenRun>>,
         leases: Mutex<VecDeque<u64>>,
         lease_calls: AtomicUsize,
+        /// The batching time limit the session answers a pace with, `None` for one that paces
+        /// nothing.
+        limit_us: Option<u64>,
+        /// The wake the turns gave the senders, once they asked the pace.
+        wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+        batch_turns: AtomicUsize,
+        paced_ends: AtomicUsize,
+        /// The waker the turns gave the session's gets.
+        lease_waker: Mutex<Option<Waker>>,
     }
 
     #[derive(Clone)]
@@ -234,12 +244,42 @@ mod tests {
             self.0.leases.lock().expect("unpoisoned").pop_front()
         }
 
+        fn pace_batches(&self, wake: Arc<dyn Fn() + Send + Sync>) -> Option<u64> {
+            *self.0.wake.lock().expect("unpoisoned") = Some(wake);
+            self.0.limit_us
+        }
+
+        fn batch_turn(&self) -> bool {
+            self.0.batch_turns.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+
+        fn end_paced_batches(&self) {
+            self.0.paced_ends.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn watch_lease(&self, lease: Waker) {
+            *self.0.lease_waker.lock().expect("unpoisoned") = Some(lease);
+        }
+
         fn end(&self, run: DrivenRun) {
             self.0.ended.lock().expect("unpoisoned").push(run);
         }
     }
 
     fn session(waits: Vec<DriveHandle>, ms: u32, stop_after: usize) -> Session {
+        made(waits, ms, stop_after, None)
+    }
+
+    /// A session whose senders pace their windows under `limit_us`, answering the keep-alives'
+    /// turns from `leases` and none after.
+    fn paced(limit_us: u64, leases: &[u64]) -> Session {
+        let fake = made(Vec::new(), 0, 0, Some(limit_us));
+        fake.0.leases.lock().expect("unpoisoned").extend(leases);
+        fake
+    }
+
+    fn made(waits: Vec<DriveHandle>, ms: u32, stop_after: usize, limit_us: Option<u64>) -> Session {
         Session(Arc::new(Fake {
             waits,
             ms,
@@ -249,7 +289,21 @@ mod tests {
             ended: Mutex::new(Vec::new()),
             leases: Mutex::new(VecDeque::new()),
             lease_calls: AtomicUsize::new(0),
+            limit_us,
+            wake: Mutex::new(None),
+            batch_turns: AtomicUsize::new(0),
+            paced_ends: AtomicUsize::new(0),
+            lease_waker: Mutex::new(None),
         }))
+    }
+
+    /// Sleep a millisecond at a time until `done`, past [`STALL`] the turns stalled.
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        let began = Instant::now();
+        while !done() {
+            assert!(began.elapsed() < STALL, "STALL: {what}");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
     }
 
     const RUN: DrivenRun = DrivenRun::of(3);
@@ -436,6 +490,99 @@ mod tests {
                 .expect("STALL: the keep-alives' turns did not end");
         });
         assert_eq!(fake.0.lease_calls.load(Ordering::SeqCst), 4);
+    }
+
+    /// A sender's wake owes one batch turn, made the batching time limit after it rang and not
+    /// before, however often the burst rang; dropping the turns closes the windows once. Turned
+    /// red by turns that never pace the windows (the senders are given no wake), a batch turn made
+    /// before its limit or once a ring, or windows left paced when the turns go.
+    #[test]
+    fn a_senders_wake_owes_one_batch_turn_at_the_limit() {
+        const LIMIT_MS: u64 = 30;
+        let fake = paced(LIMIT_MS * 1000, &[60_000]);
+        on_tokio(async {
+            let turning = tokio::spawn(lease_turns(fake.clone()));
+            until("the turns to pace the windows", || {
+                fake.0.wake.lock().expect("unpoisoned").is_some()
+            })
+            .await;
+            let wake = fake.0.wake.lock().expect("unpoisoned").clone();
+            let wake = wake.expect("the senders were given a wake");
+            let rang = Instant::now();
+            wake();
+            wake();
+            tokio::time::sleep(Duration::from_millis(LIMIT_MS / 3)).await;
+            assert_eq!(
+                fake.0.batch_turns.load(Ordering::SeqCst),
+                0,
+                "no batch turn before its limit"
+            );
+            until("the batch turn", || {
+                fake.0.batch_turns.load(Ordering::SeqCst) == 1
+            })
+            .await;
+            assert!(
+                rang.elapsed() >= Duration::from_millis(LIMIT_MS),
+                "the batch turn came {:?} after the ring",
+                rang.elapsed()
+            );
+            tokio::time::sleep(Duration::from_millis(2 * LIMIT_MS)).await;
+            assert_eq!(
+                fake.0.batch_turns.load(Ordering::SeqCst),
+                1,
+                "one batch turn for the burst"
+            );
+            assert_eq!(fake.0.paced_ends.load(Ordering::SeqCst), 0);
+            turning.abort();
+            let _ = turning.await;
+        });
+        assert_eq!(
+            fake.0.paced_ends.load(Ordering::SeqCst),
+            1,
+            "the dropped turns closed the windows once"
+        );
+        assert_eq!(fake.0.lease_calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// A get that falls due before the next keep-alive turn owes that turn at once: the waker the
+    /// turns gave the session's gets ends a wait whose bound is a minute away. Turned red by turns
+    /// that give the gets no waker, or a wait that the waker does not end.
+    #[test]
+    fn a_get_due_early_owes_a_keep_alive_turn_at_once() {
+        let fake = paced(1_000, &[60_000, 60_000]);
+        on_tokio(async {
+            let turning = tokio::spawn(lease_turns(fake.clone()));
+            until("the first keep-alive turn", || {
+                fake.0.lease_calls.load(Ordering::SeqCst) == 1
+            })
+            .await;
+            let waker = fake.0.lease_waker.lock().expect("unpoisoned").clone();
+            waker.expect("the gets were given a waker").wake();
+            until("the keep-alive turn the get owes", || {
+                fake.0.lease_calls.load(Ordering::SeqCst) == 2
+            })
+            .await;
+            turning.abort();
+            let _ = turning.await;
+        });
+    }
+
+    /// Turns that end, the session naming no next keep-alive turn, close the windows as they end,
+    /// as dropped ones do; turns dropped before their first poll paced nothing and close nothing.
+    /// Turned red by windows left paced when the turns end by themselves.
+    #[test]
+    fn turns_that_end_close_the_windows() {
+        let fake = paced(1_000, &[1]);
+        on_tokio(async {
+            tokio::time::timeout(STALL, lease_turns(fake.clone()))
+                .await
+                .expect("STALL: the turns did not end");
+        });
+        assert_eq!(fake.0.lease_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(fake.0.paced_ends.load(Ordering::SeqCst), 1);
+        let unpolled = paced(1_000, &[1]);
+        drop(lease_turns(unpolled.clone()));
+        assert_eq!(unpolled.0.paced_ends.load(Ordering::SeqCst), 0);
     }
 
     /// An owner that names its set until the test wrote to it, then says it ended; what it saw is

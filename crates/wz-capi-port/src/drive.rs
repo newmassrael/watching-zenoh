@@ -13,8 +13,10 @@
 //! calls as a live session does, and one the program steps does the work in them
 //! (`docs/capi-pico-on-coop-engine.md`, decisions D2 and D7).
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::any::Any;
+use core::task::Waker;
 
 /// A start or a stop of the read task was made from inside one of the session's own callbacks.
 /// zenoh-pico answers `_Z_ERR_INVALID` and does nothing, and so does an ABI given this.
@@ -261,9 +263,119 @@ pub trait DrivenSession: Send + Sync + 'static {
     /// them in its turns, or is closed, which owes the driver no further call.
     fn lease_turn(&self) -> Option<u64>;
 
+    /// Have the session's own senders leave a stream's messages in each link's open batch, `wake`
+    /// called when one leaves a message there that no write carries yet: the batching time limit,
+    /// in microseconds, after which the driver owes a [`Self::batch_turn`] once a wake rang
+    /// ([`BesideTurns`] decides when). `None` for a session that does not batch, sends its
+    /// keep-alives in its turns, or is closed: it owes the driver no batch turn, and each of its
+    /// messages leaves as it is sent.
+    fn pace_batches(&self, wake: Arc<dyn Fn() + Send + Sync>) -> Option<u64>;
+
+    /// Write what the senders left in the windows [`Self::pace_batches`] paced: `false` for a
+    /// closed session, which owes the driver no further turn.
+    fn batch_turn(&self) -> bool;
+
+    /// Close the windows [`Self::pace_batches`] paced, writing what each holds, so each message
+    /// leaves as it is sent from here: what a driver calls as its turns beside the read end,
+    /// whether they ran to their end or were dropped. Nothing for a closed session, or one whose
+    /// windows were never paced.
+    fn end_paced_batches(&self);
+
+    /// Have `lease` woken when a get is asked that falls due before the next turn of the
+    /// keep-alives, which the driver then owes at once. Nothing for a session that times its gets
+    /// out in its turns.
+    fn watch_lease(&self, lease: Waker);
+
     /// The driver ends `run`: a stop or a close waiting for it returns. Ending a run that is not
     /// the session's (one a stop already replaced) is nothing.
     fn end(&self, run: DrivenRun);
+}
+
+/// What the turns beside a session's read do next ([`BesideTurns::next`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BesideNext {
+    /// A turn of the keep-alives ([`DrivenSession::lease_turn`]), its answer told back by
+    /// [`BesideTurns::leased`].
+    LeaseTurn,
+    /// Lower the batch owed and write the paced windows ([`DrivenSession::batch_turn`]).
+    BatchTurn,
+    /// Wait until `at_us`, the stop, a turn of the keep-alives owed early, or, where `wakes`, a
+    /// batch owed.
+    Wait {
+        /// The instant the wait ends at, on the clock the turns are read on.
+        at_us: u64,
+        /// Whether a batch owed ends it.
+        wakes: bool,
+    },
+    /// The turns were stopped: the windows are closed and the turns end.
+    End,
+}
+
+/// When the turns beside a session's read are owed: the keep-alives' at the instant the last turn
+/// said, the windows' the batching time limit after a batch was first owed. It reads no clock of
+/// its own, so the engine's thread on `std`'s clock and a driver's task on its executor's make the
+/// same turns, and a test reads them on a simulated one.
+#[derive(Debug)]
+pub struct BesideTurns {
+    lease_at_us: u64,
+    /// The batching time limit where the windows are paced.
+    limit_us: Option<u64>,
+    /// When the owed batch is written, once one is owed.
+    batch_at_us: Option<u64>,
+}
+
+impl BesideTurns {
+    /// Turns started at `now_us`, the first of the keep-alives owed at once; `limit_us` the
+    /// batching time limit of windows the senders pace ([`DrivenSession::pace_batches`]), `None`
+    /// where none is.
+    pub fn new(now_us: u64, limit_us: Option<u64>) -> Self {
+        Self {
+            lease_at_us: now_us,
+            limit_us,
+            batch_at_us: None,
+        }
+    }
+
+    /// What is owed at `now_us`, with whether a batch is owed and whether the turns were stopped.
+    /// A batch first owed is written the time limit after it was first seen, whatever is owed
+    /// meanwhile, as upstream's writer holds a batch for its producers to add to; the wait in
+    /// between ends at the earlier of that and the next keep-alive turn.
+    pub fn next(&mut self, now_us: u64, owed: bool, stopped: bool) -> BesideNext {
+        if stopped {
+            return BesideNext::End;
+        }
+        if now_us >= self.lease_at_us {
+            return BesideNext::LeaseTurn;
+        }
+        if let Some(limit_us) = self.limit_us {
+            match self.batch_at_us {
+                None if owed => self.batch_at_us = Some(now_us.saturating_add(limit_us)),
+                Some(at_us) if now_us >= at_us => {
+                    self.batch_at_us = None;
+                    return BesideNext::BatchTurn;
+                }
+                _ => {}
+            }
+        }
+        BesideNext::Wait {
+            at_us: self
+                .batch_at_us
+                .map_or(self.lease_at_us, |at_us| at_us.min(self.lease_at_us)),
+            wakes: self.limit_us.is_some() && self.batch_at_us.is_none(),
+        }
+    }
+
+    /// A turn of the keep-alives is owed at `now_us`, earlier than the last turn said: a get
+    /// asked since falls due before it.
+    pub fn owe_lease(&mut self, now_us: u64) {
+        self.lease_at_us = self.lease_at_us.min(now_us);
+    }
+
+    /// The keep-alives' turn made at `now_us` said the next is owed `next_in_ms` on, at least a
+    /// millisecond.
+    pub fn leased(&mut self, now_us: u64, next_in_ms: u64) {
+        self.lease_at_us = now_us.saturating_add(next_in_ms.max(1).saturating_mul(1000));
+    }
 }
 
 /// One owner of faces of the engine's read team, turned by a driver of the program's executor in
@@ -379,5 +491,92 @@ mod tests {
     #[test]
     fn a_closed_session_is_the_steps_closed_refusal() {
         assert_eq!(StepRefused::from(SessionClosed), StepRefused::Closed);
+    }
+
+    const LIMIT_US: u64 = 1_000;
+
+    /// The first keep-alive turn is owed at once; a batch first owed is written the limit after it
+    /// was first seen and not before, a wait that a batch ends asked only while none is owed, and
+    /// the wait in between ends at the earlier of the batch and the next keep-alive turn. Turned
+    /// red by a batch written before its limit, one never written, or a wait past the batch.
+    #[test]
+    fn a_batch_first_owed_is_written_the_limit_after_it_was_seen() {
+        let mut turns = BesideTurns::new(0, Some(LIMIT_US));
+        assert_eq!(turns.next(0, false, false), BesideNext::LeaseTurn);
+        turns.leased(0, 10);
+        assert_eq!(
+            turns.next(5, false, false),
+            BesideNext::Wait {
+                at_us: 10_000,
+                wakes: true
+            },
+            "nothing owed: the wait is the keep-alives' and a batch ends it"
+        );
+        assert_eq!(
+            turns.next(100, true, false),
+            BesideNext::Wait {
+                at_us: 100 + LIMIT_US,
+                wakes: false
+            },
+            "a batch owed waits its limit, and a later one does not end the wait"
+        );
+        assert_eq!(
+            turns.next(100 + LIMIT_US - 1, true, false),
+            BesideNext::Wait {
+                at_us: 100 + LIMIT_US,
+                wakes: false
+            }
+        );
+        assert_eq!(
+            turns.next(100 + LIMIT_US, true, false),
+            BesideNext::BatchTurn
+        );
+        assert_eq!(
+            turns.next(100 + LIMIT_US, false, false),
+            BesideNext::Wait {
+                at_us: 10_000,
+                wakes: true
+            },
+            "written: the next batch is owed afresh"
+        );
+        turns.leased(9_500, 0);
+        assert_eq!(
+            turns.next(9_600, true, false),
+            BesideNext::Wait {
+                at_us: 10_500,
+                wakes: false
+            },
+            "the keep-alive turn comes before the batch's limit"
+        );
+    }
+
+    /// Turns with no paced window never owe a batch turn and wait for the keep-alives alone,
+    /// whatever says a batch is owed; a turn owed early by a get comes at once; a stop ends the
+    /// turns whatever is owed. Turned red by a batch turn of a session that paces nothing, a get's
+    /// turn left to the tick, or turns that go on past their stop.
+    #[test]
+    fn turns_with_no_window_wait_for_the_keep_alives_and_end_at_the_stop() {
+        let mut turns = BesideTurns::new(0, None);
+        assert_eq!(turns.next(0, true, false), BesideNext::LeaseTurn);
+        turns.leased(0, 5);
+        assert_eq!(
+            turns.next(1, true, false),
+            BesideNext::Wait {
+                at_us: 5_000,
+                wakes: false
+            }
+        );
+        turns.owe_lease(2);
+        assert_eq!(turns.next(2, false, false), BesideNext::LeaseTurn);
+        turns.owe_lease(9_000);
+        assert_eq!(
+            turns.next(3, false, false),
+            BesideNext::LeaseTurn,
+            "a later owe does not put off a turn owed already"
+        );
+        assert_eq!(turns.next(3, true, true), BesideNext::End);
+        let mut paced = BesideTurns::new(0, Some(LIMIT_US));
+        paced.leased(0, 5);
+        assert_eq!(paced.next(1, true, true), BesideNext::End);
     }
 }

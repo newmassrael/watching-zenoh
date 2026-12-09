@@ -28,13 +28,14 @@ publish = false
 name = "wz_driver_tokio"
 path = "src/lib.rs"
 
-# The reactor's readiness of a descriptor (`net`, `AsyncFd`), the bound of a wait (`time`) and the
-# yield between turns that wait for nothing (`rt`): what a task needs of the runtime it runs on,
-# not a runtime of its own.
+# The reactor's readiness of a descriptor (`net`, `AsyncFd`), the bound of a wait (`time`), the
+# yield between turns that wait for nothing (`rt`) and the ring that ends a wait of the turns beside
+# the read early (`sync`, `Notify`): what a task needs of the runtime it runs on, not a runtime of
+# its own.
 [dependencies]
 # 1.54 for `AsyncFd::register_with_interest`, the registration whose contract states the
 # descriptor's lifetime, which the session's turn holds to.
-tokio = { version = "1.54.1", default-features = false, features = ["net", "rt", "time"] }
+tokio = { version = "1.54.1", default-features = false, features = ["net", "rt", "sync", "time"] }
 wz-capi-port = { path = "../wz-capi-port" }
 
 [lints]
