@@ -467,8 +467,12 @@ gossip = [
 # host's engine family (`wz-router-core`'s `host_router`). A host's, as the router is: it takes
 # `std`, the faces beside the dial role's (`listen`) and a read task beside the program's calls
 # (`threads`). An item of the face or of its engine that the router core has under one of its
-# own features is written where the core states it built that item (`build.rs`), whichever crate
-# of the graph turned the feature on. The router reads a face's Put and Del for the session's
+# own features is written where the core states it built that item (`build.rs`). The core is built
+# for each axis the engine's sessions carry in every build, by this feature: they fragment, batch,
+# keep their lease, read Close and stamp, and the router holds a node's publication to the bound its
+# faces rejoin. The axes a feature of this crate carries are handed on by that feature, and
+# `build.rs` refuses a build whose router core states it was not built for one
+# (`src/dep_statements.rs`). The router reads a face's Put and Del for the session's
 # subscribers it hosts, as this crate's session reads both in every build. It holds a clock that
 # stamps (`timestamping`): zenoh's default document enables timestamping for a router
 # (`wz-node-time`'s `TimestampingEnabled::default`), so a router without one would refuse the
@@ -487,6 +491,14 @@ router = [
     "wz-router-core/router",
     "wz-router-core/pubsub-put",
     "wz-router-core/pubsub-delete",
+    "wz-router-core/pubsub-timestamp",
+    "wz-router-core/transport-fragmentation",
+    "wz-router-core/transport-batching",
+    "wz-router-core/transport-keepalive",
+    "wz-router-core/codec-close",
+    # A node's south partition, which the open plan reads from `gateway/south` and this router
+    # places its remotes by.
+    "wz-open-plan?/routing-router-hat",
 ]
 # `link-admission`: one link to a remote node when both dial, or one dials twice. Each link is
 # given its place in the session's admission (the session core's `LinkRegistry`, laid out in the
@@ -796,7 +808,11 @@ serial-host = ["dep:wz-runtime-posix", "wz-runtime-posix/serial"]
 # (`host_unixpipe`): the FIFOs of `wz-runtime-posix`'s `unixpipe`, on Linux, Android and macOS,
 # placed beside the sockets as every ABI places them. Inert on Windows, which has no named FIFO, as
 # upstream's unixpipe link is built on Unix alone.
-unixpipe-host = ["dep:wz-runtime-posix", "wz-runtime-posix/unixpipe"]
+unixpipe-host = [
+    "dep:wz-runtime-posix",
+    "wz-runtime-posix/unixpipe",
+    "wz-open-plan?/transport-link-unixpipe",
+]
 # `multicast-beside-unicast`: a session's groups held beside its unicast links, and more than one
 # group (wz-own). Off, as zenoh-pico's session holds one transport, a unicast one or a group
 # (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `} _z_transport_t;`), an open
@@ -839,13 +855,20 @@ multicast-declarations = ["group", "wz-session-core/carries-multicast-declaratio
 # start, its wall clock, its lock and each stream's lock are `wz-host-sync`'s. A C library without `std` (`wz-capi-pico-lib` under `capi-nostd`)
 # carries it as it carries every other link; selecting `std` here put `std`'s panic handler
 # beside the library's own.
-tls-mbedtls = ["host-sys", "dep:wz-tls-mbedtls", "wz-tls-mbedtls/vendored", "wz-tls-mbedtls/host-lock", "wz-tls-mbedtls/rsa"]
+tls-mbedtls = [
+    "host-sys",
+    "dep:wz-tls-mbedtls",
+    "wz-tls-mbedtls/vendored",
+    "wz-tls-mbedtls/host-lock",
+    "wz-tls-mbedtls/rsa",
+    "wz-open-plan?/transport-link-tls",
+]
 # The `tls/` link on a host (`tls::HostTls`) sealed by rustls (`wz-tls-rustls`): zenoh's own TLS
 # library and provider, verifying as zenoh's TLS link does, its dial trusting the public
 # authorities beside the roots a config names. A host's link like `tls-mbedtls`, it links no
 # `std`: rustls runs through its unbuffered API, and its lock and wall clock are `wz-host-sync`'s.
 # Beside `tls-mbedtls` the two are built and Mbed TLS is the one `tls::HostTls` names unless told.
-tls-rustls = ["host-sys", "dep:wz-tls-rustls"]
+tls-rustls = ["host-sys", "dep:wz-tls-rustls", "wz-open-plan?/transport-link-tls"]
 # The socket buffers of a `tcp/` and a `tls/` link's stream (`wz-runtime-coop`'s and
 # `wz-runtime-posix`'s `stream-socket-buffers`): an endpoint's `#config` read and applied, and the
 # plan's buffers of each kind acted on (`CoopBuild::CARRIES`), which an ABI that opens from a plan
@@ -858,7 +881,7 @@ stream-socket-buffers = [
 # over its UDP sockets) under the TLS a C ABI's config states for its `tls/` links, made by rustls
 # as `tls-rustls`'s channel is. The connections link `std`, so a library built with it is a
 # library with `std`: an opt-in of a host's build, in no release profile.
-quic = ["tls-rustls", "dep:wz-link-quic", "wz-runtime-coop/quic"]
+quic = ["tls-rustls", "dep:wz-link-quic", "wz-runtime-coop/quic", "wz-open-plan?/transport-link-quic"]
 # The close of a `tls/` or `quic/` link when the certificate chain its peer presented expires
 # (zenoh's `transport/link/tls/close_link_on_expiration`): a config that states it gives each such
 # link the host's wall clock to read its peer's expiry against (`tls::HostTls`, `quic::quic_tls`),
@@ -927,8 +950,10 @@ transport-closed-whole = ["connectivity", "wz-session-core/transport-closed-whol
 # The runtime admin space (`admin_space`), off as upstream's `adminspace/enabled` is: a session
 # whose document enables it answers `@/<zid>/<whatami>/**` with upstream's documents, read off the
 # faces it stands on (`connectivity`), the ports it listens on and the entities the session and its
-# faces' peers declared (`adminspace-introspection-handlers`), through a queryable the ABI
-# declares (`queryable`). Without it an open whose plan enables the admin space is refused.
+# faces' peers declared (`adminspace-introspection-handlers`), and its build's metrics, through a
+# queryable the ABI declares (`queryable`). A node with a router (`router`) answers its sessions,
+# its entities, its routes, its tables' limits and its graphs from the router's tables, as the
+# tokio engine's node does. Without it an open whose plan enables the admin space is refused.
 admin-space = [
     "std",
     "connectivity",
@@ -937,6 +962,10 @@ admin-space = [
     "wz-admin/adminspace-core",
     "wz-admin/adminspace-router-linkstate",
     "wz-admin/adminspace-introspection-handlers",
+    "wz-admin/adminspace-metrics",
+    "wz-router-core?/adminspace-core",
+    "wz-router-core?/adminspace-introspection-handlers",
+    "wz-router-core?/adminspace-router-linkstate",
     "dep:wz-host-net",
 ]
 # What a connectivity reader is told of one link beside its row
@@ -1026,6 +1055,7 @@ shared-key-ids = [
     "wz-session-core/shared-key-ids",
     "wz-capi-port/shared-key-ids",
     "wz-router-core?/shared-key-ids",
+    "wz-open-plan?/shared-key-ids",
 ]
 # The session's transport counters (`Session::transport_stats`): each link's session counts
 # what it sends, receives and drops, as the tokio engine's sessions do under the same session-core
@@ -1033,8 +1063,17 @@ shared-key-ids = [
 # pico's build (pico has no transport counters), no counter is kept and the text has none of them.
 # A group's session counts what it sends and receives into counters of its own (`wz-session-mcu`'s
 # `transport-stats`), which the engine sums with its links'.
-# A Rust surface only: neither zenoh-c nor zenoh-pico reports transport counters through C.
-transport-stats = ["wz-session-core/transport-stats", "wz-session-mcu/transport-stats"]
+# Each link counts its payloads under the keys of the document's `stats/filters`, which the plan's
+# reader reads with it (`wz-open-plan`'s `transport-stats`), and with `admin-space` a session whose
+# admin space is on keeps the registry of its transports its `metrics` leg is written from.
+# Neither zenoh-c nor zenoh-pico has a door of its own for transport counters: a C program reads
+# them through that leg.
+transport-stats = [
+    "wz-session-core/transport-stats",
+    "wz-session-mcu/transport-stats",
+    "wz-router-core?/transport-stats",
+    "wz-open-plan?/transport-stats",
+]
 # The node's resource snapshot (`wz_capi_port::SessionApi::message_reading`): what the receive paths of the
 # session's links and the sessions of its groups counted, those up and those let go of, as one
 # reading that only grows. Off, which
@@ -1096,7 +1135,12 @@ retry-schedule = ["wz-session-core/retry-schedule"]
 # link the session dials or takes offers a conduit for each priority, and a sample rides its
 # priority's (the runtime's and the session core's `transport-qos`). Off, a session that asks for
 # it is refused at its open.
-transport-qos = ["wz-runtime-coop/transport-qos", "wz-session-core/transport-qos"]
+transport-qos = [
+    "wz-runtime-coop/transport-qos",
+    "wz-session-core/transport-qos",
+    "wz-router-core?/transport-qos",
+    "wz-open-plan?/transport-qos",
+]
 # The QoS band and class an endpoint states (zenoh's `prio=` and `rel=` metadata): a link dialled
 # to or taken on it offers them in its handshake, and a session that holds more than one link to a
 # peer sends each priority on the link whose settled band holds it. Off, an endpoint that states
@@ -1145,13 +1189,33 @@ auth-pubkey = [
     "wz-auth/pubkey",
     "wz-open-plan?/access-extauth-pubkey",
 ]
+# The levels each link's InitSyn announces in place of the session's own
+# (`CoopConfig::handshake_offer`, the runtime's `handshake-offer`): the request-id resolution of
+# every link's Init body and the patch level of the InitSyn of each link the session dials. A door
+# of a test that measures a negotiation against a foreign peer, which upstream reaches through its
+# transport manager's builder and no configuration key; no final build names it. Off, the config's
+# field holds no value.
+handshake-offer = ["wz-runtime-coop/handshake-offer"]
+# The axes each face's handshake settled, copied into the face's record when its link comes up and
+# read by `Session::negotiated_axes` beside the faces that stand (`connectivity`): what a reader
+# of a session it did not establish measures a negotiation by. Named by no final build.
+negotiated-axes = ["connectivity"]
+# A node's links announce the bound its south partition gives each peer (`NodeAsk::south`, the
+# runtime's `south-bound`), as upstream's router does from `gateway/south`; the router places the
+# face by the same partition. Off, a node's links announce none, as zenoh-pico's never do, and the
+# node still places its faces by the partition. The zenoh crate's coop engine turns it on.
+south-bound = ["router", "wz-runtime-coop/south-bound"]
 # The multilink extension (zenoh's `transport/unicast/max_links` above one, `CoopConfig::max_links`):
 # each link the session dials or takes presents an ephemeral RSA key the open makes for the session
 # and learns its peer's, so a later link to the same peer is known by its key (the runtime's
 # `transport-multilink`, over `wz-auth`'s method, which needs a host with `std`). The open plan
 # reads the count. Off, the config's field holds no value, and a plan that asks for more than one
 # link to a peer is refused.
-transport-multilink = ["wz-runtime-coop/transport-multilink"]
+transport-multilink = [
+    "wz-runtime-coop/transport-multilink",
+    "wz-router-core?/transport-multilink",
+    "wz-open-plan?/transport-multilink",
+]
 # The traffic policy of the session's faces (`CoopConfig::traffic_policy`), its access control
 # (zenoh's `access_control`): each record a face's peer sends is judged by the policy's ingress
 # rules before it is handed out, and one they refuse is handed nowhere; each message a link sends
@@ -1290,7 +1354,7 @@ node-clock = ["dep:wz-node-time"]
 # for: a plan read for this engine (`open-plan`) then makes the document's roles and the runtime
 # limits it resolved into the config's ask, as zenoh's runtime builds its HLC. Without it the clock
 # a session holds stamps nothing, so a document that enables timestamping is refused by its key.
-timestamping = ["node-clock", "wz-node-time/time-hlc"]
+timestamping = ["node-clock", "wz-node-time/time-hlc", "wz-router-core?/time-hlc"]
 # A Put the session receives takes the time of its node clock where the clock stamps: a bare one is
 # stamped and a stamped one moves the clock, as zenoh's node treats a Put it routes
 # (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `macro_rules! treat_timestamp {`). zenoh-pico's

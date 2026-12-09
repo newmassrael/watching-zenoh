@@ -1,0 +1,5 @@
+{
+  "about": "The builds of the instrumented lanes of docs/release-proof-pico-windows.md, one per lane: the profile it was built from and the digest of what it compiled (scripts/lib/pico_windows_package.py build_digest: its resolved features, the environment of its limits and policies, its standard library). scripts/lib/release_proof_ledger_gate.py takes such a lane as of the release form only while that digest is the digest of the profile's resolved build in the tree it reads; the lane's run writes its row.",
+  "schema": "wz-release-proof-builds/1",
+  "lanes": {}
+}

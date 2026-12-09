@@ -14386,6 +14386,102 @@
         "Prove Layer Fzl red on each fuzz defect, then green on the tip.",
         "m2b stays out until its size is back at or under main."
       ]
+    },
+    "Round 4985": {
+      "decision_summary": "The fuzz package forwards serialize-quota, so Layer Fzl is green again.\nLayer Fzl caught that missing forward on main at its first run.\nThe DLL manual moves to the package maker; the core keeps its facts.\nThe core exports the reference facts and judges a manual it is given.\nCorrection: the round of c6d050386 named itcoop12-families-r and\ntsets-1208 in its changes; both conflicted and did not land there.",
+      "changes_bullets": [
+        "fuzzq-1209: the fuzz package forwards the serialize-quota capability.",
+        "zcrash-manual: the manual leaves the core; export, schema and checks stay.",
+        "zcrash-manual: release proof L34 runs the Windows lane sequentially."
+      ],
+      "verification_bullets": [
+        "Layer Fzl on c6d050386 failed on the unforwarded serialize-quota.",
+        "With the Cargo.toml of a6db769dd5 it failed on four unforwarded names.",
+        "fuzzq-1209: pico-ext clippy with all 114 forward rows exit 0.",
+        "zcrash-manual: capi_manual 73/73, abi_register 163/163 selftests pass.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pico_windows_package --selftest is red: serialize-quota is unclassed.",
+        "Prove Layer Fzl red on the old pico_e2e import once main is green.",
+        "tsets-1208 and itcoop12-families-r land after their rebase."
+      ]
+    },
+    "Round 4986": {
+      "decision_summary": "serialize-quota is held apart over the release twin as a door.\nIt adds no export; it acts only when a program writes its quota.\nconfig-limits sets the precedent the door rule already states.\nLayer Fzl was proven: red on each fuzz defect, green on main.",
+      "changes_bullets": [
+        "pwpq-1209: RELEASE_DOORS holds serialize-quota.",
+        "pwpq-1209: two Windows ceiling rows wait, unfilled, for a reading.",
+        "pwpq-1209: release proof table 9.1 names the door."
+      ],
+      "verification_bullets": [
+        "pico_windows_package --selftest and --check: OK.",
+        "release_proof_ledger_gate --check on the branch: exit 0.",
+        "Layer Fzl with the old Cargo.toml: red, features did not resolve.",
+        "Layer Fzl with the old pico_e2e import: red, zext_e2e_verdict_t.",
+        "Layer Fzl on c4d3349b1: exit 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Dispatch Platform on the landed commit for the two door rows.",
+        "Read whether the release DLL row grew with serialize-quota."
+      ]
+    },
+    "Round 4987": {
+      "decision_summary": "Two lane branches land as one batch on main.\nA zenoh-c liveliness subscriber hears a key once while any holder holds.\nThe pico ABI keeps telling each token, its preset's contract, by test.\nCoop counts its groups and joined links in the stats registry.\nThe tokio exit ratchet locks the integration tests off the engine.",
+      "changes_bullets": [
+        "capi-token-collision: per-key presence at the zenoh-c sink boundary.",
+        "capi-token-collision: pico ABI per-token tells fixed by a test.",
+        "itcoop12-stats-seam: the admin metrics leg reads the links' registry.",
+        "itcoop12-stats-seam: groups and joined links count in that registry.",
+        "tokio_exit_ratchet.json: filled after wz-integration-tests left tokio."
+      ],
+      "verification_bullets": [
+        "Each branch was checked by its lane on its own commit.",
+        "capi-token-collision: os-host zenoh-c two-holder test red, then green.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Read Platform for the serialize-quota door rows on both widths.",
+        "Zephyr group transports do not yet report a source address."
+      ]
+    },
+    "Round 4988": {
+      "decision_summary": "Three lane branches land as one batch on main.\nA Zephyr group transport tells its address and its datagrams' source.\nThe config reader reads a string array over lines as TOML does.\nGuarded legs carry no hand-kept counts, and labels are unique.\nThe Z8 examples job is bound to the shards that leave it.",
+      "changes_bullets": [
+        "itcoop12-zephyr: group_addr and source_addr on Zephyr; v6 scope kept.",
+        "tsets-1208: wz_config reads multi-line string arrays; tomllib parity.",
+        "tsets-1208: labels name their legs; test_sets refuses a duplicate.",
+        "tsets-1208: each script names its bash floor through bash-floor.sh.",
+        "z8-residue: shard_matrix_binding binds a part its shards leave."
+      ],
+      "verification_bullets": [
+        "Each branch was checked by its lane on its own commit.",
+        "tsets-1208: wz_config selftest 832/832 on the new reader.",
+        "capi_manual 57 and round_descriptor 26 selftests pass on that reader.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Read the hosted CI run of the landed commit job by job.",
+        "Zephyr IPv6 node form and board targets are not built yet."
+      ]
     }
   },
   "inventory_entries": {

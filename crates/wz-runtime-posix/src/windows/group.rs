@@ -216,7 +216,7 @@ mod tests {
             transport.carrier_up(),
             "a released link is not a failed one"
         );
-        assert_eq!(transport.rx_error(), None);
+        assert_eq!(transport.failure(), None);
     }
 
     wz_runtime_coop::with_heap_link_seams! {

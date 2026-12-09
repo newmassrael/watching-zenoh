@@ -352,7 +352,8 @@ jobs:
   # recipient can repeat: `pico_windows_package.py --release` holds the downloaded set to this tag
   # and its commit (one package of every threading arm and width in the form a release carries,
   # each matching its `.zip.sha256` and its manifest, built from the tag's commit with no
-  # uncommitted change, all of the version the tag names) and writes SHA256SUMS; a finding fails
+  # uncommitted change, all of the version the tag names, each manual a package carries with no
+  # translation pending) and writes SHA256SUMS; a finding fails
   # the job before anything is
   # attached. `--clobber` lets a re-run replace the assets of the same names.
   windows-packages-attach:

@@ -59,6 +59,9 @@ impl EngineBuild for TokioEngine {
         // The open lays the plan's buffers of each stream kind under every endpoint of the kind it
         // dials and binds (`OpenStance::link_defaults`).
         link_socket_buffers: true,
+        // The arguments of an open carry no filter to the runtime's sessions: the node's stats
+        // registry that installs them is a host's (`NodeStats::set_key_filters`), not this open's.
+        stats_filters: false,
     };
 }
 

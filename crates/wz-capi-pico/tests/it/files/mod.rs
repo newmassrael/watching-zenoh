@@ -37,6 +37,7 @@ mod listen_and_connect;
 mod listener_hears_its_dialler;
 mod listener_multipeer;
 mod liveliness_face_death;
+mod liveliness_two_holders;
 mod local_delivery;
 mod matching_listener_refused;
 mod matching_listener_release;

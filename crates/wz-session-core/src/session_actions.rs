@@ -8671,6 +8671,40 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Announce the protocol patch level `level` on this session's InitSyn in place of the level
+    /// it holds there, as upstream's encoder writes it: no entry at
+    /// [`crate::extpatch::NO_PATCH`] (`commons/zenoh-codec/src/transport/init.rs` @
+    /// `if *ext_patch != ext::PatchType::NONE {`). Called before the handshake sends anything;
+    /// [`Self::advertised_patch`] reads it back, so the InitAck is judged against it.
+    ///
+    /// `false` where the build holds no InitSyn chain, whose InitSyn is written with
+    /// [`crate::extpatch::CURRENT_PATCH`] whatever is asked: then only that level is announced.
+    pub fn announce_patch(&self, level: u8) -> bool {
+        #[cfg(wz_ext_chains)]
+        {
+            let entry = (level != crate::extpatch::NO_PATCH)
+                .then(|| crate::extpatch::encode_patch_ext_at(level));
+            R::with_mutex_mut(&self.init_syn_ext, |chain| {
+                #[cfg(not(feature = "session-fixed-storage"))]
+                {
+                    chain.retain(|staged| {
+                        crate::ext_header::ext_id(staged.header)
+                            != crate::ext_header::establishment_ext_id::PATCH
+                    });
+                    chain.extend(entry);
+                    crate::ext_chain::sort_into_canonical_order(chain);
+                }
+                #[cfg(feature = "session-fixed-storage")]
+                crate::ext_chain::stage(chain, crate::ext_chain::StagedExt::Patch, entry);
+            });
+            true
+        }
+        #[cfg(not(wz_ext_chains))]
+        {
+            level == crate::extpatch::CURRENT_PATCH
+        }
+    }
+
     /// R311y817 — initiator-side InitAck PATCH admission: the ext-chain twin
     /// of `init_ack_caps_acceptable`, which validates the body's size
     /// parameters and structurally cannot see this one.

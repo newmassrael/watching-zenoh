@@ -4263,9 +4263,9 @@ layer_c0_test_discipline() {
     # files, the catalog and the token @abi-revision agree. No compiler.
     _runci_leg abi_register.selftest -- python3 scripts/lib/abi_register.py --selftest >/dev/null
     _runci_leg abi_register --after abi_register.selftest -- python3 scripts/lib/abi_register.py --check
-    # The pico library's manual (crates/wz-capi-pico/package/manual) against the headers it
-    # documents, the register and the examples: every public declaration commented, every name
-    # a page cites known, every link resolved, and each arm's page rendered. No compiler.
+    # The reference facts a manual of the pico library is made from (capi_manual.py --export): every
+    # public declaration of the shipped headers commented, the register read, the export held to its
+    # committed schema and that schema to its version. The manual is its package maker's. No compiler.
     _runci_leg capi_manual.selftest -- python3 scripts/lib/capi_manual.py --selftest >/dev/null
     _runci_leg capi_manual --after capi_manual.selftest -- python3 scripts/lib/capi_manual.py --check
     # R2213 (open-debt item 566) — and the same question asked of EVERY gate,
@@ -12189,6 +12189,16 @@ layer_z8_upstream_suite() {
             echo "  Z8 FAIL: WZ_Z8_PART ($part) and WZ_Z8_SHARD/WZ_Z8_SHARDS both name the part to run" >&2
             return 1
         fi
+        # A shard runs rows of the tests' table and no scenario, so a matrix of shards is whole only
+        # with the job that runs the part `examples`; the shard says it leaves that part, and
+        # `shard_matrix_binding` holds the workflow to one job that runs it.
+        case " ${WZ_Z8_SHARDS_LEAVE:-} " in
+            *" examples "*) ;;
+            *)
+                echo "  Z8 FAIL: a shard runs no scenario of the examples bridge, and WZ_Z8_SHARDS_LEAVE (${WZ_Z8_SHARDS_LEAVE:-unset}) does not name the part \`examples\` that runs them, so no job is bound to run them" >&2
+                return 1
+                ;;
+        esac
         part="shard-${WZ_Z8_SHARD}-of-${WZ_Z8_SHARDS}"
     fi
     if [[ "${WZ_Z8_ALL_ROWS:-0}" -eq 1 ]]; then

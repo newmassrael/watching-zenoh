@@ -1818,11 +1818,13 @@ fn client_config() -> CoopConfig {
         usrpwd: None,
         lease_beside_read: None,
         pubkey: None,
+        handshake_offer: None,
         max_links: None,
         traffic_policy: None,
         shared_memory: None,
         scout_answer: None,
         sample_judge: None,
+        stats: None,
     }
 }
 
@@ -6086,6 +6088,12 @@ mod listener_heap;
 mod relisten_heap;
 // The transport a session's links offer, and the modes a build refuses.
 mod transport_mode;
+// The levels a session's links announce in place of its own, and the axes each face settled.
+#[cfg(all(feature = "handshake-offer", feature = "negotiated-axes"))]
+mod handshake_axes;
+// The bound a node's links announce for each peer from how the node keeps its south apart.
+#[cfg(all(feature = "router", feature = "gossip", feature = "connectivity"))]
+mod south_bound;
 // The compression a session's links offer, and the build that refuses it.
 #[cfg(feature = "transport-compression")]
 mod compression;
@@ -6361,6 +6369,9 @@ mod scout_autoconnect;
 mod sim;
 #[cfg(feature = "liveliness-get")]
 mod snapshot;
+// The registry of the session's transports its admin space reads.
+#[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+mod stats_registry;
 mod step;
 // Two threads of the host step one session at once.
 #[cfg(feature = "threads")]

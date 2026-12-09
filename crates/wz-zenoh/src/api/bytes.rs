@@ -293,6 +293,26 @@ const _: () = {
     }
 };
 
+/// The chunk a payload of shared memory names on the wire, by which a test reads that chunk's
+/// header in the metadata of the provider that made it (`wz_shm_host::shm_buffer`'s
+/// `reference_state` and `is_invalidated`): the door of the tests that witness a chunk's
+/// lifecycle against a foreign process, which upstream's API has no door for. Behind `internal`,
+/// and so in no library a release ships: the pico and C libraries do not link this crate.
+#[cfg(all(feature = "internal", feature = "shared-memory"))]
+impl ZBytes {
+    /// The descriptor of the one chunk of shared memory this payload is, `None` for a payload
+    /// that is not exactly one.
+    #[zenoh_macros::internal]
+    pub fn shm_descriptor(&self) -> Option<wz_session_core::extshm::ShmDescriptor> {
+        let mut zslices = self.0.zslices();
+        let buffer = zslices.next()?.downcast_ref::<zenoh_shm::ShmBufInner>()?;
+        zslices
+            .next()
+            .is_none()
+            .then(|| wz_shm_host::shm_buffer::descriptor_of(buffer))
+    }
+}
+
 /// A reader that implements [`std::io::Read`] trait to deserialize from a [`ZBytes`].
 ///
 /// The instance of this struct is obtained from the [`ZBytes::reader`] method.

@@ -4639,6 +4639,7 @@ unsafe fn open_on_coop(
                 // @ `z_result_t zp_start_lease_task(`, a no-op beside the read task's start).
                 lease_beside_read: None,
                 pubkey: None,
+                handshake_offer: None,
                 // zenoh-pico holds one link to a peer and runs no multilink extension.
                 max_links: None,
                 // zenoh-pico judges nothing a peer sends.
@@ -4656,6 +4657,8 @@ unsafe fn open_on_coop(
                 // zenoh-pico judges no sample it receives.
                 #[cfg(not(feature = "config-e2e"))]
                 sample_judge: None,
+                // zenoh-pico keeps no transport counters.
+                stats: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text),
             // What each link states apart from the session's, which the session holds and reads

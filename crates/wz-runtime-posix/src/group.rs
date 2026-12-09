@@ -165,7 +165,9 @@ pub struct GroupSockets<S: MulticastSocket, const RX: usize> {
     /// The group and its port, where every datagram is sent.
     group: SocketAddr,
     rx: [u8; RX],
-    rx_error: Option<S::Error>,
+    /// The failure that ended the link, of the receiver or of the sender: the one carrier state
+    /// both halves of the value answer by.
+    failure: Option<S::Error>,
 }
 
 /// The wildcard address of `group`'s family on `port`: what a group's receiver and sender bind,
@@ -231,7 +233,7 @@ impl<S: MulticastSocket, const RX: usize> GroupSockets<S, RX> {
             egress: Some(egress),
             group,
             rx: [0; RX],
-            rx_error: None,
+            failure: None,
         })
     }
 
@@ -245,10 +247,11 @@ impl<S: MulticastSocket, const RX: usize> GroupSockets<S, RX> {
         self.egress.as_ref().map(|socket| socket.local().port())
     }
 
-    /// The most recent receive failure, if the receiver has failed: the seam the loop reads
-    /// returns a datagram or nothing, and a failed socket must not read as a quiet group.
-    pub fn rx_error(&self) -> Option<S::Error> {
-        self.rx_error
+    /// The failure that ended the link, if one has: a receive that failed, or a send the socket
+    /// refused for good. The seam the loop reads returns a datagram or nothing, and a failed socket
+    /// must not read as a quiet group.
+    pub fn failure(&self) -> Option<S::Error> {
+        self.failure
     }
 }
 
@@ -265,7 +268,7 @@ impl<S: MulticastSocket, const RX: usize> GroupSockets<S, RX> {
             ingress: Some(ingress),
             egress: Some(egress),
             rx: [0; RX],
-            rx_error: None,
+            failure: None,
         })
     }
 }
@@ -285,7 +288,7 @@ impl<S: MulticastSocket, const RX: usize> GroupSockets<S, RX> {
             egress: Some(link.write),
             group: link.group,
             rx: [0; RX],
-            rx_error: None,
+            failure: None,
         }
     }
 }
@@ -435,18 +438,25 @@ impl<S: MulticastSocket, const RX: usize> GroupTransport for GroupSockets<S, RX>
         }
     }
 
-    /// A host has no carrier to read here; what ends a group is its receiver failing, which is
-    /// what the system reports of an interface that went away (`ENETDOWN`, `ENODEV` on a POSIX
-    /// kernel).
+    /// A host has no carrier to read here; what ends a group is one of its sockets failing. An
+    /// interface that went away leaves the receiver silent on a POSIX kernel, and the sender's
+    /// next send is refused (`ENODEV`, `ENETUNREACH`): that send ends the link, as upstream's
+    /// link ends at a failed write as at a failed read (`io/zenoh-transport/src/multicast/link.rs`
+    /// @ `tracing::debug!("TX task failed: {}", e);`).
     fn carrier_up(&self) -> bool {
-        self.rx_error.is_none()
+        self.failure.is_none()
     }
 
     fn send_to_group(&mut self, datagram: &[u8]) {
         // Best-effort, as the trait says: multicast UDP has no acknowledgement and the next
-        // cadence retries.
+        // cadence retries. A refusal that loses the datagram alone is that; any other is a socket
+        // that sends no more, read by the one table of refused datagram sends.
         if let Some(socket) = &self.egress {
-            let _ = socket.send_to(self.group, datagram);
+            if let Err(e) = socket.send_to(self.group, datagram) {
+                if S::lost_datagram(&e).is_none() {
+                    self.failure = Some(e);
+                }
+            }
         }
     }
 
@@ -466,11 +476,16 @@ impl<S: MulticastSocket, const RX: usize> GroupTransport for GroupSockets<S, RX>
                 }
                 Ok(None) => return false,
                 Err(e) => {
-                    self.rx_error = Some(e);
+                    self.failure = Some(e);
                     return false;
                 }
             }
         }
+    }
+
+    // The sender, while the group holds it.
+    fn source_addr(&self) -> Option<SocketAddr> {
+        self.egress.as_ref().map(DatagramSocket::local)
     }
 
     // The host's sockets share one walk of its NICs, which the sender asks while the group holds
@@ -682,7 +697,7 @@ mod tests {
             egress: Some(egress),
             group,
             rx: [0; 64],
-            rx_error: None,
+            failure: None,
         };
         transport.send_to_group(b"own");
         member.send_to(group, b"member").expect("sent");
@@ -698,6 +713,43 @@ mod tests {
             "the member's datagram, past the one its own sender sent"
         );
         assert!(!transport.recv_with(&mut |_, _| panic!("its own datagram was dropped")));
+    }
+
+    /// A send the sender refuses for good ends the link: the carrier reads down, and the failure
+    /// is the send's. A datagram refused as longer than the socket sends is lost alone (the
+    /// CONTROL), and the carrier stays up. The refusal for good is a send to the broadcast address
+    /// from a socket that did not ask to broadcast (`EACCES`), which stands in for a send out of
+    /// an interface that went away. Turned red by a `send_to_group` that drops its send's error,
+    /// or one that ends the link at a refusal the table reads as the datagram's loss alone.
+    #[test]
+    fn a_send_the_sender_refuses_for_good_ends_the_group() {
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let ingress = PosixUdpSocket::bind(loopback).expect("a receiver");
+        let egress = PosixUdpSocket::bind(loopback).expect("a sender");
+        let group = ingress.local();
+        let mut transport = GroupSockets::<PosixUdpSocket, 64> {
+            ingress: Some(ingress),
+            egress: Some(egress),
+            group,
+            rx: [0; 64],
+            failure: None,
+        };
+        transport.send_to_group(&std::vec![0u8; 65_508]);
+        assert!(
+            transport.carrier_up() && transport.failure().is_none(),
+            "CONTROL: a datagram too long is lost alone"
+        );
+        transport.group = SocketAddr::from((Ipv4Addr::BROADCAST, group.port()));
+        transport.send_to_group(b"refused");
+        assert!(
+            !transport.carrier_up(),
+            "a send refused for good ends the link"
+        );
+        assert!(
+            matches!(transport.failure(), Some(PosixNetError::Send(_, code)) if code == libc::EACCES),
+            "{:?}",
+            transport.failure()
+        );
     }
 
     /// The NICs `ask` names, each as named, or `None` where it could not say.
@@ -725,7 +777,7 @@ mod tests {
             egress: Some(egress),
             group,
             rx: [0; 64],
-            rx_error: None,
+            failure: None,
         };
         let address = IpAddr::V4(Ipv4Addr::LOCALHOST);
         let host = named(|each| control.interfaces_of(address, each));

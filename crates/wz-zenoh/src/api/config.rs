@@ -206,6 +206,32 @@ impl Config {
     }
 }
 
+/// The door of a test's own handshake offer, which upstream's tests state through a transport
+/// manager's builder (`io/zenoh-transport/src/manager.rs` @
+/// `pub fn resolution(mut self, resolution: Resolution) -> Self {`) and no configuration key.
+#[cfg(all(
+    feature = "internal",
+    feature = "engine-coop",
+    not(feature = "engine-tokio")
+))]
+impl Config {
+    /// Have each link of the session opened with this configuration announce `offer`'s levels on
+    /// its Init in place of the session's own. A second offer replaces the first; the default
+    /// offer states nothing and leaves every Init as it is without one.
+    #[zenoh_macros::internal]
+    pub fn state_handshake_offer(
+        &mut self,
+        offer: wz_session_core::handshake_axes::HandshakeOffer,
+    ) {
+        self.1.handshake_offer = offer;
+    }
+
+    /// The offer [`Self::state_handshake_offer`] stated, the default one where none was.
+    pub(crate) fn handshake_offer(&self) -> wz_session_core::handshake_axes::HandshakeOffer {
+        self.1.handshake_offer
+    }
+}
+
 /// The upstream implementation this API stands in for: a session it opens starts from that
 /// implementation's own behaviour where the build and the configuration state nothing
 /// (`SessionPolicy::of_original`), so a plain build runs as zenoh does.
@@ -291,6 +317,13 @@ pub(crate) struct ExtStatements {
     /// The policies the open's caller states, by the build's table.
     #[cfg(wz_engine)]
     policies: wz_session_core::policy_document::PolicySet,
+    /// The levels the open's caller has each link's InitSyn announce in place of the session's.
+    #[cfg(all(
+        feature = "internal",
+        feature = "engine-coop",
+        not(feature = "engine-tokio")
+    ))]
+    handshake_offer: wz_session_core::handshake_axes::HandshakeOffer,
 }
 
 impl ExtStatements {
