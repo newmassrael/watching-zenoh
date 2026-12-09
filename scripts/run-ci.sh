@@ -4029,6 +4029,11 @@ layer_c0_test_discipline() {
     # The one count of every Python pool's workers, the rule of the Rust tools' wz_corpus::jobs:
     # the selftest's table is that rule's test's. A read of its own variables.
     _runci_leg jobs.selftest -- python3 scripts/lib/jobs.py --selftest
+    # The patch queue over the pinned Zephyr tree (deploy/zephyr-patches): the selftest applies fixture
+    # queues to repositories of its own; the check holds each patch's trailers to the pin and the queue
+    # to the inputs bx builds the workspace from. A text read.
+    _runci_leg zephyr_patch_queue.selftest -- python3 scripts/lib/zephyr_patch_queue.py --selftest
+    _runci_leg zephyr_patch_queue --after zephyr_patch_queue.selftest -- python3 scripts/lib/zephyr_patch_queue.py --check
     # The expected time of the units verify-once --plan prints, by bx's own model of its timings;
     # the selftest is bx's cases of that model, on fixture rows.
     _runci_leg unit_times.selftest -- python3 scripts/lib/unit_times.py --selftest
