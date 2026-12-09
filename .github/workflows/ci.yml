@@ -235,7 +235,9 @@ jobs:
   plan:
     name: what this run reuses (lane reuse plan)
     runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    # In front of every push job, so the push's 60 minutes hold it (soft_job_gate.py, PUSH_TIME):
+    # 8 is what pico-dll-windows's 52 leaves.
+    timeout-minutes: 8
     permissions:
       contents: read
       statuses: write
@@ -2168,9 +2170,13 @@ jobs:
   # those are `package-windows`' own steps, every night.
   pico-dll-windows:
     name: pico DLL packages x64 of host-peer-all, both arms, and zenoh-pico's programs on them (windows-latest)
-    if: (github.event_name != 'workflow_dispatch' || !inputs.night)
+    needs: plan
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'pico-dll-windows') && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: windows-latest
-    timeout-minutes: 60
+    # 52 = the plan's 8 short of the push's 60 (soft_job_gate.py, PUSH_TIME). Of the 393 push runs
+    # read on 2026-12-09, 47 ran this job; the ones that ran it whole took 34.9 to 48.7 minutes
+    # (passes 41.4 and 45.6), so 52 is the longest seen with 3.3 minutes to spare.
+    timeout-minutes: 52
     continue-on-error: true
     steps:
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE

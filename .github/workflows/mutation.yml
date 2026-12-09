@@ -54,7 +54,9 @@ jobs:
   plan:
     name: what this run reuses (lane reuse plan)
     runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    # In front of every push job, so the push's 60 minutes hold it (soft_job_gate.py, PUSH_TIME):
+    # 8 is what pico-dll-windows's 52 leaves.
+    timeout-minutes: 8
     permissions:
       contents: read
       statuses: write

@@ -46,7 +46,8 @@ pass at their K; a unit drawn for the audit that failed under a K held as a pass
 K is distrusted for good and the record exits 1 naming the unit and both runs.
 
     lane_verdicts.py --plan --workflow <file> --out <dir> [--manifest <file>] [--audit] [--rev <rev>]
-                     [--run <id>] [--repo <o/r>] [--apply]
+                     [--run <id>] [--repo <o/r>] [--apply] [--profile]
+                     (--profile: the 40 costliest calls after the plan's seconds by phase)
     lane_verdicts.py --record --run <id> --attempt <n> --plan-file <file> --repo <o/r>
                      [--manifest <file>] --out <file>
     lane_verdicts.py --simulate <base>   what a night of each workflow at HEAD would run had every unit
@@ -58,6 +59,7 @@ K is distrusted for good and the record exits 1 naming the unit and both runs.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import itertools
@@ -68,7 +70,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Callable, NamedTuple
+from typing import Callable, Iterator, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -93,8 +95,6 @@ BOOKKEEPING = {
 #: The jobs that do not wait for the plan, with why; one that checks something always runs.
 UNPLANNED = {
     "ci.yml:nightly-verdict": "a push's bookkeeping, which reads the API and no tree",
-    "ci.yml:pico-dll-windows": "its 60 minutes and a plan's 15 in front of them are over the push's 60 "
-                               "(soft_job_gate.py, PUSH_TIME)",
 }
 #: The cache key prefix of the manifest; each record saves `<prefix><run>-<attempt>`.
 MANIFEST_PREFIX = "lane-verdicts-"
@@ -366,9 +366,11 @@ def _needs(job: dict) -> list[str]:
     return [str(x) for x in ([n] if isinstance(n, str) else n)]
 
 
-def settle(planned: list[Planned], doc: dict) -> tuple[list[Planned], list[str], dict[str, list[dict]]]:
+def settle(planned: list[Planned], doc: dict, idle: frozenset[str] = frozenset()
+           ) -> tuple[list[Planned], list[str], dict[str, list[dict]]]:
     """The plan of one workflow made whole: (each unit's plan, the jobs that run, the instances of
-    each dynamic matrix that run). See the module docstring for the rules."""
+    each dynamic matrix that run). A job of `idle` (one this run's event does not run) never runs.
+    See the module docstring for the rules."""
     jobs = {str(k): v for k, v in (doc.get("jobs") or {}).items()}
     needs = {k: _needs(v) for k, v in jobs.items()}
     needed = {n for k in jobs for n in needs[k]}
@@ -387,7 +389,7 @@ def settle(planned: list[Planned], doc: dict) -> tuple[list[Planned], list[str],
     while changed:
         changed = False
         for job in jobs:
-            if job in run or job == PLAN_JOB:
+            if job in run or job == PLAN_JOB or job in idle:
                 continue
             rows = by_job.get(job)
             if rows is None:
@@ -400,7 +402,7 @@ def settle(planned: list[Planned], doc: dict) -> tuple[list[Planned], list[str],
                 changed = True
         for job in list(run):
             for n in needs[job]:
-                if n != PLAN_JOB and n not in run:
+                if n != PLAN_JOB and n not in run and n not in idle:
                     run.add(n)
                     changed = True
     for job in run:
@@ -573,12 +575,29 @@ def own_image() -> dict | None:
     return {"series": series, "version": version} if series and version else None
 
 
-def keyer(root: Path, rev: str, images: dict[str, dict], uses: dict[str, str], context: dict) -> KeyOf:
+#: Where a plan's seconds went, by phase (`cmd_plan` prints it).
+SPENT: dict[str, float] = {}
+
+
+@contextlib.contextmanager
+def _phase(name: str) -> Iterator[None]:
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        SPENT[name] = SPENT.get(name, 0.0) + time.monotonic() - started
+
+
+def keyer(root: Path, rev: str, images: dict[str, dict], uses: dict[str, str], context: dict,
+          wanted: set[str]) -> KeyOf:
+    """`KeyOf` at `rev`: `wanted` names the lanes whose steps it keys, the only ones analysed."""
     import lane_digest
     import runci_plan
 
-    lanes = {u["id"]: u for u in lane_digest.lanes(root, rev)}
-    tree = tree_digest(git(root, "ls-tree", "-r", rev))
+    with _phase("lanes"):
+        lanes = {u["id"]: u for u in lane_digest.lanes(root, rev, only=wanted)} if wanted else {}
+    with _phase("tree"):
+        tree = tree_digest(git(root, "ls-tree", "-r", rev))
 
     def reader(channel: str | None) -> dict:
         # A hosted runner's machine is its image, which the key holds; a probe of this one is not it.
@@ -601,7 +620,8 @@ def keyer(root: Path, rev: str, images: dict[str, dict], uses: dict[str, str], c
             return None, None, "its lane is opaque (its record reads the whole tree)"
         if any(lanes[u].get("class") == "S" for u in ran):
             return None, None, "its lane is of class S"
-        d = joint_digest([(u, lane_digest.digest(root, rev, u, env_reader=reader)) for u in ran])
+        with _phase("digests"):
+            d = joint_digest([(u, lane_digest.digest(root, rev, u, env_reader=reader)) for u in ran])
         return d, hosted_key(d, unit, image, uses, context), ""
     return key_of
 
@@ -619,9 +639,10 @@ def parts_reader(root: Path, rev: str) -> Callable[[dict, str], list[str] | None
         for lane, (part_key, _) in runci_plan.PARTED_LANES.items():
             m = MATRIX_REF.fullmatch(str(env.get(part_key, "")).strip())
             if m and m.group(1) == key:
-                if not cache:
-                    cache["*"] = [u["id"] for u in lane_digest.lanes(root, rev)]
-                return [u.split(":", 1)[1] for u in cache["*"] if u.startswith(lane + ":")]
+                if lane not in cache:
+                    with _phase("parts"):
+                        cache[lane] = [u["id"] for u in lane_digest.lanes(root, rev, only={lane})]
+                return [u.split(":", 1)[1] for u in cache[lane] if u.startswith(lane + ":")]
         return None
     return parts
 
@@ -642,13 +663,34 @@ def _summary(lines: list[str]) -> None:
             fh.write("\n".join(lines) + "\n")
 
 
+def on_event(job: dict, context: dict) -> bool:
+    """Whether a job's `if` lets it run on a run of `context`, as far as its cadence says: a job
+    of the night (`NIGHT_RUN`) runs only on a dispatched night, one of the push (`PUSH_RUN`) on
+    every other run; any other job is left to its `if`."""
+    cond = str(job.get("if") or "")
+    night = (context.get("event") == "workflow_dispatch"
+             and str((context.get("inputs") or {}).get("night", "")).lower() == "true")
+    if NIGHT_RUN in cond:
+        return night
+    if PUSH_RUN in cond:
+        return not night
+    return True
+
+
 def make_plan(workflow: str, doc: dict, manifest: Manifest, audit_day: str | None, rev: str,
               images: dict[str, dict], context: dict, uses: dict[str, str] | None = None
               ) -> tuple[list[Planned], list[str], dict, dict]:
-    found = units(workflow, doc, parts_reader(ROOT, rev))
-    uses = resolve_uses(found, ROOT, rev) if uses is None else uses
-    planned = decide(found, keyer(ROOT, rev, images, uses, context), manifest, audit_day)
-    planned, jobs, matrices = settle(planned, doc)
+    """The plan of one run: only the units of the jobs its event runs are keyed, and only their
+    lanes analysed."""
+    idle = frozenset(str(j) for j, v in (doc.get("jobs") or {}).items()
+                     if str(j) != PLAN_JOB and not on_event(v or {}, context))
+    with _phase("units"):
+        found = [u for u in units(workflow, doc, parts_reader(ROOT, rev)) if u.job not in idle]
+    with _phase("uses"):
+        uses = resolve_uses(found, ROOT, rev) if uses is None else uses
+    wanted = {u.lane for u in found if u.lane and not u.unkeyed}
+    planned = decide(found, keyer(ROOT, rev, images, uses, context, wanted), manifest, audit_day)
+    planned, jobs, matrices = settle(planned, doc, idle)
     return planned, jobs, matrices, uses
 
 
@@ -680,6 +722,8 @@ def cmd_plan(workflow: str, out: Path, manifest_path: str | None, audit: bool, r
         except Exception:  # noqa: BLE001 -- then a dynamic matrix has no row, and its job fails
             pass
     spent = time.monotonic() - started
+    phases = ", ".join(f"{k} {v:.1f}" for k, v in SPENT.items())
+    import_report = sys.modules.get("lane_digest")
     doc_out = plan_doc(planned, workflow, run, commit, images, uses, context, jobs, matrices, failed)
     doc_out["seconds"] = round(spent, 1)
     out.mkdir(parents=True, exist_ok=True)
@@ -692,6 +736,9 @@ def cmd_plan(workflow: str, out: Path, manifest_path: str | None, audit: bool, r
             f"keyed, {len(reused)} reused, {sum(1 for p in planned if p.audit)} drawn for the audit; "
             f"{len(jobs)} of {len(every)} job(s) run; the plan took {spent:.1f} s")
     lines = [head] if not failed else [f"lane-verdicts: the plan failed ({failed}): every job runs", head]
+    lines.append(f"lane-verdicts: seconds by phase: {phases or 'none'}")
+    if import_report is not None:
+        lines.append(import_report.report())
     print("\n".join(lines))
     why: dict[str, int] = {}
     for p in planned:
@@ -841,39 +888,73 @@ def night_jobs(workflow: str, doc: dict) -> list[str]:
 def cmd_simulate(bases: str, head: str) -> int:
     """What the next night of each workflow runs at `head` had every unit passed at its base, with
     the image and the actions held: (jobs that run, the night's jobs) and (runners, the night's
-    runners). `bases` is one commit for every workflow or `<workflow>=<commit>,...`."""
+    runners). `bases` is one commit for every workflow or `<workflow>=<commit>,...`.
+
+    No tree but `head` is planned: a base's own plan was its run's, made by its own planner, and a
+    planner of another tree may refuse it. A lane step passed at its base when each unit of
+    `head`'s that it runs has the same digest there, read as the landing queue compares two trees
+    (`lane_digest.digest` of the base with `head`'s declaration); a unit the base cannot be read
+    for moved. A job unit passed when the tree but the ledger is the same."""
+    import lane_digest
+    import runci_plan
+
     docs = load_docs(ROOT)
     pairs = dict(p.split("=", 1) for p in bases.split(",")) if "=" in bases else dict.fromkeys(WORKFLOWS, bases)
+    head = git(ROOT, "rev-parse", head).strip()
+    head_tree = tree_digest(git(ROOT, "ls-tree", "-r", head))
     total = [0, 0, 0, 0]
+
+    def reader(channel: str | None) -> dict:
+        return {"channel": str(channel)}
+
+    def moved(base: str, unit: str) -> bool:
+        try:
+            before = lane_digest.digest(ROOT, base, unit, env_reader=reader, decls_from=head)
+        except lane_digest.DigestError:
+            return True
+        return before != lane_digest.digest(ROOT, head, unit, env_reader=reader)
+
     for wf in WORKFLOWS:
         doc = docs.get(wf)
         base = pairs.get(wf)
         if not doc or not base:
             continue
+        base = git(ROOT, "rev-parse", base).strip()
         night = night_jobs(wf, doc)
-        found = units(wf, doc, parts_reader(ROOT, head))
+        parts = parts_reader(ROOT, head)
+        found = units(wf, doc, parts)
         images = {u.runs_on: {"label": u.runs_on, "series": "held", "version": "held"} for u in found}
         held_uses = {u: u for unit in found for u in unit.uses}
         context = run_context("workflow_dispatch", {"night": "True"} if wf == "ci.yml" else {})
         started = time.monotonic()
-        before, _, _, _ = make_plan(wf, doc, Manifest({}, frozenset()), None, base, images, context, held_uses)
-        manifest = Manifest({p.key: {"run": "base", "commit": base} for p in before if p.key}, frozenset())
-        planned, jobs, matrices, _ = make_plan(wf, doc, manifest, None, head, images, context, held_uses)
+        before, _, _, _ = make_plan(wf, doc, Manifest({}, frozenset()), None, head, images, context, held_uses)
+        wanted = {p.unit.lane for p in before if p.key and p.unit.lane}
+        lanes = {u["id"]: u for u in lane_digest.lanes(ROOT, head, only=wanted)} if wanted else {}
+        same_tree = tree_digest(git(ROOT, "ls-tree", "-r", base)) == head_tree
+        held: dict[str, dict] = {}
+        for p in before:
+            if not p.key:
+                continue
+            ran = units_of(p.unit, lanes, runci_plan.PARTED_LANES) if p.unit.lane else []
+            if (not any(moved(base, u) for u in ran)) if p.unit.lane else same_tree:
+                held[p.key] = {"run": "base", "commit": base}
+        planned, jobs, matrices, _ = make_plan(wf, doc, Manifest(held, frozenset()), None, head, images, context,
+                                               held_uses)
         spent = time.monotonic() - started
-        ran = [j for j in jobs if j in night]
-        runners_all = sum(len(instances((doc["jobs"][j]), lambda job, key: ["*"])[0]) or 1 for j in night)
+        ran_jobs = [j for j in jobs if j in night]
+        runners_all = sum(len(instances(doc["jobs"][j], parts)[0]) or 1 for j in night)
         runners = 0
-        for j in ran:
-            rows = instances(doc["jobs"][j], lambda job, key: ["*"])[0]
+        for j in ran_jobs:
+            rows = instances(doc["jobs"][j], parts)[0]
             runners += len(matrices[j]) if j in matrices else (len(rows) or 1)
         keyed = sum(1 for p in planned if p.key)
         reused = sum(1 for p in planned if p.reused)
-        print(f"{wf}: {len(ran)} of {len(night)} job(s), {runners} of {runners_all} runner(s); units "
-              f"{reused} reused of {keyed} keyed of {len(planned)}; two plans {spent:.0f} s")
-        for p in planned:
-            if not p.key:
-                print(f"    always runs {p.unit.id}: {p.why}")
-        total = [total[0] + len(ran), total[1] + len(night), total[2] + runners, total[3] + runners_all]
+        print(f"{wf}: {len(ran_jobs)} of {len(night)} job(s), {runners} of {runners_all} runner(s); units "
+              f"{reused} reused of {keyed} keyed of {len(planned)}; {spent:.0f} s")
+        for j in ran_jobs:
+            why = sorted({p.why for p in planned if p.unit.job == j and not p.reused})
+            print(f"    runs {j}: {'; '.join(why)}")
+        total = [total[0] + len(ran_jobs), total[1] + len(night), total[2] + runners, total[3] + runners_all]
     print(f"all four: {total[0]} of {total[1]} job(s), {total[2]} of {total[3]} runner(s)")
     return 0
 
@@ -997,6 +1078,15 @@ def selftest() -> int:
     check("a static matrix runs whole; a dynamic one runs only the parts not reused",
           not sp["b/Z/1"].reused and matrices == {"d": ["q"]} and sp["d/D/p"].reused is not None, matrices)
     check("a job a running job needs runs, and runs whole", jobs == ["b", "c", "d"] and sp["c/C"].reused is None, jobs)
+    night_job, push_job = {"if": NIGHT_RUN}, {"if": f"${{{{ !cancelled() && {PUSH_RUN} }}}}"}
+    push, dispatched = run_context("push", {}), run_context("workflow_dispatch", {"night": True})
+    # Red if a run keys the units of jobs its event skips, or skips those it runs.
+    check("a night job runs on a dispatched night alone, a push job on every other run, any other on both",
+          [on_event(j, c) for c in (push, dispatched) for j in (night_job, push_job, {})]
+          == [False, True, True, True, False, True])
+    _, idle_jobs, _ = settle(decide(found, key_of, Manifest({}, frozenset()), None), doc, frozenset({"b", "c"}))
+    check("a job the run's event skips never runs, nor is pulled in by a job that needs it",
+          "b" not in idle_jobs and "c" not in idle_jobs and "a" in idle_jobs, idle_jobs)
     drawn = [d for d in (f"2026-12-{n:02d}" for n in range(1, 29)) if audited(keys["a/X"], d)]
     check("the audit draws a key on some nights and not on all", 0 < len(drawn) < 28, drawn)
     audit_plan = decide(found, key_of, everything, drawn[0] if drawn else "none")
@@ -1102,7 +1192,7 @@ def main(argv: list[str]) -> int:
         return selftest()
     if argv == ["--check"]:
         return cmd_check()
-    flags = ("--plan", "--record", "--audit", "--apply")
+    flags = ("--plan", "--record", "--audit", "--apply", "--profile")
     valued = ("--workflow", "--out", "--manifest", "--run", "--repo", "--attempt", "--plan-file", "--rev",
               "--simulate")
     opts: dict[str, str] = {}
@@ -1121,8 +1211,19 @@ def main(argv: list[str]) -> int:
         if "--simulate" in opts and set(opts) <= {"--simulate", "--rev"}:
             return cmd_simulate(opts["--simulate"], opts.get("--rev", "HEAD"))
         if "--plan" in opts and "--out" in opts and opts.get("--workflow") in WORKFLOWS:
-            return cmd_plan(opts["--workflow"], Path(opts["--out"]), opts.get("--manifest"), "--audit" in opts,
-                            opts.get("--rev", "HEAD"), opts.get("--run", ""), opts.get("--repo"), "--apply" in opts)
+            def plan() -> int:
+                return cmd_plan(opts["--workflow"], Path(opts["--out"]), opts.get("--manifest"), "--audit" in opts,
+                                opts.get("--rev", "HEAD"), opts.get("--run", ""), opts.get("--repo"),
+                                "--apply" in opts)
+            if "--profile" not in opts:
+                return plan()
+            import cProfile
+            import pstats
+
+            profile = cProfile.Profile()
+            rc = profile.runcall(plan)
+            pstats.Stats(profile, stream=sys.stdout).sort_stats("cumulative").print_stats(40)
+            return rc
         if "--record" in opts and all(k in opts for k in ("--run", "--attempt", "--plan-file", "--repo", "--out")):
             return cmd_record(opts["--repo"], opts["--run"], int(opts["--attempt"]), Path(opts["--plan-file"]),
                               opts.get("--manifest"), Path(opts["--out"]))

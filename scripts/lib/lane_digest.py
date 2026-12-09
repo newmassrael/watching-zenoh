@@ -6,7 +6,7 @@
 ## Interface (fixed: the receipt store and `scripts/verify-once.sh`, stages M2 and M3, call these
 ## names with these signatures; a change of meaning is a new SCHEMA word)
 
-    lanes(root, rev, *, tables=None, decls_from=None, judged=True) -> list[dict]
+    lanes(root, rev, *, tables=None, decls_from=None, judged=True, only=None) -> list[dict]
         G(t) for the tree of `rev`: one dict per unit `bx --checks ci` runs, in the dispatch table's
         order: {"id": the unit's name ("C1nh", "Qzk:<part>"), "lane": the dispatch id, "part": the
         part or None, "class": "D" | "E" | "S", "tier": "presubmit" | "postsubmit" | "" (none
@@ -4353,13 +4353,16 @@ def own_parting(text: str, parted: dict[str, tuple[str, list[str]]]) -> dict[str
 
 
 def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str | None = None,
-          judged: bool = True) -> list[dict]:
+          judged: bool = True, only: set[str] | None = None) -> list[dict]:
     """G(rev): one entry per unit of the planner. `judged` is the tree a verdict is asked of: the
     planner refuses it when a parted lane's function never reads its key, since every part's unit
     would run the whole lane. A tree only compared with it (a base) was planned by its own
     script, so a lane that script does not part (`own_parting`) is one unit there, the bare lane
-    id, and every part of it at the judged tree differs from it."""
+    id, and every part of it at the judged tree differs from it. `only` names the lanes asked
+    for: the units of any other lane are neither analysed nor returned."""
     ctx, units = _planned(root, rev, tables=tables, decls_from=decls_from, judged=judged)
+    if only is not None:
+        units = [u for u in units if _split_id(u["name"])[0] in only]
     analyse_all(ctx, [_split_id(u["name"]) for u in units])
     out: list[dict] = []
     for u in units:
@@ -5379,6 +5382,10 @@ def selftest() -> int:
         # module G's script imports and never calls makes G opaque (`_lib_reached`).
         expect("only the lane whose shell call's packages are computed is opaque",
                [u["id"] for u in got if u["opaque"]] == ["O"], got)
+        # Red if a lane not asked for is returned, or one asked for reads otherwise than whole.
+        asked = lanes(root, first, tables=tables, only={"G", "W"})
+        expect("lanes asked for by name are those lanes alone, as the whole plan reads them",
+               asked == [u for u in got if u["id"] in ("G", "W")], asked)
         ctx0 = context(root, first)
         computed_p = analyse(ctx0, "P")
         # Red if an argv list whose package is computed builds less than every package of every
