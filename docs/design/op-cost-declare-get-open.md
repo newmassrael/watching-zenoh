@@ -377,26 +377,42 @@ Self instructions of a get's request, `9e3dd95d61` (the trait-object adapter's o
 | the encode's frame (`store_tx` 66, `write_parts_in` 58) and the frame header's number (`write_vle_u64` 27) | ~150 | as now: the work zenoh-pico does too |
 | the face's lend of its wire (`lend_on`, `lend_wire`, `LendInto`, `send_to`) | ~240 | the engine's, the host CPU lane's (`put_on_faces`, its closures) |
 
-The place's `push_within` and the dispatch carry no line tables in the measured build, so which of
-their reads costs what is measured on a build with line tables before the step that removes them.
+The place's `push_within`, the dispatch and the route's write show no file and no object in a run
+with line tables (`CARGO_PROFILE_CAPI_NOSTD_DEBUG=line-tables-only`), while functions of the same
+crate (`HeldReply::fill`, `read_response`) do. No crate's debug setting differs: these functions
+are the ones the run-text link script lays into `.text.run` ahead of `.text`
+(`crates/.cargo/capi-run-text.toml`, `wz-capi-pico/link/run-text.ld`), and callgrind maps that
+section to no object, so it reads no line table for them. A line-level attribution of them needs a
+measuring build linked without that script; step 1 is decided from the code.
 
 ### 12.3 The record and its contract
 
-The link's send record (`TxLimits` now holds the budget and the ring of each class) holds besides:
-whether the link carries priorities (the conduit a message of a priority rides), whether it is lean,
-the reassembly bound, the waits of a droppable and of a blocking message, and each class's frame
-header (flags, and the QoS extension of each conduit). It is settled where `TxLimits` is, at the
-link's establishment (`settle_tx_limits`), read only behind the data-send gate, and withdrawn with
-it at a reopen; a link that a set of links routes a conduit to settles its own. A message reads the
-record once, before its conduit's lock; a record withdrawn between the gate and the read is the
-gate's refusal, as a `None` of `TxLimits` is now.
+The link's send record is `TxLimits`'s word of each class, which held the budget and the ring and
+now holds the transport modes the handshake negotiated beside them: whether the link's frames carry
+their priority (the conduit a message of a priority rides) and whether its messages leave lean. A
+send read both off the session's facts, each a hold of the facts' lock, on every message; it reads
+them now in the one load of the word that answers the gate (`SendTerms`). The word is settled
+where it was, at the link's establishment (`settle_tx_limits`), read only behind the data-send
+gate, and withdrawn with it at a reopen; a word withdrawn between the gate and the read is the
+gate's refusal. Every writer of a mode (the offer, the merge of the peer's, the cookie's restore)
+writes the settled word after the facts (`restate_send_modes`), so the copy never differs from
+what it was taken from; an unsettled word stays unsettled and takes the modes when it settles.
+
+What the record does not take, and why:
+
+- the reassembly bound: its owner sets it at any time, and it is one atomic load already;
+- the waits of a droppable and of a blocking message: the session's parameters, which do not move,
+  read in place;
+- the place's budget, ring and frame size, which the route's write sets on the place each message:
+  stores of values the send holds in registers by then, so a record read in their place removes no
+  work.
 
 ### 12.4 Steps and what each is measured by
 
 Each a commit, measured with `put`, `get` and `declare-qbl` on the host against the tip before it,
 and the shipped library's text; one that does not lower the instructions is reverted.
 
-1. The send record settled at establishment and read once a message, the place's terms set with it.
+1. The send record settled at establishment carries the negotiated modes, read in the gate's load.
 2. The room and the slot asked as one reservation, and the batch's hand-over as one call.
 3. The ring's holds of a frame that leads, as few as its reservation and its hand-back need.
 

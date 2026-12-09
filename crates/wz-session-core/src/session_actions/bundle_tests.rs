@@ -1257,6 +1257,31 @@ fn an_established_links_close_waits_the_keep_alive_interval() {
     );
 }
 
+/// A QoS outcome written once the link's send terms are settled reaches them: a send clamps its
+/// priority by the terms and does not read the session's facts. Turned red by a writer of the
+/// outcome that leaves the settled terms as they were (`SessionLinkActions::restate_send_modes`
+/// not called from `negotiate_qos_against_peer`).
+#[cfg(all(feature = "transport-qos", wz_data_send))]
+#[test]
+fn a_qos_outcome_written_after_establishment_reaches_the_send_terms() {
+    let (actions, _link) = bundle();
+    assert!(actions.set_qos_offer(true), "CONTROL: the offer applies");
+    actions.enter_established();
+    let control = || {
+        actions
+            .send_terms_for(Reliability::Reliable)
+            .expect("the terms are settled at establishment")
+            .conduit(crate::qos::Priority::Control)
+    };
+    assert_eq!(
+        control(),
+        crate::qos::Priority::Control,
+        "CONTROL: a link that negotiated QoS keeps the priority"
+    );
+    actions.negotiate_qos_against_peer(false);
+    assert_eq!(control(), crate::qos::Priority::DEFAULT);
+}
+
 /// The Close frames `link` was handed.
 #[cfg(feature = "codec-close")]
 fn closes_written(link: &CountingLink) -> usize {
