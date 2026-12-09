@@ -1100,8 +1100,9 @@ mod tests {
     #[test]
     fn a_groups_counts_keep_the_width_of_what_they_count() {
         let counts = crate::group_drive::GroupTxCounts::<Rt>::default();
+        let kept = Priority::NUM + 3 + usize::from(cfg!(feature = "link-loss-count"));
         assert!(
-            core::mem::size_of_val(&counts) <= (Priority::NUM + 3) * core::mem::size_of::<u32>(),
+            core::mem::size_of_val(&counts) <= kept * core::mem::size_of::<u32>(),
             "a u32 for each count and the flags"
         );
         counts.count_drop(Priority::DEFAULT);
@@ -1127,6 +1128,41 @@ mod tests {
         assert_eq!(push_put(stage, "third"), PushOutcome::Pushed);
         assert_eq!(taken(&wire), ["join", "first", "third"]);
         assert_eq!(stage.lost(), 1);
+    }
+
+    /// Each message the group accepted and did not put on the wire is lost once: the message of a
+    /// datagram the stack failed, and one dropped before a frame took it, while the datagrams the
+    /// stack failed are counted apart. The CONTROL is the put the socket took, which loses none.
+    /// Turned red by a datagram whose messages the send place does not tell
+    /// (`TxWire::lost_messages`), or a sum that leaves out the drops
+    /// (`GroupTxCounts::messages_lost_this_life`).
+    #[cfg(feature = "link-loss-count")]
+    #[test]
+    fn lost_messages_of_a_group_are_each_message_its_link_did_not_carry() {
+        let wire = wire(8);
+        let stage_placed = joined(&wire, &SessionLimits::defaults());
+        let stage = &stage_placed.core;
+        assert_eq!(push_put(stage, "first"), PushOutcome::Pushed);
+        assert_eq!(
+            stage.counts().messages_lost_this_life(),
+            0,
+            "CONTROL: the socket took it"
+        );
+        wire.borrow_mut().fail = true;
+        assert_eq!(push_put(stage, "second"), PushOutcome::Pushed);
+        assert_eq!(
+            (stage.lost(), stage.counts().messages_lost_this_life()),
+            (1, 1),
+            "one datagram failed, holding one message"
+        );
+        wire.borrow_mut().fail = false;
+        stage.counts().count_drop(Priority::DEFAULT);
+        assert_eq!(push_put(stage, "third"), PushOutcome::Pushed);
+        assert_eq!(
+            stage.counts().messages_lost_this_life(),
+            2,
+            "the dropped message too, and nothing for the one taken"
+        );
     }
 
     /// A transport whose session ended carries nothing sent on it from then, though the half that

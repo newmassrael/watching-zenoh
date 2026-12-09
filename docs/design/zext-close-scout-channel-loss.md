@@ -1,6 +1,6 @@
-# zext: a close that can be finished, scouting in lent memory, a byte bound on channels, and messages lost before the wire
+# zext: six mechanisms at the edges of a session's life and its send and receive paths
 
-Four problems a program meets at the edges of a session's life and of its receive and send
+Six problems a program meets at the edges of a session's life and of its receive and send
 paths, each fixed here by one general mechanism of wz's, in wz's own words, beside the upstream
 surface it extends. Every mechanism is opt-in: a program that does not ask for it gets the
 behaviour of the preset it builds (zenoh-pico's for the pico preset, zenoh-c's for the c preset),
@@ -74,8 +74,10 @@ claimed by one window at a time (`crates/wz-capi-pico/src/scout.rs` @
 limits (`docs/design/scouting-one-window.md`, 3.3). That memory is never the program's: a static
 image that scouts once carries it for its whole life.
 
-**The mechanism.** A door that runs one scout over a table and a buffer the program lends for the
-call, behind a new capability (off by default and in every preset):
+**The mechanism.** The window runs over a table and a buffer it is lent for one scout, and the
+static table and buffer are removed: lent memory is the only way a scout gets its memory, so no
+image carries the scout's memory past a scout. A new door lets the program lend it, behind a new
+capability (off by default and in every preset):
 
 ```c
 z_result_t zext_scout_storage_size(const z_loaned_config_t *config, size_t *out);
@@ -85,9 +87,12 @@ z_result_t zext_scout_in(z_moved_config_t *config, z_moved_closure_hello_t *call
 
 `zext_scout_in` is `z_scout` with the window's table and buffer laid in `storage` (16-byte
 aligned, at least what `zext_scout_storage_size` answers for that config's limits): when it
-returns, nothing of the scout is held and the storage is the program's again. Two scouts that lend
-two storages do not wait for each other, where two `z_scout` calls share the one static table.
-A static image whose program calls `zext_scout_in` and never `z_scout` links no static table.
+returns, nothing of the scout is held and the storage is the program's again. `z_scout` keeps its
+signature and lends the same window storage it takes for the call alone: from the heap where the
+build has one, as zenoh-pico keeps its Hellos there, and from its own frame where the build has
+none, a frame the stack-bound rows then carry. The claim that let one window at a time hold the
+static table goes with it: two scouts on two threads hold two storages and do not wait for each
+other, and a scout asked from a scout's callback is no longer refused for want of the table.
 
 **The product's part.** A product that hands discovery a memory block from its own memory plan
 and later asks for it back lends that block to `zext_scout_in` for each scout; its "give back"
@@ -98,10 +103,10 @@ step is then a check that no scout of its own runs, and its pool layout stays in
   peers, writes nothing outside `storage`, and holds nothing after it returns (the storage
   zeroed by the test and scouted again gives the same result; a second scout on another thread
   with its own storage does not wait).
-- Memory held after discovery: 0 B of the program's and 0 B of the library's, against the
-  10,840 B the static window holds for the life of the image.
-- The image's `.bss` of a static MCU program that calls only `zext_scout_in`, against one that
-  calls `z_scout` (read from the image, not estimated).
+- The image's `.bss` before and after, read from the size ledger's rows of the pico and MCU
+  builds (the static window is 10,840 B on the default limits today); the frame `z_scout` takes
+  in a build with no heap, read from the stack-bound rows. Neither number is stated before the
+  rows are read.
 
 ## 3. A byte bound on a channel
 
@@ -137,12 +142,13 @@ channels with `max_bytes` and its own routing table; its names and limits stay i
 - Threads the receive path needs: the program's workers only, no thread of the library's per
   link; copies of a sample's payload between the wire and the worker: counted in the test.
 
-## 4. Messages lost before the wire, per link, per life of the link
+## 4. Messages lost before the wire, per link life, and links lost
 
 **The problem.** A program wants to know how many of the messages it handed the session were
 dropped on its own side before reaching the wire (a write that failed, a batch that could not be
 sent), for every link the session sends on, group links included, and to tell the count of a link
-that came back from the count of the link it replaced.
+that came back from the count of the link it replaced; and how many links the session lost since
+it started, including those lost before it was listening.
 
 **Upstream.** zenoh counts network messages dropped for congestion per transport and per link
 (`commons/zenoh-stats/src/stats.rs` @ `incr_counters("tx_n_dropped", count);`), behind its stats
@@ -154,39 +160,109 @@ across a reconnect, read for unicast links only: a group's member reads
 `ZEXT_LINK_LOST_FRAMES_UNREAD` (`crates/wz-capi-core/include/zext/links.h` @
 `/* lost_frames of a link whose count the session could not read: a group's`).
 
-**The mechanism.** Two members appended to `zext_link_facts_t` and to `zext_session_links_t`:
+**The mechanism.** One member appended to `zext_link_facts_t` and two to
+`zext_session_links_t`:
 
-- `lost_messages`: the network messages in the frames the link did not write, counted where a
-  frame is counted lost, from the number of messages the frame's batch held. The summary sums it
-  over every link the session sends on, its groups' links included, saturating.
-- `incarnation` (facts only): how many times the link at this place was made again (0 for its
-  first life); `lost_messages` counts the current life and restarts at 0 when it moves, while
-  `lost_frames` keeps its meaning (all lives), so a program compiled before either reads what it
-  read.
+- `messages_lost_this_life` (both): the network messages the session accepted for the link and
+  did not put on the wire during the link's current life, for any cause on its own side: a frame
+  the link did not write counts every message it held, a batch the send place gave up counts every
+  message in it, a message dropped for want of room before it entered a frame counts one, and a
+  message sent in fragments counts once, at the first of its fragments lost. The summary sums it
+  over every link the session sends on, its groups' links included, saturating. `lost_frames`
+  keeps its meaning, so a program compiled before either member reads what it read.
+- `links_lost` (summary only): the unicast links of the session that went since it opened, each
+  departure counted (a link that comes back and goes again counts again), saturating. Its scope is
+  the session's, not a link's: no link's life resets it. It is counted where the engine records a
+  departure, whether or not a listener is declared, so a link lost before the program declared
+  its listener is counted too.
+  It is an operating observation, not a test's verdict: a test judges link lives by a harness
+  that causes them and watches them, and a product that wants a count from its own start
+  subtracts the value it read then.
 
-A group's member reports its group's link: `lost_messages` of the link that sends the group's
-frames, and the summary counts that link once however many members it has.
+A link's life is the time from its placing to its departure. On the cooperative engine every link
+the session dials or accepts gets its own transmit half when it is placed, so a link that comes
+back starts at 0 and is told to the program as a new link (its link event); on the tokio engine a
+reconnect places the next link under the same half, and the count is zeroed where it is placed.
+A program that reads the summary alone sees `links_lost` move whenever a life ends, which is
+what tells it that a link's count started again; no life number is added.
+
+The name says what differs from upstream's `tx_n_dropped`, which counts messages dropped for
+congestion over the transport's whole life: these are messages, of the link's current life, lost
+for any cause on the session's own side. A group's member reports its group's link: the count of
+the link that sends the group's frames, and the summary counts that link once however many
+members it has. Upstream counts no lost link: its link events listener
+(`zenoh/src/api/info.rs` @ `pub fn link_events_listener(&self) -> LinkEventsListenerBuilder<'_, DefaultHandler> {`,
+unstable) tells each link that goes to a listener declared before it went, and keeps no count; so
+does wz's (`zext_declare_link_events_listener`), which also takes a listener place.
 
 **The product's part.** A product that reports a single number of lost messages for its whole
-application reads the summary's `lost_messages`; the name of its call and its error codes stay in
+application reads the summary's `messages_lost_this_life`, and one that reports the links it lost reads
+`links_lost`; the names of its calls and its error codes stay in
 its repository.
 
 **Measured by.**
 - A named test per rule: a frame of n messages dropped by the link's writer moves
-  `lost_messages` by n and `lost_frames` by 1; a link made again moves `incarnation` and
-  restarts `lost_messages`; a frame dropped on a group's link is counted in the summary once; a
+  `messages_lost_this_life` by n and `lost_frames` by 1; a chain of fragments lost whole moves it
+  by 1; a link placed again restarts it; a link that goes moves `links_lost` by 1 with no
+  listener declared, and again when it comes back and goes again; a frame dropped on a group's link is counted in the summary once; a
   program's struct that ends before the new members is written no further than it did.
 - What reading the counts costs: one walk of the session's links under the lock the walk already
   takes, no lock per link, against a design that pins each transport to read it.
 
-## 5. Steps
+## 5. A start in two steps
+
+**The problem.** A program wants everything a session needs fixed, and every watch it keeps
+armed, before any socket opens, so that nothing that arrives as a link comes up is missed and a
+start that cannot get its memory fails before it touches the network.
+
+**Upstream.** An open is one step: `zenoh::open` (`zenoh/src/api/session.rs` @
+`pub fn open<TryIntoConfig>(config: TryIntoConfig) -> OpenBuilder<TryIntoConfig>`) makes the
+session and starts its links together, and zenoh-pico's `z_open` does the same. A subscriber
+declared after the open misses what its peer sent while the program was declaring it. wz's
+`zext_open` declares the entities of an array before any link opens
+(`crates/wz-capi-core/include/zext/session.h` @ `/* What zext_open adds to z_open, sized by the program:`),
+but only the kinds that array names (subscribers, queryables, publishers, tokens): a link events
+listener, a liveliness subscriber or a matching listener cannot be armed before the links open.
+
+**The mechanism.** One member appended to `zext_open_options_t`: `start`,
+`ZEXT_OPEN_START_NOW` (0, today's) or `ZEXT_OPEN_START_LATER`. With `LATER`, `zext_open` makes
+the session, takes its memory and declares its array, and opens no link and no socket: the
+session is prepared. Every declare function works on a prepared session as on an open one,
+listeners and watches included; nothing is sent, a put reaches no one, a get ends at once with
+its final. A new door starts it:
+
+```c
+z_result_t zext_session_start(const z_loaned_session_t *session);
+```
+
+which opens the session's links as `z_open` would have, each link's first telling of the
+session's declarations carrying all of them. A second start answers that it started; a close of a
+prepared session closes it with nothing sent. A program that never asks for `LATER` has the one
+step it has now.
+
+**The product's part.** A product whose own start fixes a memory plan and its geometry first,
+then arms its arrival watches, then opens, maps the first step onto `zext_open` with `LATER` and
+its own declarations, and the second onto `zext_session_start`; its plan's validation and names
+stay in its repository.
+
+**Measured by.**
+- A named test: a link events listener and a subscriber declared between `zext_open` with
+  `LATER` and `zext_session_start` are told the first link's arrival and receive the first sample
+  the peer sends as the link comes up; no byte leaves the session before the start (counted at
+  the socket); a start refused for want of memory or a refused declaration has opened no socket.
+- What arrives unseen between the open and the last declaration: nothing, by the order the doors
+  impose, against what one-step open loses in that interval (counted in the test with the
+  one-step open as the control).
+
+## 6. Steps
 
 | step | what | where |
 |---|---|---|
 | 1 | this note | `docs/design` |
-| 2 | messages lost before the wire (section 4) | `wz-session-core` (the count), `wz-capi-pico` and `wz-capi-core` (the facts, the header), the ABI register |
+| 2 | messages lost before the wire, links lost (section 4) | `wz-session-core` (the count), `wz-capi-pico` and `wz-capi-core` (the facts, the header), the ABI register |
 | 3 | a close that can be finished (section 1) | `wz-capi-pico` (`zext_close`, the code), `wz-capi-core` (the header), the ABI register |
 | 4 | a byte bound on a channel (section 3) | `wz-capi-pico` (the channels), `wz-capi-core` (the header), the ABI register |
-| 5 | scouting in lent memory (section 2) | `wz-session-core` (the window over lent parts), `wz-capi-pico` (the door), the capability, the ABI register |
+| 5 | scouting in lent memory (section 2) | `wz-session-core` (the window over lent parts), `wz-capi-pico` (the door, the static window removed), the capability, the ABI register |
+| 6 | a start in two steps (section 5) | `wz-capi-coop` (the prepared session), `wz-capi-pico` (`zext_open`, the door), `wz-capi-core` (the header), the ABI register |
 
 Each step lands with its named tests, each of which turns red when its rule's line is undone.

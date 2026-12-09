@@ -1717,9 +1717,12 @@ link-quic-datagram = []
 # link that it did not write (`transport_tx::LinkTx::lost_frames`): each write its driver answered
 # dropped, whatever the cause, and each frame a lend-only send gave up after it was encoded for the
 # link. A send the session refused before it handed a frame over is its sender's error and the
-# transport's refusal count, not a loss of the link's. A word per link, which zenoh-pico's link
-# keeps no room for: off by default, named by the engines that tell a program a link's facts (the
-# pico ABI's `link-facts`).
+# transport's refusal count, not a loss of the link's. Beside it, the network messages the session
+# accepted for the link that did not reach the wire in the link's current life
+# (`transport_tx::LinkTx::messages_lost_this_life`): those of a batch its send place gave up, a
+# chain of fragments once, and one answered as sent that found no room. Two words per link, which
+# zenoh-pico's link keeps no room for: off by default, named by the engines that tell a program a
+# link's facts (the pico ABI's `link-facts`).
 link-loss-count = []
 
 # `row-said-at`: each row of a face's link names where the engine that made it keeps what the link

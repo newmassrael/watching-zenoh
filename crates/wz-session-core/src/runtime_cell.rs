@@ -81,6 +81,8 @@ pub trait CountCell {
     fn load(&self, order: Ordering) -> u32;
     /// Count one more, with `order` where the count is atomic; a count at `u32::MAX` stays there.
     fn add_one(&self, order: Ordering);
+    /// Count `n` more at once, as [`Self::add_one`] counts one: the count stops at `u32::MAX`.
+    fn add(&self, n: u32, order: Ordering);
 }
 
 #[cfg(target_has_atomic = "32")]
@@ -100,6 +102,13 @@ impl CountCell for AtomicU32 {
         let _ =
             AtomicU32::fetch_update(self, order, Ordering::Relaxed, |count| count.checked_add(1));
     }
+
+    #[inline]
+    fn add(&self, n: u32, order: Ordering) {
+        let _ = AtomicU32::fetch_update(self, order, Ordering::Relaxed, |count| {
+            Some(count.saturating_add(n))
+        });
+    }
 }
 
 impl CountCell for Cell<u32> {
@@ -116,6 +125,11 @@ impl CountCell for Cell<u32> {
     #[inline]
     fn add_one(&self, _order: Ordering) {
         self.set(self.get().saturating_add(1));
+    }
+
+    #[inline]
+    fn add(&self, n: u32, _order: Ordering) {
+        self.set(self.get().saturating_add(n));
     }
 }
 
@@ -418,10 +432,20 @@ mod tests {
             u32::MAX,
             "a full count stays full"
         );
+        count.add(5, Ordering::Relaxed);
+        assert_eq!(count.load(Ordering::Relaxed), 7, "five more at once");
+        let near = N::new(u32::MAX - 1);
+        near.add(5, Ordering::Relaxed);
+        assert_eq!(
+            near.load(Ordering::Relaxed),
+            u32::MAX,
+            "a count past its width stops there"
+        );
     }
 
-    /// The cell counts as the atomic does, at the same width, and stops where the atomic stops.
-    /// Turned red by a count that wraps, or one wider than the `u32` it holds (`CountCell`).
+    /// The cell counts as the atomic does, one at a time or many at once, at the same width, and
+    /// stops where the atomic stops. Turned red by a count that wraps, or one wider than the `u32`
+    /// it holds (`CountCell`).
     #[test]
     fn a_cell_count_counts_and_stops_as_the_atomic_one_at_its_width() {
         count_round::<AtomicU32>();

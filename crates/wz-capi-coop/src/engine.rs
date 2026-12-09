@@ -7666,8 +7666,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
 
     // The face's one link: no build of this engine aggregates links.
     #[cfg(feature = "link-facts")]
-    fn lost_frames(&self) -> Option<u64> {
-        self.actions.link_lost_frames_at(0)
+    fn link_loss(&self) -> Option<wz_runtime_coop::faces::LinkLoss> {
+        Some(wz_runtime_coop::faces::LinkLoss {
+            frames: self.actions.link_lost_frames_at(0)?,
+            messages_this_life: self.actions.link_messages_lost_at(0)?,
+        })
     }
 
     fn offer_kept(&self) {
@@ -23638,6 +23641,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .and_then(|core| core.0.face_link_facts_at(at, &self.direct))
     }
 
+    /// The session's [`SessionApi::session_link_counts`]: what the engine keeps of its links as a
+    /// whole while it is open, and nothing counted once it closed.
+    #[cfg(feature = "link-facts")]
+    pub(crate) fn session_link_counts(&self) -> wz_capi_port::SessionLinkCounts {
+        self.live()
+            .map(|core| core.0.session_link_counts())
+            .unwrap_or_default()
+    }
+
     /// What the link whose row names `said` (`FaceLinkRow::said`) said of itself as it came up,
     /// lent to `read`, while the session is open and that link stands: `None`, `read` not
     /// called, once it went or another link came up at its place, for a row that names none, and
@@ -24507,6 +24519,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
     ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)> {
         Session::face_link_facts_at(self, at)
+    }
+
+    #[cfg(feature = "link-facts")]
+    #[inline(always)]
+    fn session_link_counts(&self) -> wz_capi_port::SessionLinkCounts {
+        Session::session_link_counts(self)
     }
 
     #[cfg(feature = "connectivity")]

@@ -1553,6 +1553,13 @@
 "wz-capi-coop:tests::group::link_slots:::232a6708 query" = ""
 "wz-capi-coop:tests::group::link_slots:::232a6708 queryable" = ""
 
+# A group's member reports its group's link's lost messages (`link-facts`), and the session
+# counts the group's link once.
+"wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a" = "wz-capi-coop|hook|tests::group::lost_messages_of_a_group_member_are_its_group_links|"
+"wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a app-transport" = ""
+"wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a group" = ""
+"wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a link-facts" = ""
+
 # A group of shared memory in a build that asks no query: its puts go as their descriptor, and
 # the group's send part keeps nothing only a query's send reads (`GroupPush::is_shm`).
 "wz-capi-coop:tests::group::shared_memory:::4415e362" = "wz-capi-coop|hook|tests::group::shared_memory::|"
@@ -5674,6 +5681,16 @@
 "wz-session-core:sealed_command:::fb23acb7 session-close-ingress" = ""
 "wz-session-core:sealed_command:::fb23acb7 session-unicast" = ""
 
+# The messages a batch its send place gave up held, and the one message a chain of fragments
+# carried, counted lost once (`link-loss-count`, `transport-fragmentation` for the chain), in the
+# build of the session's own count below.
+"wz-session-core:send_place::tests:::03ef4860" = "wz-session-core|hook|send_place::tests::|"
+"wz-session-core:send_place::tests:::03ef4860 codec-push" = ""
+"wz-session-core:send_place::tests:::03ef4860 link-loss-count" = ""
+"wz-session-core:send_place::tests:::03ef4860 link-settings" = ""
+"wz-session-core:send_place::tests:::03ef4860 session-unicast" = ""
+"wz-session-core:send_place::tests:::03ef4860 transport-fragmentation" = ""
+
 # `serialize-quota` over the codec: a value past the quota refused whole and counted. The
 # format's storage under the same build is the leg below; the two modules are the whole of it.
 "wz-session-core:serde_codec:::1940528c" = "wz-session-core|hook|serde_codec::|"
@@ -6008,6 +6025,17 @@
 "wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_to_a_link_that_writes_inline_marks_its_line:c2f259c3 transport-fragmentation" = ""
 "wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_to_a_link_that_writes_inline_marks_its_line:c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_to_a_link_that_writes_inline_marks_its_line:c2f259c3 tx-lend-only" = ""
+
+# The session's count of the messages its link lost in its life (`link-loss-count`): one in a
+# frame the driver dropped and one answered as sent with no room, started again where a reconnect
+# places the next link. The bundle's tests need `session-unicast` and a handshake body, which
+# `link-settings` turns on.
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860" = "wz-session-core|hook|session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life|"
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 link-loss-count" = ""
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 link-settings" = ""
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 transport-fragmentation" = ""
 
 # The window a session's own senders write (`paced-window`): past the quiet floor a sender
 # writes it for a turn of a conversation, or once the batching time limit has passed.
@@ -6716,6 +6744,14 @@
 "wz-session-mcu:group_drive:::fd0b0502 codec-push" = ""
 "wz-session-mcu:group_drive:::fd0b0502 multicast-send-hold" = ""
 "wz-session-mcu:group_drive:::fd0b0502 transport-multicast" = ""
+
+# The messages a group's link lost in the join's life (`link-loss-count`): each message of a
+# datagram the stack failed and each dropped before a frame took it, and the group's counts kept
+# at a word each with the count added.
+"wz-session-mcu:group_drive::stage::tests:::55fb922a" = "wz-session-mcu|hook|group_drive::stage::tests::|"
+"wz-session-mcu:group_drive::stage::tests:::55fb922a codec-push" = ""
+"wz-session-mcu:group_drive::stage::tests:::55fb922a link-loss-count" = ""
+"wz-session-mcu:group_drive::stage::tests:::55fb922a transport-multicast" = ""
 
 # The listener's lanes with the pool mark kept (`pool-monitor`): the most lanes that belonged to
 # a session at once is noted as each is reserved, and stays when they are let go

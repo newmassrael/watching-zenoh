@@ -61,7 +61,7 @@ fn synced(side: &IpEngine) -> bool {
 /// the row the connectivity walk reads at the same cursor, and both read synced once each told the
 /// other what it held: a peer and a client end their declarations with no Final. Turned red by a
 /// role read from the face's place rather than the establishment, or by a sync that waits for a
-/// Final the client is never sent.
+/// Final the client is never sent, or by a link whose messages lost are not read.
 #[test]
 fn each_end_of_a_link_says_which_side_opened_it() {
     each_seed(|seed| {
@@ -85,6 +85,11 @@ fn each_end_of_a_link_says_which_side_opened_it() {
             listener.face_link_facts_at(0).map(|(row, _, _)| row),
             listener.face_link_at(0).map(|(row, _)| row),
             "seed {seed:#x}: the facts ride beside the row the walk reads"
+        );
+        assert_eq!(
+            [&listener, &client].map(|side| facts(side).and_then(|f| f.messages_lost_this_life)),
+            [Some(0), Some(0)],
+            "seed {seed:#x}: each link's messages lost counted, none lost"
         );
         assert!(
             listener.face_link_facts_at(1).is_none(),
