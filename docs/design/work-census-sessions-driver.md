@@ -96,6 +96,29 @@ owner's decision, which this note does not take. One row is a seam defect inside
   table of the listening path (none in the client, which reads 0 B of it) names `OnUse` whatever
   the policy; which one is not yet found. The step finds it, makes its policy the build's
   (`StatePolicy` or `RowPolicy`), and holds the build without `tables-on-use` to no on-use column.
+- **A1, read.** The table was the supervisor's ports (`LinkSupervisor`'s listeners and the ports
+  kept apart to listen on again), `OnUse` whatever the policy. Made the transport's policy and
+  lent by the open, the on-use column read 0 B in the peer, and the image +154 B: the lent rows'
+  own shells came in its place (`retain_rows_at` 206, `remove_row_at` 118, `retain_erased` and
+  `remove_erased` 39) beside the open's lend of two tables (`port_tables` 184, `assemble`
+  +164), against `listen_row` -165, `session_turn` -252 and the column's own bodies -87.
+  The cause is the shape, not the policy: a port is looked for by its row and taken out by a
+  retain, a port with no listener kept in a second table. zenoh-pico holds its one listened
+  locator in place (`vendor/zenoh-pico/src/net/session.c` @
+  `z_result_t _z_open_locators_peer(_z_session_rc_t *zn, _z_string_t *listen_locator,`).
+- **A1'.** One table of the ports' rows (`ListenRows`), a row for each port the configuration
+  lists at the port's place in the list (`PortRow`: free, the port, or kept apart to listen on
+  again): a port is reached by its row, let go of by freeing it, and never moved, so no retain,
+  remove or find is compiled for it, and the open lends one table, not two.
+- **A1', read** (pc5, one compiler, against `99eaca8f46`): the peer image 261,193 to 261,001 B
+  (-192; -346 against A1 alone), api 580,290 to 580,249, the client and on-use cases unchanged.
+  By body: the on-use column -1,009 (`drop_column` -60, `take_column` -27, the rest inlined);
+  `listen_row` -299; `session_turn` -659 with the refusal of a port taken out of it
+  (`port_refused_at`, 394 B, a body of its own now), -265 the pair; no `retain_rows_at`,
+  `remove_row_at` or erased shell; the supervisor's bodies as they were (`ports_again_us` +38,
+  `seen` -7). What is left is the open's lend of the one table (`listen_rows` 184,
+  `assemble` +164): the cost every lent table pays in its own plan body and its own lend, which
+  M1 (one description of a table's place) is the candidate for.
 
 ## 3. Where the work both do is larger (P), by its structure
 
