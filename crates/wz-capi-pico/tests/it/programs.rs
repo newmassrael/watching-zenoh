@@ -56,6 +56,7 @@ fn share(programs: usize) -> zext_object_pool_counts_t {
         queries: each(caps::HELD_QUERIES),
         configs: each(caps::HELD_CONFIGS),
         hellos: each(caps::HELD_HELLOS),
+        writers: each(caps::HELD_WRITERS),
         queriers: caps::MAX_QUERIERS,
         keyexprs: caps::MAX_DECLARED_KEYEXPRS,
         encodings: each(caps::HELD_ENCODINGS),
