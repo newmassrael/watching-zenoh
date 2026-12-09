@@ -76,6 +76,7 @@ use tokio::time::timeout;
 use wz_codecs::scout::Scout;
 use wz_codecs::whatami::WhatAmI;
 use wz_codecs::wire_const;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_runtime_tokio::policy::MulticastLoopback;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::scouting_glue::{
@@ -250,6 +251,15 @@ async fn discover(scout: (Ipv4Addr, u16), resp: (Ipv4Addr, u16)) -> ScoutOutcome
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn two_nodes_moved_onto_one_socket_find_each_other_and_a_lone_mover_finds_nothing() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            two_nodes_moved_onto_one_socket_find_each_other_and_a_lone_mover_finds_nothing
+        ),
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     // POSITIVE: both ends were told the same new address.
     assert_eq!(
         discover((MOVED_GROUP, A_MOVED_PORT), (MOVED_GROUP, A_MOVED_PORT)).await,
@@ -285,6 +295,15 @@ async fn two_nodes_moved_onto_one_socket_find_each_other_and_a_lone_mover_finds_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn moving_only_the_group_leaves_a_responder_reachable_but_moving_the_port_does_not() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            moving_only_the_group_leaves_a_responder_reachable_but_moving_the_port_does_not
+        ),
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     // ── ARM 1: the group differs, the port does not. ──
     // Held in a binding, not `_`: dropping it drops the membership, and the leak
     // it creates is the entire point of the arm.
@@ -358,6 +377,13 @@ async fn moving_only_the_group_leaves_a_responder_reachable_but_moving_the_port_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn a_responder_answers_on_an_extra_joined_group_and_only_because_it_joined_it() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_responder_answers_on_an_extra_joined_group_and_only_because_it_joined_it),
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     /// One run: a wz responder whose locator group is HOME, given `joins` as its
     /// `#join=` list, asked on `MOVED_GROUP`.
     async fn answered_with_joins(port: u16, joins: &[std::net::IpAddr]) -> bool {
