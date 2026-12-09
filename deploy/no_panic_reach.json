@@ -3,18 +3,18 @@
  "schema": 2,
  "cases": {
   "capic-default": {
-   "reaching": 244,
-   "indirect_only": null,
-   "sites": 18738,
-   "ending": null,
-   "end_sites": null
+   "reaching": 239,
+   "indirect_only": 73,
+   "sites": 12163,
+   "ending": 231,
+   "end_sites": 9640
   },
   "pico-client": {
-   "reaching": 53,
-   "indirect_only": null,
-   "sites": 19,
-   "ending": null,
-   "end_sites": null
+   "reaching": 52,
+   "indirect_only": 82,
+   "sites": 16,
+   "ending": 0,
+   "end_sites": 0
   }
  }
 }
