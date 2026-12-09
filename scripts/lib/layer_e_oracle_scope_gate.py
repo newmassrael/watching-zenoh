@@ -116,6 +116,15 @@ SWEEP = re.compile(
     r"cargo test -p wz-integration-tests[^\n]*--ignored((?:[^\n)]|\n\s*)*)", re.M
 )
 TOKEN = re.compile(r"--skip\s+(\S+)")
+#: A form of the pico C library a test names in its own body (`PicoLibraryForm::Default`): it
+#: reads that build whatever form its lane states, and a lane builds the form it states, by
+#: `local -x WZ_PICO_LIBRARY_FORM=<word>` in the function that runs the sweep (`pico_library_dir`
+#: in run-ci.sh); a form's word is its variant in lower case (`PicoLibraryForm::word`). The
+#: default-form symbol census was adopted so, read a directory Layer E never builds, and panicked
+#: on every nightly run until this scan knew the shape.
+FORM_NAMED = re.compile(r"\bPicoLibraryForm::([A-Z]\w*)")
+FORM_STATED = re.compile(r"^\s*local\s+-x\s+WZ_PICO_LIBRARY_FORM=(\w+)", re.M)
+SHELL_FN = re.compile(r"^\w+\(\)\s*\{", re.M)
 FN = re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*\(", re.M)
 #: A test's own `#[ignore = "reason"]` text. A test that reaches zenohd through a
 #: re-run of other tests (a network-namespace leg) calls no helper from
@@ -145,9 +154,9 @@ def narrowed_to_one_target(invocation: str) -> bool:
     return re.search(r"\s--test\s", invocation.split("--ignored", 1)[0]) is not None
 
 
-def tokens_in(text: str) -> list[str]:
-    """The `--skip` tokens of the one sweep `text` (run-ci.sh, expanded) runs: the one reader
-    of that list, which `lane_reach_gate` and the sweep's own count of a family read through."""
+def sweep_in(text: str) -> re.Match:
+    """The one sweep invocation `text` (run-ci.sh, expanded) runs: the one that carries `--skip`
+    tokens and is not narrowed to one target."""
     with_tokens = [
         m
         for m in SWEEP.finditer(text)
@@ -162,11 +171,31 @@ def tokens_in(text: str) -> list[str]:
             "means the scope is split and picking one would be a guess."
             % (RUN_CI, len(with_tokens))
         )
-    return TOKEN.findall(with_tokens[0].group(0))
+    return with_tokens[0]
+
+
+def tokens_in(text: str) -> list[str]:
+    """The `--skip` tokens of the one sweep `text` (run-ci.sh, expanded) runs: the one reader
+    of that list, which `lane_reach_gate` and the sweep's own count of a family read through."""
+    return TOKEN.findall(sweep_in(text).group(0))
+
+
+def stated_form(text: str) -> str | None:
+    """The form of the pico C library the function running the sweep states it built, by the last
+    `WZ_PICO_LIBRARY_FORM` it sets before the sweep; None where it states none, and then every
+    form a test names is one the lane does not build."""
+    at = sweep_in(text).start()
+    start = max((m.start() for m in SHELL_FN.finditer(text, 0, at)), default=0)
+    forms = FORM_STATED.findall(text, start, at)
+    return forms[-1] if forms else None
+
+
+def sweep_text(root: pathlib.Path) -> str:
+    return retarget_test_refs.expand((root / RUN_CI).read_text(errors="replace"))
 
 
 def sweep_tokens(root: pathlib.Path) -> list[str]:
-    return tokens_in(retarget_test_refs.expand((root / RUN_CI).read_text(errors="replace")))
+    return tokens_in(sweep_text(root))
 
 
 def test_path(path: pathlib.Path, name: str) -> str:
@@ -215,7 +244,9 @@ def attributes_of(raw: str, code: str) -> dict[int, list[str]]:
 
 def scan(root: pathlib.Path):
     """`(selected, offenders)` -- both derived, neither listed."""
-    tokens = sweep_tokens(root)
+    text_ci = sweep_text(root)
+    tokens = tokens_in(text_ci)
+    form = stated_form(text_ci)
     selected: list[tuple[str, str, str]] = []
     offenders: list[tuple[str, str, str]] = []
     for path in test_sources.files(root / TEST_DIR):
@@ -223,7 +254,8 @@ def scan(root: pathlib.Path):
         code = corpus.strip_code(text)
         needs = [h for h in UNPROVISIONED_HELPERS if h in text]
         stacks = attributes_of(text, code)
-        for m in FN.finditer(code):
+        fns = list(FN.finditer(code))
+        for at, m in enumerate(fns):
             name = m.group(1)
             attrs = stacks[m.start(1)]
             # NOT the bracketed literal -- see the module docstring.
@@ -235,10 +267,15 @@ def scan(root: pathlib.Path):
                 continue
             selected.append((name, path.name, test_path(path, name)))
             reasons = [r for attr in attrs for r in IGNORE_REASON.findall(attr)]
+            body = code[m.end():fns[at + 1].start() if at + 1 < len(fns) else len(code)]
+            other_forms = sorted({w.lower() for w in FORM_NAMED.findall(body)} - {form})
             if needs:
                 offenders.append((name, path.name, needs[0]))
             elif reasons and "zenohd" in reasons[0].lower():
                 offenders.append((name, path.name, "an ignore reason naming zenohd"))
+            elif other_forms:
+                offenders.append((name, path.name, "the %s form of the pico C library, and the lane "
+                                  "states %s" % (other_forms[0], form or "none")))
     return selected, offenders, tokens
 
 
@@ -298,9 +335,10 @@ def main() -> int:
         for name, f, helper in offenders:
             print("    - %s  (%s, calls %s)" % (name, f, helper))
         print(
-            "      This job builds the zenoh-pico CLI and wz-ap-demo. A test that\n"
-            "      reaches a zenohd-family binary belongs to the lane that builds\n"
-            "      one. Add a `--skip` token to the sweep that covers it, and\n"
+            "      This job builds the zenoh-pico CLI, wz-ap-demo and the pico C\n"
+            "      library in the form it states. A test that reaches a zenohd-family\n"
+            "      binary, or another form of the library, belongs to the lane that\n"
+            "      builds it. Add a `--skip` token to the sweep that covers it, and\n"
             "      CHECK THE TOKEN BOTH WAYS -- it must remove every offender and\n"
             "      no other selected test."
         )
@@ -415,6 +453,38 @@ def selftest() -> int:
         except SweepUnreadable:
             print("  selftest FAIL  a narrowed leg made the sweep ambiguous")
             failures += 1
+
+        # A test that names a form of the pico C library reads that build: one the sweep's function
+        # does not state offends, the stated one does not, and a helper after the test that names
+        # another form is no part of the test.
+        (tmp / RUN_CI).write_text(
+            SWEEP_LINE.replace("layer_e() {\n", "layer_e() {\n    local -x WZ_PICO_LIBRARY_FORM=reference\n"),
+            encoding="utf-8")
+        for stale in (tmp / TEST_DIR).glob("*.rs"):
+            stale.unlink()
+        for variant, after, want, what in (
+            ("Default", "", 1, "a test naming a form its lane does not build offends"),
+            ("Reference", "", 0, "a test naming the form its lane states does not"),
+            ("Reference", "fn helper() { let _ = PicoLibraryForm::Default; }\n", 0,
+             "a fn after the test is no part of its body"),
+        ):
+            (tmp / TEST_DIR / "case.rs").write_text(
+                "#[test]\n" + IGN + "fn a_census_of_one_form() {\n"
+                "    let lib = wz_capi_pico_cdylib_of(PicoLibraryForm::%s);\n}\n" % variant + after,
+                encoding="utf-8")
+            _, offenders, _ = scan(tmp)
+            if len(offenders) != want:
+                print("  selftest FAIL  %s: offenders=%d want %d" % (what, len(offenders), want))
+                failures += 1
+            else:
+                print("  selftest ok    %s" % what)
+        (tmp / RUN_CI).write_text(SWEEP_LINE, encoding="utf-8")
+        _, offenders, _ = scan(tmp)
+        if len(offenders) != 1:
+            print("  selftest FAIL  a sweep that states no form must make every named form offend")
+            failures += 1
+        else:
+            print("  selftest ok    a sweep that states no form builds none a test names")
 
         # A family is counted among the tests the sweep selects, by the name libtest runs each by:
         # a form the tokens remove is not counted, and a family none of whose tests is selected
