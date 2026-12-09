@@ -620,3 +620,56 @@ The door is the cheaper on W: zenoh-pico clones and drops the payload's bytes (`
 Each step is one commit, measured against the tip before it with `put`, `get` and `declare-qbl`
 where it is every operation's and with its own operation otherwise, and reverted where it does not
 reduce. The expected figures are of the readings above, not measurements.
+
+## 17. A declaration the session is told
+
+### 17.1 The cell
+
+The open's line moved by thousands of instructions between runs of one tree: its peer had declared
+a subscriber, each opened session was told of it (a key expression, the subscriber and the Final of
+the open's Interest), and whether the session read those before it closed was how the host
+scheduled the two processes (0.24 to 2.79 Declares an open over six runs, each about 5,300
+instructions with the let-go bookkeeping it brings). The two costs are now measured apart
+(`scripts/pico-compare.sh`, THE DECLARATIONS): the open's peer declares nothing, and the cell
+`declare-recv` has the peer declare 16 or 80 subscribers at the run's instant, each undeclared at
+once, then one on `KEY/done` that the operation's publisher waits for; its line is one declaration
+and its undeclaration told to the session. Each run's received declarations are counted (on
+zenoh-pico the calls of `_z_interest_process_declares` and `_z_interest_process_undeclares`, on W
+the calls of `read_declare` less those of the Final's reader) and a run whose count is not the
+cell's is not measured. zenoh-pico's figure is not known yet: its open read none of the peer's
+declarations in any run.
+
+### 17.2 What W does with each Declare
+
+Read on the open runs of `56ef247d45`, per Declare record: `EventSink::record` 2,215 inclusive,
+`DirectSink::declare` 2,115, `dispatch_declare_record` 870, `read_declare` 378.
+
+1. **Two hold transitions a record.** `DirectSink::record` lets go of the step's hold before it
+   hands any record but a Push and takes it again after, and the declaration's hand takes the core
+   once more (`declare`, a `LiveCore`) and drops it in `tell_declaration`: each let-go runs the
+   bookkeeping of section 15.2 item 1 (`left_dues`, `publish_verdicts`). zenoh-pico takes its lock
+   once a declaration and calls the interests it matched after the unlock
+   (`vendor/zenoh-pico/src/session/interest.c` @
+   `_Z_CLEAN_RETURN_IF_ERR(_z_session_mutex_lock_if_open(zn), _z_keyexpr_clear(&key));`).
+2. **Every plane reads every Declare.** `dispatch_declare_record` hands the record to the
+   subscriber plane (`take_declare_of_record`) and to `declarations_of_record`, and the token
+   plane reads each body (`read_token_view` is called once a record whatever its kind), each
+   matching the body's variant again. zenoh-pico switches on the declaration's kind once and calls
+   its one handler (`vendor/zenoh-pico/src/session/rx.c` @
+   `return _z_interest_process_declares(zn, decl, peer);`).
+3. **A Final is handed as a declaration.** It takes the same path as a subscriber, holds and planes
+   included, where zenoh-pico hands it to `_z_interest_process_declare_final` alone.
+
+### 17.3 Steps
+
+| step | layer | structure | expected |
+|---|---|---|---:|
+| 16 | every control record | the records of a step are handed under the step's one hold; what they tell the program (a matching change, a token) is kept in the step and told after its let-go, as zenoh-pico tells its interests after its unlock | -1,500 a declaration |
+| 17 | declarations | a Declare is handed by its kind to the plane that keeps that kind, one match, and no other plane reads it | -700 a declaration |
+| 18 | interests | a Final goes to the interest plane alone | about -2,000 a Final |
+
+Step 16 shares its saving with step 9 (one word for the let-go's inputs): whichever lands first
+takes the part of the other that reads the same bookkeeping, and the second is measured against it.
+Each is one commit, measured with `opprofile declare-recv,open,none` against the tip before it, and
+reverted where it does not reduce; the figures are of the readings above, not measurements, and
+the order among them and against section 16.3 is set by the first measured `declare-recv`.
