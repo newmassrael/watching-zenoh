@@ -1018,7 +1018,8 @@ bench_ends() {
 # slow start under valgrind delays the run and cannot leave the publisher late for its instant. Every subscriber
 # listens PICO_CMP_SUBPROF_SLACK_S (10) past the last put, to drain what it is behind. The libraries keep no frame
 # pointers (the `ship` profile, cmake Release), so `perf record` unwinds by their unwind tables
-# (PICO_CMP_SUBPROF_CALLGRAPH, default dwarf; fp for a build that keeps them).
+# (PICO_CMP_SUBPROF_CALLGRAPH, default dwarf; fp for a build that keeps them). With PICO_CMP_BATCH=1 the publisher
+# batches (paced_pub -b, as profile's does), so what a message costs is that of one received in a full batch.
 
 SUBPROF_EVENTS=instructions,cycles,context-switches,cpu-migrations,cache-misses,branch-misses
 
@@ -1297,7 +1298,8 @@ subprofile_pace() {
 # A step that fails ends the run, and why is added to <stem>.pub. Leaves <stem>.sub, <stem>.pub and the tool's files.
 subprofile_trial() {
     local tool="$1" variant="$2" count="$3" seconds="$4" size="$5" slack="$6" stem="$7"
-    local ready="${PICO_CMP_SUBPROF_READY_S:-60}" life sub sub_gate pub="" pub_gate="" why=""
+    local ready="${PICO_CMP_SUBPROF_READY_S:-60}" life sub sub_gate pub="" pub_gate="" why="" batch=()
+    [ "${PICO_CMP_BATCH:-0}" = 1 ] && batch=(-b)
     subprofile_words "$tool" "$stem"
     bench_ends "$(bench_port)"
     rm -f "$stem.sub" "$stem.pub"
@@ -1311,7 +1313,8 @@ subprofile_trial() {
     sub_gate="$BENCH_GATE_FD"
     if [ -z "$why" ]; then
         compose "$variant" "$pub_cpus" timeout "$life" "$subprofile_bin/paced_pub_$variant" -m peer \
-            "${SEND_END[@]}" -s "$size" -r "$(subprofile_pace "$count" "$seconds")" -t "$seconds" -a - -M "$ready"
+            "${SEND_END[@]}" -s "$size" -r "$(subprofile_pace "$count" "$seconds")" -t "$seconds" -a - -M "$ready" \
+            "${batch[@]}"
         bench_launch_ready paced_pub "$stem.pub" "$ready" || why="$BENCH_WHY"
         pub="$BENCH_PID"
         pub_gate="$BENCH_GATE_FD"
@@ -1353,7 +1356,8 @@ subprofile_trial() {
 subprofile_window_trial() {
     local variant="$1" count="$2" seconds="$3" size="$4" slack="$5" guard="$6" stem="$7"
     local ready="${PICO_CMP_SUBPROF_READY_S:-60}" start_ms="${PICO_CMP_SUBPROF_START_MS:-2000}"
-    local tries="${PICO_CMP_SUBPROF_TRIES:-3}" try sub pub sub_gate pub_gate start life why
+    local tries="${PICO_CMP_SUBPROF_TRIES:-3}" try sub pub sub_gate pub_gate start life why batch=()
+    [ "${PICO_CMP_BATCH:-0}" = 1 ] && batch=(-b)
     # What a process of the run may live at most, the readiness bounds included: a bound for timeout(1) only.
     life=$((2 * ready + seconds + slack + (start_ms + 3 * guard) / 1000 + 120))
     for try in $(seq 1 "$tries"); do
@@ -1372,7 +1376,7 @@ subprofile_window_trial() {
         if [ -z "$why" ]; then
             compose "$variant" "$pub_cpus" timeout "$life" "$subprofile_bin/paced_pub_$variant" -m peer \
                 "${SEND_END[@]}" -s "$size" -r "$(subprofile_pace "$count" "$seconds")" -t "$seconds" -a - -M "$ready" \
-                -g $((slack * 1000 + 2 * guard))
+                -g $((slack * 1000 + 2 * guard)) "${batch[@]}"
             bench_launch_ready paced_pub "$stem.pub" "$ready" || why="$BENCH_WHY"
             pub="$BENCH_PID"
             pub_gate="$BENCH_GATE_FD"
@@ -1766,7 +1770,7 @@ subprofile() {
         echo "family=$subprofile_family"
         echo "size=$size base=$base count=$count rate=$rate callgrind_rate=$cg_rate slack_s=$slack guard_ms=$guard"
         echo "ready_s=${PICO_CMP_SUBPROF_READY_S:-60} start_ms=${PICO_CMP_SUBPROF_START_MS:-2000} start=on readiness (count_sub's ready line; under callgrind -a -)"
-        echo "transport=$bench_transport"
+        echo "transport=$bench_transport batching=${PICO_CMP_BATCH:-0}"
         echo "callgraph=${PICO_CMP_SUBPROF_CALLGRAPH:-dwarf} events=$SUBPROF_EVENTS"
         echo "separate_threads=$(subprofile_separate && echo 1 || echo 0) callback=${PICO_CMP_SUBPROF_CALLBACK:-on_sample*}"
         echo "sub_cpus=$sub_cpus pub_cpus=$pub_cpus wz_env=${wz_env:-none} wz_engine=$wz_engine"
