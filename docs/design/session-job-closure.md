@@ -82,4 +82,4 @@ places bytes and does not yet name the code each step removes.
 ## 4. Next
 
 1. S1's reading and steps: `s1-link-life-owner.md`.
-2. S2 and S3, each read by part the same way before its design.
+2. S2 and S3 read by part, with the other lanes' functions mapped: `s2-s3-declare-and-put.md`.
