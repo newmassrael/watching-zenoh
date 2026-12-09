@@ -12184,6 +12184,16 @@ layer_z8_upstream_suite() {
             echo "  Z8 FAIL: WZ_Z8_PART ($part) and WZ_Z8_SHARD/WZ_Z8_SHARDS both name the part to run" >&2
             return 1
         fi
+        # A shard runs rows of the tests' table and no scenario, so a matrix of shards is whole only
+        # with the job that runs the part `examples`; the shard says it leaves that part, and
+        # `shard_matrix_binding` holds the workflow to one job that runs it.
+        case " ${WZ_Z8_SHARDS_LEAVE:-} " in
+            *" examples "*) ;;
+            *)
+                echo "  Z8 FAIL: a shard runs no scenario of the examples bridge, and WZ_Z8_SHARDS_LEAVE (${WZ_Z8_SHARDS_LEAVE:-unset}) does not name the part \`examples\` that runs them, so no job is bound to run them" >&2
+                return 1
+                ;;
+        esac
         part="shard-${WZ_Z8_SHARD}-of-${WZ_Z8_SHARDS}"
     fi
     if [[ "${WZ_Z8_ALL_ROWS:-0}" -eq 1 ]]; then
