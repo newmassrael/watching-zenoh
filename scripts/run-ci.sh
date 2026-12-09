@@ -27893,7 +27893,7 @@ _qa_firmware_path() {
 # Layer Qa itself: the bare-metal lwIP firmware under the scenario.
 layer_qa_mcu_admin_node_vs_zenohd() {
     local -a ids=(mcu-admin-node mcu-admin-node-fixed mcu-admin-node-fixed-tcp)
-    local rc fw node
+    local rc
     command -v python3 >/dev/null 2>&1 \
         || { _qa_unavailable "Qa" "python3 not on PATH"; return $?; }
     _qa_firmware_prereqs Qa "${ids[@]}" && rc=0 || rc=$?
@@ -27906,27 +27906,31 @@ layer_qa_mcu_admin_node_vs_zenohd() {
     [[ "$rc" -eq 10 ]] && return 0
     [[ "$rc" -ne 0 ]] && return 1
 
-    _qa_firmware_build Qa "${ids[0]}" "" || return 1
-    fw="$(_qa_firmware_path "${ids[0]}")" || return 1
-    node="$(_qa_firmware_field "${ids[0]}" node_id)" || return 1
-    _qa_scenario Qa "$node" - \
-        scripts/qemu-arm.sh -M mps2-an385 -cpu cortex-m3 -nographic -monitor none -serial none \
-        -semihosting-config enable=on,target=native \
-        -nic "user,model=lan9118,hostfwd=udp:127.0.0.1:$_QA_FWD_PORT-10.0.2.15:7447" \
-        -kernel "$fw" || return 1
+    # One run of the scenario on the image `_qa_firmware_build` made of a firmware of `ids`,
+    # over its datagram link or, as `tcp`, over its stream link.
+    _qa_admin_node_scenario() {
+        local label="$1" id="$2" proto="$3" fw node
+        if [[ "$proto" == tcp ]]; then
+            local -x _QA_TRANSPORT=tcp _QA_STREAM_STEPS=1
+        fi
+        fw="$(_qa_firmware_path "$id")" || return 1
+        node="$(_qa_firmware_field "$id" node_id)" || return 1
+        _qa_scenario "$label" "$node" - \
+            scripts/qemu-arm.sh -M mps2-an385 -cpu cortex-m3 -nographic -monitor none -serial none \
+            -semihosting-config enable=on,target=native \
+            -nic "user,model=lan9118,hostfwd=$proto:127.0.0.1:$_QA_FWD_PORT-10.0.2.15:7447" \
+            -kernel "$fw"
+    }
+    _runci_legs_open Qa || return 1
+    _runci_leg heap.build -- _qa_firmware_build Qa "${ids[0]}" ""
+    _runci_leg heap --after heap.build -- _qa_admin_node_scenario Qa "${ids[0]}" udp
 
     # S9e -- the same scenario against the FIXED-MEMORY image of this node, which the
     # S8 gate holds to no allocator (Q.0n): what a stock zenohd is shown of it is what
     # it is shown of the heap image (the same zid, the same legs, the same write). It
     # is built over the heap binary's path, after the heap scenario has run.
-    _qa_firmware_build Qa.fixed "${ids[1]}" " (fixed-memory)" || return 1
-    fw="$(_qa_firmware_path "${ids[1]}")" || return 1
-    node="$(_qa_firmware_field "${ids[1]}" node_id)" || return 1
-    _qa_scenario Qa.fixed "$node" - \
-        scripts/qemu-arm.sh -M mps2-an385 -cpu cortex-m3 -nographic -monitor none -serial none \
-        -semihosting-config enable=on,target=native \
-        -nic "user,model=lan9118,hostfwd=udp:127.0.0.1:$_QA_FWD_PORT-10.0.2.15:7447" \
-        -kernel "$fw" || return 1
+    _runci_leg fixed.build -- _qa_firmware_build Qa.fixed "${ids[1]}" " (fixed-memory)"
+    _runci_leg fixed --after fixed.build -- _qa_admin_node_scenario Qa.fixed "${ids[1]}" udp
 
     # The same scenario against the node over tcp/ (`fixed-memory-tcp`, `src/fixed_tcp.rs`): the core
     # of the fixed-memory node over lwIP's streams, with the lwIP port that turns TCP on and sizes it
@@ -27934,14 +27938,9 @@ layer_qa_mcu_admin_node_vs_zenohd() {
     # the first run of that node on any machine, and what a stock zenohd is shown of it is what it is
     # shown of the datagram node: the same zid, the same legs, the same write, the links named tcp/.
     # It is built over the same binary's path, after the datagram scenario has run.
-    _qa_firmware_build Qa.tcp "${ids[2]}" " (fixed-memory, tcp/)" || return 1
-    fw="$(_qa_firmware_path "${ids[2]}")" || return 1
-    node="$(_qa_firmware_field "${ids[2]}" node_id)" || return 1
-    _QA_TRANSPORT=tcp _QA_STREAM_STEPS=1 _qa_scenario Qa.tcp "$node" - \
-        scripts/qemu-arm.sh -M mps2-an385 -cpu cortex-m3 -nographic -monitor none -serial none \
-        -semihosting-config enable=on,target=native \
-        -nic "user,model=lan9118,hostfwd=tcp:127.0.0.1:$_QA_FWD_PORT-10.0.2.15:7447" \
-        -kernel "$fw"
+    _runci_leg tcp.build -- _qa_firmware_build Qa.tcp "${ids[2]}" " (fixed-memory, tcp/)"
+    _runci_leg tcp --after tcp.build -- _qa_admin_node_scenario Qa.tcp "${ids[2]}" tcp
+    _runci_legs_close
 }
 
 # ─── Layer Qz — Zephyr cooperative profile west build + QEMU boot e2e ───
