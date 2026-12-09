@@ -96,6 +96,9 @@ struct Turned {
     again: bool,
     /// What its last turn asked to wait, in milliseconds.
     waited_ms: u32,
+    /// When its keep-alives' last turn asked to be turned again, in milliseconds: `None` for a
+    /// session whose read sends them.
+    lease_in_ms: Option<u64>,
 }
 
 #[derive(Default)]
@@ -235,6 +238,7 @@ impl World {
             run,
             again: true,
             waited_ms: 0,
+            lease_in_ms: None,
         });
         Ok(Node {
             world: Arc::clone(self),
@@ -368,13 +372,14 @@ impl World {
         let mut waits = Vec::new();
         for (key, driver, run) in drivers {
             let turn = driver.turn(run, TURN_BOUND_MS, &mut waits);
-            let _ = driver.lease_turn();
+            let lease_in_ms = driver.lease_turn();
             let mut state = self.state();
             match turn {
                 DrivenTurn::Wait { ms } => {
                     if let Some(turned) = state.turned.iter_mut().find(|turned| turned.key == key) {
-                        turned.again = ms == 0;
+                        turned.again = ms == 0 || lease_in_ms == Some(0);
                         turned.waited_ms = ms;
+                        turned.lease_in_ms = lease_in_ms;
                     }
                 }
                 DrivenTurn::Stopped => state.stopped = true,
@@ -417,13 +422,15 @@ impl World {
         self.time_base.advanced();
     }
 
-    /// The nearest wait a session of the world asked for at its last turn, in milliseconds: at
-    /// least one, and at most [`QUIET_MS`].
+    /// The nearest wait a session of the world asked for at its last turn, its read's or its
+    /// keep-alives', as its driver waits for whichever comes first, in milliseconds: at least one,
+    /// and at most [`QUIET_MS`].
     fn nearest_wait_ms(&self) -> u64 {
         self.state()
             .turned
             .iter()
-            .map(|turned| u64::from(turned.waited_ms))
+            .flat_map(|turned| [Some(u64::from(turned.waited_ms)), turned.lease_in_ms])
+            .flatten()
             .filter(|ms| *ms > 0)
             .min()
             .unwrap_or(1)
@@ -507,7 +514,8 @@ impl World {
         let again = state.turned.iter().filter(|turned| turned.again).count();
         format!(
             "{} listeners, {} streams, {owing} of {} transports owing, {again} sessions to be \
-             turned again at once, dials refused {:?}, waits {:?} ms, {} ms of its time",
+             turned again at once, dials refused {:?}, waits {:?} ms, keep-alive waits {:?} ms, \
+             {} ms of its time",
             state.listeners.len(),
             state.streams.len(),
             state.transports.len(),
@@ -516,6 +524,11 @@ impl World {
                 .turned
                 .iter()
                 .map(|turned| turned.waited_ms)
+                .collect::<Vec<_>>(),
+            state
+                .turned
+                .iter()
+                .map(|turned| turned.lease_in_ms)
                 .collect::<Vec<_>>(),
             (self.now_ns() - EPOCH_NS) / 1_000_000,
         )
