@@ -177,19 +177,46 @@ def build_tree(src: pathlib.Path, dest: pathlib.Path, ref: str, files: list[path
             raise QueueError(f"the queue does not apply on the pin {ref[:12]}: {said}")
 
 
+def workspace_of(tree: pathlib.Path) -> pathlib.Path | None:
+    """The west workspace `tree` is in: the nearest of it and its parents that holds `.west`, as west
+    finds it."""
+    for place in (tree, *tree.parents):
+        if (place / ".west").is_dir():
+            return place
+    return None
+
+
 def materialize(src: pathlib.Path, home: pathlib.Path, ref: str, files: list[pathlib.Path]) -> pathlib.Path:
     """The pin with the queue under `home`, named by the queue's digest; built from `src` when absent.
 
-    The tree is built in a directory of its own and renamed into place, so a reader sees a whole tree
-    or none, and two builds at once leave the first one's. A tree at that name that is not what the
-    name says is refused, not rebuilt: something changed it."""
+    Zephyr's build finds its workspace from the tree (west's `west_topdir`, falling back on
+    ZEPHYR_BASE), so the entry is a west workspace like the one `src` is in: its `.west/config`, the
+    patched tree at `src`'s place in it, and every other project of the shared workspace by a link to
+    it. A checkout in no workspace is refused: a tree built from it would build with no modules.
+    The entry is built in a directory of its own and renamed into place, so a reader sees a whole
+    entry or none, and two builds at once leave the first one's. An entry that is not what its name
+    says is refused, not rebuilt: something changed it."""
+    src = src.resolve()
+    top = workspace_of(src)
+    if top is None:
+        raise QueueError(f"{src} is in no west workspace (no .west in it or above it), so a tree built "
+                         "from it would find no modules")
+    place = src.relative_to(top)
+    if not place.parts:
+        raise QueueError(f"{src} is the workspace {top} itself, not its zephyr project")
     entry = home / f"{ref[:12]}-{digest_of(ref, files)}"
-    tree = entry / "zephyr"
+    tree = entry / place
     if not entry.exists():
         home.mkdir(parents=True, exist_ok=True)
         scratch = pathlib.Path(tempfile.mkdtemp(prefix=f".{entry.name}.", dir=home))
         try:
-            build_tree(src, scratch / "zephyr", ref, files)
+            (scratch / ".west").mkdir()
+            shutil.copyfile(top / ".west" / "config", scratch / ".west" / "config")
+            for project in sorted(top.iterdir()):
+                if not project.name.startswith(".") and project.name != place.parts[0]:
+                    (scratch / project.name).symlink_to(project.resolve())
+            (scratch / place).parent.mkdir(parents=True, exist_ok=True)
+            build_tree(src, scratch / place, ref, files)
             try:
                 scratch.rename(entry)
             except OSError:
@@ -199,8 +226,9 @@ def materialize(src: pathlib.Path, home: pathlib.Path, ref: str, files: list[pat
             if scratch.exists():
                 shutil.rmtree(scratch)
     whole, why = state_of(tree, ref, files)
-    if not whole:
-        raise QueueError(f"{tree} is named for the queue but is {why}; remove it to build it again")
+    if not whole or workspace_of(tree) != entry:
+        why = why if not whole else f"not in the west workspace {entry}"
+        raise QueueError(f"{tree} is named for the queue but is {why}; remove {entry} to build it again")
     return tree
 
 
@@ -229,8 +257,12 @@ def selftest() -> int:
 
     with tempfile.TemporaryDirectory() as scratch:
         base = pathlib.Path(scratch)
-        src, queue, home = base / "zephyr", base / "queue", base / "home"
+        top, queue, home = base / "ws", base / "queue", base / "home"
+        src = top / "zephyr"
         queue.mkdir()
+        (top / ".west").mkdir(parents=True)
+        (top / ".west" / "config").write_text("[manifest]\npath = zephyr\nfile = west.yml\n", encoding="utf-8")
+        (top / "modules" / "hal").mkdir(parents=True)
         ident = ["-c", "user.name=upstream", "-c", "user.email=upstream@localhost"]
 
         def run(*args: str, tree: pathlib.Path = src) -> str:
@@ -272,10 +304,22 @@ def selftest() -> int:
         expect("the digest reads the pin and every patch",
                digest != digest_of(other, files) and digest != digest_of(ref, files[:1]))
         expect("the shared checkout is not the pin with the queue", not state_of(src, ref, files)[0])
+        alone = base / "alone"
+        expect("a checkout outside a west workspace is refused",
+               git(base, "clone", "--quiet", str(src), str(alone)).returncode == 0
+               and raises(lambda: materialize(alone, base / "home0", ref, files))
+               and not (base / "home0").exists())
 
         tree = materialize(src, home, ref, files)
         expect("the tree is named by the pin and the digest", tree == home / f"{ref[:12]}-{digest}" / "zephyr")
         expect("it is the pin with the queue", state_of(tree, ref, files)[0])
+        expect("its entry is a west workspace with the shared one's config",
+               (tree.parent / ".west" / "config").is_file()
+               and (tree.parent / ".west" / "config").read_text(encoding="utf-8")
+               == (top / ".west" / "config").read_text(encoding="utf-8"))
+        expect("whose other projects are the shared workspace's own",
+               (tree.parent / "modules").is_symlink()
+               and (tree.parent / "modules").resolve() == (top / "modules").resolve())
         expect("it holds both changes", (tree / "drv.c").read_text(encoding="utf-8") == "int a1;\nint b;\nint c1;\n")
         expect("the shared checkout is still the pin, untouched",
                run("rev-parse", "HEAD") == ref and not dirty(src)

@@ -22,8 +22,9 @@
 # of deploy/zephyr-patches, a tree of its own under WZ_ZEPHYR_QUEUE_HOME (default
 # ~/.cache/wz/zephyr-queue) named by the queue's digest and built from the workspace's tree, which it
 # only reads (scripts/lib/zephyr_patch_queue.py --materialize). Both build against the workspace's
-# modules, named to CMake (ZEPHYR_MODULES, WEST_TOPDIR) so the two differ in the tree alone, and the
-# run records which it was (`zephyr` in mcu-speed.json, with the queue's digest).
+# modules, named to CMake (ZEPHYR_MODULES, WEST_TOPDIR) so the two differ in the tree alone; every
+# image is held to that module set, and the run records the tree (`zephyr` in mcu-speed.json, with the
+# queue's digest) and the set (`zephyr_modules`, with its digest).
 #
 # What it needs: the Zephyr workspace (WZ_ZEPHYR_VENV and WZ_ZEPHYR_BASE, by default under
 # ~/zephyrproject), qemu-system-arm, cmake and cc for the host probe, and a zenohd (WZ_ZENOHD_BIN, by
@@ -137,6 +138,31 @@ if ((!images_only)); then
 fi
 mkdir -p "$images" "$out/bin" "$logs" || refuse "$out cannot be made"
 
+# check_modules <arm> <threads> <build dir>: the modules CMake resolved for the image are the shared
+# workspace's (each one of ZEPHYR_MODULES, none found through the tree under test) besides the
+# program's own (arm P's zenoh-pico, under this checkout), and the workspace's are the same for every
+# image of the build; they are kept as images/zephyr-modules, which the run records, so the two
+# trees' runs are read against one module set.
+check_modules() {
+    local arm="$1" threads="$2" resolved="$3/zephyr_modules.txt" set="$logs/modules-$1-$2.txt" path
+    [[ -f "$resolved" ]] || refuse "the image of arm $arm ($threads) left no module list ($resolved)"
+    : >"$set"
+    while read -r path; do
+        if [[ ";$zephyr_modules;" == *";$path;"* ]]; then
+            echo "$path" >>"$set"
+        elif [[ "$path" != "$ROOT"/* ]]; then
+            refuse "the image of arm $arm ($threads) was built with $path, a module the workspace does not list"
+        fi
+    done < <(sed -E 's/^"[^"]*":"([^"]*)":.*$/\1/' "$resolved" | LC_ALL=C sort)
+    [[ -s "$set" ]] || refuse "the image of arm $arm ($threads) was built with none of the workspace's modules"
+    if [[ -f "$images/zephyr-modules" ]]; then
+        cmp -s "$set" "$images/zephyr-modules" \
+            || refuse "the image of arm $arm ($threads) was built with other modules than the first image ($set)"
+    else
+        cp "$set" "$images/zephyr-modules" || refuse "$images/zephyr-modules cannot be written"
+    fi
+}
+
 # build_image <arm> <threads>: the image of one arm and threading arm, built from nothing, its ELF kept
 # under the name the run looks for.
 build_image() {
@@ -155,6 +181,7 @@ build_image() {
         tail -n 60 "$log" >&2
         refuse "the image of arm $arm ($threads) did not build (see $log)"
     fi
+    check_modules "$arm" "$threads" "$dir"
     cp "$dir/zephyr/zephyr.elf" "$images/$arm-$threads.elf" || refuse "the image of arm $arm ($threads) has no ELF"
     # Arm W's frames and its chain under `z_open` are held to the main stack (row zephyr-mcu-speed-w of
     # scripts/lib/stack_frame_gate.py): an image that would overflow it at the open is refused here,
@@ -236,6 +263,7 @@ if ((build)); then
     python3 "$ROOT/scripts/lib/zephyr_patch_queue.py" --describe "$zephyr_base" >"$images/zephyr-tree" \
         || refuse "the Zephyr tree at $zephyr_base cannot be described against the pin"
     echo "mcu-speed: zephyr $(cat "$images/zephyr-tree")"
+    rm -f "$images/zephyr-modules"
     ((images_only)) || build_peer
     for arm in "${build_arms[@]}"; do
         for threads in st mt; do
@@ -250,7 +278,8 @@ fi
 
 run="$out/runs/$(date -u +%Y%m%dT%H%M%S)"
 args=(run --images "$images" --peer "$peer" --pacer "$pacer" --zenohd "$zenohd" --run "$run" --board "$board"
-    --reps "$reps" --sizes "$sizes" --zephyr-tree "$(cat "$images/zephyr-tree" 2>/dev/null || echo "not recorded")")
+    --reps "$reps" --sizes "$sizes" --zephyr-tree "$(cat "$images/zephyr-tree" 2>/dev/null || echo "not recorded")"
+    --zephyr-modules "$images/zephyr-modules")
 [[ -n "$machine" ]] && args+=(--qemu-machine "$machine")
 if ! python3 "$ROOT/scripts/host-bench/mcu_speed.py" "${args[@]}" ${extra[@]+"${extra[@]}"}; then
     refuse "the run did not finish (above)"

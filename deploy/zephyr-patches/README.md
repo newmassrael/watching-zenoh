@@ -14,7 +14,12 @@ Zephyr's own source, and not beside the tree.
   shares it, so nothing commits on it. The pin with the queue is a tree of its own,
   `zephyr_patch_queue.py --materialize`, built beside the workspace from a `git clone --shared` of it
   (which only reads it) and named by the queue's digest; its commits carry a fixed committer and the
-  pin's date, so the same queue is the same commits on every host.
+  pin's date, so the same queue is the same commits on every host. Zephyr's build finds its west
+  workspace from the tree, so the tree sits in a workspace of its own: the shared one's
+  `.west/config` and a link to each of its other projects. A checkout in no workspace is refused.
+- **One module set.** `scripts/mcu-speed.sh` names the shared workspace's modules to CMake in both
+  trees and refuses an image built with any other; the run records the set and its digest
+  (`zephyr_modules`), so a run on each tree is compared on the tree alone.
 - **Who chooses.** A command that builds Zephyr names its tree: `scripts/mcu-speed.sh --zephyr-queue
   none|apply`, which records the choice and the digest in its run (`zephyr`).
 - **A move of the pin.** Every patch's `Applies-to` is checked against the pin, so a new pin is
