@@ -68,6 +68,12 @@ arm and target at once and the records of one landing together:
   - a record of change = "break" needs a break, or a capability it retires;
   - a record of change = "meaning" changes what a door does as its documentation states it, which
     no probe reads: it needs no change of the surface and covers none.
+The default build of the pico C library, the one a build that names nothing makes, is a surface
+too: abi_stamp_gate.py pins its stamp (EXPECTED, the one list of what each family's default build
+states), and its layout since the merge base is held here by the same rules. A capability it stated
+on and states off, a key gone or another value moved is a break; one turned on or a key added is an
+addition. This gate keeps no copy of that pin: it reads abi_stamp_gate.py's text at both revisions
+(pinned_layouts).
 The numbers a landing writes from the register (ZEXT_ABI_REVISION, ZEXT_ABI_MAJOR) and the
 interface minor that moves with an addition are no change a record declares. A meaning and a
 break name who approved them (approved_by), which abi_register.py holds. --check judges a checkout
@@ -1373,9 +1379,52 @@ def kind_findings(adds: list[str], breaks: list[str], records: list[dict]) -> li
                      'change = "meaning", with the coordinator\'s approval')
     if "break" in kinds and not broken and not numbers("break", "retires"):
         found.append(f'{named("break")}: change = "break", and no signature, value or layout '
-                     "changed and the record retires no capability: a change of what a door does "
-                     'is change = "meaning"')
+                     "changed, the default build's stamp lost nothing and the record retires no "
+                     'capability: a change of what a door does is change = "meaning"')
     return found
+
+
+# The family whose default build abi_stamp_gate.py pins and this gate holds, and the file that pins
+# it (section Declared changes).
+STAMP_FAMILY = "capi-pico"
+STAMP_GATE = ROOT / "scripts" / "lib" / "abi_stamp_gate.py"
+
+
+def stamp_change(old: dict | None, new: dict | None) -> tuple[list[str], list[str]]:
+    """(additions, breaks) of the layout abi_stamp_gate.py pins for the default build, from 'old'
+    to 'new', as classify's lines: a capability stated on and now off, a key gone or any other value
+    moved is a break, as a capability macro turned off is; a capability turned on or a key added is
+    an addition. Nothing where either side pins none."""
+    if old is None or new is None:
+        return [], []
+    adds, breaks = [], []
+    for key in sorted(set(old) | set(new)):
+        line = f"{STAMP_GATE.name}: the default build's stamp {key}"
+        if key not in new:
+            breaks.append(f"{line} removed")
+        elif key not in old:
+            adds.append(f"{line} added")
+        elif old[key] != new[key]:
+            moved = f"{line}: {old[key]!r} -> {new[key]!r}"
+            (adds if old[key] is False and new[key] is True else breaks).append(moved)
+    return adds, breaks
+
+
+def stamp_since(since: str | None) -> tuple[list[str], list[str]]:
+    """stamp_change of the default build's pin from the revision 'since' to the checkout; nothing
+    where there is no such revision or the file was not there."""
+    import abi_stamp_gate
+
+    if not since:
+        return [], []
+    rel = STAMP_GATE.relative_to(ROOT).as_posix()
+    done = subprocess.run(["git", "show", f"{since}:{rel}"], cwd=ROOT, capture_output=True,
+                          text=True)
+    if done.returncode != 0:
+        return [], []
+    old = abi_stamp_gate.pinned_layouts(done.stdout).get(STAMP_FAMILY)
+    new = abi_stamp_gate.pinned_layouts(STAMP_GATE.read_text(encoding="utf-8")).get(STAMP_FAMILY)
+    return stamp_change(old, new)
 
 
 def classify(old: dict, new: dict, open_enums: set[str]) -> tuple[list[str], list[str]]:
@@ -1721,8 +1770,12 @@ def cmd_check(against: str | None) -> int:
             findings.append(f"{path.name}: {len(adds)} addition(s) the baseline does not record "
                             f"(first: {adds[0]}), and no pending record declares them: a change of "
                             "the headers lands with one (docs/abi/pending/)")
+    stamp_adds, stamp_breaks = stamp_since(since)
     if records and facts:
-        findings += kind_findings(seen_adds, seen_breaks, records)
+        findings += kind_findings(seen_adds + stamp_adds, seen_breaks + stamp_breaks, records)
+    if not records:
+        findings += [f'{line}, and no pending record declares change = "break"'
+                     for line in stamp_breaks]
     if facts:
         findings += cxx_findings(every, facts, deferred)
         findings += rule_lines(facts)
@@ -1768,8 +1821,7 @@ def cmd_write(reason: str | None) -> int:
     facts = {} if why_not else probe_all([(arm, spec, target)
                                           for arm, spec, target, held, _ in every if held])
     if facts:
-        seen_adds: list[str] = []
-        seen_breaks: list[str] = []
+        seen_adds, seen_breaks = stamp_since(merge_base())
         for (arm, target), read in sorted(facts.items()):
             path = baseline_path(arm, target)
             old = load(path)
@@ -2022,6 +2074,30 @@ def kind_arms(expect) -> None:
                 'declares change = "addition"'))
     expect("declared: the numbers a landing writes are no change",
            kind_findings(numbers, ["a.json: macro ZEXT_ABI_MAJOR: = 1 -> = 2"], []) == [])
+
+    stated = {"multi_thread": True, "unstable_api": True, "admin_space": False}
+    shrunk = stamp_change(stated, {**stated, "unstable_api": False})
+    expect("stamp: a capability the default build stated on and states off is a break",
+           shrunk == ([], ["abi_stamp_gate.py: the default build's stamp unstable_api: "
+                           "True -> False"]))
+    expect("stamp: a capability turned on and a key added are additions",
+           stamp_change(stated, {**stated, "admin_space": True, "shared_memory": False})
+           == (["abi_stamp_gate.py: the default build's stamp admin_space: False -> True",
+                "abi_stamp_gate.py: the default build's stamp shared_memory added"], []))
+    expect("stamp: a key gone is a break",
+           stamp_change(stated, {"multi_thread": True, "unstable_api": True})
+           == ([], ["abi_stamp_gate.py: the default build's stamp admin_space removed"]))
+    expect("stamp: no change where the pin did not move, or one side pins none",
+           stamp_change(stated, dict(stated)) == ([], [])
+           and stamp_change(None, stated) == ([], []) and stamp_change(stated, None) == ([], []))
+    expect("declared: a break whose ground is the default build's stamp alone passes",
+           kind_findings(numbers + shrunk[0], shrunk[1], [broke]) == [])
+    still = stamp_change(stated, dict(stated))
+    expect("declared: a break with no break of the headers or of the stamp is refused",
+           says(kind_findings(numbers + still[0], still[1], [broke]), 'b: change = "break"'))
+    expect("declared: the stamp's break under an addition is refused",
+           says(kind_findings([name, *shrunk[0]], shrunk[1], [addition]),
+                'declares change = "break"'))
 
 
 def cmd_selftest() -> int:

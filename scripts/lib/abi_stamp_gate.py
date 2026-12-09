@@ -51,6 +51,7 @@ had started passing everything cannot be mistaken for artifacts that are in orde
 
 from __future__ import annotations
 
+import ast
 import ctypes
 import pathlib
 import shutil
@@ -99,6 +100,33 @@ EXPECTED = {
     "ap-demo-surface": {"revision": 1, "layout": {}},
     "declared-node": {"revision": 1, "layout": {}},
 }
+
+
+def pinned_layouts(text: str) -> dict[str, dict]:
+    """The layout `EXPECTED` pins for each family, read from the text of this file at any revision:
+    `capi_abi_baseline_gate.py` judges a change of the pico ABI's default build by it against the
+    merge base's, so the pin is kept here alone and read the same way then and now. A family whose
+    layout is not written as a literal, and a text with no `EXPECTED`, pins none."""
+    try:
+        body = ast.parse(text).body
+    except SyntaxError:
+        return {}
+    for node in body:
+        if not (isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict)
+                and any(isinstance(t, ast.Name) and t.id == "EXPECTED" for t in node.targets)):
+            continue
+        out = {}
+        for family, pin in zip(node.value.keys, node.value.values):
+            if not (isinstance(family, ast.Constant) and isinstance(pin, ast.Dict)):
+                continue
+            for key, value in zip(pin.keys, pin.values):
+                if isinstance(key, ast.Constant) and key.value == "layout":
+                    try:
+                        out[family.value] = ast.literal_eval(value)
+                    except ValueError:
+                        pass
+        return out
+    return {}
 
 # The profiles each family is built under. `capi-nostd` is the one profile that builds the pico C
 # library without `std` (it does not unwind).
@@ -363,6 +391,14 @@ def selftest() -> int:
     expect("a door is named for a family that is not pinned", set(DOORS) <= set(EXPECTED))
     expect("a pinned revision is not a non-negative integer",
            all(isinstance(v["revision"], int) and v["revision"] >= 0 for v in EXPECTED.values()))
+    expect("the layouts read off this file's text are not the pin",
+           pinned_layouts(pathlib.Path(__file__).read_text(encoding="utf-8"))
+           == {family: pin["layout"] for family, pin in EXPECTED.items()})
+    expect("a text with no EXPECTED, or one that is no Python, pins a layout",
+           pinned_layouts("LAYOUT = {}\n") == {} and pinned_layouts("EXPECTED = {\n") == {})
+    expect("a layout that is no literal is read as a pin",
+           pinned_layouts('EXPECTED = {"a": {"layout": f()}, "b": {"layout": {"k": True}}}\n')
+           == {"b": {"k": True}})
 
     print("abi-stamp-gate: selftest OK")
     return 0
