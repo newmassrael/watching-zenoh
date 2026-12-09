@@ -225,6 +225,8 @@ NETWORK_PROGRAM = "scripts/lib/netns-topology.sh"
 NET_FIXTURE_ENV = "WZ_NET_FIXTURE"
 NETWORK_SETUP_PREFIX = "netns_net_"
 #: How a test names the network it runs in (`wz_codegen_build::enter_network`).
+#: The call a door is, as a reader that lists candidate files before it parses them searches for it.
+NETWORK_CALL = "enter_network"
 NETWORK_USE = re.compile(r'enter_network\(\s*"([^"]*)"')
 #: A door as a test states it: the network, then the test by the function it is.
 NETWORK_DOOR = re.compile(
@@ -332,13 +334,19 @@ def network_uses(checkout: Path, tracked: set[str]) -> dict[str, list[str]]:
     return uses
 
 
-def network_doors(checkout: Path, paths) -> list[NetworkDoor]:
-    """The doors the Rust files among `paths` (paths of the tree under `crates/`) hold, each
-    with the test it lets in: what a lane that runs one of those tests asks of a machine (a stack
-    of its own, scripts/lib/runci_plan.py)."""
+def doors_in(texts: dict[str, str]) -> list[NetworkDoor]:
+    """The doors the Rust sources `texts` (by path under `crates/`) hold, each with the test it
+    lets in: what a lane that runs one of those tests asks of a machine (a stack of its own,
+    scripts/lib/runci_plan.py). The texts are any tree's: a commit's, the index's, a checkout's."""
     return [NetworkDoor(network, rel, test)
-            for rel, text in _rust_sources(checkout, paths).items() if rel.startswith("crates/")
-            for network, test in NETWORK_DOOR.findall(text)]
+            for rel, text in sorted(texts.items()) if rel.startswith("crates/") and rel.endswith(".rs")
+            for network, test in NETWORK_DOOR.findall(_code(text))]
+
+
+def network_doors(checkout: Path, paths) -> list[NetworkDoor]:
+    """`doors_in` of the files among `paths` as the checkout holds them."""
+    return doors_in({rel: (checkout / rel).read_text(encoding="utf-8")
+                     for rel in paths if rel.endswith(".rs") and (checkout / rel).is_file()})
 
 
 def door_problems(checkout: Path, tracked: set[str]) -> list[str]:

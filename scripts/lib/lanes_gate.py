@@ -314,7 +314,7 @@ def check(root: Path) -> int:
         print(f"lanes_gate: FAIL -- {RUNCI} or {lane_decl.DECL_PATH} is not a tracked file", file=sys.stderr)
         return 1
     asks = runci_plan.lane_asks(runci_text, runci_plan.lane_commands(), runci_plan.LANE_PACKAGES,
-                                runci_plan.LANE_TOOLS)
+                                runci_plan.LANE_TOOLS, doors=runci_plan.tree_doors(tree))
     entries, _ = lane_decl.parse(decl_text)
     found = findings(runci_text, decl_text, tree, _hosted(tree), asks)
     workflows = _workflows(tree)
