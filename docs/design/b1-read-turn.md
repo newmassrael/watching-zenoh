@@ -181,15 +181,17 @@ every host of a window drives:
   body for every platform's sockets), the record through `&mut dyn HelloRecord`. It is then one
   body the image holds once, which section 7's first rule asks for: no helper the inliner copies
   into each host.
-- The port answers what the window reads, so no host adapts it (section 7's third rule): its
-  drain says whether it read, and it gains the wait a blocking host needs (`ReadableAmong`),
-  which the session's read never calls.
+- The port answers what the window reads, so no host adapts it (section 7's third rule): it
+  gains the wait a blocking host needs (`ReadableAmong`), which the session's read never calls.
+  Its drain says nothing of what it read: the wait returns at once where a datagram waits, so
+  the loop waits after every step and needs no answer from the read.
 - The record stays behind `dyn`, as `z_scout`'s table already is. Section 7's second rule prices
   it: the look's first-Hello record leaves the look's inlined calls (measured +192 B in the first
   attempt) where `z_scout`'s loop and the host's calls (about 800 B in the base) leave the image.
-- The window's clock is read after its Scout went out, rounded up (`ScoutWindow::run`'s rule,
-  the stricter one): the look's start moves later by the send, never earlier, so its budget stays
-  the least time it runs.
+- The window's clock is read before its Scout goes out, rounded up (the look's rule, which the
+  driver keeps: it is handed the time, it reads no clock). `z_scout`'s window starts at most the
+  send earlier than under `ScoutWindow::run`, and its budget is still the least time it runs from
+  the call.
 - `ScoutWindow::run` and `HostIo` leave; `ScoutWindow` keeps the machine's events (`open`,
   `sent`, `datagram`, `tick`), which the one driver calls.
 
@@ -197,15 +199,23 @@ every host of a window drives:
 
 | step | change | estimate (peer, before measuring) |
 |---|---|---:|
-| B1b2-1 | the port's drain says whether it read; a `wait` in the port; the driver takes its record by `dyn` and its windows by the ask (one, or again; exit on first or not) | +100 to +250 (the record's calls out of line, the wait forward) |
-| B1b2-2 | `z_scout` over the driver: its sockets in a place on its own frame, a loop of step and wait | -500 to -800 |
+| B1b2-1+2 | one commit: the driver (`scout_port::Scouting`) out of `Lookup`, its record by `dyn` and its windows by the ask (one, or again; exit on first or not); a `wait` in the port; `z_scout` over it, its sockets in a place on its own frame (`scout_once`), a loop of step and wait | -300 to -700 |
 | B1b2-3 | the survey over the driver; `ScoutWindow::run` and `HostIo` removed | read in the C ABI's images |
 
-B1b2-1 alone grows the image; it is measured with B1b2-2 as one pair (base before -1, head after
--2) and reverted with it if the pair does not fall. Each host's tests stay as they are (the
-lookup's `look_up::`, `z_scout`'s in `wz-capi-pico`, the survey's and the window's), with one
-added per new branch: the port's drain reporting none read, the wait returning at a datagram, and
-`z_scout` over a port with no socket (a window nobody answers, as `run` returns today).
+What the pair moves and what it removes, read from the peer base (`--lines`). The look's share
+of the stepping (`Lookup::step` 353, its window's open, send and datagram about 120, `end` 56,
+`until_us` 38: about 570 of the 1,130 B the look holds for its lookup; `write_rows` 344 and
+`step_look` 220 are the walk's and stay) is not removed: it moves into the driver's `step`, which
+now has two callers and is held once. What leaves is `z_scout`'s second driver: `run` 208, its
+inlined `datagram`, `open` and `not_taken` (176) and `HostIo`'s forwards (297), about 680 B,
+against what the pair adds: the loop on the caller's frame (`run_on`, about 100), the port's wait
+forward (about 50) and a second table of the same calls (`scout_once`'s, 9 words), since the
+ABI's `LOOKUP` static is not reachable from `wz-capi-coop`'s window. The pair is measured as one
+(base before it, head after it) and reverted whole if it does not fall. Each host's tests stay
+(the lookup's `look_up::` and `walk_lookup`, the windows' `scout::tests`, the datagram's), and
+the driver run on the caller's thread has its own (`scout_port::tests`: what arrives while it
+waits is read to the end of its budget; sockets that do not open are a window nobody answers, at
+once; sockets lost end it at that read).
 
 ## 9. The pair read again: each side's closure, not its task's body
 
