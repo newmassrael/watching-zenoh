@@ -150,7 +150,7 @@ The twin's query plane (R2, 72,497 B, of which the peer has 1,587) by what the b
 
 | part | wz | largest bodies |
 |---|---:|---|
-| a reply that cannot be sent now, held | 17,320 | `Session::send_answers_owed` 3,820, `OwedAnswers::next_place` 1,204, `send_owed` 1,163, `Replying::stage_reply` 1,132, `registry::admit_to` 1,069, `HeldReply::fill` 970, `GroupNotes::write_answer` 988, `send_owed_before` 833, `StageReplies::offer` 871 |
+| a reply's way to the wire, what the reader owes, and the asker's hold | 17,320 | `Session::send_answers_owed` 3,820, `OwedAnswers::next_place` 1,204, `send_owed` 1,163, `Replying::stage_reply` 1,132, `registry::admit_to` 1,069, `HeldReply::fill` 970, `GroupNotes::write_answer` 988, `send_owed_before` 833, `StageReplies::offer` 871 |
 | the get, from its call to its end | 15,974 | `Session::get_on` 7,826, `hand_ended_gets` 2,243, `retire_gets_by` 1,965, `call_pinned` 1,728, `make_get_call` 753 |
 | the query messages' forms | 15,714 | `RequestWriter::write_layout` 4,434, `network_message::read_response` 2,354, `network_message::read_request` 1,414, `ResponseWriter` 2,394, `QueryExtEntryView` 1,792, `reply::in_place` 1,108 |
 | the doors | 14,139 | `get::get_family` 3,365, `z_owned_query_t::keep_copy` 1,394, `query::send_reply` 1,199, `QueryMarshal::reply` 1,110 |
@@ -160,19 +160,68 @@ zenoh-pico's whole query plane in the twin is 26,405 B: `_z_trigger_queryables` 
 `_z_query` 1,186, `_z_query_encode` 777, `_z_trigger_query_reply_partial_inner` 741,
 `_z_send_reply` 566. Three structures make the difference:
 
-- **Three holders of a reply not sent yet.** wz's reader never waits for room, so a reply a
-  callback makes on a link with no room is held whole (`engine::owed`,
-  `docs/design/reader-stops-for-room.md`), a held reply of a get is kept by
-  `reply_hold::HeldReply`, and a group's replies are staged by `StageReplies`: 17,320 B.
-  zenoh-pico holds none: its reply is written under the transmit lock and waits
-  (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_send_reply(`, which sends with
-  `Z_CONGESTION_CONTROL_BLOCK`). The reader that never waits is a guarantee stronger than the
-  preset's; by the ruling of 2026-12-02 (a preset's contract is exactly its upstream's, a stronger
-  guarantee a switch off in the preset) the twin should not carry it. **AX-2a**: the owed store a
-  switch, off in the twin, the reply written under its face's send place as the preset writes it;
-  the held reply of a get and the group's stage the one holder that remains. Estimate -7,000 to
-  -12,000 B (of 17,320, less the waiting write). It needs the coordinator's confirmation that the
-  ruling covers the reader's no-wait contract before any code.
+- **What the reader owes, in four holders.** The row above mixes three things, and only one of
+  them is a holder of an answer not sent yet. `HeldReply` (with `registry::admit_to`) is the
+  asking side's consolidation hold, which zenoh-pico keeps too
+  (`vendor/zenoh-pico/src/session/query.c` @ `pen_qry->_pending_replies = _z_pending_reply_slist_push(`):
+  a plane's cost. `StageReplies` is the group's one reply encoder; a group's read is not stopped
+  and a reply its socket refuses is dropped and counted (`reader-stops-for-room.md` 4), so it
+  holds nothing. A group member's owed answer (`GroupNotes::answer_owed`, `write_answer`) is a
+  mark the replay writes again from the tables: A6's, not a store of bytes. What holds an answer
+  not sent yet is the link's side, 8,342 B of whole bodies in R2: `send_answers_owed` 3,820,
+  `OwedAnswers` 2,031 (`next_place`, its hold, `Held::release`, `count_expired`),
+  `send_owed` 1,163, `send_owed_before` 833, `keep_final` 495. zenoh-pico holds none: its reply
+  is written under the transmit lock and waits (`vendor/zenoh-pico/src/net/primitives.c` @
+  `z_result_t _z_send_reply(`, sent with `Z_CONGESTION_CONTROL_BLOCK`).
+
+  The reader that never waits stays (the coordinator, 2026-12-10): it is the invariant
+  `reader-stops-for-room.md` 5 fixed (the read of a link goes on whatever its room, an owed answer
+  lies in a fixed store), and the preset's blocking write would bring the cycle of waits back. So
+  the step is not the contract but its holders. On the reader-stops lane's tip (`nrt-read-on`)
+  the reader's debts lie in four places, each with its own writer: the replies in `OwedAnswers`'
+  fixed bytes (a head each, moved down on release); the Requests kept undispatched in
+  `KeptRequests`' fixed bytes (one batch, a head each, moved down on release, `engine/parked.rs`);
+  the Finals of refused Requests in each face's send place (`RowSend::refused`, four a face); a
+  Final its link had no room for in its query's row (stage `Unsent`). The two byte stores already
+  have one layout, and the order rules between the four (a Final after its replies, no Request
+  dispatched while its link owes an answer) are checks written in each writer.
+
+  **AX-2a'**: the reader's debts one log, written by one writer.
+
+  - *The log.* One fixed byte store a session, made at the open: the lane's fixed byte store, its
+    bytes the sum of the two stores' today (a reply of `MAX_REPLY_PAYLOAD_BYTES` and its head, and
+    one batch of `PICO_UNICAST_BATCH_BYTES`), so nothing held today is refused after and no byte
+    of RAM is added. An entry is one head form (the link's generation, its kind: a reply, a Final,
+    a kept Request; its query or request id; its length) and its bytes, in the order the reader
+    made it, released and moved down as both stores do now. A Final is a head with no bytes, so
+    the four places of `RowSend::refused` and the `Unsent` stage's Final leave. Room for a Final's
+    head is reserved before a reply is held or a Request kept, as the send lock's keep reserves
+    before it decides (`kept-room-and-owed-retractions.md` 1), so a refused Request is never left
+    with no place for its Final.
+  - *The order is the log's.* A Final leaves after its query's replies because it was written after
+    them; a kept Request is handed when no answer of its link lies before it. No writer checks
+    another holder.
+  - *One writer, level-triggered.* A face whose mark (`OwesMark`) says the log holds entries of its
+    link is due on its input or its room (`LinkWait::input_or_room`, as now). Each due turn writes
+    the link's entries from its first until the link refuses one or none is left, handing a kept
+    Request to its dispatch when it reaches one. No event arms it: the mark is the level, and this
+    one body is the only one that writes, hands or releases a link's entries.
+    `send_answers_owed`, `send_owed`, `send_owed_before`, `keep_final` and the kept Requests'
+    order checks become it.
+  - *What it keeps.* Every invariant of `reader-stops-for-room.md` 3 and 5, and its tests as they
+    stand: `two_sessions_that_fill_each_others_stream_with_answers_both_finish`,
+    `a_query_past_those_kept_while_the_link_has_no_room_is_refused_with_its_final`,
+    `a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole`,
+    `a_link_owed_answers_is_waited_on_for_its_input_and_its_room`.
+  - *Steps*, each measured against one base and reverted if it does not shrink: AX-2a'-1 the log in
+    place of the two byte stores, the writers as they are; AX-2a'-2 the Finals as entries
+    (`RowSend::refused` and the `Unsent` stage go); AX-2a'-3 the one writer. The send lock's keep
+    (`KeptChanges`, sixteen changes and four keys) is a fifth bounded store of things a face is
+    written later; the log's head form leaves room for it as one more kind, and whether it joins
+    is the coordinator's after AX-2a'-3 is read.
+  - Estimate -3,000 to -5,000 B of the 8,342 (whole bodies at R2, before `KeptRequests` existed):
+    one writer for four and one store layout for two. It is read again on the reader-stops lane's
+    tip, whose bodies R2 does not hold, before any code.
 - **Three forms of each query message.** A Request and a Response are written by a lent layout
   writer (`RequestWriter`, `ResponseWriter`), read by `network_message`'s readers, read again by
   the codec's views (`QueryView`, `ReplyView`, `QueryExtEntryView`) and projected in place
@@ -220,7 +269,7 @@ S3-1; no estimate is stated beyond theirs until AX-1a's lines place `put_on_face
 |---|---|---|---|
 | AX-1a | the eight turn bodies | none: a reading | the coordinator's `--lines` run of the twin |
 | AX-1b | the same | E2 and E2x (one read turn), A1 (`declare_row`, L3P E1 and E2), A5 (`assemble`, U1 R1); branches hostcpu-1209, opcost-1209, nrt-size (engine and direct), demand-1209 (replay, group), this lane's B1 and S1-4 | AX-1a, E2 |
-| AX-2a | `engine::owed`, `reply_hold`, `StageReplies` | redc1cc-1209 (engine), nrt-size (replay's Final), opcost-1209 (engine) | the coordinator on the contract |
+| AX-2a' | `engine::owed`, `engine::parked`, `RowSend::refused`, the `Unsent` Final | nr-tests-1209b, nrt-read-on, nrt-size-head (owed, parked, kept), redc1cc-1209 and opcost-1209 (engine) | those three nr lanes landed, then a reading of their tip |
 | AX-2b | `lent_request`, `lent_response`, `network_message`, `query::in_place`, `reply::in_place` | codecone-k3a (one layout for every message), m2b2-1209 (lent_response, network_message, the reply's marshal), handlegen2-1209 (get and query doors) | codecone-k3a and m2b2-1209 landed |
 | (A4, H3) | `get_on`, `hand_ended_gets`, `retire_gets_by` | U6 | as `api-one-body-per-job.md` states |
 | (MC, S-D, D2) | the group's open, walk, look and send | mcumem-s2-1209 (group), demand-1209 (group), nr-c1bzr2-1209 and winscout-1209 (the POSIX group socket) | as those notes state |
@@ -237,4 +286,4 @@ AX-1a is the one step nothing waits on and that every other step here reads: it 
   are checked against R1's totals of one commit.
 - The planes are placed by names. A plane's arm inlined into a shared body is `common` until
   AX-1a's lines place it; the planes' figures are lower bounds and `common` an upper one.
-- The estimates of AX-2a and AX-2b are from the bodies named, not from a build.
+- The estimates of AX-2a' and AX-2b are from the bodies named, not from a build.
