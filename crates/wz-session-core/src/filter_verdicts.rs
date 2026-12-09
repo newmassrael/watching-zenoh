@@ -7,9 +7,13 @@
 //! `return ctx->state == WRITE_FILTER_ACTIVE;`).
 //!
 //! A word a row ([`FilterVerdicts`]), written only under the session's lock by the one walk over
-//! the filters' table ([`FilterVerdicts::publish`]), which the session runs before it lets the
+//! the filters' rows ([`FilterVerdicts::publish`]), which the session runs before it lets the
 //! lock go whenever what a verdict is read off moved: the peers' declarations, the session's own
-//! entities, the filters themselves. Beside the verdict the word keeps what makes a plain put of
+//! entities, the filters themselves. A walk costs the rows that stand, not the table's bound: it
+//! clears only the places the walk before it wrote that no row stands at now (`Written`), as
+//! zenoh-pico's walk of its filters costs the filters it holds
+//! (`vendor/zenoh-pico/src/net/filtering.c` @
+//! `for (_z_write_filter_registration_t *registration = session->_write_filters; registration != NULL;`). Beside the verdict the word keeps what makes a plain put of
 //! the row not plain on this session, so a put reads its whole way in the one word, before it
 //! takes anything ([`FilterVerdicts::way`]).
 //! Each word names the generation of the row it was written for, so a word read through a handle
@@ -87,26 +91,64 @@ fn generation_of(filter: WriteFilterHandle) -> u32 {
     filter.to_bits().get() & GENERATION
 }
 
-/// The word of each row of `rows`, the table's rows in slot order, at its place, `write`
-/// making it of the row's handle and the row, and `0` at each place that holds none: one walk,
-/// each word stored with release, so a reader that reads a word with acquire reads what was
-/// written before it.
-// One pass over the places and one store a place, whose word is the row's where the next row
-// stands there and `0` where none does: the rows come in slot order, so the next of them is the
-// only one that can stand at the place the pass is at. The walk is what every hold that moved a
-// verdict's inputs runs, so it carries one store and one loop, not one for each kind of place.
+/// The words of a set of the filters' places, a bit a place.
+const PLACE_WORDS: usize = FILTER_ROWS.div_ceil(32);
+
+/// The word of place `at` in a set of places, and its bit there.
+fn place_bit(at: usize) -> (usize, u32) {
+    (at.wrapping_shr(5), 1u32.wrapping_shl((at & 31) as u32))
+}
+
+/// The places the last walk left a word other than `0` at ([`publish_rows`]), a bit a place: the
+/// ones the next walk clears where no row stands any more. Every other place holds `0`, as it did
+/// when the words were made, so a walk writes the rows that stand and these alone.
+// Written and read by the walk alone, under the session's lock; atomic only so that the words
+// beside it, which a put reads with nothing taken, stay `Sync`.
+struct Written([AtomicU32; PLACE_WORDS]);
+
+impl Written {
+    /// No place written.
+    const fn new() -> Self {
+        Self([const { AtomicU32::new(0) }; PLACE_WORDS])
+    }
+}
+
+/// The word of each row of `rows` at its place, `write` making it of the row's handle and the
+/// row, and `0` at each place that holds none: each word stored with release, so a reader that
+/// reads a word with acquire reads what was written before it. The places are those of the rows
+/// that stand and those `written` names, which it is left naming the places written now.
 fn publish_rows<'r, Key: KeyBacking + 'r>(
     words: &[AtomicU32; FILTER_ROWS],
+    written: &Written,
     rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
     mut write: impl FnMut(WriteFilterHandle, &WriteFilterRow<Key>) -> u32,
 ) {
-    let mut rows = rows.into_iter().peekable();
-    for (at, word) in words.iter().enumerate() {
-        let value = match rows.next_if(|(filter, _)| filter.place() == at) {
-            Some((filter, row)) => write(filter, row),
-            None => 0,
+    let mut now = [0u32; PLACE_WORDS];
+    for (filter, row) in rows {
+        let at = filter.place();
+        let (bits, bit) = place_bit(at);
+        let (Some(word), Some(bits)) = (words.get(at), now.get_mut(bits)) else {
+            continue;
         };
+        let value = write(filter, row);
         word.store(value, Ordering::Release);
+        if value != 0 {
+            *bits |= bit;
+        }
+    }
+    let mut base = 0usize;
+    for (was, now) in written.0.iter().zip(now) {
+        let mut gone = was.load(Ordering::Relaxed) & !now;
+        was.store(now, Ordering::Relaxed);
+        while gone != 0 {
+            let at = base.wrapping_add(gone.trailing_zeros() as usize);
+            // The lowest bit set, cleared.
+            gone &= gone.wrapping_sub(1);
+            if let Some(word) = words.get(at) {
+                word.store(0, Ordering::Release);
+            }
+        }
+        base = base.wrapping_add(32);
     }
 }
 
@@ -120,6 +162,7 @@ fn word_of(words: &[AtomicU32; FILTER_ROWS], filter: WriteFilterHandle, kept: u3
 /// module.
 pub struct FilterVerdicts {
     words: [AtomicU32; FILTER_ROWS],
+    written: Written,
 }
 
 impl Default for FilterVerdicts {
@@ -133,6 +176,7 @@ impl FilterVerdicts {
     pub const fn new() -> Self {
         Self {
             words: [const { AtomicU32::new(0) }; FILTER_ROWS],
+            written: Written::new(),
         }
     }
 
@@ -146,7 +190,7 @@ impl FilterVerdicts {
         rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
         mut read: impl FnMut(&WriteFilterRow<Key>) -> RowVerdict,
     ) {
-        publish_rows(&self.words, rows, |filter, row| {
+        publish_rows(&self.words, &self.written, rows, |filter, row| {
             let verdict = read(row);
             let mut word = generation_of(filter) | PUBLISHED | way_bits(row);
             if verdict.holds_back {
@@ -275,6 +319,7 @@ mod ways {
     /// the session held is handed to the session's next holder by.
     pub struct FilterWays {
         words: [AtomicU32; FILTER_ROWS],
+        written: Written,
     }
 
     impl Default for FilterWays {
@@ -288,6 +333,7 @@ mod ways {
         pub const fn new() -> Self {
             Self {
                 words: [const { AtomicU32::new(0) }; FILTER_ROWS],
+                written: Written::new(),
             }
         }
 
@@ -297,7 +343,7 @@ mod ways {
             &self,
             rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
         ) {
-            publish_rows(&self.words, rows, |filter, row| {
+            publish_rows(&self.words, &self.written, rows, |filter, row| {
                 row.plain()
                     .and_then(|way| way_word(&way.params))
                     .map_or(0, |word| generation_of(filter) | word)
