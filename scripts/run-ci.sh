@@ -17055,98 +17055,207 @@ layer_c1sp_cross_platforms() {
 # implementation lives; what this arm needs a witness for is that the lean
 # wz-capture build still reaches ONE escaper rather than growing a second.
 layer_c1bt_capture_no_default_features() {
-    local out listing missing name
-    (cd crates && cargo clippy -p wz-capture --no-default-features --all-targets \
-        --quiet -- -D warnings) || return 1
-
-    _runci_guarded_test "C1bt wz-capture no default features" cargo test -p wz-capture --no-default-features --quiet || return 1
-
-    listing="$(cd crates && cargo test -p wz-capture --no-default-features -- --list 2>/dev/null)" \
-        || { echo "  C1bt FAIL: --list did not run"; return 1; }
-    missing=0
-    for name in \
-        ws::tests::the_ws_chain_discriminator_refuses_noise \
-        ws::tests::an_announced_gap_no_longer_ends_the_flow \
-        ws::tests::a_recovery_never_joins_the_two_sides_of_a_hole \
-        ws::tests::a_deframer_with_no_opening_scans_to_the_first_boundary \
-        ws::tests::a_ws_scan_that_confirms_nothing_drops_what_it_cannot_frame \
-        ws_flow_tests::a_hole_in_the_opening_is_decided_on_the_far_side_rather_than_guessed \
-        ws_flow_tests::the_other_directions_opening_settles_a_hole_in_this_one \
-        ws_flow_tests::every_mid_on_a_websocket_link_is_named_rather_than_unknown \
-        datagram_tests::announcing_the_hole_stops_the_reader_swallowing_the_frames_after_it \
-        datagram_tests::a_link_type_this_build_cannot_read_is_named_and_arp_is_not_it \
-        datagram_tests::the_skip_census_survives_the_cap_the_skipped_list_does_not \
-        ws::tests::every_structural_desync_recovers_and_not_only_the_announced_one \
-        ws_flow_tests::a_structural_desync_mid_segment_does_not_end_the_flow \
-        datagram_tests::a_frame_carries_the_capture_instant_in_every_feature_arm \
-        report::tests::this_crate_has_one_json_escaper \
-        report::tests::a_keyexpr_cannot_end_the_field_it_is_printed_in \
-        report::tests::every_skip_reason_the_reader_counts_reaches_the_health_surface \
-        report::tests::a_capture_that_skipped_nothing_says_so_only_where_the_document_is_structural \
-        filter::tests::a_record_whose_keyexpr_never_resolved_is_undecided_rather_than_rejected \
-        filter::tests::a_clockless_capture_cannot_decide_a_time_term \
-        filter::tests::the_three_valued_connectives_follow_kleene_rather_than_infecting \
-        filter::tests::a_malformed_selector_is_refused_by_name_rather_than_guessed \
-        filter::tests::a_wildcard_pattern_is_refused_where_the_matcher_cannot_honour_it \
-        filter::tests::each_outcome_field_reads_the_axis_it_names \
-        filter::tests::an_unanswered_exchange_and_a_slow_one_are_both_expressible \
-        filter::tests::a_plane_that_does_not_correlate_exchanges_cannot_decide_an_outcome_term \
-        filter::tests::the_outcome_fields_refuse_what_they_do_not_admit \
-        filter::tests::the_elapsed_axis_reads_the_capture_relative_clock \
-        payload::tests::the_encoding_table_is_the_wire_table_and_the_index_is_the_id \
-        payload::tests::an_id_outside_the_table_is_reported_rather_than_defaulted \
-        payload::tests::a_payload_that_contradicts_its_declaration_is_a_finding_with_an_offset \
-        payload::tests::the_json_scanner_follows_rfc_8259_rather_than_being_permissive \
-        payload::tests::the_json_adjacent_encodings_are_not_judged_as_strict_json \
-        datagram_tests::the_compression_offer_is_the_entry_the_ext_codec_names \
-        datagram_tests::the_compressed_fixture_negotiates_compression_and_establishes \
-        report::tests::an_undecompressible_capture_reaches_the_document_in_its_own_slot \
-        agg::no_codec_tests::a_build_without_the_network_codecs_reports_the_traffic_as_unread \
-        agg::no_codec_tests::a_frame_carrying_nothing_is_not_reported_as_unread \
-        datagram_tests::the_capture_clock_is_sticky_and_an_unstamped_packet_inherits_it \
-        datagram_tests::a_capture_with_no_stamp_anywhere_leaves_every_frame_timeless \
-        tls_flow_tests::a_tls_flow_is_named_as_encrypted_rather_than_reported_empty \
-        tls_flow_tests::a_zenoh_stream_that_opens_like_a_client_hello_is_still_a_zenoh_stream \
-        tls_flow_tests::a_chain_that_stops_being_tls_stops_the_census \
-        tls_flow_tests::a_plaintext_capture_carries_the_encrypted_fields_at_zero \
-        tls_flow_tests::a_capture_that_began_mid_session_is_still_recognised_as_encrypted \
-        tls_flow_tests::a_capture_of_only_the_servers_half_is_recognised \
-        tls_flow_tests::one_record_is_a_coincidence_and_the_depth_is_what_refuses_it \
-        tls_flow_tests::a_hole_while_the_chain_is_still_shallow_does_not_force_a_stream \
-        tls_flow_tests::an_evicted_encrypted_flows_finding_stays_in_the_report \
-        tls_flow_tests::an_evicted_flow_settles_the_verdict_it_was_still_holding \
-        tls_flow_tests::a_flow_still_deciding_when_the_capture_ends_settles_too \
-        tls_flow_tests::an_evicted_flow_that_was_still_held_accounts_for_its_bytes \
-        datagram_tests::the_datagram_flow_table_is_bounded_by_the_same_limit \
-        datagram_tests::a_scouting_only_capture_is_bounded_too \
-        datagram_tests::an_evicted_datagram_flows_sequence_accounting_stays_in_the_total \
-        datagram_tests::the_scouting_list_is_bounded_and_the_loss_is_counted \
-        datagram_tests::the_flow_table_evicts_the_least_recently_active \
-        vsock_flow_tests::the_vsock_flow_table_evicts_the_least_recently_active \
-        datagram_tests::the_stream_paths_frame_cap_keeps_the_most_recent \
-        datagram_tests::frames_are_capped_per_flow_and_the_loss_is_counted \
-        datagram_tests::a_capture_that_abandoned_nothing_carries_the_field_at_zero \
-        tls_flow_tests::the_client_hello_random_reaches_the_report \
-        tls_flow_tests::a_flow_recognised_by_its_chain_has_no_random_to_offer \
-        tls_flow_tests::the_kept_records_are_numbered_by_what_is_protected \
-        tls_flow_tests::a_flow_whose_records_open_yields_zenoh_frames_and_says_it_was_decrypted \
-        tls_flow_tests::a_decrypted_frames_offset_resolves_to_the_packet_that_carried_it \
-        tls_flow_tests::a_post_handshake_message_is_opened_and_not_fed_to_the_zenoh_reader \
-        tls_flow_tests::a_record_that_refuses_the_keys_stops_its_direction_and_is_named \
-        tls_flow_tests::a_declined_flow_reports_the_openers_reason_and_opens_nothing \
-        tls_flow_tests::a_mid_session_flow_is_announced_with_no_identity \
-        tls_flow_tests::a_second_decryption_pass_does_not_decode_the_same_records_twice \
-        tls_flow_tests::the_report_states_what_the_decryption_pass_actually_found \
-        tls_flow_tests::a_record_after_a_hole_is_a_view_of_the_contiguous_stream \
-        tls_flow_tests::a_capture_is_not_decrypted_while_one_of_its_flows_is_not \
-        tls_flow_tests::a_capture_files_own_decryption_secrets_reach_the_dissection
-    do
-        grep -qF "$name: test" <<<"$listing" || {
-            echo "  C1bt FAIL: $name is absent from the --no-default-features build"
-            missing=1; }
-    done
-    (( missing == 0 )) || return 1
-
+    _c1bt_cargo() {
+        (cd crates && cargo "$@")
+    }
+    # Each pinned set lists one build of the crate and requires every name in it, so a test that
+    # stopped compiling in that build reds rather than leaving the suite green with fewer.
+    _c1bt_pinned() {
+        local listing="$1" absent="$2" name missing=0
+        shift 2
+        for name in "$@"; do
+            grep -qF "$name: test" <<<"$listing" || {
+                echo "  C1bt FAIL: $name is absent $absent"
+                missing=1; }
+        done
+        (( missing == 0 ))
+    }
+    # Runs the crate's tests in one build and prints their output only when they fail.
+    _c1bt_quiet_test() {
+        local out
+        out="$(_c1bt_cargo test -p wz-capture --no-default-features "$@" --no-fail-fast --quiet 2>&1)" \
+            || { echo "$out"; return 1; }
+    }
+    _c1bt_default_set() {
+        local listing
+        listing="$(_c1bt_cargo test -p wz-capture --no-default-features -- --list 2>/dev/null)" \
+            || { echo "  C1bt FAIL: --list did not run"; return 1; }
+        _c1bt_pinned "$listing" "from the --no-default-features build" \
+            ws::tests::the_ws_chain_discriminator_refuses_noise \
+            ws::tests::an_announced_gap_no_longer_ends_the_flow \
+            ws::tests::a_recovery_never_joins_the_two_sides_of_a_hole \
+            ws::tests::a_deframer_with_no_opening_scans_to_the_first_boundary \
+            ws::tests::a_ws_scan_that_confirms_nothing_drops_what_it_cannot_frame \
+            ws_flow_tests::a_hole_in_the_opening_is_decided_on_the_far_side_rather_than_guessed \
+            ws_flow_tests::the_other_directions_opening_settles_a_hole_in_this_one \
+            ws_flow_tests::every_mid_on_a_websocket_link_is_named_rather_than_unknown \
+            datagram_tests::announcing_the_hole_stops_the_reader_swallowing_the_frames_after_it \
+            datagram_tests::a_link_type_this_build_cannot_read_is_named_and_arp_is_not_it \
+            datagram_tests::the_skip_census_survives_the_cap_the_skipped_list_does_not \
+            ws::tests::every_structural_desync_recovers_and_not_only_the_announced_one \
+            ws_flow_tests::a_structural_desync_mid_segment_does_not_end_the_flow \
+            datagram_tests::a_frame_carries_the_capture_instant_in_every_feature_arm \
+            report::tests::this_crate_has_one_json_escaper \
+            report::tests::a_keyexpr_cannot_end_the_field_it_is_printed_in \
+            report::tests::every_skip_reason_the_reader_counts_reaches_the_health_surface \
+            report::tests::a_capture_that_skipped_nothing_says_so_only_where_the_document_is_structural \
+            filter::tests::a_record_whose_keyexpr_never_resolved_is_undecided_rather_than_rejected \
+            filter::tests::a_clockless_capture_cannot_decide_a_time_term \
+            filter::tests::the_three_valued_connectives_follow_kleene_rather_than_infecting \
+            filter::tests::a_malformed_selector_is_refused_by_name_rather_than_guessed \
+            filter::tests::a_wildcard_pattern_is_refused_where_the_matcher_cannot_honour_it \
+            filter::tests::each_outcome_field_reads_the_axis_it_names \
+            filter::tests::an_unanswered_exchange_and_a_slow_one_are_both_expressible \
+            filter::tests::a_plane_that_does_not_correlate_exchanges_cannot_decide_an_outcome_term \
+            filter::tests::the_outcome_fields_refuse_what_they_do_not_admit \
+            filter::tests::the_elapsed_axis_reads_the_capture_relative_clock \
+            payload::tests::the_encoding_table_is_the_wire_table_and_the_index_is_the_id \
+            payload::tests::an_id_outside_the_table_is_reported_rather_than_defaulted \
+            payload::tests::a_payload_that_contradicts_its_declaration_is_a_finding_with_an_offset \
+            payload::tests::the_json_scanner_follows_rfc_8259_rather_than_being_permissive \
+            payload::tests::the_json_adjacent_encodings_are_not_judged_as_strict_json \
+            datagram_tests::the_compression_offer_is_the_entry_the_ext_codec_names \
+            datagram_tests::the_compressed_fixture_negotiates_compression_and_establishes \
+            report::tests::an_undecompressible_capture_reaches_the_document_in_its_own_slot \
+            agg::no_codec_tests::a_build_without_the_network_codecs_reports_the_traffic_as_unread \
+            agg::no_codec_tests::a_frame_carrying_nothing_is_not_reported_as_unread \
+            datagram_tests::the_capture_clock_is_sticky_and_an_unstamped_packet_inherits_it \
+            datagram_tests::a_capture_with_no_stamp_anywhere_leaves_every_frame_timeless \
+            tls_flow_tests::a_tls_flow_is_named_as_encrypted_rather_than_reported_empty \
+            tls_flow_tests::a_zenoh_stream_that_opens_like_a_client_hello_is_still_a_zenoh_stream \
+            tls_flow_tests::a_chain_that_stops_being_tls_stops_the_census \
+            tls_flow_tests::a_plaintext_capture_carries_the_encrypted_fields_at_zero \
+            tls_flow_tests::a_capture_that_began_mid_session_is_still_recognised_as_encrypted \
+            tls_flow_tests::a_capture_of_only_the_servers_half_is_recognised \
+            tls_flow_tests::one_record_is_a_coincidence_and_the_depth_is_what_refuses_it \
+            tls_flow_tests::a_hole_while_the_chain_is_still_shallow_does_not_force_a_stream \
+            tls_flow_tests::an_evicted_encrypted_flows_finding_stays_in_the_report \
+            tls_flow_tests::an_evicted_flow_settles_the_verdict_it_was_still_holding \
+            tls_flow_tests::a_flow_still_deciding_when_the_capture_ends_settles_too \
+            tls_flow_tests::an_evicted_flow_that_was_still_held_accounts_for_its_bytes \
+            datagram_tests::the_datagram_flow_table_is_bounded_by_the_same_limit \
+            datagram_tests::a_scouting_only_capture_is_bounded_too \
+            datagram_tests::an_evicted_datagram_flows_sequence_accounting_stays_in_the_total \
+            datagram_tests::the_scouting_list_is_bounded_and_the_loss_is_counted \
+            datagram_tests::the_flow_table_evicts_the_least_recently_active \
+            vsock_flow_tests::the_vsock_flow_table_evicts_the_least_recently_active \
+            datagram_tests::the_stream_paths_frame_cap_keeps_the_most_recent \
+            datagram_tests::frames_are_capped_per_flow_and_the_loss_is_counted \
+            datagram_tests::a_capture_that_abandoned_nothing_carries_the_field_at_zero \
+            tls_flow_tests::the_client_hello_random_reaches_the_report \
+            tls_flow_tests::a_flow_recognised_by_its_chain_has_no_random_to_offer \
+            tls_flow_tests::the_kept_records_are_numbered_by_what_is_protected \
+            tls_flow_tests::a_flow_whose_records_open_yields_zenoh_frames_and_says_it_was_decrypted \
+            tls_flow_tests::a_decrypted_frames_offset_resolves_to_the_packet_that_carried_it \
+            tls_flow_tests::a_post_handshake_message_is_opened_and_not_fed_to_the_zenoh_reader \
+            tls_flow_tests::a_record_that_refuses_the_keys_stops_its_direction_and_is_named \
+            tls_flow_tests::a_declined_flow_reports_the_openers_reason_and_opens_nothing \
+            tls_flow_tests::a_mid_session_flow_is_announced_with_no_identity \
+            tls_flow_tests::a_second_decryption_pass_does_not_decode_the_same_records_twice \
+            tls_flow_tests::the_report_states_what_the_decryption_pass_actually_found \
+            tls_flow_tests::a_record_after_a_hole_is_a_view_of_the_contiguous_stream \
+            tls_flow_tests::a_capture_is_not_decrypted_while_one_of_its_flows_is_not \
+            tls_flow_tests::a_capture_files_own_decryption_secrets_reach_the_dissection
+    }
+    _c1bt_network_set() {
+        local listing
+        listing="$(_c1bt_cargo test -p wz-capture --no-default-features \
+            --features network-codecs -- --list 2>/dev/null)" \
+            || { echo "  C1bt FAIL: the network-codecs --list did not run"; return 1; }
+        _c1bt_pinned "$listing" "from the network-codecs build" \
+            datagram_tests::every_network_mid_inside_a_frame_is_named_rather_than_unknown \
+            datagram_tests::every_network_mid_inside_a_frame_is_named_over_a_stream_too \
+            ws_flow_tests::every_network_mid_inside_a_frame_is_named_over_websocket_too \
+            agg::tests::the_mapping_bit_picks_the_space_and_the_observer_holds_both \
+            agg::tests::an_unbound_alias_is_reported_rather_than_guessed \
+            agg::tests::a_halted_batch_is_reported_rather_than_quietly_short \
+            agg::tests::an_intact_capture_reports_no_gap_at_all \
+            exchange::tests::the_fixture_puts_real_request_and_response_records_on_the_wire \
+            exchange::tests::a_query_exchange_reports_its_latency_at_the_tap \
+            exchange::tests::a_capture_without_timestamps_reports_no_latency_rather_than_zero \
+            exchange::tests::each_direction_owns_its_request_id_space \
+            report::tests::an_incomplete_capture_says_so_in_both_renderings \
+            report::tests::an_unmeasured_latency_is_null_in_json_and_named_in_text \
+            agg::tests::a_reference_the_capture_never_bound_is_undecided_rather_than_dropped \
+            agg::tests::a_declaration_is_absorbed_even_when_the_selector_would_not_pick_it \
+            agg::tests::a_filter_cannot_hide_a_gap \
+            report::tests::a_filtered_report_says_what_the_selector_could_not_judge \
+            payload::census_tests::the_fixture_puts_a_declared_encoding_on_the_wire \
+            payload::census_tests::a_publisher_contradicting_its_own_encoding_is_named_with_its_keyexpr \
+            payload::census_tests::binary_payloads_are_never_a_contradiction \
+            report::tests::a_payload_contradiction_is_a_finding_and_not_an_incompleteness \
+            exchange::tests::the_identity_filter_is_the_unfiltered_exchange_plane \
+            exchange::tests::the_responses_to_a_rejected_request_are_not_orphans \
+            exchange::tests::an_unresolvable_request_keyexpr_is_undecided_rather_than_rejected \
+            payload::census_tests::an_encoding_id_the_wire_carries_and_this_build_cannot_name_is_counted \
+            payload::census_tests::a_selector_narrows_what_a_finding_can_be_about \
+            payload::census_tests::a_payload_carried_by_a_response_answers_kind_reply \
+            report::tests::one_selector_narrows_every_plane_of_the_report \
+            report::tests::one_undecided_plane_makes_the_page_a_floor_when_it_is_the_only_plane \
+            report::tests::a_quic_decryption_plane_alone_moves_the_verdict_and_both_renderings \
+            agg::tests::a_batch_this_build_cannot_decompress_is_counted_rather_than_missing \
+            exchange::tests::a_batch_this_build_cannot_decompress_is_unread_rather_than_absent \
+            payload::census_tests::a_batch_this_build_cannot_decompress_is_a_gap_and_not_a_finding \
+            payload::census_tests::the_err_term_selects_error_payloads_and_leaves_the_rest \
+            payload::census_tests::a_payload_the_capture_does_not_hold_is_named_rather_than_judged \
+            payload::census_tests::an_extension_sharing_the_id_field_is_not_the_shm_marker \
+            agg::tests::the_parts_account_for_every_record_walked \
+            exchange::tests::the_four_outcomes_fixture_really_carries_four_different_outcomes \
+            exchange::tests::a_first_reply_term_picks_the_slow_exchange_out_of_four \
+            exchange::tests::a_replies_term_picks_the_exchanges_nothing_answered \
+            exchange::tests::the_exchange_that_never_closed_is_judged_and_not_merely_counted \
+            exchange::tests::an_outcome_rejection_leaves_no_trace_in_the_totals \
+            exchange::tests::moving_the_verdict_to_the_close_did_not_move_what_time_means \
+            exchange::tests::the_throughput_plane_reports_an_outcome_term_as_undecided_not_empty \
+            agg::tests::the_fixture_puts_a_valued_query_and_a_bare_one_on_the_wire \
+            agg::tests::a_querys_value_is_measured_and_an_unresolvable_body_still_is_not \
+            agg::tests::a_bytes_term_decides_a_measured_query_and_declines_an_unresolvable_one \
+            report::tests::an_unsizable_payload_reaches_the_document_and_the_verdict \
+            agg::tests::the_capture_origin_is_the_earliest_instant_over_every_packet \
+            agg::tests::an_elapsed_window_selects_what_an_absolute_one_would_and_time_does_not \
+            agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term \
+            agg::tests::a_records_offset_in_its_unit_reaches_the_selector \
+            agg::tests::a_topic_split_across_keys_is_invisible_to_the_flat_ranking \
+            agg::tests::a_flat_key_space_names_no_subtree \
+            report::tests::the_keyexpr_hierarchy_reaches_both_renderings \
+            report::tests::a_capture_under_an_unreadable_link_type_says_so_in_both_renderings \
+            agg::tests::a_stamped_record_yields_a_one_way_delay_and_an_ahead_clock_declines \
+            report::tests::an_offset_source_clock_is_named_in_both_renderings \
+            agg::tests::each_carrier_puts_three_distinct_records_on_the_wire \
+            agg::tests::a_descriptor_slot_is_unsized_on_every_carrier_and_a_plain_one_is_measured \
+            agg::tests::a_body_ext_sharing_the_markers_id_field_leaves_the_payload_measured \
+            agg::tests::a_bytes_term_over_a_descriptor_slot_is_undecided_rather_than_its_length \
+            agg::tests::a_records_offset_is_measured_from_the_front_of_the_unit \
+            agg::tests::the_three_planes_place_one_record_at_one_byte \
+            agg::tests::an_absent_payload_and_an_unseparated_one_are_different_facts \
+            report::tests::the_two_reasons_a_payload_is_unmeasured_reach_both_renderings \
+            report::tests::a_row_says_whether_its_own_byte_total_is_whole \
+            interest::no_wildcard_tests::a_wildcard_this_build_cannot_evaluate_is_undecidable_rather_than_silent \
+            interest::no_wildcard_tests::an_undecidable_ask_judges_its_answers_neither_way \
+            interest::no_wildcard_tests::an_undecidable_pattern_is_named_for_its_side \
+            interest::tests::an_answer_of_a_kind_nobody_asked_for_is_a_finding \
+            interest::tests::an_unrestricted_ask_puts_every_answer_in_scope \
+            interest::tests::a_restriction_this_reader_cannot_name_leaves_its_answers_unjudged
+    }
+    _c1bt_wildcards_set() {
+        local listing
+        listing="$(_c1bt_cargo test -p wz-capture --no-default-features \
+            --features network-codecs,filter-wildcards -- --list 2>/dev/null)" \
+            || { echo "  C1bt FAIL: the filter-wildcards --list did not run"; return 1; }
+        _c1bt_pinned "$listing" "from the filter-wildcards build" \
+            agg::tests::a_selector_narrows_the_table_and_says_what_it_left_out \
+            filter::tests::a_wildcard_pattern_matches_the_way_zenohs_own_matcher_does \
+            interest::tests::a_wildcard_subscriber_is_seen_and_covers_the_traffic_it_matches \
+            interest::tests::an_answer_outside_the_restriction_is_a_finding_and_not_an_answer \
+            interest::tests::a_wildcard_answer_that_merely_intersects_the_ask_is_in_scope \
+            report::tests::an_answer_to_a_different_question_is_named_in_both_renderings
+    }
+    _runci_legs_open C1bt || return 1
+    _runci_leg clippy-capture-nodefault-alltargets -- \
+        _c1bt_cargo clippy -p wz-capture --no-default-features --all-targets --quiet -- -D warnings
+    _runci_leg nodefault -- _runci_guarded_test "C1bt wz-capture no default features" \
+        cargo test -p wz-capture --no-default-features --no-fail-fast --quiet
+    _runci_leg nodefault-set -- _c1bt_default_set
     # R311y614 — the NETWORK half, and it needs its own arm rather than more
     # rows above. `network-codecs` is switchable (it had to become so: naming
     # those five codecs unconditionally widened every dependent's
@@ -17158,92 +17267,8 @@ layer_c1bt_capture_no_default_features() {
     # `reassembly`, with only the network codecs, the data plane is still named.
     # That combination is built by no other lane, and it is the one a consumer
     # who wants records and not chains would ask for.
-    out="$(cd crates && cargo test -p wz-capture --no-default-features \
-        --features network-codecs --quiet 2>&1)" || { echo "$out"; return 1; }
-    listing="$(cd crates && cargo test -p wz-capture --no-default-features \
-        --features network-codecs -- --list 2>/dev/null)" \
-        || { echo "  C1bt FAIL: the network-codecs --list did not run"; return 1; }
-    for name in \
-        datagram_tests::every_network_mid_inside_a_frame_is_named_rather_than_unknown \
-        datagram_tests::every_network_mid_inside_a_frame_is_named_over_a_stream_too \
-        ws_flow_tests::every_network_mid_inside_a_frame_is_named_over_websocket_too \
-        agg::tests::the_mapping_bit_picks_the_space_and_the_observer_holds_both \
-        agg::tests::an_unbound_alias_is_reported_rather_than_guessed \
-        agg::tests::a_halted_batch_is_reported_rather_than_quietly_short \
-        agg::tests::an_intact_capture_reports_no_gap_at_all \
-        exchange::tests::the_fixture_puts_real_request_and_response_records_on_the_wire \
-        exchange::tests::a_query_exchange_reports_its_latency_at_the_tap \
-        exchange::tests::a_capture_without_timestamps_reports_no_latency_rather_than_zero \
-        exchange::tests::each_direction_owns_its_request_id_space \
-        report::tests::an_incomplete_capture_says_so_in_both_renderings \
-        report::tests::an_unmeasured_latency_is_null_in_json_and_named_in_text \
-        agg::tests::a_reference_the_capture_never_bound_is_undecided_rather_than_dropped \
-        agg::tests::a_declaration_is_absorbed_even_when_the_selector_would_not_pick_it \
-        agg::tests::a_filter_cannot_hide_a_gap \
-        report::tests::a_filtered_report_says_what_the_selector_could_not_judge \
-        payload::census_tests::the_fixture_puts_a_declared_encoding_on_the_wire \
-        payload::census_tests::a_publisher_contradicting_its_own_encoding_is_named_with_its_keyexpr \
-        payload::census_tests::binary_payloads_are_never_a_contradiction \
-        report::tests::a_payload_contradiction_is_a_finding_and_not_an_incompleteness \
-        exchange::tests::the_identity_filter_is_the_unfiltered_exchange_plane \
-        exchange::tests::the_responses_to_a_rejected_request_are_not_orphans \
-        exchange::tests::an_unresolvable_request_keyexpr_is_undecided_rather_than_rejected \
-        payload::census_tests::an_encoding_id_the_wire_carries_and_this_build_cannot_name_is_counted \
-        payload::census_tests::a_selector_narrows_what_a_finding_can_be_about \
-        payload::census_tests::a_payload_carried_by_a_response_answers_kind_reply \
-        report::tests::one_selector_narrows_every_plane_of_the_report \
-        report::tests::one_undecided_plane_makes_the_page_a_floor_when_it_is_the_only_plane \
-        report::tests::a_quic_decryption_plane_alone_moves_the_verdict_and_both_renderings \
-        agg::tests::a_batch_this_build_cannot_decompress_is_counted_rather_than_missing \
-        exchange::tests::a_batch_this_build_cannot_decompress_is_unread_rather_than_absent \
-        payload::census_tests::a_batch_this_build_cannot_decompress_is_a_gap_and_not_a_finding \
-        payload::census_tests::the_err_term_selects_error_payloads_and_leaves_the_rest \
-        payload::census_tests::a_payload_the_capture_does_not_hold_is_named_rather_than_judged \
-        payload::census_tests::an_extension_sharing_the_id_field_is_not_the_shm_marker \
-        agg::tests::the_parts_account_for_every_record_walked \
-        exchange::tests::the_four_outcomes_fixture_really_carries_four_different_outcomes \
-        exchange::tests::a_first_reply_term_picks_the_slow_exchange_out_of_four \
-        exchange::tests::a_replies_term_picks_the_exchanges_nothing_answered \
-        exchange::tests::the_exchange_that_never_closed_is_judged_and_not_merely_counted \
-        exchange::tests::an_outcome_rejection_leaves_no_trace_in_the_totals \
-        exchange::tests::moving_the_verdict_to_the_close_did_not_move_what_time_means \
-        exchange::tests::the_throughput_plane_reports_an_outcome_term_as_undecided_not_empty \
-        agg::tests::the_fixture_puts_a_valued_query_and_a_bare_one_on_the_wire \
-        agg::tests::a_querys_value_is_measured_and_an_unresolvable_body_still_is_not \
-        agg::tests::a_bytes_term_decides_a_measured_query_and_declines_an_unresolvable_one \
-        report::tests::an_unsizable_payload_reaches_the_document_and_the_verdict \
-        agg::tests::the_capture_origin_is_the_earliest_instant_over_every_packet \
-        agg::tests::an_elapsed_window_selects_what_an_absolute_one_would_and_time_does_not \
-        agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term \
-        agg::tests::a_records_offset_in_its_unit_reaches_the_selector \
-        agg::tests::a_topic_split_across_keys_is_invisible_to_the_flat_ranking \
-        agg::tests::a_flat_key_space_names_no_subtree \
-        report::tests::the_keyexpr_hierarchy_reaches_both_renderings \
-        report::tests::a_capture_under_an_unreadable_link_type_says_so_in_both_renderings \
-        agg::tests::a_stamped_record_yields_a_one_way_delay_and_an_ahead_clock_declines \
-        report::tests::an_offset_source_clock_is_named_in_both_renderings \
-        agg::tests::each_carrier_puts_three_distinct_records_on_the_wire \
-        agg::tests::a_descriptor_slot_is_unsized_on_every_carrier_and_a_plain_one_is_measured \
-        agg::tests::a_body_ext_sharing_the_markers_id_field_leaves_the_payload_measured \
-        agg::tests::a_bytes_term_over_a_descriptor_slot_is_undecided_rather_than_its_length \
-        agg::tests::a_records_offset_is_measured_from_the_front_of_the_unit \
-        agg::tests::the_three_planes_place_one_record_at_one_byte \
-        agg::tests::an_absent_payload_and_an_unseparated_one_are_different_facts \
-        report::tests::the_two_reasons_a_payload_is_unmeasured_reach_both_renderings \
-        report::tests::a_row_says_whether_its_own_byte_total_is_whole \
-        interest::no_wildcard_tests::a_wildcard_this_build_cannot_evaluate_is_undecidable_rather_than_silent \
-        interest::no_wildcard_tests::an_undecidable_ask_judges_its_answers_neither_way \
-        interest::no_wildcard_tests::an_undecidable_pattern_is_named_for_its_side \
-        interest::tests::an_answer_of_a_kind_nobody_asked_for_is_a_finding \
-        interest::tests::an_unrestricted_ask_puts_every_answer_in_scope \
-        interest::tests::a_restriction_this_reader_cannot_name_leaves_its_answers_unjudged
-    do
-        grep -qF "$name: test" <<<"$listing" || {
-            echo "  C1bt FAIL: $name is absent from the network-codecs build"
-            missing=1; }
-    done
-    (( missing == 0 )) || return 1
-
+    _runci_leg test-capture-nodefault.network-codecs -- _c1bt_quiet_test --features network-codecs
+    _runci_leg network-codecs-set -- _c1bt_network_set
     # R311y616 — a THIRD arm, for the same reason R311y614 added the second: the
     # filter language's wildcard half exists only where `filter-wildcards` is
     # on, and its end-to-end proof needs the network codecs to have records to
@@ -17261,25 +17286,10 @@ layer_c1bt_capture_no_default_features() {
     # `filter-wildcards` is what lets its `demo/**` be evaluated against the
     # traffic, so the plane's whole claim is false unless both are on. The arm
     # above pins what it says when only the first is.
-    out="$(cd crates && cargo test -p wz-capture --no-default-features \
-        --features network-codecs,filter-wildcards --quiet 2>&1)" || { echo "$out"; return 1; }
-    listing="$(cd crates && cargo test -p wz-capture --no-default-features \
-        --features network-codecs,filter-wildcards -- --list 2>/dev/null)" \
-        || { echo "  C1bt FAIL: the filter-wildcards --list did not run"; return 1; }
-    for name in \
-        agg::tests::a_selector_narrows_the_table_and_says_what_it_left_out \
-        filter::tests::a_wildcard_pattern_matches_the_way_zenohs_own_matcher_does \
-        interest::tests::a_wildcard_subscriber_is_seen_and_covers_the_traffic_it_matches \
-        interest::tests::an_answer_outside_the_restriction_is_a_finding_and_not_an_answer \
-        interest::tests::a_wildcard_answer_that_merely_intersects_the_ask_is_in_scope \
-        report::tests::an_answer_to_a_different_question_is_named_in_both_renderings
-    do
-        grep -qF "$name: test" <<<"$listing" || {
-            echo "  C1bt FAIL: $name is absent from the filter-wildcards build"
-            missing=1; }
-    done
-    (( missing == 0 )) || return 1
-    echo "  C1bt: wz-capture builds, tests and keeps its framing suite without default features"
+    _runci_leg test-capture-nodefault.network-codecs.filter-wildcards -- \
+        _c1bt_quiet_test --features network-codecs,filter-wildcards
+    _runci_leg filter-wildcards-set -- _c1bt_wildcards_set
+    _runci_legs_close
 }
 
 layer_c1bn_passive_dissection_features() {
