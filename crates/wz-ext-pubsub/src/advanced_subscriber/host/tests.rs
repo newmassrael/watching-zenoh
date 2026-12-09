@@ -21,7 +21,7 @@ use wz_capi_port::{
     SessionApi, SubId, SubscriberSink, Tick, TickerId, WireKey,
 };
 use wz_session_core::cache_chunk::{plan_of, CacheTable, CHUNK_BYTES, HOLD_BACK_CHUNKS};
-use wz_session_core::chunks::{ChunkId, ChunkShare};
+use wz_session_core::chunks::ChunkId;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::link::RxBytes;
@@ -3671,7 +3671,7 @@ impl SessionTable {
     }
 
     /// Give `share` back to the table; how many chunks it took back.
-    fn release(&self, share: ChunkShare) -> usize {
+    fn release(&self, share: CacheTable) -> usize {
         let (mut share, mut released) = (Some(share), 0);
         wz_capi_port::CacheChunks::with_cache_table(self, &mut |table| {
             if let Some(share) = share.take() {
@@ -3689,7 +3689,7 @@ impl wz_capi_port::CacheChunks for SessionTable {
 }
 
 /// The share of its session's table a hold-back holds.
-fn share_of(hold_back: Result<super::HoldBack, super::HostError>) -> ChunkShare {
+fn share_of(hold_back: Result<super::HoldBack, super::HostError>) -> CacheTable {
     match hold_back.map(|hold_back| hold_back.from) {
         Ok(super::super::state::HoldFrom::Session(share)) => share,
         other => panic!("a share of the session's table, not {other:?}"),
@@ -3697,9 +3697,9 @@ fn share_of(hold_back: Result<super::HoldBack, super::HostError>) -> ChunkShare 
 }
 
 /// The chunks `share` holds free, by the table's indices, in order: each taken and given back.
-fn ids_of(share: &mut ChunkShare) -> Vec<ChunkId> {
+fn ids_of(share: &mut CacheTable) -> Vec<ChunkId> {
     let mut ids = Vec::new();
-    while let Some(id) = share.take_chain(1) {
+    while let Some(id) = share.take_chain(0, 1) {
         ids.push(id);
     }
     for id in &ids {
@@ -3722,7 +3722,7 @@ fn a_session_hold_back_is_reserved_whole_refused_once_spent_and_taken_again() {
     let mut first = share_of(super::hold_back_of(chunks));
     let second = share_of(super::hold_back_of(chunks));
     assert_eq!(
-        (first.reserved(), second.reserved(), session.free()),
+        (first.free_in(0), second.free_in(0), session.free()),
         (HOLD_BACK_CHUNKS, HOLD_BACK_CHUNKS, 0)
     );
     assert_eq!(
@@ -3765,17 +3765,14 @@ fn a_subscriber_gives_its_session_share_back_whole_with_what_it_held() {
         "held while the startup get is out"
     );
     // SAFETY: no walk runs meanwhile.
-    let free = unsafe { &*shared.share.get() }.free();
+    let free = unsafe { &*shared.share.get() }.free_in(0);
     assert!(
         free < HOLD_BACK_CHUNKS,
         "the held samples take chunks of the share"
     );
     // SAFETY: no walk of the column runs from here on, as in the part's let-go.
     let share = unsafe { super::take_share_back(shared) };
-    assert_eq!(
-        (share.free(), share.reserved()),
-        (HOLD_BACK_CHUNKS, HOLD_BACK_CHUNKS)
-    );
+    assert_eq!(share.free_in(0), HOLD_BACK_CHUNKS, "every record let go of");
     assert_eq!(session.release(share), HOLD_BACK_CHUNKS);
     assert_eq!(session.free(), HOLD_BACK_CHUNKS);
 }

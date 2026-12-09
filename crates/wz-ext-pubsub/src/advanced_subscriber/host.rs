@@ -67,10 +67,9 @@ use wz_capi_port::{
     CacheChunks, EngineHolder, EntityOrder, EntityRow, MadeLiveliness, MadeReply, MadeSample,
     Refusal, Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
 };
-use wz_session_core::cache_chunk::HOLD_BACK_CHUNKS;
+use wz_session_core::cache_chunk::{CacheTable, HOLD_BACK_CHUNKS};
 use wz_session_core::callbacks::AbiCallbacks;
 use wz_session_core::caps;
-use wz_session_core::chunks::ChunkShare;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
@@ -81,7 +80,7 @@ use wz_session_core::sample_kind::SampleKind;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::text_out::FixedText;
 
-use super::held::{span_share, Held, HeldRuns, Kept};
+use super::held::{span_table, Held, HeldRuns, Kept};
 use super::options::{AdvancedSubscriberOptions, PeriodicJobs};
 use super::plans::{
     heartbeat_number, parse_heartbeat_source, recovery_query_timeout_ms, AdvPublisherSource,
@@ -214,7 +213,7 @@ struct Shared<E: SubscriberHost> {
     afters: UnsafeCell<Afters>,
     /// The share of chunks the machine holds samples back in, which its hold-back names by its
     /// address ([`Held`]).
-    share: UnsafeCell<ChunkShare>,
+    share: UnsafeCell<CacheTable>,
     /// Where the share's chunks came from, and so where they go as the part goes.
     hold_owner: HoldOwner,
     /// The key expression this subscriber subscribes to, kept inline.
@@ -331,19 +330,19 @@ impl<E: SubscriberHost> Shared<E> {
             let (share, owner) = match from {
                 HoldFrom::Lent(span) => {
                     span.cast::<u8>().as_ptr().write_bytes(0, span.len());
-                    (span_share(span), HoldOwner::Lent)
+                    (span_table(span), HoldOwner::Lent)
                 }
                 HoldFrom::Session(share) => (Some(share), HoldOwner::Session),
                 #[cfg(any(test, feature = "cache-heap"))]
                 HoldFrom::Heap => {
                     let mut span = Box::new(PendingSpan::empty());
                     // The box's bytes stay where they are as the box moves into the part.
-                    let share = span_share(PendingSpan::at(NonNull::from(&mut *span)));
+                    let share = span_table(PendingSpan::at(NonNull::from(&mut *span)));
                     (share, HoldOwner::Heap { _span: span })
                 }
             };
             let cell = addr_of_mut!((*at).share);
-            cell.write(UnsafeCell::new(share.unwrap_or_else(ChunkShare::none)));
+            cell.write(UnsafeCell::new(share.unwrap_or_else(CacheTable::none)));
             addr_of_mut!((*at).hold_owner).write(owner);
             let held = Held::over(NonNull::new_unchecked(UnsafeCell::raw_get(cell)));
             let machine = &mut *addr_of_mut!((*at).state).cast::<MaybeUninit<State>>();
@@ -593,7 +592,7 @@ fn hold_back_of(chunks: Option<&dyn CacheChunks>) -> Result<HoldBack, HostError>
         ));
     };
     if HOLD_BACK_CHUNKS == 0 {
-        return Ok(HoldBack::session(ChunkShare::none()));
+        return Ok(HoldBack::session(CacheTable::none()));
     }
     let mut share = None;
     chunks.with_cache_table(&mut |table| share = table.reserve(HOLD_BACK_CHUNKS));
@@ -631,7 +630,7 @@ unsafe fn give_back_hold<E: SubscriberHost>(shared: &Shared<E>) {
 ///
 /// # Safety
 /// As [`give_back_hold`]'s.
-unsafe fn take_share_back<E: SubscriberHost>(shared: &Shared<E>) -> ChunkShare {
+unsafe fn take_share_back<E: SubscriberHost>(shared: &Shared<E>) -> CacheTable {
     // SAFETY: the caller's: no walk holds the state or the afters, nor will.
     let (state, afters) = unsafe { (&mut *shared.state.get(), &mut *shared.afters.get()) };
     state.let_go_every_held();
@@ -652,7 +651,7 @@ unsafe fn take_share_back<E: SubscriberHost>(shared: &Shared<E>) -> ChunkShare {
         }
     }
     // SAFETY: as above: nothing reads the share again but its taking here.
-    core::mem::replace(unsafe { &mut *shared.share.get() }, ChunkShare::none())
+    core::mem::replace(unsafe { &mut *shared.share.get() }, CacheTable::none())
 }
 
 /// The live subscription's callback where the engine does not walk the row's column itself as it

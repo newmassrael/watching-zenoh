@@ -78,17 +78,18 @@ pbuf pool.
   records.
   - Each reply's schema, payload and attachment are a chain's bytes, not one slice. So the reply
     path takes a gathered run of bytes (section 4).
-- **The subscriber's hold-back** is a share of chunks (`ChunkShare`, `chunks.rs`) and keeps
-  each source's held samples as a chain of records in it (section 4,
-  `advanced_subscriber/held.rs`). Where the host lends a span, the share is that span's
-  whole table. Otherwise the declaration reserves `HOLD_BACK_CHUNKS`
-  (`ADVANCED_SUBSCRIBER_PENDING_BYTES` in whole chunks) of the session's table whole, and
-  the undeclare releases them. A table with too few free is refused by name
-  (`HostError::HoldBackSpent`). A build with no table and no heap refuses the declaration.
-  - The share's chunks leave the parent's free list, and the parent counts them held. Only
-    the share hands them out, and only `ChunkTable::release` takes them back, so no cache and
-    no other subscriber reaches them. This is held by the type, not an assertion: a share is
-    neither `Clone` nor `Copy`.
+- **The subscriber's hold-back** is a table of chunks of its own (section 9) and keeps each
+  source's held samples as a chain of records in it (section 4,
+  `advanced_subscriber/held.rs`). Where the host lends a span, the table is laid over that
+  span. Otherwise the declaration reserves `HOLD_BACK_CHUNKS`
+  (`ADVANCED_SUBSCRIBER_PENDING_BYTES` in whole chunks) of the session's table whole
+  (`ChunkTable::reserve`), and the undeclare releases them. A table with too few free is
+  refused by name (`HostError::HoldBackSpent`). A build with no table and no heap refuses the
+  declaration.
+  - The reserved chunks leave the parent's free list for the new table's, and the parent counts
+    them held. Only the new table hands them out, and only `ChunkTable::release` takes them
+    back, so no cache and no other subscriber reaches them. A table is neither `Clone` nor
+    `Copy`, and `reserve`'s answer is `must_use`.
   - The session's plan counts the shares: the table is `ADVANCED_CACHE_BYTES` and
     `HOLD_BACK_BYTES` for each of `MAX_ADVANCED_SUBSCRIBERS` (`SESSION_TABLE_BYTES`).
 
@@ -223,3 +224,46 @@ that grows is not sent.
 - The pico library's named tests of the advanced publisher and its cache (`wz-capi-pico`), and
   the C example that recovers from a cache, run on the branch. Their results are part of the
   report.
+
+## 9. One chain for the cache and the hold-back
+
+Coordinator decision of 2026-12-09: a cache's samples and a source's held samples are the same
+thing, records that are each a chain of chunks, so one list serves both. `Chain`
+(`advanced_cache/chunks.rs`) is a record list: the first record, the last, and how many. Each
+record links the next through the word after the table's link (`SAMPLE_NEXT`). It links after a
+record, pushes, unlinks and pops for both roles. A cache keeps its chain in its queue's chunk,
+and a source keeps its chain in its row. Both write a record with `write_record` and read it with
+`read_record`. Two things differ: the order records are linked in (a cache appends, a source
+inserts by sequence number or time), and the words a record keeps beside its header (a held
+record keeps its key's length).
+
+**Whether the hold-back needs chunks apart from the session's table.** No chunk is read by both
+roles, but the table is used by both at once on one path: the session's own get, answered by its
+own advanced publisher's cache.
+
+- The cache's answer runs under the table's lock: `crates/wz-capi-pico/src/advanced_block.rs` @
+  `.with_cache_table(&mut |table| cache.answer(`, and the lock is
+  `crates/wz-capi-coop/src/engine.rs` @ `let mut held = self.cache.lock();`.
+- A reply to the session's own get goes to the get's callback at once, on the same thread:
+  `engine.rs` @ `if generation == query::LOCAL_QUERY {` and
+  `self.deliveries.within(|_| call.hand(reply));`.
+- That callback walks the subscriber's machine there: `advanced_subscriber/host.rs` @
+  `shared.walk(Entry::Reply { tag: 0, reply });` and `engine.rs` @
+  `unsafe { machine.walk(entry, now_ms) }`. The machine holds the reply back
+  (`Held::hold_in`), copying its parts out of the cache's chunks into chunks it takes.
+
+So a take under the table's lock on that path would wait on the lock its own caller holds.
+
+Two forms were weighed:
+
+- A. The hold-back takes from the session's table under its lock, and the answer hands each
+  reply on only after it lets the lock go. Each reply would then have to be copied out first,
+  into memory as long as the longest reply, or its chunks pinned past the lock against the
+  eviction of another put. Refused: it costs a buffer per answer, or a pin the cache's
+  eviction must honour.
+- B. Chosen. The hold-back's chunks are a table of its own. `ChunkTable::reserve` moves
+  `HOLD_BACK_CHUNKS` of the session's free chunks onto the free list of a one-class table over
+  the same span. Only the hold-back takes from that table, with no lock, and
+  `ChunkTable::release` gives the chunks back. A span a host lends becomes such a table too
+  (`lent_table`). So the sharing has no type of its own: the one chain runs over a table in
+  both roles, the cache over the session's table under its lock and the hold-back over its own.

@@ -435,3 +435,52 @@ mod shared {
         assert_eq!(table.free_in(0), 6);
     }
 }
+
+/// The records of `chain`, first to last, by walking its links.
+fn walked(chain: &Chain, table: &CacheTable) -> Vec<ChunkId> {
+    let mut ids = Vec::new();
+    let mut at = chain.first();
+    for _ in 0..chain.len() {
+        let id = at.expect("a record for each the chain counts");
+        ids.push(id);
+        at = Chain::next(ChunkSpan::of(table), id);
+    }
+    assert_eq!(at, None, "the last record links none");
+    ids
+}
+
+/// One chain links records last, after a record or first, and takes any of them out with the
+/// chain still whole: a push after taking the last goes after the new last, and a record the chain
+/// does not hold is refused, changing nothing. Turned red by an unlink that leaves the last mark
+/// on the record taken out, a link in the middle that drops the records after it, or a pop out of
+/// order.
+#[test]
+fn one_chain_links_and_unlinks_records_anywhere_and_stays_whole() {
+    let mut span = Span::new(SIZE, 6);
+    let mut table = span.table(SIZE, 6);
+    let ids: Vec<ChunkId> = (0..6)
+        .map(|_| table.take_chain(0, 1).expect("a free chunk"))
+        .collect();
+    let mut chain = Chain::default();
+    assert_eq!((chain.first(), chain.pop(&mut table)), (None, None));
+    chain.push(&mut table, ids[0]);
+    chain.push(&mut table, ids[2]);
+    chain.link_after(&mut table, Some(ids[0]), ids[1]);
+    chain.link_after(&mut table, None, ids[3]);
+    assert_eq!(walked(&chain, &table), [ids[3], ids[0], ids[1], ids[2]]);
+    assert!(chain.unlink(&mut table, ids[2]), "the last record");
+    chain.push(&mut table, ids[4]);
+    assert_eq!(walked(&chain, &table), [ids[3], ids[0], ids[1], ids[4]]);
+    assert!(!chain.unlink(&mut table, ids[5]), "a record of no chain");
+    assert!(chain.unlink(&mut table, ids[0]), "one in the middle");
+    assert_eq!(walked(&chain, &table), [ids[3], ids[1], ids[4]]);
+    let popped: Vec<_> = core::iter::from_fn(|| chain.pop(&mut table)).collect();
+    assert_eq!(popped, [ids[3], ids[1], ids[4]]);
+    assert_eq!((chain.len(), chain.first()), (0, None));
+    chain.push(&mut table, ids[5]);
+    assert_eq!(
+        walked(&chain, &table),
+        [ids[5]],
+        "an emptied chain links again"
+    );
+}

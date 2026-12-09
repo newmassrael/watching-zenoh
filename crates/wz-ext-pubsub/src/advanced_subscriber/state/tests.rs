@@ -259,7 +259,7 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     let d = Arc::clone(&delivered);
     // Declared before the state's place, so they stand until the state is dropped.
     let mut span = Box::new(PendingSpan::empty());
-    let mut share = Box::new(ChunkShare::none());
+    let mut share = Box::new(CacheTable::none());
     // SAFETY: the span is the test's box, zero, reached by nothing but the share, and both stand
     // while the state does.
     let held = unsafe { held_over(PendingSpan::at(NonNull::from(&mut *span)), &mut share) };
@@ -1607,7 +1607,7 @@ fn both_kinds_of_source_share_one_table_each_row_of_its_own_kind() {
 #[test]
 fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     let mut span = PendingSpan::empty();
-    let mut share = ChunkShare::none();
+    let mut share = CacheTable::none();
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let d = Arc::clone(&delivered);
     let mut on_sample = OnSample::boxed(Box::new(move |s: Delivery<'_>| {
@@ -1654,8 +1654,8 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
             key != 5
         });
         assert_eq!(seen, [3, 5, 7], "least key first, each once");
-        assert_eq!(drained.held(), 0, "nothing of the source is left held");
-        assert_eq!(other.held(), 1, "another source's record stays");
+        assert_eq!(drained.len(), 0, "nothing of the source is left held");
+        assert_eq!(other.len(), 1, "another source's record stays");
         assert!(out.first(&other, Order::Sn).is_some());
     }
     assert_eq!(
@@ -1697,8 +1697,8 @@ fn a_timestamped_and_a_sequenced_source_each_hand_by_their_own_order() {
         delivered.lock().unwrap().is_empty(),
         "both kinds wait for the history"
     );
-    assert_eq!(seq(&state, &src(&[0x02], 7)).held.held(), 3);
-    assert_eq!(ts(&state, &ts_src(&[0x02])).held.held(), 3);
+    assert_eq!(seq(&state, &src(&[0x02], 7)).held.len(), 3);
+    assert_eq!(ts(&state, &ts_src(&[0x02])).held.len(), 3);
     state.finish_history();
     assert_eq!(
         *delivered.lock().unwrap(),
@@ -1731,8 +1731,8 @@ fn a_sample_under_a_held_key_replaces_it_by_number_and_waits_behind_it_by_instan
     ] {
         let _ = state.ingest(sample, false, NOW);
     }
-    assert_eq!(seq(&state, &src(&[0x02], 7)).held.held(), 2);
-    assert_eq!(ts(&state, &ts_src(&[0x02])).held.held(), 1);
+    assert_eq!(seq(&state, &src(&[0x02], 7)).held.len(), 2);
+    assert_eq!(ts(&state, &ts_src(&[0x02])).held.len(), 1);
     state.finish_history();
     assert_eq!(
         *delivered.lock().unwrap(),
@@ -1748,10 +1748,10 @@ fn a_sample_under_a_held_key_replaces_it_by_number_and_waits_behind_it_by_instan
 /// The span is zero; it and `share` stand where they are, reached by nothing but the hold-back,
 /// while it does.
 #[cfg(feature = "advanced-recovery")]
-unsafe fn held_over(span: NonNull<[u8]>, share: &mut ChunkShare) -> Option<Held> {
+unsafe fn held_over(span: NonNull<[u8]>, share: &mut CacheTable) -> Option<Held> {
     // SAFETY: the caller's.
     unsafe {
-        *share = span_share(span).unwrap_or_else(ChunkShare::none);
+        *share = span_table(span).unwrap_or_else(CacheTable::none);
         Held::over(NonNull::from(share))
     }
 }
@@ -1777,7 +1777,7 @@ fn span_of(words: &mut [u64], bytes: usize) -> NonNull<[u8]> {
 #[cfg(feature = "engine-host")]
 unsafe fn over_lent<'p>(
     place: &'p mut core::mem::MaybeUninit<State>,
-    share: &mut ChunkShare,
+    share: &mut CacheTable,
     span: NonNull<[u8]>,
     overflow: Overflow,
     delivered: &Arc<Mutex<Vec<u32>>>,
@@ -1822,7 +1822,7 @@ fn a_lent_hold_back_that_evicts_gives_up_the_wait_when_full() {
         Arc::new(Mutex::new(Vec::new())),
         Arc::new(Mutex::new(Vec::new())),
     );
-    let mut share = ChunkShare::none();
+    let mut share = CacheTable::none();
     let mut place = Box::<State>::new_uninit();
     // SAFETY: the test's words, reached by nothing but the state, which is dropped before them.
     let state = unsafe {
@@ -1872,7 +1872,7 @@ fn a_lent_hold_back_that_refuses_keeps_what_it_holds_when_full() {
         Arc::new(Mutex::new(Vec::new())),
         Arc::new(Mutex::new(Vec::new())),
     );
-    let mut share = ChunkShare::none();
+    let mut share = CacheTable::none();
     let mut place = Box::<State>::new_uninit();
     // SAFETY: as the test above's.
     let state = unsafe {
@@ -1931,7 +1931,7 @@ fn a_recovered_reply_in_order_goes_on_where_it_lies_while_the_ring_is_full() {
         Arc::new(Mutex::new(Vec::new())),
         Arc::new(Mutex::new(Vec::new())),
     );
-    let mut share = ChunkShare::none();
+    let mut share = CacheTable::none();
     let mut place = Box::<State>::new_uninit();
     // SAFETY: as `a_lent_hold_back_that_evicts_gives_up_the_wait_when_full`'s.
     let state = unsafe {
@@ -2017,7 +2017,7 @@ fn a_timestamped_sample_a_full_ring_refuses_is_counted_lost() {
         Arc::new(Mutex::new(Vec::new())),
         Arc::new(Mutex::new(Vec::new())),
     );
-    let mut share = ChunkShare::none();
+    let mut share = CacheTable::none();
     let mut place = Box::<State>::new_uninit();
     // SAFETY: as the test above's.
     let state = unsafe {

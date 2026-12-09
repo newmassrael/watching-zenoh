@@ -30,10 +30,12 @@ use wz_session_core::sink::SampleRef;
     feature = "advanced-recovery",
     any(test, feature = "callback-outlet", not(feature = "engine-host"))
 ))]
-use super::held::span_share;
+use super::held::span_table;
 #[cfg(feature = "advanced-recovery")]
-use super::held::{Chain, Held, Kept, Order};
+use super::held::{Held, Kept, Order};
 use super::walked::WalkedSample;
+#[cfg(feature = "advanced-recovery")]
+use crate::advanced_cache::chunks::Chain;
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_cache::Overflow;
 #[cfg(feature = "advanced-recovery")]
@@ -43,7 +45,9 @@ use crate::sync::{lock_or_panic, CalledGuard, Mutex};
 #[cfg(feature = "advanced-recovery")]
 pub use wz_capi_port::column::{Job, JobOut};
 #[cfg(feature = "advanced-recovery")]
-use wz_session_core::chunks::{ChunkId, ChunkShare};
+use wz_session_core::cache_chunk::CacheTable;
+#[cfg(feature = "advanced-recovery")]
+use wz_session_core::chunks::ChunkId;
 
 mod sources;
 
@@ -738,7 +742,7 @@ impl TimestampedState {
 
     /// How many samples this source holds back.
     fn held_back(&self) -> usize {
-        self.held.held()
+        self.held.len()
     }
 }
 
@@ -815,7 +819,7 @@ impl SourceRow {
     #[cfg(feature = "advanced-recovery")]
     fn idle(&self) -> bool {
         match self {
-            Self::Sequenced(state) => state.pending_queries == 0 && state.held.held() == 0,
+            Self::Sequenced(state) => state.pending_queries == 0 && state.held.len() == 0,
             Self::Timestamped(state) => state.queries_in_flight() == 0 && state.held_back() == 0,
         }
     }
@@ -929,7 +933,7 @@ impl PendingSpan {
 /// The share of chunks a state made for itself holds samples back in, and the span they lie in
 /// (`State::delivering_to`): kept in one box, so the share stays where its hold-back names it.
 struct OwnHold {
-    share: ChunkShare,
+    share: CacheTable,
     span: PendingSpan,
 }
 
@@ -965,7 +969,7 @@ pub(crate) enum HoldFrom {
     /// Bytes its host lent, shared whole.
     Lent(NonNull<[u8]>),
     /// A share of its session's table, given back to it as the subscriber goes.
-    Session(ChunkShare),
+    Session(CacheTable),
     /// A span of [`PendingSpan`]'s size its part keeps, shared whole.
     #[cfg(any(test, feature = "cache-heap"))]
     Heap,
@@ -974,7 +978,7 @@ pub(crate) enum HoldFrom {
 #[cfg(feature = "engine-host")]
 impl HoldBack {
     /// A share of its session's table, which gives up the wait once it has no chunk free.
-    pub(crate) fn session(share: ChunkShare) -> Self {
+    pub(crate) fn session(share: CacheTable) -> Self {
         Self {
             from: HoldFrom::Session(share),
             overflow: Overflow::EvictOldest,
@@ -1682,14 +1686,14 @@ impl State {
         // The box stays where it is as it moves into the state, and the share with it.
         #[cfg(feature = "advanced-recovery")]
         let mut own = Box::new(OwnHold {
-            share: ChunkShare::none(),
+            share: CacheTable::none(),
             span: PendingSpan::empty(),
         });
         // SAFETY: the span was just made zero, and is the share's alone while the state lives.
         #[cfg(feature = "advanced-recovery")]
         let held = unsafe {
-            own.share = span_share(PendingSpan::at(NonNull::from(&mut own.span)))
-                .unwrap_or_else(ChunkShare::none);
+            own.share = span_table(PendingSpan::at(NonNull::from(&mut own.span)))
+                .unwrap_or_else(CacheTable::none);
             Held::over(NonNull::from(&mut own.share))
         };
         Self {
@@ -2070,7 +2074,7 @@ impl State {
                 sample,
                 &mut newer_goes(&mut state.last_delivered),
             );
-            if held && state.held.held() >= max_history_depth {
+            if held && state.held.len() >= max_history_depth {
                 flush_timestamped(state, &mut out);
             }
             return;
@@ -2370,7 +2374,7 @@ impl State {
             // just arrived instead of the oldest one. The spill DELIVERS the oldest and drains
             // its contiguous successors rather than dropping it: a "bounded" buffer that dropped
             // would pass a length assertion and silently lose a sample.
-            if held && state.held.held() >= depth {
+            if held && state.held.len() >= depth {
                 if let Some((first, at)) = out.first(&state.held, Order::Sn) {
                     out.hand_on(&mut state.held, at);
                     state.last_delivered = u32::try_from(first).ok();
@@ -2410,7 +2414,7 @@ impl State {
         // Sample-driven trigger (zenoh sub_callback advanced_subscriber.rs:
         // 704-712): a live sample that left the buffer non-empty with no GET
         // in flight issues one for `_sn=last_delivered+1..`.
-        if live && retransmission && state.pending_queries == 0 && state.held.held() != 0 {
+        if live && retransmission && state.pending_queries == 0 && state.held.len() != 0 {
             state.pending_queries += 1;
             let from_sn = state.last_delivered.map(|s| s.wrapping_add(1));
             Some(RecoveryRequest {

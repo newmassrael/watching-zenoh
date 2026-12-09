@@ -221,7 +221,7 @@ mod tests {
     use wz_session_core::byte_run::{laid_in_chunks, ChainRun};
 
     /// A sample of `view` with its payload the run `payload` lends along its chain.
-    fn walked_payload<'a>(view: &SampleRef<'a>, payload: &'a ChainRun<'a>) -> WalkedSample<'a> {
+    fn walked_payload<'a>(view: &'a SampleRef<'a>, payload: &'a ChainRun<'a>) -> WalkedSample<'a> {
         WalkedSample {
             lent: None,
             payload: payload.run(),
