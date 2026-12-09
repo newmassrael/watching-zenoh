@@ -396,8 +396,25 @@ Read on main after both landed, before the bytes of either were read.
   and the step is 0 B in both; it is one scan in place of four in the code, and bytes only where
   a build links the scan.
 
-The bytes P2 and P1 took are read by `scripts/size-verdict.sh --base <parent> --head <commit>`
-on each, in that order, and written here when read.
+P2's bytes, read by `scripts/size-verdict.sh --base 122eaa1f58 --head ca92585465` (its parent
+against it), the three judged images:
+
+| image | parent | P2 | delta | what moved |
+|---|---:|---:|---:|---|
+| client (`nostd`) | 209,623 | 209,629 | +6 | the walk inlined in the hold's let-go (`CoreGuard`'s drop 27 -> 948, `publish_verdicts` 642 -> 0): +279 for the word's new reads; `put_on_links` +215; `decide_put` -298, the first leg -147, `decide_alone` -20 |
+| api twin (`api`) | 635,324 | 634,903 | -421 | `put_on_links` +184, the walk +12; `decide_put` -343, `put_on_faces` -227, `decide_alone` -19 |
+| `pico-default` (`pdef`) | 520,083 | 519,996 | -87 | the walk +262, `put_on_links` +184; `decide_put` -369, `put_on_faces` -122 |
+
+So P2 landed at +6 B on the client, against 4d's -800 to -1,500. 4d counted the decision twice
+inlined (`put_legs` and `decide_alone`), read at `d271cf3f1d`; at P2's parent `decide_put`
+stood out of line already (1,532 B on the client), so that share was taken before P2 and was not
+P2's to take. What P2 took is the decision's per-put checks (-298 to -369) and the legs' (-122 to
+-227); what it added is the word's reads in the walk (+12 on the api twin, +262 and +279
+on the other two) and the answer before the take in `put_on_links` (+184 to +215). The client's +6
+is that sum with a few small moves (-34 B). Every symbol: `size-receipts/diff/59c7307fbb10-d8f8b200a3f2-{nostd,api,pdef}.txt`.
+
+P1's bytes are read the same way (`--base 1254e6cc66^ --head 1254e6cc66`) and written here when
+read.
 
 ## 5. Order, and the first step
 
