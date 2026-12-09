@@ -3631,6 +3631,10 @@ layer_c0_test_discipline() {
     # (docs/design/hosted-verdict-flow.md, 2.7): its reading of the workflows and of the records,
     # on fixtures. It reads the lanes' keys, so it runs after their reader's own fixtures.
     _runci_leg lane_verdicts.selftest --after lane_digest.selftest -- python3 scripts/lib/lane_verdicts.py --selftest
+    # The workflows held to the plan: every job carries its guard and runs whatever another job's
+    # outcome (each `if` evaluated on each run the triggers can start), and the plan job falls back
+    # to every job and every row (docs/design/hosted-verdict-flow.md, 2.9).
+    _runci_leg lane_verdicts --after lane_verdicts.selftest -- python3 scripts/lib/lane_verdicts.py --check
     # The traced audit (RFC 0001 4.4): its reading of a trace and its judgment on fixtures. A traced
     # run is the audited lane's own (`lane_input_closure.py --lane <id> --run`), not this lane's.
     _runci_leg lane_input_closure.selftest --after lane_digest.selftest -- python3 scripts/lib/lane_input_closure.py --selftest
