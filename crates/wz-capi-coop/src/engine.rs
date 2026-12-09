@@ -9591,9 +9591,10 @@ pub(crate) struct OpenHolds<'h> {
     pub(crate) rooms: usize,
     /// The ABI's places.
     pub(crate) held: &'h HeldPlaces,
-    /// The place of the sockets of the session's lookup, where the config looks its node up and
-    /// the open lays its plan out from the config (`DialFrom::LookedUp`): laid after the ABI's
-    /// places, where they hold none for it.
+    /// The place of the sockets of the session's lookup, where its dial role's walk looks its node
+    /// up (`DialFrom::LookedUp`): the config's own where the open lays its plan out from it, the
+    /// ABI's held one where a region's shape looks up, laid after the ABI's places; none for a
+    /// session that dials the endpoints its config lists.
     #[cfg(feature = "lookup-walk")]
     pub(crate) lookup: Option<core::alloc::Layout>,
     /// The span the session's runtime is placed in, where the arena holds it: a session whose
@@ -13716,6 +13717,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let holds = Self::open_holds(driver, &held, runtime);
         #[cfg(wz_on_use)]
         let holds = Self::open_holds(&held);
+        // The place of the lookup's sockets, where the shape's dial role's walk looks its node up.
+        #[cfg(feature = "lookup-walk")]
+        let holds = OpenHolds {
+            lookup: held.lookup_of(rows.shape()),
+            ..holds
+        };
         OpenRegion::laid(rows, &holds)
     }
 
@@ -13785,8 +13792,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             group_row: Self::GROUP_ROW_BYTES,
             #[cfg(wz_face_spans)]
             face_row: Self::FACE_ROW_BYTES,
-            // A region's places are its held places alone: the config's are laid by an open that
-            // lays its plan out from the config (`Self::from_config`).
+            // The lookup's place is a region's where its shape looks up (`Self::open_region_over`),
+            // and the config's where the open lays its plan out from it (`Self::from_config`).
             #[cfg(feature = "lookup-walk")]
             lookup: None,
         }

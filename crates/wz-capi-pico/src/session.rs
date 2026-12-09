@@ -3293,6 +3293,40 @@ const fn dial_role_shape(
     )))
 }
 
+/// The shapes the build holds besides the dial role's for a session whose config names no link
+/// and whose walk looks its node up (`crate::scout::look_ask`): one where the build scouts, whose
+/// region alone holds the place of the lookup's sockets, so a session that dials the endpoints its
+/// config lists, asked first, reserves none of it.
+#[cfg(any(wz_preset_regions, test))]
+const LOOKED_UP_SHAPES: usize = cfg!(any(feature = "scout", feature = "scout-mcu")) as usize;
+
+/// The shape of the dial role's session whose walk looks its node up ([`LOOKED_UP_SHAPES`]):
+/// the dial role's (`dial_role_shape`) with the place of the lookup's sockets.
+#[cfg(all(
+    any(wz_preset_regions, test),
+    any(feature = "scout", feature = "scout-mcu")
+))]
+const fn looked_up_shape(
+    limits: &SessionLimits,
+    policy: &SessionPolicy,
+) -> Option<Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>> {
+    Some(match dial_role_shape(limits, policy) {
+        Ok(shape) => Ok(shape.looking_up()),
+        Err(refused) => Err(refused),
+    })
+}
+/// None where the build does not scout: see the shape of a build that does.
+#[cfg(all(
+    any(wz_preset_regions, test),
+    not(any(feature = "scout", feature = "scout-mcu"))
+))]
+const fn looked_up_shape(
+    _: &SessionLimits,
+    _: &SessionPolicy,
+) -> Option<Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>> {
+    None
+}
+
 /// `shape`, one that may gossip where the build gossips (`gossip`): a peer's config states the
 /// policy its gossip runs under, whose rows a region of the shape then holds
 /// (`PlanShape::gossiping`), and a session that does not gossip, a client's among them, opens in
@@ -3340,7 +3374,7 @@ const fn dialled_peer_shape(
 /// The shapes of a build that holds more than one, in order: `first`, then each of `listed` the
 /// build holds. A build whose shapes number other than `N` is refused where it is compiled: its
 /// regions are laid out by this list when it is.
-#[cfg(all(feature = "peer", any(wz_preset_regions, test)))]
+#[cfg(any(wz_preset_regions, test))]
 const fn listed_shapes<const N: usize>(
     first: Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>,
     listed: &[Option<Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>>],
@@ -3476,17 +3510,23 @@ const fn group_shape(
 }
 
 /// The shapes of every session this build opens on the cooperative engine under `limits` and
-/// `policy`, in the order an open asks their regions: the dial role's; with `peer`, a peer that
+/// `policy`, in the order an open asks their regions: the dial role's; where the build scouts, the
+/// dial role's whose walk looks its node up (`looked_up_shape`); with `peer`, a peer that
 /// dials several endpoints each a peer of its own where its region dials several
 /// ([`DIALLED_PEER_SHAPES`]), a stream listener that dials and one that does
 /// not; with `udp-listen`, the same two on `udp/`; with
-/// `multicast-transport`, a group's member. A client build opens the dial role's alone.
+/// `multicast-transport`, a group's member. A client build opens the dial role's alone, and the
+/// one that looks up where it scouts.
 #[cfg(all(any(wz_preset_regions, test), not(feature = "peer")))]
 const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
-) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 1] {
-    [dial_role_shape(limits, policy)]
+) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 1 + LOOKED_UP_SHAPES]
+{
+    listed_shapes(
+        dial_role_shape(limits, policy),
+        &[looked_up_shape(limits, policy)],
+    )
 }
 /// See the shapes of a client build.
 #[cfg(all(
@@ -3499,10 +3539,11 @@ const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
-       3 + DIALLED_PEER_SHAPES] {
+       3 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES] {
     listed_shapes(
         dial_role_shape(limits, policy),
         &[
+            looked_up_shape(limits, policy),
             dialled_peer_shape(limits, policy),
             Some(listener_shape(limits, true, policy)),
             Some(listener_shape(limits, false, policy)),
@@ -3519,10 +3560,11 @@ const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
-       5 + DIALLED_PEER_SHAPES] {
+       5 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES] {
     listed_shapes(
         dial_role_shape(limits, policy),
         &[
+            looked_up_shape(limits, policy),
             dialled_peer_shape(limits, policy),
             Some(listener_shape(limits, true, policy)),
             Some(listener_shape(limits, false, policy)),
@@ -3541,10 +3583,11 @@ const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
-       4 + DIALLED_PEER_SHAPES] {
+       4 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES] {
     listed_shapes(
         dial_role_shape(limits, policy),
         &[
+            looked_up_shape(limits, policy),
             dialled_peer_shape(limits, policy),
             Some(listener_shape(limits, true, policy)),
             Some(listener_shape(limits, false, policy)),
@@ -3562,10 +3605,11 @@ const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
-       6 + DIALLED_PEER_SHAPES] {
+       6 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES] {
     listed_shapes(
         dial_role_shape(limits, policy),
         &[
+            looked_up_shape(limits, policy),
             dialled_peer_shape(limits, policy),
             Some(listener_shape(limits, true, policy)),
             Some(listener_shape(limits, false, policy)),
@@ -4054,6 +4098,43 @@ mod preset_region_tests {
             assert!(
                 shapes.iter().skip(at + 1).all(|other| other != shape),
                 "shape {at} is listed again"
+            );
+        }
+    }
+
+    /// Where the build scouts, the dial role's shape is listed twice, the one that dials the
+    /// endpoints its config lists first and the one whose walk looks its node up after it, and no
+    /// other shape looks up: the first region holds no place for the lookup's sockets and the
+    /// second does. Turned red by the looked-up shape asked first, which a session that lists its
+    /// endpoints would open by, or by a lookup's place laid out in every region.
+    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+    #[test]
+    fn the_dial_roles_shape_that_looks_up_follows_the_one_that_lists() {
+        let shapes: Vec<_> = preset_shapes(&opening_limits(), &opening_policy())
+            .iter()
+            .map(|shape| shape.expect("the build's limits admit each shape"))
+            .collect();
+        let (Some(listed), Some(looked)) = (shapes.first().copied(), shapes.get(1).copied()) else {
+            panic!("a scouting build holds two shapes of the dial role: {shapes:?}");
+        };
+        assert!(
+            !listed.looks_up,
+            "CONTROL: the dial role's first shape lists its endpoints"
+        );
+        assert_eq!(looked, listed.looking_up());
+        assert_eq!(shapes.iter().filter(|shape| shape.looks_up).count(), 1);
+        // Where the tables take their memory on use no region reserves an arena.
+        #[cfg(not(feature = "tables-on-use"))]
+        {
+            let regions: &wz_capi_coop::arena::OpenRegions = &PRESET;
+            let [Ok(listed), Ok(looked), ..] = regions.regions() else {
+                panic!("both shapes of the dial role lay out");
+            };
+            let listed = listed.reserved_bytes().expect("the region's bytes");
+            let looked = looked.reserved_bytes().expect("the region's bytes");
+            assert!(
+                looked >= listed + crate::scout::LOOKUP_PLACE.size(),
+                "{looked} B for the looked-up dial role, {listed} B for the listed one"
             );
         }
     }

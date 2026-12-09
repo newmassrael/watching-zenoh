@@ -765,6 +765,15 @@ fn admit_shape(laid: &PlanShape, shape: PlanShape) -> Result<(), ArenaRefused> {
             why: UnlentRows::NoCeiling,
         });
     }
+    // A region laid out for a session that looks its node up holds the place of the lookup's
+    // sockets, which one that dials the endpoints its config lists leaves unused.
+    #[cfg(feature = "lookup-walk")]
+    if shape.looks_up && !laid.looks_up {
+        return Err(ArenaRefused::Limit {
+            limit: ArenaLimit::ShapeDiffersFromBuild,
+            why: UnlentRows::NoCeiling,
+        });
+    }
     // A region whose links' buffers hold the config's handshake, its credentials' extension
     // with it, holds them for a config whose handshake is shorter; the batch is compared below.
     #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
@@ -779,6 +788,8 @@ fn admit_shape(laid: &PlanShape, shape: PlanShape) -> Result<(), ArenaRefused> {
         accept_pending,
         #[cfg(wz_gossip_rows)]
         gossips: laid.gossips,
+        #[cfg(feature = "lookup-walk")]
+        looks_up: laid.looks_up,
         #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
         handshake: laid.handshake,
         ..shape
@@ -1172,6 +1183,18 @@ impl HeldPlaces {
     pub const fn with_lookup(mut self, layout: Layout) -> Self {
         self.lookup = Some(layout);
         self
+    }
+
+    /// The place of the lookup's sockets a session of `shape` holds of these: the one
+    /// [`Self::with_lookup`] names where its dial role's walk looks its node up, and none where it
+    /// dials the endpoints its config lists, whose walk never opens those sockets.
+    #[cfg(feature = "lookup-walk")]
+    pub(crate) const fn lookup_of(&self, shape: &PlanShape) -> Option<Layout> {
+        if shape.looks_up {
+            self.lookup
+        } else {
+            None
+        }
     }
 
     /// These places, with a place of `layout` for each row the session keeps of `kind`; the same
@@ -2886,19 +2909,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 );
             }
         }
-        #[cfg(feature = "lookup-walk")]
-        if let Some(sockets) = held.lookup {
-            if let Err(refused) = self.lay_lookup(sockets) {
-                return Err(refused);
-            }
-        }
         Ok(())
     }
 
     /// Lay out the place of the sockets of a dial walk that looks its node up, of `sockets`
-    /// ([`HeldPlaces::with_lookup`], or the config's own where the open lays its plan out from it):
-    /// after the ABI's value, and not again where the plan holds one already. Refused as
-    /// [`Self::lay_held`]'s places are.
+    /// (the place [`HeldPlaces::with_lookup`] names for a region whose shape looks up, or the
+    /// config's own where the open lays its plan out from it): after the ABI's value, and not again
+    /// where the plan holds one already. A session that dials the endpoints its config lists lays
+    /// none out. Refused as [`Self::lay_held`]'s places are.
     #[cfg(feature = "lookup-walk")]
     pub(crate) const fn lay_lookup(&mut self, sockets: Layout) -> Result<(), ArenaRefused> {
         if sockets.align() > ARENA_ALIGN {
@@ -3802,6 +3820,12 @@ pub struct PlanShape {
     /// that may admits one that does not ([`Self::gossiping`]).
     #[cfg(wz_gossip_rows)]
     pub gossips: bool,
+    /// Whether the dial role's walk looks its node up (`DialFrom::LookedUp`), whose sockets then
+    /// take a place of the arena ([`HeldPlaces::with_lookup`]); one that dials the endpoints its
+    /// config lists takes none. A region laid out for a session that looks up admits one that does
+    /// not ([`Self::looking_up`]).
+    #[cfg(feature = "lookup-walk")]
+    pub looks_up: bool,
     /// The most bytes one handshake message of its links takes: the build's own
     /// ([`HANDSHAKE_MESSAGE_MAX_BYTES`]) with the authentication extension its credentials make
     /// (`AuthChains::widest_message`), which its links' buffers hold before any batch is
@@ -3833,6 +3857,8 @@ impl PlanShape {
             keeps_handed: keeps_handed(crate::engine::resolve_policy(config).held_publish_drop()),
             #[cfg(wz_gossip_rows)]
             gossips: config.gossips(),
+            #[cfg(feature = "lookup-walk")]
+            looks_up: config.looks_up(),
             #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
             handshake: handshake_of(config),
         }
@@ -3873,6 +3899,8 @@ impl PlanShape {
             keeps_handed: keeps_handed(policy.held_publish_drop()),
             #[cfg(wz_gossip_rows)]
             gossips: false,
+            #[cfg(feature = "lookup-walk")]
+            looks_up: false,
             #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
             handshake: HANDSHAKE_MESSAGE_MAX_BYTES,
         }
@@ -3890,6 +3918,18 @@ impl PlanShape {
         };
         #[cfg(not(wz_gossip_rows))]
         self
+    }
+
+    /// This session, one whose dial role's walk looks its node up: what a build lays out a region
+    /// by for a session whose config names no link, which holds the place of the lookup's sockets
+    /// (`HeldPlaces::lookup_of`) that the region of one dialling the endpoints its config lists
+    /// does not.
+    #[cfg(feature = "lookup-walk")]
+    pub const fn looking_up(self) -> Self {
+        Self {
+            looks_up: true,
+            ..self
+        }
     }
 
     /// This shape under a policy whose `held-publish-drop` is `value`, the one policy a session's
