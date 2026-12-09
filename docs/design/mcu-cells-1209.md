@@ -70,11 +70,11 @@ the parts a limit states alone):
 
 | part | limit | bytes |
 |---|---|---:|
-| receive buffers | `RX_POOL_BUFFERS` 2 (pico preset) x the batch 2,048 | 4,096 |
-| reassembly buffers | 2 x `PICO_FRAG_MAX_BYTES` 4,096, one a reliability (D1.10's form) | 8,192 |
-| send buffer | the batch | 2,048 |
+| receive buffers | one a link (`crates/wz-capi-coop/src/arena.rs` @ `const fn receive_buffers`) x the batch 2,048 | 2,048 |
+| reassembly buffers | `REASSEMBLY_CHAINS` 3 (no value of the pico preset, the default) x `PICO_FRAG_MAX_BYTES` 4,096 | 12,288 |
+| send buffer | `LINK_TX_SLOTS` 1 x the batch | 2,048 |
 | delivery lane | `DELIVERY_LANE_BYTES` 4,180, and its 8 event slots | 4,180 + slots |
-| the rest: state, tables, key arena (1,024), engine | | about 9,000 |
+| the rest: state, tables, key arena (1,024), engine | | about 7,000 |
 
 **Arm P** asks 14,232 B in its open, some of it let go before the workload (two of the three
 1,450-byte write buffers and two of the three 2,048-byte read buffers the handshake used); what
@@ -145,19 +145,11 @@ be below what is held at its worst moment; it can be exactly that. The textbook 
 system (MISRA's dynamic-memory rule, the bounded pools of an RTOS) sizes each pool as the bound of
 what can be in it at once, and states each bound once, where the thing that holds it is configured.
 
-The reservation of arm W is not that today. Its terms are counts stated apart from what holds them:
-
-- **Payload blocks** are three classes of fixed sizes and stated counts (33,216 B), not derived
-  from the objects that hold payload bytes (kept samples, held replies and queries, the bytes a
-  program builds) and their bounds. An 8-byte payload takes a 64-byte block, and a 64-byte one a
-  1,040-byte block (the 16-byte head pushes it out of the small class).
-- **The held values** (`HELD_SESSIONS` 2, `HELD_SAMPLES` 5, ...) are the pico preset's ("what zenoh-pico's
-  own examples and API tests hold at once"), while this program opens one session, keeps no
-  sample past its callback and holds at most one payload it built, of at most 1,024 bytes.
-- **Receive buffers** are `RX_POOL_BUFFERS` 2, whose preset reason is a stream peer's partial batch;
-  a datagram link never holds a partial batch, so a session of datagram links holds one buffer a
-  link being read (zenoh-pico's UDP transport holds one:
-  `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._zbuf = _z_zbuf_make(zbuf_size);`).
+The question for each term of arm W's reservation is then whether it is the bound of what can be in
+it at once, read from the value that states it, or a count stated apart from what holds it. The held
+values of the pico preset (`HELD_SESSIONS`, `HELD_SAMPLES`, the payload blocks, ...) are its contract,
+what a program may hold at once (the coordinator's ruling of 2026-12-09, on the owner's delegation):
+they stay inputs, and only the bytes reserved for them are in question. Section 5.2 reads each term.
 
 The target: the region and the session image are each the sum, over the things that can be held
 at once, of their count times their bound, every count and bound read from the configuration that
@@ -167,26 +159,40 @@ block as today, and nothing is taken after the open; what changes is where each 
 
 ### 5.2 The heap
 
-- **H1. Receive buffers derived from the links' kind.** The plan counts a receive buffer for each
-  link being read, and a second only for a link that can hold part of a batch (a stream).
-  `RX_POOL_BUFFERS` stays the ceiling a configuration may state. Arm W: 4,096 to 2,048 B, to be
-  read in its run.
-- **H2. Payload bytes in one store sized by its holders.** The three classes and their counts go;
-  the region holds one payload store whose bytes are the sum over the holders: kept samples times
-  the largest message a session delivers, held replies and queries times their bounds
-  (`MAX_REPLY_PAYLOAD_BYTES`, the query's), and the bytes a program builds stated once as bytes. Inside
-  it, a bounded exact-fit allocator (two-level segregated fit: constant time, a stated worst-case
-  fragmentation, no heap) gives each payload its bytes and a head. A program that states what it
-  holds then reserves what it holds. This changes the limits a program states (three counts become
-  derived; one byte count is new), which is the coordinator's and the owner's to rule before code.
-- **H3. The image states its program's held values.** `arm_w.conf` already states the session limits
-  as "the numbers of this one program"; its held values are the preset's. Under H2's derivation the
-  image states what the program holds: one session, no kept sample, reply, query or hello, one
-  config, and the bytes of the largest payload it puts. This is a reading of the owner's ruling of
-  2026-12-01 ("an MCU image states its size in its own Kconfig") and is asked, not assumed.
-- **H4. The delivery lane** (4,180 B and its slots): delivery from the receive buffer where the
-  message lies, as zenoh-pico hands its callbacks the batch it read, is
-  `docs/design/receive-one-reader.md`'s direct delivery (D1.3, D1.11); not this note's.
+Each term of section 2 was read against the principle; two of the three structures this note first
+proposed derive nothing, and are recorded here so they are not proposed again.
+
+- **The receive buffers are already derived** (withdrawn). The plan lends a session that dials one
+  receive buffer a link, and a pool of at most `RX_POOL_BUFFERS` and no more than the links only to a
+  build that listens (`crates/wz-capi-coop/src/arena.rs` @ `const fn receive_buffers`): arm W holds
+  2,048 B, as zenoh-pico's transport holds its one read buffer.
+- **The payload pools are already the promise's worst case** (rejected). The preset's held values
+  are its contract: what a program may hold at once. The three pools promise each its own count of
+  blocks, each block the bound of its class: `HELD_SMALL_PAYLOAD_BLOCKS` payloads of up to 48 bytes,
+  `HELD_MEDIUM_PAYLOAD_BLOCKS` of up to 1,024 and `HELD_LARGE_PAYLOAD_BLOCKS` of up to the largest
+  message, a 16-byte head each. A store derived from those counts and bounds, every holder at its
+  bound at once, is 128 x 64 + 8 x 1,040 + 4 x 4,176 = 33,216 B: what the three pools reserve
+  now. An exact-fit store (two-level segregated fit) holding the same promise adds its heads and its
+  bound of fragmentation to that sum and never takes from it. A smaller store is right only under a
+  joint bound, one budget of bytes the three classes are held under together, and none exists: a
+  payload's bytes are taken by the program's own calls (`z_bytes_copy_from_buf`,
+  `z_string_copy_from_str`, ...) through `crates/wz-capi-pico/src/bytes.rs` @ `fn take_block(bytes: usize)`,
+  each against its class's free list and no shared count; `APP_LINK_QUEUE_BYTES` bounds the bytes a
+  link holds unread, not what a program keeps; and a received payload is lent from the receive
+  buffer it arrived in (`RECEIVE` in `bytes.rs`), not from these pools. A program that copies 128
+  short payloads, 8 of 1,024 bytes and 4 of 4,096 and keeps them all is within the promise and fills
+  every pool. The region shrinks only when the held values do, which is the owner's to decide and not
+  this lane's.
+- **The delivery lane and the third chain are the receive design's** (handed on, with figures).
+  Of the session's image, 8,276 B exist because a received message is delivered later, from a
+  place it was copied or kept in: the delivery lane, `DELIVERY_LANE_BYTES` 4,180 and its event slots,
+  and the third reassembly buffer, 4,096, which `REASSEMBLY_CHAINS`' help gives to "the message it
+  rejoined keeps it until its records are handed out". zenoh-pico calls its subscribers from the
+  buffer it read, and rejoins in one buffer a reliability
+  (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `*dbuf = _z_wbuf_make(Z_FRAG_MAX_SIZE, false);`). Direct
+  delivery (`docs/design/receive-one-reader.md`, D1.3 and D1.11) and the pico shape of reassembly
+  (`docs/design/d1-10-pico-face-reassembly.md`) remove both; their measure is this cell's
+  `heap_peak_bytes`, 8,276 B lower if both terms go.
 
 ### 5.3 The stack
 
@@ -205,14 +211,19 @@ block as today, and nothing is taken after the open; what changes is where each 
 
 | step | change | measured by | reverted when |
 |---|---|---|---|
-| M1 | an ignored test of `wz-capi-coop` that prints the session arena's rows under arm W's limits, so section 2's last table is read row by row | the test's output | |
-| H1 | receive buffers derived from the links' kind | `heap_peak_bytes` of every cell | not lower |
 | S1 | the open's parts made where they stay, not in its frame | the STAGE line's `main_stack` at the open, `stack_bytes` | not lower |
-| H2 | after the ruling: one payload store sized by its holders | `heap_peak_bytes`, and the pico API tests' pass | not lower, or a test refused |
-| H3 | after the ruling: arm W's held values its program's | `heap_peak_bytes` | |
+| M1 | an ignored test of `wz-capi-coop` that prints the session arena's rows under arm W's limits, so the about 7,000 B of section 2's last table are read row by row | the test's output | |
+| S2 | after S1: the reader's chain in the multi-threaded arm, read frame by frame | `stack_bytes` of the mt cells | not lower |
 
-## 7. Asked of the coordinator
+The receive buffers, the payload pools, the delivery lane and the third chain take no step here
+(section 5.2).
 
-1. H2 and H3 change what a program states; rule them, or name who does.
-2. The put path (section 4) goes to the send path's lane and the receive to D1's; confirm this lane
-   keeps the tool and the heap and stack steps only.
+## 7. Settled with the coordinator, 2026-12-09
+
+1. The preset's held values are its contract and stay; only reserved bytes derived from them may
+   change, with a test that the derived store holds the promise's worst case and fails one byte
+   short. Section 5.2 found no term where that derivation is smaller than today's.
+2. The put path and the receive path's instructions (section 4) are the send path's lane's and the
+   receive design's; this lane keeps the tool, the heap reading and the stack steps.
+3. The delivery lane and the third chain (8,276 B) go to the owner of direct delivery, whom the
+   coordinator names.
