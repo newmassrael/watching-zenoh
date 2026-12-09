@@ -3796,6 +3796,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uhlc",
+ "wz-auth",
  "wz-capi-coop",
  "wz-capi-core",
  "wz-capi-port",

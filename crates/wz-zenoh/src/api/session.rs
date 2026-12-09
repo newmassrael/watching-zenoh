@@ -636,14 +636,15 @@ impl AdminViews {
         }
     }
 
-    /// The `sessions[]` rows of the root document: one for each transport the session holds.
-    /// A face is filed under the peer its handshake named, as the Session host files its one
-    /// (`SessionAdminRow::admin_session_of_peer`).
-    pub(crate) fn admin_sessions(&self) -> Vec<wz_runtime_tokio::adminspace::AdminSession> {
+    /// The `sessions[]` rows of the root document of a registry of faces: one for each transport
+    /// the session holds. A face is filed under the peer its handshake named, as the Session host
+    /// files its one (`SessionAdminRow::admin_session_of_peer`). A node lists none here: its rows
+    /// are its router's (`RouterAdminViews::admin`).
+    pub(crate) fn registry_sessions(&self) -> Vec<wz_runtime_tokio::adminspace::AdminSession> {
         use wz_runtime_tokio::adminspace::SessionAdminRow;
 
         match self {
-            AdminViews::Node(views) => views.sessions.admin_sessions(),
+            AdminViews::Node(_) => Vec::new(),
             AdminViews::Faces { transports, .. } => transports
                 .upgrade()
                 .map(|cell| {
@@ -694,14 +695,8 @@ impl AdminViews {
 /// them as they are when a query asks, and the locators its listeners got.
 #[cfg(feature = "engine-tokio")]
 pub(crate) struct RouterAdminViews {
-    /// The sessions the router holds, one for each face.
-    pub(crate) sessions: wz_runtime_tokio::router_forward::RouterSessions,
-    /// What the faces declared, by kind, folded by tier as the pin folds them.
-    pub(crate) declarations: wz_runtime_tokio::router_forward::RouterDeclarations,
-    /// The graph of the north region: the routers.
-    pub(crate) routers: wz_runtime_tokio::router_forward::LinkstateNetView,
-    /// Each plane of the router's tables: its limit, its rows and its refusals.
-    pub(crate) limits: wz_runtime_tokio::router_forward::RouterTableLimits,
+    /// The sessions, the declarations, the routes, the limits and the graphs the router holds.
+    pub(crate) admin: wz_runtime_tokio::router_forward::RouterAdmin,
     /// Where the router's listeners can be reached.
     pub(crate) locators: Vec<String>,
 }
@@ -1201,10 +1196,7 @@ impl Engine {
             Engine::Router(router) => {
                 let forwarder = router.node.forwarder();
                 AdminViews::Node(RouterAdminViews {
-                    sessions: forwarder.sessions_view(),
-                    declarations: forwarder.declarations_view(),
-                    routers: forwarder.routers_net_view(),
-                    limits: forwarder.table_limits_view(),
+                    admin: forwarder.admin_views(),
                     locators: router.node.listen_locators().to_vec(),
                 })
             }
@@ -2302,6 +2294,18 @@ impl Engine {
     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
     fn shm_promotion(&self) -> wz_open_plan::session_defaults::ShmPromotion {
         self.coop().shm_promotion()
+    }
+
+    /// Admit a peer key on the session's links (`coop_engine::CoopSession::add_pubkey`).
+    #[cfg(feature = "internal")]
+    fn add_pubkey(&self, public_key_pem: &str) -> ZResult<()> {
+        self.coop().add_pubkey(public_key_pem)
+    }
+
+    /// The axes each face's handshake settled (`coop_engine::CoopSession::negotiated_axes`).
+    #[cfg(feature = "internal")]
+    fn negotiated_axes(&self) -> Vec<(ZenohId, wz_session_core::handshake_axes::NegotiatedAxes)> {
+        self.coop().negotiated_axes()
     }
 
     /// The session the engine is: the one variant a build that selects this engine alone has.
@@ -4360,6 +4364,34 @@ impl Session {
         }
     }
 
+    /// Admit the peer whose RSA public key is `public_key_pem` (PKCS#1 PEM) on the links the
+    /// session takes, from the next handshake on: the set of peer keys its public-key
+    /// authentication (`transport/auth/pubkey`) admits, which its configuration cannot name, as
+    /// upstream reads no `known_keys_file`. Upstream adds to that set only through its transport's
+    /// test door (`AuthPubKey::add_pubkey` under its `test` feature); this is the same door, and
+    /// a build without `internal` has none. An error for a session whose configuration names no
+    /// identity, which runs no public-key authentication, and for text that is no such key.
+    #[zenoh_macros::internal]
+    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    pub fn add_pubkey(&self, public_key_pem: &str) -> ZResult<()> {
+        self.0.engine.add_pubkey(public_key_pem)
+    }
+
+    /// The axes the handshake of each peer the session holds a link to settled with it, beside
+    /// the peer's zid: the size parameters, the ring its frames are numbered on, the patch level
+    /// and whether QoS was negotiated, each copied off the link once its handshake completed. A
+    /// member of a group the session joined came up by no handshake and is not listed, nor is a
+    /// peer once its link is lost. What a test measures a negotiation against a foreign peer by,
+    /// as upstream's tests read a transport's configuration through its manager; a build without
+    /// `internal` has no such door.
+    #[zenoh_macros::internal]
+    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    pub fn negotiated_axes(
+        &self,
+    ) -> Vec<(ZenohId, wz_session_core::handshake_axes::NegotiatedAxes)> {
+        self.0.engine.negotiated_axes()
+    }
+
     /// A group for the callback of one entity of the session ([`WeakSession::callback_group`]).
     pub(crate) fn callback_group(&self) -> SyncGroup {
         SyncGroup::child_of(&self.0.callbacks_drop_sync_group)
@@ -6367,6 +6399,7 @@ mod tests {
 
     use super::*;
 
+    mod admin_bytes;
     #[cfg(feature = "declaration-watch")]
     mod declaration_watch;
 
@@ -7518,6 +7551,9 @@ mod tests {
         /// shared memory (a node through the pass that holds the chunk, as for a publication),
         /// and the getter reads it with this crate's reader (a node reads it as it routes the
         /// reply to its own get).
+        // Registries of faces and a router node of the tokio engine; the cooperative engine's
+        // shared memory is held by `coop_engine::tests::shared_memory`.
+        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_reply_whose_payload_is_a_buffer_of_shared_memory_reaches_the_getter_as_one() {
             const BODY: &[u8] = b"a reply in shared memory";
@@ -7577,6 +7613,7 @@ mod tests {
         /// configuration the default: two registries of faces, the first listening and the second
         /// dialling it, and a router node listening with a registry dialling it, opened with the
         /// four `ids` in that order.
+        #[cfg(feature = "engine-tokio")]
         fn linked_pairs(ids: [&str; 4]) -> [Session; 4] {
             let on = |id: &str, listen: &str, connect: &str, node: bool| {
                 let opened = || {
@@ -7616,11 +7653,13 @@ mod tests {
         }
 
         /// A payload as a receiver tells it: its bytes, and whether it is shared memory.
+        #[cfg(feature = "engine-tokio")]
         fn seen(payload: &ZBytes) -> (Vec<u8>, bool) {
             (payload.to_bytes().into_owned(), payload.as_shm().is_some())
         }
 
         /// Ask `asker` for `key` until a reply comes, and that reply's payload as it is seen.
+        #[cfg(feature = "engine-tokio")]
         fn first_reply(asker: &Session, key: &str, who: &str) -> (Vec<u8>, bool) {
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
@@ -7639,10 +7678,12 @@ mod tests {
 
         /// What a session is told: the bytes it was handed, and whether they came as shared
         /// memory.
+        #[cfg(feature = "engine-tokio")]
         type Told = (Vec<u8>, bool);
 
         /// `act` again every 100 ms until each of `remote` and `own` has been told something, and
         /// the first thing each was told.
+        #[cfg(feature = "engine-tokio")]
         fn until_both_are_told(
             mut act: impl FnMut(),
             remote: &std::sync::mpsc::Receiver<Told>,
@@ -7673,6 +7714,9 @@ mod tests {
         /// into its provider and sends the descriptor over the link that negotiated shared memory.
         /// A subscriber, a queryable and a getter of the sending session itself are handed the
         /// bytes, as upstream's, which copies at the link, hands them.
+        // Registries of faces and a router node of the tokio engine; the cooperative engine's
+        // shared memory is held by `coop_engine::tests::shared_memory`.
+        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_large_message_the_configuration_optimises_crosses_the_link_in_shared_memory() {
             let big: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();

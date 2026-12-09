@@ -1,73 +1,63 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! R3b-2 §5.16 — wz <-> zenohd usrpwd AUTH interop: a wz client authenticates
-//! to a REAL zenohd 1.5.0 whose transport requires username/password auth, over
-//! a real TCP link. The cross-impl proof for the R3b live usrpwd wiring: the
-//! wz<->wz e2e (`wz-runtime-tokio/tests/usrpwd_handshake_e2e.rs`) proved the
-//! send/recv wiring against wz itself; this proves the usrpwd wire format
-//! (InitSyn Unit offer / InitAck Z64 nonce / OpenSyn Zbuf{user,HMAC-SHA3-256} /
-//! OpenAck Unit) interoperates byte-for-byte with the canonical Rust impl — the
-//! storage-A10/A12 cross-impl discipline applied to auth.
+//! wz <-> zenohd user-password authentication: a wz client on the cooperative engine authenticates
+//! to a stock zenohd whose transport requires the method, over a real TCP link. The wire of the
+//! method (the InitSyn's offer, the InitAck's nonce, the OpenSyn's user and HMAC-SHA3-256 over that
+//! nonce, the OpenAck's answer) is verified by the canonical implementation, which owes wz nothing.
 //!
-//! zenohd is launched with `transport/auth/usrpwd/dictionary_file` set, which
-//! per zenoh `usrpwd.rs` recv_init_syn makes auth MANDATORY: a client that does
-//! not present a valid usrpwd extension is rejected at establishment. wz dials
-//! IN-PROCESS via `connect_and_open_session_with_auth` + a
-//! `UsrPwdMethod::initiator` dispatch (the same in-process dial shape as the
-//! storage A10 interop, not the `wz-ap-demo` binary).
+//! zenohd is started with `transport/auth/usrpwd/dictionary_file`, which makes the method
+//! mandatory on its acceptor: a client that presents no user is refused at establishment. The wz
+//! client states its user and password with the keys upstream's client reads
+//! (`transport/auth/usrpwd/user`, `transport/auth/usrpwd/password`).
 //!
 //! Two legs:
-//!   1. [`wz_authenticates_to_usrpwd_zenohd_with_correct_credentials`] — wz with
-//!      the matching `(user, password)` reaches Established (the HMAC over
-//!      zenohd's nonce verified on the real router).
-//!   2. [`wz_rejected_by_usrpwd_zenohd_with_wrong_credentials`] — on the SAME
-//!      proven-ready zenohd, a correct dial reaches Established (positive
-//!      control) but a wrong-password dial does NOT. The Ok-vs-Err contrast on
-//!      one router, password the only difference, is the auth-enforcement proof.
+//!   1. [`wz_authenticates_to_usrpwd_zenohd_with_correct_credentials`]: wz with the matching user
+//!      and password opens its session (the HMAC over zenohd's nonce verified on the router).
+//!   2. [`wz_rejected_by_usrpwd_zenohd_with_wrong_credentials`]: on the same router, warmed by a
+//!      correct open (the positive control), a wrong password does not open, and zenohd says why.
+//!      Its acceptor logs the method's refusal at debug
+//!      (`io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs` @
+//!      `bail!("{S} Invalid password.");`, logged by the accept step,
+//!      `io/zenoh-transport/src/unicast/establishment/accept.rs` @ `tracing::debug!("{}", e);`),
+//!      which the control did not make it log: a refusal that happened before the method ran
+//!      (a dial that failed, a handshake zenohd read as malformed) says something else.
 //!
-//! `#[ignore]` (binary-dep e2e): needs `target/zenohd/zenohd` (set
-//! `WZ_ZENOHD_BIN` or run `scripts/build-zenohd.sh`). Run via Layer Z /
-//! `--ignored`. Non-flaky by construction: the correct-creds dial retries
-//! zenohd's cold-start window (the storage A10 readiness discipline), and the
-//! reject leg only asserts after a positive control proved the router warm.
+//! `#[ignore]` (binary-dep e2e): needs `target/zenohd/zenohd` (set `WZ_ZENOHD_BIN` or run
+//! `scripts/build-zenohd.sh`). Run via Layer Z / `--ignored`. The correct open retries zenohd's
+//! cold-start window, and the reject leg asserts only after the control proved the router warm.
 
+use std::fs::File;
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::thread::sleep;
 use std::time::Duration;
 
 use tempfile::NamedTempFile;
 
-use wz_auth::usrpwd::UsrPwdMethod;
 use wz_integration_tests::common::{
-    wait_for_tcp_accept_alive, zenohd_binary, ChildGuard, PortReservation, ZENOHD_TCP_ACCEPT_BUDGET,
+    read_captured, wait_for_tcp_accept_alive, zenohd_binary, ChildGuard, PortReservation,
+    ZENOHD_TCP_ACCEPT_BUDGET,
 };
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_open::{
-    connect_and_open_session_with_auth, DialConfig, OpenError, OpenedSession, DEFAULT_OPEN_TICK_MS,
-};
-use wz_runtime_tokio_test_support::zenohd_interop_session_init_params;
-use wz_session_core::auth_dispatch::AuthDispatch;
-use wz_session_core::locator::parse_any_locator;
+use zenoh::{Config, Session, Wait};
 
-/// The handshake-open iteration cap (matches the storage A10 interop).
-const ITER_CAP: usize = 256;
 const USER: &str = "testuser";
 const PASSWORD: &str = "testpass";
 
-/// Spawn a zenohd whose transport REQUIRES usrpwd auth: a credentials
-/// dictionary file holding `USER:PASSWORD` is passed via
-/// `--cfg transport/auth/usrpwd/dictionary_file`. Per zenoh usrpwd.rs, a
-/// configured dictionary makes auth mandatory (recv_init_syn bails on a client
-/// with no usrpwd ext). Blocks until the TCP listener accepts. Returns the
-/// process guard plus the dictionary tempfile (kept alive — dropping it deletes
-/// the file zenohd reads).
-fn spawn_usrpwd_zenohd(port: u16) -> (ChildGuard, NamedTempFile) {
+/// What zenohd's acceptor logs when the method refuses an OpenSyn whose HMAC is not the user's.
+const INVALID_PASSWORD: &str = "Invalid password";
+
+/// A zenohd whose transport requires user-password authentication, its dictionary holding
+/// `USER:PASSWORD`, listening on `port`, and the file its output goes to: its transport logs at
+/// debug, which is where its acceptor says why it refused a link. Returns once the listener
+/// accepts. The dictionary is kept alive with it: dropping it deletes the file zenohd reads.
+fn spawn_usrpwd_zenohd(port: u16) -> (ChildGuard, NamedTempFile, File) {
     let mut dict = NamedTempFile::new().expect("usrpwd credentials dictionary tempfile");
-    // zenoh usrpwd dictionary format: one `user:password` (plaintext) per line.
+    // One `user:password` (plaintext) per line.
     writeln!(dict, "{USER}:{PASSWORD}").expect("write usrpwd dictionary entry");
     dict.flush().expect("flush usrpwd dictionary");
-    let dict_path = dict.path().to_path_buf();
+    let capture = tempfile::tempfile().expect("tempfile for zenohd's output");
+    let log = capture.try_clone().expect("dup the capture handle");
 
     let mut command = Command::new(zenohd_binary());
     command
@@ -80,10 +70,11 @@ fn spawn_usrpwd_zenohd(port: u16) -> (ChildGuard, NamedTempFile) {
         .arg("--cfg")
         .arg(format!(
             "transport/auth/usrpwd/dictionary_file:\"{}\"",
-            dict_path.display()
+            dict.path().display()
         ))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .env("RUST_LOG", "zenoh_transport=debug")
+        .stdout(Stdio::from(capture.try_clone().expect("dup stdout")))
+        .stderr(Stdio::from(capture));
     let mut guard = ChildGuard::wrap(
         "zenohd (usrpwd auth)",
         command.spawn().expect("spawn zenohd with usrpwd auth"),
@@ -91,52 +82,32 @@ fn spawn_usrpwd_zenohd(port: u16) -> (ChildGuard, NamedTempFile) {
     if let Err(e) = wait_for_tcp_accept_alive(guard.child_mut(), port, ZENOHD_TCP_ACCEPT_BUDGET) {
         panic!("zenohd (usrpwd): {e}");
     }
-    (guard, dict)
+    (guard, dict, log)
 }
 
-/// Build a fresh initiator-side usrpwd dispatch for `(user, password)`. Rebuilt
-/// per dial: a dispatch owns mutable per-handshake method state and is consumed
-/// by the open call.
-fn initiator_dispatch(user: &str, password: &str) -> AuthDispatch {
-    AuthDispatch::new(vec![Box::new(UsrPwdMethod::initiator(
-        user.as_bytes().to_vec(),
-        password.as_bytes().to_vec(),
-    )) as _])
+/// A wz client on the cooperative engine that dials zenohd on `port` presenting `user` and
+/// `password`: the open's answer, which is an error when no link was established.
+fn open_with_creds(port: u16, user: &str, password: &str) -> zenoh::Result<Session> {
+    let config = format!(
+        r#"{{ mode: "client",
+              connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
+              scouting: {{ multicast: {{ enabled: false }} }},
+              transport: {{ auth: {{ usrpwd: {{ user: "{user}", password: "{password}" }} }} }} }}"#
+    );
+    zenoh::open(Config::from_json5(&config).expect("a configuration zenoh reads")).wait()
 }
 
-/// One in-process dial to zenohd authenticating with `(user, password)`. Returns
-/// the open result so the caller asserts Established (Ok) or rejected (Err).
-async fn dial_with_creds(
-    port: u16,
-    user: &str,
-    password: &str,
-) -> Result<OpenedSession, OpenError> {
-    let locator = parse_any_locator(&format!("tcp/127.0.0.1:{port}")).expect("parse locator");
-    connect_and_open_session_with_auth(
-        locator,
-        // real batch_size / res 2 — a strict zenohd rejects the wz<->wz
-        // fixture shape (batch_size 0) at InitSyn (storage A10 note).
-        zenohd_interop_session_init_params(),
-        initiator_dispatch(user, password),
-        &DialConfig::default(),
-        TokioTime::new(),
-        Some(ITER_CAP),
-        DEFAULT_OPEN_TICK_MS,
-    )
-    .await
-}
-
-/// Dial with the CORRECT credentials, retrying to absorb zenohd's cold-start
-/// window (the storage A10 readiness discipline: "listener up" via TCP-accept
-/// precedes "handshake-ready"). Panics if Established is never reached.
-async fn authenticate_until_ready(port: u16) -> OpenedSession {
-    for attempt in 1..=20 {
-        match dial_with_creds(port, USER, PASSWORD).await {
-            Ok(opened) => return opened,
-            Err(_) if attempt < 20 => tokio::time::sleep(Duration::from_millis(100)).await,
-            Err(e) => panic!(
-                "wz never authenticated to the usrpwd zenohd with correct credentials: {e:?}"
-            ),
+/// Open with the correct credentials, retrying through zenohd's cold-start window: its listener
+/// accepts before its handshake is ready. Panics if no open succeeds.
+fn authenticate_until_ready(port: u16) -> Session {
+    const ATTEMPTS: usize = 20;
+    for attempt in 1..=ATTEMPTS {
+        match open_with_creds(port, USER, PASSWORD) {
+            Ok(session) => return session,
+            Err(_) if attempt < ATTEMPTS => sleep(Duration::from_millis(100)),
+            Err(e) => {
+                panic!("wz never authenticated to the usrpwd zenohd with correct credentials: {e}")
+            }
         }
     }
     unreachable!("the loop returns or panics")
@@ -151,56 +122,58 @@ async fn authenticate_until_ready(port: u16) -> OpenedSession {
 // wz-proves: codec-open-body wz->zenohd
 // wz-proves: codec-open-body zenohd->wz
 // wz-proves: transport-link-tcp wz->zenohd
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd router); set WZ_ZENOHD_BIN, run via Layer Z / --ignored"]
-async fn wz_authenticates_to_usrpwd_zenohd_with_correct_credentials() {
+fn wz_authenticates_to_usrpwd_zenohd_with_correct_credentials() {
     let port_res = PortReservation::pick();
     let port = port_res.port();
-    let (mut zenohd, _dict) = spawn_usrpwd_zenohd(port);
+    let (_zenohd, _dict, mut log) = spawn_usrpwd_zenohd(port);
     drop(port_res);
 
-    // Reaching Established against a mandatory-usrpwd zenohd proves wz's usrpwd
-    // wire (offer / nonce echo / HMAC-SHA3-256) verified on the canonical router.
-    let _opened = authenticate_until_ready(port).await;
-
-    let _ = zenohd.child_mut().kill();
-    let _ = zenohd.child_mut().wait();
+    // An open against a router on which the method is mandatory is wz's method verified there.
+    let session = authenticate_until_ready(port);
+    let said = read_captured(&mut log);
+    assert!(
+        !said.contains(INVALID_PASSWORD),
+        "zenohd refused a password of the correct open\n--- zenohd ---\n{said}"
+    );
+    session.close().wait().expect("the client closes");
 }
 
 // wz-proves: access-extauth-usrpwd wz->zenohd
 // wz-proves: session-extauth wz->zenohd
 // wz-proves: session-extauth zenohd->wz
 // wz-proves: session-unicast-open wz->zenohd
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd router); set WZ_ZENOHD_BIN, run via Layer Z / --ignored"]
-async fn wz_rejected_by_usrpwd_zenohd_with_wrong_credentials() {
+fn wz_rejected_by_usrpwd_zenohd_with_wrong_credentials() {
     let port_res = PortReservation::pick();
     let port = port_res.port();
-    let (mut zenohd, _dict) = spawn_usrpwd_zenohd(port);
+    let (_zenohd, _dict, mut log) = spawn_usrpwd_zenohd(port);
     drop(port_res);
 
-    // Positive control: the correct credentials reach Established. This both
-    // proves the auth path works AND warms zenohd, so the subsequent wrong-creds
-    // failure is the auth reject — not a cold-start transient.
-    let _ok = authenticate_until_ready(port).await;
+    // The positive control: the correct credentials open, which also proves the router warm, so
+    // the refusal below is not a cold start.
+    let control = authenticate_until_ready(port);
+    control.close().wait().expect("the control closes");
+    let before = read_captured(&mut log);
+    assert!(
+        !before.contains(INVALID_PASSWORD),
+        "zenohd refused a password before the wrong one was sent\n--- zenohd ---\n{before}"
+    );
 
-    // The SAME proven-ready zenohd must REJECT a wrong password. The only
-    // difference from the control is the password, so a failure here is the
-    // usrpwd HMAC mismatch surfacing as zenohd's establishment Close. Assert the
-    // failure is a PEER-CLOSE shape (zenohd closed at the auth stage), not a
-    // pre-auth failure (Dial / IterationLimit) that would also be `is_err()` but
-    // would NOT prove the reject reached auth -- so a wz regression that never
-    // gets to the auth stage cannot pass as a "reject".
-    let wrong = dial_with_creds(port, USER, "definitely-the-wrong-password").await;
-    match wrong {
-        Err(OpenError::Terminal | OpenError::HandshakeTimeout | OpenError::LinkLost(_)) => {}
-        Ok(_) => panic!("usrpwd zenohd must reject a wrong password, but wz reached Established"),
-        Err(other) => panic!(
-            "wrong-password dial failed with {other:?}, not a peer-close reject \
-             (Terminal/HandshakeTimeout/LinkLost) -- wz may not have reached the auth stage"
-        ),
-    }
-
-    let _ = zenohd.child_mut().kill();
-    let _ = zenohd.child_mut().wait();
+    // The same router, the password the only difference from the control.
+    let wrong = open_with_creds(port, USER, "definitely-the-wrong-password");
+    assert!(
+        wrong.is_err(),
+        "a usrpwd zenohd must refuse a wrong password, but the wz client opened"
+    );
+    // zenohd's own reason, which only the method's check of the HMAC gives: a dial that never
+    // reached it would be refused too, and would not say this.
+    let said = read_captured(&mut log);
+    assert!(
+        said.contains(INVALID_PASSWORD),
+        "the wrong password was refused, but zenohd did not say the password was invalid: the \
+         refusal came before its method checked wz's HMAC\n--- zenohd ---\n{said}"
+    );
 }

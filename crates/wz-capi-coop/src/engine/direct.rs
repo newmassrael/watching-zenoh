@@ -5667,6 +5667,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_face_joins)]
         self.end_joined_links(state);
+        // The transport the admin space's registry counts the link under keeps what the link
+        // counted as it went, read off the read's own handle before the slot lets go of it.
+        #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+        {
+            let now_ms = state.engine.now_us() / 1000;
+            if let Some(stats) = state.engine.face_stats.as_mut() {
+                let last = records_of(self.slot).map(|records| {
+                    records.actions.close_stats_links();
+                    records.actions.stats_metrics()
+                });
+                stats.closed(at, last, now_ms);
+            }
+        }
         if let Some(id) = self.face.face_id(state) {
             // Read off the read's own handle on the link's actions, which the slot lets go of
             // below: the face holds no wire to read it from.
@@ -5705,6 +5718,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 records
                     .actions
                     .pace_link_window(alloc::sync::Arc::clone(wake));
+            }
+            // The transport the admin space's registry counts the link under, labelled by the
+            // link's session as every host's registry labels one, before the link is told up.
+            #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+            if let Some(stats) = state.engine.face_stats.as_mut() {
+                stats.opened(at, now_us / 1000, |registry| {
+                    records.actions.open_stats_transport(registry)
+                });
             }
             state.bring_up_with(at, now_us, records.up_facts());
         }
@@ -11343,6 +11364,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             namespace: state.engine.config.link_namespace(),
             #[cfg(feature = "interceptors")]
             traffic_policy: state.engine.config.link_traffic_policy(),
+            #[cfg(feature = "transport-stats")]
+            stats_filters: state
+                .engine
+                .config
+                .stats
+                .as_ref()
+                .map(|stats| &stats.filters)
+                .filter(|filters| !filters.is_empty()),
             program_sender: self.program_sender(),
         };
         let placed = state.engine.transport.place_wire(

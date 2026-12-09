@@ -257,18 +257,81 @@ fn s6() -> StatsRegistry {
     multicast.peer_joined(&[0xaa], WhatAmI::Peer);
     multicast.received_network_message(&[0xaa], Priority::Data, &put(6));
 
+    // Registered as a host that reads the group's partitions registers them.
     let mut registry = StatsRegistry::new("a1b2", WhatAmI::Peer, "v1");
-    let transport = registry.open_multicast_transport(multicast.group());
-    registry.set_transport_metrics(transport, multicast.transport().clone());
-    for (zid, peer) in multicast.peers() {
-        let id = registry.open_multicast_peer(
-            &crate::zid_hex::zid_to_zenoh_hex(zid),
-            peer.whatami,
-            multicast.group(),
-        );
-        registry.set_transport_metrics(id, peer.metrics().clone());
-    }
+    RegisteredGroup::open(&mut registry, &multicast).sync(&mut registry, &multicast, Vec::new(), 0);
     registry
+}
+
+/// A peer's partition on `multicast`, by zid.
+fn peer_of(multicast: &MulticastMetrics, zid: &[u8]) -> TransportMetrics {
+    multicast
+        .peers()
+        .find(|(of, _)| *of == zid)
+        .map(|(_, peer)| peer.metrics().clone())
+        .unwrap_or_else(|| panic!("{zid:?} is on the group"))
+}
+
+/// A group's registered copy follows its partitions read after read: each peer on it registered
+/// the first time it is seen and once, a peer that left closed with what it last counted, one
+/// that joined and left between two reads registered only to be closed, and the group's close
+/// closing every peer still on it, their links closed. The CONTROL is the second read with no
+/// change, which leaves the registry as the first left it. Turned red by a peer registered at
+/// every read, a departure dropped instead of closed, or a close that leaves a peer open.
+#[test]
+fn a_registered_group_follows_its_peers_and_closes_with_them() {
+    let group = "udp/224.0.0.224:7446";
+    let mut multicast = MulticastMetrics::new("udp/10.0.0.1:7446", group);
+    multicast.peer_joined(&[0xaa], WhatAmI::Peer);
+    multicast.peer_joined(&[0xbb], WhatAmI::Router);
+    multicast.received_bytes(30);
+    let mut registry = StatsRegistry::new("a1b2", WhatAmI::Peer, "v1");
+    let mut registered = RegisteredGroup::open(&mut registry, &multicast);
+    registered.sync(&mut registry, &multicast, Vec::new(), 0);
+    let first = registry.clone();
+    registered.sync(&mut registry, &multicast, Vec::new(), 0);
+    assert_eq!(registry, first, "CONTROL: a read with no change");
+
+    let mut expected = StatsRegistry::new("a1b2", WhatAmI::Peer, "v1");
+    let transport = expected.open_multicast_transport(group);
+    let aa = expected.open_multicast_peer("aa", WhatAmI::Peer, group);
+    let bb = expected.open_multicast_peer("bb", WhatAmI::Router, group);
+    let cc = expected.open_multicast_peer("cc", WhatAmI::Client, group);
+
+    let left = multicast.peer_left(&[0xaa]).expect("aa joined");
+    multicast.peer_joined(&[0xcc], WhatAmI::Client);
+    let passed = multicast.peer_left(&[0xcc]).expect("cc joined");
+    registered.sync(
+        &mut registry,
+        &multicast,
+        alloc::vec![
+            (alloc::vec![0xaa], left.clone()),
+            (alloc::vec![0xcc], passed.clone())
+        ],
+        10,
+    );
+    expected.set_transport_metrics(transport, multicast.transport().clone());
+    expected.set_transport_metrics(bb, peer_of(&multicast, &[0xbb]));
+    expected.set_transport_metrics(aa, left.metrics().clone());
+    expected.close_transport(aa, 10);
+    expected.set_transport_metrics(cc, passed.metrics().clone());
+    expected.close_transport(cc, 10);
+    assert_eq!(
+        registry, expected,
+        "the departures closed, the peer on the group kept"
+    );
+
+    registered.close(&mut registry, multicast.clone(), Vec::new(), 20);
+    let mut last = multicast;
+    last.close_links();
+    expected.set_transport_metrics(transport, last.transport().clone());
+    expected.set_transport_metrics(bb, peer_of(&last, &[0xbb]));
+    expected.close_transport(bb, 20);
+    expected.close_transport(transport, 20);
+    assert_eq!(
+        registry, expected,
+        "the close closes the group and every peer on it"
+    );
 }
 
 /// The wz twin of each generator scenario, by the title's leading word.
@@ -1191,6 +1254,33 @@ fn a_slot_kept_in_a_word_reads_back_as_itself() {
             "{index}"
         );
     }
+}
+
+/// A registry named only as it is read reports as one made under those names: the same
+/// registry, and so the same document, every family headed by the stated zid, role and version.
+/// The CONTROL is the document before the naming, which differs. Turned red by a naming that
+/// leaves any of the three as the registry was made with.
+#[test]
+fn a_registry_reported_as_a_node_reads_as_one_made_as_it() {
+    let mut made = StatsRegistry::new("a1b2", WhatAmI::Router, "v1");
+    let mut unnamed = StatsRegistry::new("", WhatAmI::Peer, "");
+    for registry in [&mut made, &mut unnamed] {
+        let transport = registry.open_unicast_transport("c3d4", WhatAmI::Client, None);
+        registry.close_transport(transport, 5);
+    }
+    let document = |registry: &StatsRegistry| {
+        let mut doc = String::new();
+        registry.encode_metrics(&mut doc, MetricsQuery::default());
+        doc
+    };
+    assert_ne!(
+        document(&unnamed),
+        document(&made),
+        "CONTROL: the names head the document"
+    );
+    let named = unnamed.reported_as("a1b2", WhatAmI::Router, "v1");
+    assert_eq!(document(&named), document(&made));
+    assert_eq!(named, made);
 }
 
 /// A link's close takes no memory: the fold of its protocol was made as its first link opened, so

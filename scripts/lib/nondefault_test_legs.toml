@@ -1564,6 +1564,14 @@
 "wz-capi-coop:tests::group_rules:::9822528a query" = ""
 "wz-capi-coop:tests::group_rules:::9822528a queryable" = ""
 
+# The levels a session's links announce in place of its own (`handshake-offer`) and the axes each
+# face's handshake settled (`negotiated-axes`), read at both ends of a link of the simulated world.
+"wz-capi-coop:tests::handshake_axes:::11e4169d" = "wz-capi-coop|hook|tests::handshake_axes::|"
+"wz-capi-coop:tests::handshake_axes:::11e4169d connectivity" = ""
+"wz-capi-coop:tests::handshake_axes:::11e4169d handshake-offer" = ""
+"wz-capi-coop:tests::handshake_axes:::11e4169d listen" = ""
+"wz-capi-coop:tests::handshake_axes:::11e4169d negotiated-axes" = ""
+
 # Two sessions over the host's QUIC connections (`tests::host_quic`): over a link of datagrams
 # alone (`quic-datagram`, `rel=0`) puts cross both ways, one in fragments, and over the
 # streamed link, the CONTROL, the same.
@@ -1988,6 +1996,18 @@
 "wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28 query" = ""
 "wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28 queryable" = ""
 "wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28 transport-shm" = ""
+
+# A router node in a build without `south-bound`, whose links announce no bound; and the bound its
+# links announce with it for a client it places south (`south-bound`), read at the client.
+"wz-capi-coop:tests::south_bound:::efad5253" = "wz-capi-coop|hook|tests::south_bound::|"
+"wz-capi-coop:tests::south_bound:::efad5253 connectivity" = ""
+"wz-capi-coop:tests::south_bound:::efad5253 gossip" = ""
+"wz-capi-coop:tests::south_bound:::efad5253 router" = ""
+"wz-capi-coop:tests::south_bound:::fe17ec2e" = "wz-capi-coop|hook|tests::south_bound::|"
+"wz-capi-coop:tests::south_bound:::fe17ec2e connectivity" = ""
+"wz-capi-coop:tests::south_bound:::fe17ec2e gossip" = ""
+"wz-capi-coop:tests::south_bound:::fe17ec2e router" = ""
+"wz-capi-coop:tests::south_bound:::fe17ec2e south-bound" = ""
 
 # The session's node clock the open builds from its config's ask and keeps in the engine's place
 # (`node-clock`, which gates `NodeClockAsk` and `Session::node_clock`): an ask stamps over

@@ -669,7 +669,7 @@ fn listed_commander() -> Commander {
 /// list names verifies, is asked no echo, is refused by the lists and takes no counter. The
 /// commands travel as the attachment of a lifecycle query a wz client of the router asks, since
 /// stock zenoh's `z_get` sends none.
-async fn sealed_commands(target: &mut ImageTarget, commander: &Commander) {
+fn sealed_commands(target: &mut ImageTarget, commander: &Commander) {
     let what = target.name;
     let way = Way {
         port: target.router_port,
@@ -678,18 +678,18 @@ async fn sealed_commands(target: &mut ImageTarget, commander: &Commander) {
         sealed_replies: true,
     };
 
-    let (status, repeat, _) = way.after_the_echo(commander, SealVerb::Status, 1).await;
+    let (status, repeat, _) = way.after_the_echo(commander, SealVerb::Status, 1);
     assert!(
         status.starts_with("{\"verdict\":\"status\""),
         "{what}: the listed commander's sealed status was not answered: {status}\n--- console ---\n{}",
         target.console()
     );
-    let again = way.command(commander, "status", &repeat, 2).await;
+    let again = way.command(commander, "status", &repeat, 2);
     assert!(
         again.contains(REPLAY) && again.contains("\"last\":2"),
         "{what}: the same sealed object sent again was not refused as a replay of counter 2: {again}"
     );
-    let reply = way.ask("status", Some(&repeat)).await;
+    let reply = way.ask("status", Some(&repeat));
     assert_eq!(
         commander.open(&way.node, 1, &reply).err(),
         Some(SealError::BadSignature),
@@ -700,14 +700,14 @@ async fn sealed_commands(target: &mut ImageTarget, commander: &Commander) {
     if let Some(last) = tampered.last_mut() {
         *last ^= 0x01;
     }
-    let refused = plain(&way.ask("status", Some(&tampered)).await);
+    let refused = plain(&way.ask("status", Some(&tampered)));
     assert!(
         refused.contains(BAD_SIGNATURE),
         "{what}: a sealed object whose signature was changed was not refused by name: {refused}"
     );
 
     let stranger = Commander::new();
-    let (refused, again) = way.refused_twice(&stranger, SealVerb::Status, 1).await;
+    let (refused, again) = way.refused_twice(&stranger, SealVerb::Status, 1);
     assert!(
         refused.contains(STATUS_REFUSED),
         "{what}: a sealed status of a key no list names was not refused by the lists: {refused}"
@@ -728,12 +728,7 @@ fn zenohd_zephyr_image_verifies_the_sealed_commands_of_its_listed_commander() {
         commander.zid, target.commander,
         "the key the image lists seals for another zid than the one its certificate names"
     );
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("a runtime for the commander's sessions");
-    runtime.block_on(sealed_commands(&mut target, &commander));
+    sealed_commands(&mut target, &commander);
 }
 
 // wz-proves: none -- a reading of the image's console lines, which starts nothing and witnesses no atom

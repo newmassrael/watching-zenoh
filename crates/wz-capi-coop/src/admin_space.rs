@@ -12,20 +12,23 @@
 //!
 //! | key under `@/<zid>/<whatami>/` | document | where it is read |
 //! |---|---|---|
-//! | (the root) | `zid`, `version`, `metadata`, `locators`, `sessions`, `plugins` | the faces the session stands on and the ports it listens on |
-//! | `metrics` | the build's information | |
-//! | `linkstate/north` | the peer's graph, `graph {}` without gossip; none for a client | the session's gossip |
+//! | (the root) | `zid`, `version`, `metadata`, `locators`, `sessions`, `plugins` | the faces the session stands on, or its router's, and the ports it listens on |
+//! | `metrics` | the build's information, and where the build counts (`transport-stats`) and the session keeps the registry (`SessionStats::registry`), every transport's counts | the registry of the session's transports (`Session::stats_registry`), which each link that comes up opens and each lost one closes |
+//! | `linkstate/<region>` | each graph the node holds; a peer's, `graph {}` without gossip; none for a client | the router's tables, or the session's gossip |
+//! | `route/successor/**`, `zext/limits/<plane>` | a router's successor routes, each plane of a node's tables | the router's tables |
 //! | `config` | the document the session was opened with, as its `config/**` writes changed it | the open, then each write the configuration permits (`config`) |
-//! | `subscriber`, `queryable`, `token`, `publisher`, `querier` | the nodes each entity is sourced from | the session's own entities and its faces' peers' (`entities`) |
+//! | `subscriber`, `queryable`, `token`, `publisher`, `querier` | the nodes each entity is sourced from | the router's tables, or the session's own entities and its faces' peers' (`entities`) |
 //!
 //! A client's hat holds no graph, so a client answers no `linkstate` leg, as upstream's
 //! (@ `.filter(|(_, hat)| hat.mode().is_peer() || hat.mode().is_router())`); a peer's hat
 //! without gossip answers `graph {}` (`zenoh/src/net/routing/hat/peer/mod.rs` @
 //! `.unwrap_or_else(|| "graph {}".to_string())`). The plugins are the ones the session states it
 //! hosts at each query ([`AdminStated`]), listed where `wz-admin` is built with its plugin legs
-//! and `null` where it is not, as upstream's root is without its `plugins` feature; a router's
-//! routes are not answered: this engine is no router. The members of a group are left out of the
-//! entity legs: what they declared is held by the group, which the legs do not read yet.
+//! and `null` where it is not, as upstream's root is without its `plugins` feature. A node, the
+//! session with a router (`router`), answers from the router's tables by the assembly the tokio
+//! engine's node answers from (`wz_router_core::router_forward::RouterAdminViews::facts`), so the
+//! two answer the same bytes. The members of a group are left out of the entity legs: what they
+//! declared is held by the group, which the legs do not read yet.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -151,11 +154,22 @@ impl AdminSpace {
         C: ClockSource + Clone + 'static,
         Abi: EngineCallbacks,
     {
-        let (sessions, multicast_peers) = admin_rows(engine.admin_faces());
-        let declarations = engine.admin_declarations(&self.zid_hex);
+        let Read {
+            sessions,
+            multicast_peers,
+            declarations,
+            linkstate,
+            successors,
+            limits,
+        } = self.read(engine);
         let locators = SessionApi::listen_locators(engine);
-        let linkstate = self.linkstate(SessionApi::linkstate_regions(engine));
         let whatami = self.whatami.to_str();
+        // The registry of the session's transports, read at each query as a tokio node's is, and
+        // named as the rest of the answer names the node.
+        #[cfg(feature = "transport-stats")]
+        let stats = engine
+            .stats_registry()
+            .map(|registry| registry.reported_as(&self.zid_hex, self.whatami, &self.version));
         let ctx = AdminAnswerCtx {
             zid_hex: &self.zid_hex,
             whatami,
@@ -163,6 +177,11 @@ impl AdminSpace {
             locators: &locators,
             metadata_json: stated.metadata_json,
             read: stated.read,
+            #[cfg(feature = "transport-stats")]
+            stats: stats.as_ref(),
+            // A build that counts nothing serves the build-info block alone, upstream's body
+            // without its `stats` feature.
+            #[cfg(not(feature = "transport-stats"))]
             stats: None,
             multicast_peers: &multicast_peers,
         };
@@ -170,9 +189,8 @@ impl AdminSpace {
             zid_hex: &self.zid_hex,
             whatami,
             linkstate: &linkstate,
-            successors: &[],
-            // This engine routes through no router tables, so it holds no plane to report.
-            limits: &[],
+            successors: &successors,
+            limits: &limits,
             read: stated.read,
         };
         SessionApi::answer_query(engine, row, query.keyexpr, &mut |out| {
@@ -193,6 +211,40 @@ impl AdminSpace {
         })
     }
 
+    /// What the space answers beside the root's own facts, read off `engine` at one query: a node
+    /// answers from its router's tables, as the tokio engine's node does, except the members of
+    /// its groups, which the router holds no face of; a session with no router from its faces.
+    fn read<L, C, Abi>(&self, engine: &Session<L, C, Abi>) -> Read
+    where
+        L: CoopLinks + 'static,
+        C: ClockSource + Clone + 'static,
+        Abi: EngineCallbacks,
+    {
+        let (sessions, multicast_peers) = admin_rows(engine.admin_faces());
+        #[cfg(feature = "router")]
+        if let Some(facts) = engine.router_admin_facts(self.whatami == WhatAmI::Router) {
+            // A client's hat holds no graph and no plane it answers for, even beside a router.
+            let node = self.whatami != WhatAmI::Client;
+            return Read {
+                sessions: facts.sessions,
+                multicast_peers,
+                declarations: facts.declarations,
+                linkstate: if node { facts.linkstate } else { Vec::new() },
+                successors: facts.successors,
+                limits: if node { facts.limits } else { Vec::new() },
+            };
+        }
+        Read {
+            sessions,
+            multicast_peers,
+            declarations: engine.admin_declarations(&self.zid_hex),
+            linkstate: self.linkstate(SessionApi::linkstate_regions(engine)),
+            successors: Vec::new(),
+            // A session with no router holds no tables, so no plane to report.
+            limits: Vec::new(),
+        }
+    }
+
     /// The graphs the space answers `linkstate` for, of the `regions` the engine holds one of: a
     /// client's hat holds none, and a peer's that holds none answers an empty graph.
     fn linkstate(&self, regions: Vec<(String, String)>) -> Vec<(String, String)> {
@@ -202,6 +254,16 @@ impl AdminSpace {
             _ => regions,
         }
     }
+}
+
+/// What the space answers beside the root's own facts at one query ([`AdminSpace::read`]).
+struct Read {
+    sessions: Vec<AdminSession>,
+    multicast_peers: Vec<AdminMulticastPeer>,
+    declarations: Vec<wz_admin::adminspace::AdminDeclaration>,
+    linkstate: Vec<(String, String)>,
+    successors: Vec<(String, String, String)>,
+    limits: Vec<wz_admin::adminspace::AdminTableLimit>,
 }
 
 /// The `sessions` of the root document: a row for each face of a link, with the region the

@@ -23,7 +23,7 @@ use wz_session_core::link::SessionRuntime;
 use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_WRITTEN_MAX_BYTES};
 use wz_session_core::multicast_params::MulticastParams;
 #[cfg(feature = "transport-stats")]
-use wz_session_core::multicast_stats::MulticastStatsRecorder;
+use wz_session_core::multicast_stats::{GroupStats, MulticastStatsRecorder};
 use wz_session_core::qos::Priority;
 use wz_session_core::runtime_cell::{CountCell, FlagCell};
 #[cfg(any(
@@ -36,7 +36,7 @@ use wz_session_core::send_place::{conduit_of, PlaceMessage};
 use wz_session_core::send_place::{OwnBatch, PlaceOffer, PlaceWire, SendCell, SendPlace, Waited};
 use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 #[cfg(feature = "transport-stats")]
-use wz_session_core::stats::{StatDrop, TransportStats};
+use wz_session_core::stats::StatDrop;
 use wz_session_core::transmitted::Transmitted;
 use wz_session_core::transport_tx::GroupTxLimits;
 #[cfg(any(
@@ -87,9 +87,10 @@ pub struct GroupTxCore<R: SessionRuntime, D> {
     quota: MaxMulticastRepliesHeld,
     /// What the state counts and tells of itself, read by holders that do not send through it.
     counts: GroupTxCounts<R>,
-    /// The counters the group's sends are counted into, which its receives are counted into too.
+    /// The counters the group's sends are counted into, which its receives are counted into too:
+    /// the session's, and the group's partitions of a node's registry where one reads them.
     #[cfg(feature = "transport-stats")]
-    stats: TransportStats,
+    stats: GroupStats<R>,
 }
 
 /// What became of a reply offered to the group at once (`GroupTxCore::offer_reply`).
@@ -256,7 +257,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
             quota: limits.max_multicast_replies_held(),
             counts: GroupTxCounts::default(),
             #[cfg(feature = "transport-stats")]
-            stats: TransportStats::default(),
+            stats: GroupStats::default(),
         }
     }
 
@@ -612,7 +613,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
 
     /// The counters the group's sends are counted into, which its receives are counted into too.
     #[cfg(feature = "transport-stats")]
-    pub fn stats(&self) -> &TransportStats {
+    pub fn stats(&self) -> &GroupStats<R> {
         &self.stats
     }
 }
@@ -623,7 +624,7 @@ pub(super) struct TxWire<'a, R: SessionRuntime, W> {
     wire: &'a W,
     counts: &'a GroupTxCounts<R>,
     #[cfg(feature = "transport-stats")]
-    stats: &'a TransportStats,
+    stats: &'a GroupStats<R>,
 }
 
 impl<R: SessionRuntime, W: PlaceWire> PlaceWire for TxWire<'_, R, W> {
@@ -651,7 +652,9 @@ impl<R: SessionRuntime, W: PlaceWire> PlaceWire for TxWire<'_, R, W> {
 
     fn gave_up(&self, bytes: usize) {
         #[cfg(feature = "transport-stats")]
-        self.stats.inc_tx_drop(StatDrop::Transport, 1, bytes);
+        self.stats
+            .counters()
+            .inc_tx_drop(StatDrop::Transport, 1, bytes);
         #[cfg(not(feature = "transport-stats"))]
         let _ = bytes;
     }

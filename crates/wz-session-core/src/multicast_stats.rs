@@ -354,6 +354,200 @@ impl MulticastStatsRecorder for crate::stats::TransportStats {
     }
 }
 
+/// The partitions of a group's transport in the node's stats registry, as the group counts into
+/// them: the group's own and each admitted peer's (`stats_registry::MulticastMetrics`), and the
+/// peers that left since the registry last read them.
+#[cfg(feature = "transport-stats")]
+#[derive(Debug)]
+pub struct GroupPartitions {
+    metrics: crate::stats_registry::MulticastMetrics,
+    departed: crate::stats_registry::DepartedPeers,
+}
+
+#[cfg(feature = "transport-stats")]
+impl GroupPartitions {
+    /// The partitions of a transport on the group `group` whose datagrams leave from `src`, both
+    /// locators, as upstream labels a multicast transport and its one link
+    /// (`io/zenoh-transport/src/multicast/transport.rs` @ `.multicast_transport_stats(config.link.link.get_dst().to_string());`).
+    pub fn new(src: &str, group: &str) -> Self {
+        Self {
+            metrics: crate::stats_registry::MulticastMetrics::new(src, group),
+            departed: alloc::vec::Vec::new(),
+        }
+    }
+}
+
+/// A group's counters as its transmit state and its receive count them: the session's
+/// (`TransportStats`), always, and, once a node's registry asks for them
+/// ([`Self::count_into`]), the group's partitions in it ([`GroupPartitions`]), which take a
+/// sender, a member and the peer that sent each message apart. The partitions lie under a lock of
+/// the runtime's own, which the transmit state's senders, the group's receive and the registry's
+/// read each take; a group whose counts no registry reads takes none.
+#[cfg(feature = "transport-stats")]
+pub struct GroupStats<R: crate::link::SessionRuntime> {
+    counters: crate::stats::TransportStats,
+    /// Whether the partitions are kept, read before their lock is taken.
+    kept: core::sync::atomic::AtomicBool,
+    partitions: R::OwnLock<Option<GroupPartitions>>,
+}
+
+#[cfg(feature = "transport-stats")]
+impl<R: crate::link::SessionRuntime> Default for GroupStats<R> {
+    fn default() -> Self {
+        Self {
+            counters: crate::stats::TransportStats::default(),
+            kept: core::sync::atomic::AtomicBool::new(false),
+            partitions: R::own_lock(None),
+        }
+    }
+}
+
+#[cfg(feature = "transport-stats")]
+impl<R: crate::link::SessionRuntime> GroupStats<R> {
+    /// The session's counters, which every count goes into.
+    pub fn counters(&self) -> &crate::stats::TransportStats {
+        &self.counters
+    }
+
+    /// What the session's counters hold now.
+    pub fn report(&self) -> crate::stats::TransportStatsReport {
+        self.counters.report()
+    }
+
+    /// From here on count into `partitions` too, the partitions a node's registry reads the group
+    /// from ([`Self::partitions`]).
+    pub fn count_into(&self, partitions: GroupPartitions) {
+        R::with_own_lock(&self.partitions, |kept| *kept = Some(partitions));
+        self.kept.store(true, core::sync::atomic::Ordering::Release);
+    }
+
+    /// A copy of the group's partitions as of now, and the peers that left since the last call,
+    /// taken: `None` for a group no registry asked to count ([`Self::count_into`]).
+    pub fn partitions(
+        &self,
+    ) -> Option<(
+        crate::stats_registry::MulticastMetrics,
+        crate::stats_registry::DepartedPeers,
+    )> {
+        if !self.kept.load(core::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        R::with_own_lock(&self.partitions, |kept| {
+            kept.as_mut()
+                .map(|kept| (kept.metrics.clone(), core::mem::take(&mut kept.departed)))
+        })
+    }
+
+    /// `count` on the partitions, where they are kept.
+    fn on_partitions(&self, count: impl FnOnce(&mut GroupPartitions)) {
+        if self.kept.load(core::sync::atomic::Ordering::Acquire) {
+            R::with_own_lock(&self.partitions, |kept| {
+                if let Some(kept) = kept {
+                    count(kept);
+                }
+            });
+        }
+    }
+}
+
+/// The session's counters, and the partitions where they are kept: a datagram and its transport
+/// messages on the group's own partition, a network message the group sent or found no room for
+/// there too, one a member sent counted on that member and its payload observed on the group, as
+/// upstream's multicast transport counts them
+/// (`io/zenoh-transport/src/multicast/rx.rs` @ `peer.stats.inc_network_message(`).
+#[cfg(feature = "transport-stats")]
+impl<R: crate::link::SessionRuntime> MulticastStatsRecorder for GroupStats<R> {
+    fn datagram_sent(&self, bytes: usize, transport_messages: u64) {
+        self.counters.datagram_sent(bytes, transport_messages);
+        self.on_partitions(|kept| kept.metrics.sent(bytes as u64, transport_messages));
+    }
+
+    fn datagram_received(&self, bytes: usize) {
+        self.counters.datagram_received(bytes);
+        self.on_partitions(|kept| kept.metrics.received_bytes(bytes as u64));
+    }
+
+    fn transport_message_received(&self) {
+        self.counters.transport_message_received();
+        self.on_partitions(|kept| kept.metrics.received_transport_messages(1));
+    }
+
+    #[cfg(all(
+        feature = "alloc",
+        any(
+            feature = "codec-push",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            any(feature = "liveliness-token", feature = "declare-subscriber")
+        )
+    ))]
+    fn network_message_sent(
+        &self,
+        band: crate::qos::Priority,
+        count: &crate::transport_tx::TxCount,
+    ) {
+        self.counters.network_message_sent(band, count);
+        self.on_partitions(|kept| kept.metrics.sent_network_message(band, count.class()));
+    }
+
+    #[cfg(all(
+        feature = "alloc",
+        any(
+            feature = "codec-push",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            any(feature = "liveliness-token", feature = "declare-subscriber")
+        )
+    ))]
+    fn network_message_dropped(
+        &self,
+        band: crate::qos::Priority,
+        count: &crate::transport_tx::TxCount,
+    ) {
+        self.counters.network_message_dropped(band, count);
+        self.on_partitions(|kept| kept.metrics.dropped_network_message(band, count.class()));
+    }
+
+    // Classified as the unicast receive classifies, with no alias table: a member's ids name its
+    // own space, which the dispatch resolved before it handed the message up.
+    fn network_message_received(&self, zid: &[u8], msg: &NetworkMessage) {
+        self.counters.network_message_received(zid, msg);
+        self.on_partitions(|kept| {
+            let class = crate::network_message::stats_class(msg, |_| None);
+            let priority = crate::network_message::network_message_priority(msg);
+            kept.metrics.received_network_message(zid, priority, &class);
+        });
+    }
+
+    fn network_record_received(
+        &self,
+        zid: &[u8],
+        priority: crate::qos::Priority,
+        class: &crate::stats::NetworkStatsClass,
+    ) {
+        self.counters.network_record_received(zid, priority, class);
+        self.on_partitions(|kept| kept.metrics.received_network_message(zid, priority, class));
+    }
+
+    fn peer_arrived(&self, arrived: &MulticastPeerArrived) {
+        self.counters.peer_arrived(arrived);
+        self.on_partitions(|kept| {
+            kept.metrics
+                .peer_joined(arrived.peer.as_slice(), arrived.whatami);
+        });
+    }
+
+    fn peer_lost(&self, lost: &MulticastPeerLost) {
+        self.counters.peer_lost(lost);
+        let zid = lost.peer.as_slice();
+        self.on_partitions(|kept| {
+            if let Some(peer) = kept.metrics.peer_left(zid) {
+                kept.departed.push((zid.to_vec(), peer));
+            }
+        });
+    }
+}
+
 /// `resource-snapshot` — a recorder that spaces the transport messages a group receives
 /// (the resource snapshot's message spacing) and passes every report on to the recorder it wraps.
 ///

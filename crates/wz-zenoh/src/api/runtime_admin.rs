@@ -103,12 +103,15 @@ pub(crate) fn start(session: &WeakSession) {
         tracing::error!("Unable to serve the config space of the admin space: {}", e);
     }
 
-    // The tokio engine answers the graph of each region the node holds,
+    // A node of the tokio engine answers its whole space, the graph of each region it holds among
+    // the rest, from views of its tables, as the cooperative engine's node does. A registry of
+    // faces holds no tables, and answers the graph of its gossip,
     // `@/<own_zid>/<whatami>/linkstate/<region>`, from a queryable of its own
-    // (`zenoh/src/net/runtime/adminspace.rs` @ `add_handler!("linkstate", "*", linkstate_data);`),
-    // and the rest from views of its tables.
+    // (`zenoh/src/net/runtime/adminspace.rs` @ `add_handler!("linkstate", "*", linkstate_data);`).
     #[cfg(feature = "engine-tokio")]
-    {
+    if session.admin_views().node().is_some() {
+        host_admin_space(session, whatami);
+    } else {
         let prefix: OwnedKeyExpr = format!("@/{own_zid}/{whatami}/linkstate")
             .try_into()
             .expect("the linkstate space of a node is a key");
@@ -293,7 +296,7 @@ fn write_storage_intent(
 fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
     use wz_runtime_tokio::adminspace::{
         admin_queryable_key, answer_admin_query, answer_router_admin_query, AdminAnswerCtx,
-        AdminAnswerOutcome, AdminDeclaration, AdminEntityKind, AdminRouterCtx,
+        AdminAnswerOutcome, AdminRouterCtx,
     };
     use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
@@ -323,35 +326,21 @@ fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
             stats: None,
             multicast_peers: &multicast_peers,
         };
-        let declarations: Vec<AdminDeclaration> = views
-            .node()
-            .map(|node| {
-                let kinds = [
-                    (AdminEntityKind::Subscriber, node.declarations.subscribers()),
-                    (AdminEntityKind::Publisher, node.declarations.publishers()),
-                    (AdminEntityKind::Queryable, node.declarations.queryables()),
-                    (AdminEntityKind::Querier, node.declarations.queriers()),
-                    (AdminEntityKind::Token, node.declarations.tokens()),
-                ];
-                kinds
-                    .into_iter()
-                    .flat_map(|(kind, entries)| {
-                        entries
-                            .into_iter()
-                            .map(move |(keyexpr, sources)| AdminDeclaration {
-                                kind,
-                                keyexpr,
-                                sources,
-                            })
-                    })
-                    .collect()
-            })
+        // A node answers from its router's tables, read once for the query by the assembly every
+        // engine's admin space shares (`RouterAdminViews::facts`).
+        let mut facts = views.node().map(|node| node.admin.facts(is_router));
+        let declarations = facts
+            .as_mut()
+            .map(|facts| core::mem::take(&mut facts.declarations))
             .unwrap_or_default();
         #[cfg(feature = "plugins")]
         let plugins = started.records(view.keyexpr);
         #[cfg(not(feature = "plugins"))]
         let plugins = Vec::<wz_runtime_tokio::adminspace::AdminPlugin>::new();
-        let sessions = views.admin_sessions();
+        let sessions = match facts.as_mut() {
+            Some(facts) => core::mem::take(&mut facts.sessions),
+            None => views.registry_sessions(),
+        };
         if answer_admin_query(
             view,
             out,
@@ -367,24 +356,16 @@ fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
                 wz_runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
             );
         }
-        // A router's node and a peer's hold router tables, and answer their planes; only a
-        // router's hats hold successor routes (`zenoh/src/net/runtime/adminspace.rs` @
-        // `fn route_successor(prefix: &keyexpr, context: &AdminContext, query: Query) {`). A
+        // A router's node and a peer's hold router tables, and answer their graphs and their
+        // planes; only a router's hats hold successor routes (`RouterAdminViews::facts`). A
         // denial is the root's to report: the same permission refuses both.
-        if let Some(node) = views.node().filter(|_| whatami != "client") {
-            let successors = if is_router {
-                node.routers.route_successors_hex()
-            } else {
-                Vec::new()
-            };
-            let limits = node.limits.planes();
+        if let Some(facts) = facts.filter(|_| whatami != "client") {
             let routes = AdminRouterCtx {
                 zid_hex: &zid_hex,
                 whatami,
-                // The regions' graphs are the `linkstate` queryable's, by region.
-                linkstate: &[],
-                successors: &successors,
-                limits: &limits,
+                linkstate: &facts.linkstate,
+                successors: &facts.successors,
+                limits: &facts.limits,
                 read,
             };
             let _ = answer_router_admin_query(view, out, &routes);

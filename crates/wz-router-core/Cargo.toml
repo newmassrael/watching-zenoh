@@ -49,10 +49,11 @@ routing-peer = [
     "wz-session-core/session-unicast",
     "wz-session-core/codec-push",
     # The route cores (`linkstate_routes`): the query and reply bodies they synthesize and relay,
-    # the codec error their builders answer, and the diagnostics of what they drop.
+    # the codec error their builders answer, and the diagnostics of what they drop. A query's
+    # end-marker is relayed as its replies are, so the egress holds it as it holds them.
     "wz-session-core/codec-request",
     "wz-session-core/codec-response",
-    "wz-session-core/codec-response-final",
+    "codec-response-final",
     "dep:sce-forge-runtime",
     # The runtime whose mutex the registry of links is kept under (`router_engine`).
     "dep:wz-runtime-core",
@@ -158,7 +159,8 @@ access-qos-overwrite = [
     "wz-session-core/codec-response",
     "wz-session-core/query-value",
 ]
-# The end-marker of a query, which the access-control enforcer's tests send.
+# The end-marker of a query: what a routing node relays and holds (`routing-peer`), and what the
+# access-control enforcer's tests send.
 codec-response-final = ["wz-session-core?/codec-response-final"]
 
 # The standard library, which the router needs (its threads and its clock), and the host's locks

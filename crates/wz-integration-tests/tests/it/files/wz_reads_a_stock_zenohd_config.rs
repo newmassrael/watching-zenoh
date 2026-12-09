@@ -77,18 +77,23 @@ use wz_integration_tests::common::{
     zenohd_binary, ChildGuard, PortReservation,
 };
 use wz_integration_tests::wire_tap::{synthesise_pcap, tap_proxy, Recording};
-use wz_runtime_tokio::zenoh_config::{
+use wz_open_plan::zenoh_config::{
     default_listen_endpoint, gateway_south_json, honoured_surface, ConfigReading, ZenohNodeConfig,
     CONFIG_KEYS_PROVEN_ON_THE_WIRE, DAEMON_DEFAULT_MODE, DEEPENABLE_UPSTREAM_KEYS,
     HONOURED_CONFIG_KEYS, LIBRARY_DEFAULT_MODE, UNHONOURED_UPSTREAM_CONFIG_KEYS,
     UPSTREAM_INERT_CONFIG_KEYS, WZ_EXTENSION_CONFIG_KEYS, WZ_EXTENSION_HONOURED_KEYS,
 };
-use wz_runtime_tokio_test_support::zenoh_interop_session_init_params;
 use wz_session_core::dissect::{dissect_transport_message, FieldValue};
 use wz_session_core::handshake_encode::encode_init;
 use wz_session_core::json5::{self, Json5Value};
 use wz_session_core::lease::lease_from_wire;
+use wz_session_core::policy::{Original, SessionPolicy};
+use wz_session_core::session_init_params::{
+    KeepAliveConf, LinkRxConf, OutboundKeyGate, SessionInitParams, TxQueueConf,
+};
 use wz_session_core::session_timeouts::SessionTimeouts;
+use wz_session_core::session_zid::SessionZid;
+use wz_session_core::signing_key::SigningKey;
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
 /// zenohd prints its resolved config on this line before doing anything else.
@@ -2656,7 +2661,7 @@ impl std::fmt::Display for ArmLabel {
 ///
 /// R2095 (open-debt item 513) added the axis. It is not a variation for its own
 /// sake: the two arms reach different code, and the item exists because one of
-/// them reached no [`SessionOffer`](wz_runtime_tokio::session_open::SessionOffer)
+/// them reached no `SessionOffer`
 /// at all.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum RunMode {
@@ -3490,7 +3495,7 @@ fn handshake_field_off_the_link(
             // "a new observation surface" and "a hand-rolled accept FSM" as the
             // only two routes to the OPEN. The acceptor here is an INSTRUMENT --
             // what is judged is still only what the node wrote.
-            let mut params = zenoh_interop_session_init_params(WhatAmI::Router, vec![0x0a; 4]);
+            let mut params = instrument_init_params(WhatAmI::Router, &[0x0a; 4]);
             params.cookie = vec![0xc0, 0x0c, 0x1e, 0x00];
             let ack = encode_init(&params, true, &[], None)
                 .unwrap_or_else(|e| panic!("wz cannot encode its own InitAck: {e:?}"));
@@ -3683,6 +3688,33 @@ fn wire_reading(key: &str) -> (HandshakeFrame, Reading) {
         // pair is 3 against 1 rather than 3 against 2.
         "transport/unicast/max_links" => (InitSyn, Reading::Presence("multi_link")),
         other => panic!("{other} is declared wire-proven and this leg cannot read it"),
+    }
+}
+
+/// The init parameters of the instrument that answers a node's InitSyn: a node of `whatami`
+/// and `zid` under zenoh's policy, at the sizes upstream's default document states (a 32-bit
+/// ring, a two-bit request id, a batch of 65535).
+fn instrument_init_params(whatami: WhatAmI, zid: &[u8]) -> SessionInitParams {
+    let policy = SessionPolicy::of_original(Original::Zenoh);
+    SessionInitParams {
+        whatami,
+        zid: SessionZid::new(zid).expect("a zid of 1 to 16 bytes"),
+        seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+        req_id_res: 2,
+        batch_size: 65535,
+        lease_ms: 10_000,
+        keep_alive: KeepAliveConf::default(),
+        initial_sn: 0,
+        cookie: Vec::new(),
+        tx_queue: TxQueueConf::of_snapshot(&policy, &wz_session_core::limits::SessionLimits::BUILD),
+        link_rx: LinkRxConf::default(),
+        policy,
+        limits: wz_session_core::limits::SessionLimits::BUILD,
+        cookie_signing_key: SigningKey::new(vec![0xAB; 32])
+            .expect("a key of 32 bytes")
+            .into(),
+        region: None,
+        key_gate: OutboundKeyGate::Canon,
     }
 }
 
