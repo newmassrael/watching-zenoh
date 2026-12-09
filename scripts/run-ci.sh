@@ -13026,7 +13026,7 @@ layer_z8_upstream_suite() {
 # The nightly lane names it (`--layer Zpu`); a person asks with `WZ_RUN_LAYER_ZPU=1`.
 layer_zpu_pico_upstream_linux() {
     if [[ "$ONLY_LAYER" != "Zpu" && "${WZ_RUN_LAYER_ZPU:-0}" -ne 1 ]]; then
-        echo "Layer Zpu SKIP (opt-in: needs the network and over an hour; --layer Zpu or WZ_RUN_LAYER_ZPU=1)"
+        _runci_skip "Layer Zpu SKIP (opt-in: needs the network and over an hour; --layer Zpu or WZ_RUN_LAYER_ZPU=1)"
         return 0
     fi
     local seconds="${WZ_PICO_UPSTREAM_SECONDS:-6600}"
