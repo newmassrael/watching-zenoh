@@ -186,7 +186,14 @@ def small_bounds(fragment: pathlib.Path, bounds: set[str]) -> dict[str, str]:
     kconf = kconfiglib.Kconfig(str(KCONFIG_ROOT), warn_to_stderr=False)
     kconf.warn_assign_undef = False
     kconf.load_config(str(fragment), replace=True)
-    return {sym.name: sym.str_value for sym in kconf.unique_defined_syms if sym.name in bounds}
+    return stated_bounds(((sym.name, sym.str_value) for sym in kconf.unique_defined_syms), bounds)
+
+
+def stated_bounds(values: Iterable[tuple[str, str]], bounds: set[str]) -> dict[str, str]:
+    """The bounds among `values` that have a value. A limit read only by a capability the
+    configuration turns off has no value, its `depends on` not holding: it is read nowhere, and
+    a build states nothing for it rather than an empty value, which its build script refuses."""
+    return {name: text for name, text in values if name in bounds and text}
 
 
 def vector_limits(case_limits: Mapping[str, str], bounds: set[str],
@@ -320,6 +327,9 @@ def cmd_selftest() -> int:
                         {"WZ_LIMIT_A": "1", "WZ_LIMIT_B": "3", "WZ_LIMIT_P": "7"})
     expect("the large vector states no bound and keeps parameters and policies",
            vec["large"] == {"WZ_LIMIT_P": "9", "WZ_POLICY_X": "on"})
+    expect("a bound the configuration gives no value is not stated, and one it gives is",
+           stated_bounds([("WZ_LIMIT_A", ""), ("WZ_LIMIT_B", "3"), ("WZ_LIMIT_P", "7")], bounds)
+           == {"WZ_LIMIT_B": "3"})
     expect("the small vector states every bound the fragment gives and no parameter of it",
            vec["small"] == {"WZ_LIMIT_P": "9", "WZ_POLICY_X": "on", "WZ_LIMIT_A": "1",
                             "WZ_LIMIT_B": "3"})
