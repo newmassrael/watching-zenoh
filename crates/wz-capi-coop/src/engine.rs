@@ -97,7 +97,9 @@ use wz_session_core::reassembly_dispatch::FacePeers;
 use wz_session_core::reassembly_dispatch::OnePeer;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::round::RowReleases;
-use wz_session_core::row_callback::{Finish, ListenerKind, RowCallback, RowLatch, ThreadForm};
+use wz_session_core::row_callback::{
+    EntityCallback, Finish, Listener, ListenerKind, RowCallback, RowLatch, ThreadForm,
+};
 use wz_session_core::session_state::{MatchingRead, SessionParts};
 use wz_session_core::session_tables::{
     kind, DeclaredRow, DeclaredTable, EntityAsk, FilterInterest, InterestKind, InterestName,
@@ -7814,6 +7816,19 @@ use column::SubscriberShown;
 /// Whether a subscriber's callback sees each sample's timestamp.
 #[cfg(not(feature = "advanced"))]
 type SubscriberShown = bool;
+
+/// What an entity's row is made of where the tables write it
+/// ([`SessionTables::declare_listener_on`]): the key as the wire names it, the program's callback,
+/// and, for a subscriber, whether the callback sees each sample's timestamp. The row is a large
+/// value and the parts a few words, so a declaration carries the parts and a refusal hands them
+/// back, the row never made.
+///
+/// [`SessionTables::declare_listener_on`]: wz_session_core::session_tables::SessionTables::declare_listener_on
+struct RowParts<S> {
+    wire: WireKey,
+    sink: S,
+    expose: bool,
+}
 
 /// One of the session's own subscribers: its callback, and what the callback is shown.
 pub(crate) type SubscriberRow<Abi> =
@@ -18757,6 +18772,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // An order of a kind this build keeps no row of, with its key as the wire names it: let go
         // of after the lock, as a refusal's callback is.
         let mut unbuilt = None;
+        // What a refused entity's row was to be made of, the order's callback and its key, the row
+        // never made: let go of after the lock, as a refusal's callback is.
+        let mut unwritten = None;
         // A token's key the ABI named it by, which the token's row does not keep: held to the end
         // of the call, past the lock, as what a key keeps may re-enter the session as it goes.
         #[cfg(feature = "liveliness")]
@@ -18855,9 +18873,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     RowOrder::Entity { order, .. }
                         if order.ask().kind() == ListenerKind::Tokens && !order.ask().history()
                 );
-                // Every kind is one ask of the tables' one declaration: the row's callback is made of
-                // what the program handed and handed back with a refusal, let go of after the lock.
-                let ask = match order {
+                let links = link_sets::of_set(links);
+                // Every kind is the tables' one declaration: refused, what the program handed is
+                // handed back and let go of after the lock.
+                let declared = match order {
                     // Every kind is one ask, its facts as the door made them: its callback is made into
                     // the row's by its kind's maker. The declaration states no choice about the
                     // timestamp, so a subscriber takes the session's `entity-timestamp-opt-in`, as
@@ -18875,48 +18894,61 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 .map(String::from),
                             _ => None,
                         };
+                        // Each kind's row is made of its parts by the tables, where they write it
+                        // (`declare_listener_on`): a kind this build keeps no row of has none.
                         #[cfg(feature = "liveliness")]
-                        let tokens = |wire: WireKey, sink| {
-                            Ok(LivelinessRow::<Abi>::new(wire.into_anchor(), sink))
+                        let tokens = |wire, sink| {
+                            Ok(RowParts {
+                                wire,
+                                sink,
+                                expose: false,
+                            })
                         };
                         #[cfg(not(feature = "liveliness"))]
-                        let tokens = |wire, sink| Err((wire, sink));
+                        let tokens = |wire, sink| Err::<core::convert::Infallible, _>((wire, sink));
                         #[cfg(feature = "liveliness")]
                         let token = |wire, ()| {
                             unkept = Some(wire);
                             Ok(())
                         };
                         #[cfg(not(feature = "liveliness"))]
-                        let token = |wire, token| Err((wire, token));
+                        let token =
+                            |wire, token| Err::<core::convert::Infallible, _>((wire, token));
                         #[cfg(feature = "queryable")]
-                        let queries = |wire: WireKey, sink| {
-                            Ok(QueryableRow::<Abi>::new(wire.into_anchor(), sink))
+                        let queries = |wire, sink| {
+                            Ok(RowParts {
+                                wire,
+                                sink,
+                                expose: false,
+                            })
                         };
                         #[cfg(not(feature = "queryable"))]
-                        let queries = |wire, sink| Err((wire, sink));
-                        let made: Result<
-                            wz_session_core::session_tables::ListenerAskOf<CoopRows<Abi>>,
-                            _,
-                        > = order.into_ask().try_make(
+                        let queries =
+                            |wire, sink| Err::<core::convert::Infallible, _>((wire, sink));
+                        let made = order.into_ask().try_make(
                             wire,
-                            |wire: WireKey, sink| {
-                                Ok(SubscriberRow::<Abi>::new(wire.into_anchor(), sink, exposed))
+                            |wire, sink| {
+                                Ok(RowParts {
+                                    wire,
+                                    sink,
+                                    expose: exposed,
+                                })
                             },
                             tokens,
                             token,
                             queries,
                         );
-                        match made {
+                        let ask = match made {
                             #[cfg(feature = "open-plan")]
                             Ok(ask) => match aggregate {
                                 Some(aggregate) => {
                                     stands_on = Some((aggregation::Side::Subscribers, aggregate));
-                                    EntityAsk::Listener(ask.untold())
+                                    ask.untold()
                                 }
-                                None => EntityAsk::Listener(ask),
+                                None => ask,
                             },
                             #[cfg(not(feature = "open-plan"))]
-                            Ok(ask) => EntityAsk::Listener(ask),
+                            Ok(ask) => ask,
                             // A kind this build keeps no row of, which another crate of the build
                             // turned on in the port: refused by name, the hold the key step took
                             // given back and what the order handed let go of after the lock.
@@ -18927,7 +18959,51 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 unbuilt = Some(order);
                                 return Err(DeclareRefusal::Entity(Declined::NotBuilt));
                             }
-                        }
+                        };
+                        // The row is made of its parts where the tables write it; refused, the
+                        // parts come back unmade.
+                        tables_mut(&mut core.app)
+                            .declare_listener_on(
+                                keyexpr,
+                                form,
+                                ask,
+                                |parts| match parts {
+                                    EntityCallback::Samples(parts) => {
+                                        Listener::Samples(SubscriberRow::<Abi>::new(
+                                            parts.wire.into_anchor(),
+                                            parts.sink,
+                                            parts.expose,
+                                        ))
+                                    }
+                                    #[cfg(feature = "liveliness")]
+                                    EntityCallback::Tokens(parts) => {
+                                        Listener::Tokens(LivelinessRow::<Abi>::new(
+                                            parts.wire.into_anchor(),
+                                            parts.sink,
+                                        ))
+                                    }
+                                    #[cfg(feature = "liveliness")]
+                                    EntityCallback::Token(()) => Listener::Token(()),
+                                    #[cfg(not(feature = "liveliness"))]
+                                    EntityCallback::Tokens(none) | EntityCallback::Token(none) => {
+                                        match none {}
+                                    }
+                                    #[cfg(feature = "queryable")]
+                                    EntityCallback::Queries(parts) => {
+                                        Listener::Queries(QueryableRow::<Abi>::new(
+                                            parts.wire.into_anchor(),
+                                            parts.sink,
+                                        ))
+                                    }
+                                    #[cfg(not(feature = "queryable"))]
+                                    EntityCallback::Queries(none) => match none {},
+                                },
+                                links,
+                            )
+                            .map_err(|why| {
+                                unwritten = Some(why.callback);
+                                (why.why, why.kept)
+                            })
                     }
                     // A full table, a plane at its own bound (a publisher's MAX_PUBLISHERS, a
                     // querier's MAX_QUERIERS, in the one table lent for both), a key the session
@@ -18970,7 +19046,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             }
                             (ask, _) => ask,
                         };
-                        EntityAsk::WriteFilter {
+                        let ask = EntityAsk::WriteFilter {
                             plane: plane_of(plane),
                             count_local: counts_own(
                                 plane,
@@ -18984,31 +19060,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 aggregate: form.aggregate,
                             }),
                             schema,
-                        }
+                        };
+                        tables_mut(&mut core.app)
+                            .declare_entity_on(keyexpr, form, ask, links)
+                            .map_err(|why| {
+                                refused = Some(why.callback);
+                                (why.why, why.kept)
+                            })
                     }
                 };
-                let links = link_sets::of_set(links);
-                let declared =
-                    match tables_mut(&mut core.app).declare_entity_on(keyexpr, form, ask, links) {
-                        Ok(declared) => declared,
-                        // What the program handed is let go of after the lock; a token's and a write
-                        // filter's refusal hands back nothing. A hold the refusal could not give back,
-                        // the last of its declaration, is let go of as a holder's last one goes: the
-                        // table lets the declaration go and the links are told it is retracted.
-                        // The hold the key step took goes back with them, as the entity did not take it
-                        // over.
-                        Err(why) => {
-                            let (prefix, named) = why.kept;
-                            for kept in [prefix, named].into_iter().flatten() {
-                                core.let_go_of_keyexpr(kept, legs);
-                            }
-                            if let Some(own) = &stepped.own {
-                                core.give_back_own(own, legs);
-                            }
-                            refused = Some(why.callback);
-                            return Err(DeclareRefusal::Entity(Declined::from(why.why)));
+                let declared = match declared {
+                    Ok(declared) => declared,
+                    // What the program handed is let go of after the lock; a token's and a write
+                    // filter's refusal hands back nothing. A hold the refusal could not give back,
+                    // the last of its declaration, is let go of as a holder's last one goes: the
+                    // table lets the declaration go and the links are told it is retracted.
+                    // The hold the key step took goes back with them, as the entity did not take it
+                    // over.
+                    Err((why, (prefix, named))) => {
+                        for kept in [prefix, named].into_iter().flatten() {
+                            core.let_go_of_keyexpr(kept, legs);
                         }
-                    };
+                        if let Some(own) = &stepped.own {
+                            core.give_back_own(own, legs);
+                        }
+                        return Err(DeclareRefusal::Entity(Declined::from(why)));
+                    }
+                };
                 let row = declared.row;
                 // The key as the tables read it off the row they put it in: its text is the row's own,
                 // which does not move while the row stands.
@@ -19087,6 +19165,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         );
         drop(unmade);
+        drop(unwritten);
         drop(refused);
         drop(unbuilt);
         let (declared, refused_at_write) = match declared {
