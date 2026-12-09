@@ -16,6 +16,7 @@ scripts/lib/api_trace_check.py	system	thread,process	its subject is TLC's search
 scripts/lib/apt_package_census.py	system	process	its subject is the measurement's recording cargo as the host runs it: the selftest puts the recorder on PATH as cargo in a scratch directory, runs two fixture scripts that call it with bash, and judges the caller it names from /proc; it skips where /proc is absent
 scripts/lib/armed_oracle_census.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/atom_test_graph.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/batch_bisect.py	system	process	its subject is a batch's candidates as git merges them: the selftest makes a fixture repository with a batch of merged branches and line commits, has git merge-tree make each candidate, and makes the clean one again with the merge and cherry-pick commands the plan prints
 scripts/lib/build_normalization.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/bump_sweep.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/capability_cost_gate.py	pending	process	census 2026-11-28: reached before the gate

@@ -3518,7 +3518,8 @@ def build_call(shape: Shape):
 
 
 def shape_keys(plan: Plan, tree, root: Path) -> list[dict]:
-    """Each unit's key, in the units' order: {"name", "digest", "lanes", "build"}. Raises what
+    """Each unit's key, in the units' order: {"name", "digest", "lanes", "build", "channel"}, all a
+    split of a red batch needs to make it again at another commit. Raises what
     `lane_digest` raises for a tree it cannot read."""
     import lane_digest
 
@@ -3529,7 +3530,8 @@ def shape_keys(plan: Plan, tree, root: Path) -> list[dict]:
         channel = s.toolchain[1:] if s.toolchain and s.toolchain.startswith("+") else None
         digest = lane_digest.build_digest(root, tree.commit, call_, argv=u["argv"], runner=RUNNER, channel=channel)
         out.append({"name": u["name"], "digest": digest, "lanes": sorted({site.split()[0] for site in plan.shapes[s]}),
-                    "build": {k: list(v) if isinstance(v, tuple) else v for k, v in call_._asdict().items()}})
+                    "build": {k: list(v) if isinstance(v, tuple) else v for k, v in call_._asdict().items()},
+                    "channel": channel})
     return out
 
 
@@ -3629,7 +3631,8 @@ def shape_receipts_of(head: str, units_: list[dict], keys: dict[str, dict], resu
                 verdict, why = "unmeasured", "the machine has no standard library for its target"
         out.append({
             "schema": gate_ledger.SCHEMA, "unit": "shape", "name": u["name"], "digest": key["digest"],
-            "build": key.get("build"), "lanes": key.get("lanes"), "argv": list(u["argv"]),
+            "build": key.get("build"), "channel": key.get("channel"), "lanes": key.get("lanes"),
+            "argv": list(u["argv"]),
             "verdict": verdict, "exit": status, "unmeasured_why": why,
             "host": row.get("host") if row and isinstance(row.get("host"), str) else None,
             "executor": executor, "ended": ended, "commit": head, "recorded_ns": tick(),
@@ -4466,7 +4469,8 @@ def selftest() -> int:
     head = "c" * 40
     su = [{"name": f"check:{n}:0000000{i}", "argv": ["python3", RUNNER, "--cwd", ".", "--", "cargo", "check"]}
           for i, n in enumerate("abcd")]
-    sk = {x["name"]: {"name": x["name"], "digest": f"{i}" * 64, "lanes": [f"L{i}"], "build": {}}
+    sk = {x["name"]: {"name": x["name"], "digest": f"{i}" * 64, "lanes": [f"L{i}"], "build": {},
+                      "channel": "1.90" if i == 0 else None}
           for i, x in enumerate(su)}
     ticks = itertools.count(1)
 
@@ -4486,6 +4490,11 @@ def selftest() -> int:
     expect("a pass, a fail, and unmeasured for no target and for no result",
            [r["verdict"] for r in made] == ["pass", "fail", "unmeasured", "unmeasured"]
            and all(r["digest"] == sk[r["name"]]["digest"] and r["commit"] == head for r in made), made)
+    # Red when a receipt lacks what its key was made of: a red batch's split recomputes the key at
+    # other commits from the call, the command and the channel (`batch_bisect.py`).
+    expect("a receipt carries the call, the command and the channel of its key",
+           made[0]["channel"] == "1.90" and made[1]["channel"] is None and made[0]["argv"] == su[0]["argv"]
+           and made[0]["build"] == {}, made[0])
     _lines, run, flaky = select(store, su, sk)
     # Red when a pass is not kept by its key, or a fail is reused.
     expect("a shape with a pass at its key is inherited; a failed, unmeasured or unrun one compiles",

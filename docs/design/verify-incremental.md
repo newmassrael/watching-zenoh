@@ -208,7 +208,9 @@ item. Splitting the queue's own batches would need:
    part of a held lane is not left out; a run whose text sets no class, sets it before the plan's
    exit, or calls bx before it, is refused (`gate_ledger.land_class_problems`, held against the
    script itself).
-8. `scripts/lib/batch_bisect.py` and `verify-once.sh --bisect`.
+8. `scripts/lib/batch_bisect.py` and `verify-once.sh --bisect`. Red first: the members read off every
+   commit of the range; the second half halved; a failing key read as green; a member that needs
+   another applied to the base alone; a candidate's key equal to the base's read as anything else.
 
 ## 10. Measurement (run by the coordinator, through bx)
 

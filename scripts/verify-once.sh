@@ -34,6 +34,9 @@
 #                                            one fails
 #   --keep-going                             when a shape fails, run the lanes none of whose
 #                                            shapes stands failed or flaky (exit 1 still)
+#   bash scripts/verify-once.sh --bisect     of a red batch on --base, the members that move
+#                                            its red units' keys, the candidate of the others
+#                                            and the commands that land it (batch_bisect.py)
 #
 # It is not a landing step (owner decision 2026-12-05): a landing is judged by the hooks'
 # publication, pin and SSOT gates alone, and hosted CI runs every lane on each push to main,
@@ -77,10 +80,11 @@ check_only=0
 summary_only=0
 preflight=0
 keep_going=0
+bisect=0
 tier="presubmit"
 
 usage() {
-    sed -n '5,36p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '5,39p' "$0" | sed 's/^# \{0,1\}//'
 }
 set_mode() {
     if [[ "$mode" != "changed" ]]; then
@@ -129,6 +133,10 @@ while [[ $# -gt 0 ]]; do
         keep_going=1
         shift
         ;;
+    --bisect)
+        bisect=1
+        shift
+        ;;
     --tier)
         [[ $# -ge 2 && ( "$2" == presubmit || "$2" == postsubmit ) ]] \
             || { echo "verify-once: --tier is presubmit or postsubmit" >&2; exit 2; }
@@ -161,6 +169,14 @@ if [[ ($check_only -eq 1 || $summary_only -eq 1) && "$mode" != "changed" ]]; the
 fi
 if [[ $summary_only -eq 1 ]]; then
     exec python3 -I "$ledger" summary --base "$base" --head HEAD
+fi
+# A plan of committed objects and the store, run nowhere: it reads the receipts the runs kept.
+if [[ $bisect -eq 1 ]]; then
+    if [[ "$mode" != "changed" || $plan_only -eq 1 || $check_only -eq 1 ]]; then
+        echo "verify-once: --bisect is a plan of its own; give it with --base alone" >&2
+        exit 2
+    fi
+    exec python3 -I scripts/lib/batch_bisect.py plan --base "$base" --head HEAD
 fi
 
 # The seconds each step of a plan took, said at its end: the plan's own lines account for the
