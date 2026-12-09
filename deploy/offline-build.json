@@ -67,6 +67,7 @@
     "anyhow": [],
     "bindgen": [],
     "clang-sys": [],
+    "crc32fast": [],
     "crossbeam-utils": [],
     "generic-array": [],
     "getrandom": [],
