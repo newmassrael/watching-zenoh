@@ -66,6 +66,11 @@ jobs:
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -104,10 +109,7 @@ jobs:
         # Its exit is read, not raised: a planner that cannot start (an argument, an import, its
         # syntax) leaves the outputs to their fallback above, and failing this job would skip every
         # job that needs it. scripts/lib/lane_verdicts.py --check holds the call to the parser.
-        # The runner is this job's alone, so the plan's workers take each of its CPUs (WZ_JOBS,
-        # scripts/lib/lane_digest.py); unset, a plan starts one.
         run: |
-          export WZ_JOBS="$(nproc)"
           rc=0
           python3 scripts/lib/lane_verdicts.py --plan --workflow mutation.yml --out lane-verdicts-plan \
             --table lane-table/table.json \
@@ -147,6 +149,11 @@ jobs:
     env:
       WZ_CMUT_PART: ${{ matrix.scope }}
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout (with submodules)
         # The workspace reaches vendor/sce by path, and the copy cargo-mutants builds reaches it
         # through the same relative path.

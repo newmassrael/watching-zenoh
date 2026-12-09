@@ -60,6 +60,11 @@ jobs:
       actions: write
       contents: read
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout the registry and the pruner
         # The default branch's tree, never the head of the run that triggered
         # this: the pruner and the registry are what this token executes.
