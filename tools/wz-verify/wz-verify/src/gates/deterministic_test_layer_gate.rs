@@ -12,21 +12,22 @@
 //! # The rule
 //!
 //! A unit test module reaches no wall clock, no host socket, no thread of its own, no host
-//! randomness and no process; a module that must is a row of the system layer's table, with its
-//! reason (`docs/deterministic-tests.md`, sections 4 and 5). The population is every test file of a
+//! randomness, no process and no state the tests of its process share; a module that must is a row
+//! of the system layer's table, with its reason (`docs/deterministic-tests.md`, sections 4 and 5). The population is every test file of a
 //! crate with a tracked manifest under `crates/`, read with comments and literal bodies blanked and
 //! placed in the cargo target it is compiled into. A reach from a module not in the table, and a
 //! row for a module that reaches nothing or is gone, are findings.
 //!
-//! A product file of a crate in `INLINE_CRATES` holds test modules of its own: each outermost
+//! A product file of a covered crate holds test modules of its own: each outermost
 //! inline module that a `cfg` naming `test` (and not as `not(test)`) compiles only into a test
 //! build is a module of the population. Its text is the module with the attributes on it, its path
 //! the file's followed by the inline modules that hold it and its own name
 //! (`crates/wz-session-core/src/held_tick.rs::tests`); an inline module inside it is part of its
 //! text. It has no place, so it reaches what its text names: what it takes from its file's product
-//! items is not read, as a product item never is. A crate joins `INLINE_CRATES` with a row for
-//! each of its inline modules that reaches a source. A scoped thread is a thread of the test's
-//! own, so the thread source names `thread::scope` too.
+//! items is not read, as a product item never is. A scoped thread is a thread of the test's own,
+//! so the thread source names `thread::scope` too, and so does a runtime that runs a test on
+//! workers or a blocking pool. A cfg's literal is blanked, so `flavor = "multi_thread"` alone is
+//! not read; the `worker_threads` beside it, or the builder's `new_multi_thread`, is.
 //!
 //! # Differences from the script
 //!
@@ -74,7 +75,7 @@ const SYSTEM_CRATES: [&str; 2] = [
     "crates/wz-integration-tests",
     "crates/wz-host-interop-tests",
 ];
-const CENSUS_REASON: &str = "census 2026-11-28: reached before the crate joined the gate";
+const CENSUS_REASON: &str = "census 2026-12-10: reached before the gate read it";
 
 const HEADER: [&str; 4] = ["path", "kind", "sources", "reason"];
 const KINDS: [&str; 2] = ["pending", "system"];
@@ -101,6 +102,10 @@ const SOURCES: &[(&str, &[&str])] = &[
             r"\bhost_links\b",
             r"\bPosixTcpDial\b",
             r"\bRouter::start",
+            r"\bUnixStream\b",
+            r"\bUnixListener\b",
+            r"\bUnixDatagram\b",
+            r"\bsocket2::",
         ],
     ),
     (
@@ -109,6 +114,9 @@ const SOURCES: &[(&str, &[&str])] = &[
             r"\bthread::spawn\b",
             r"\bthread::Builder\b",
             r"\bthread::scope\b",
+            r"\bspawn_blocking\b",
+            r"\bnew_multi_thread\b",
+            r"\bworker_threads\b",
         ],
     ),
     (
@@ -121,6 +129,17 @@ const SOURCES: &[(&str, &[&str])] = &[
         ],
     ),
     ("process", &[r"\bCommand::new\b"]),
+    // State every test of one process shares: libtest runs a binary's tests on threads of that
+    // process, so a write here is read by whichever test the schedule puts after it.
+    (
+        "global",
+        &[
+            r"\benv::set_var\b",
+            r"\benv::remove_var\b",
+            r"\bset_current_dir\b",
+            r"\bstatic mut\b",
+        ],
+    ),
 ];
 
 /// Each source's needles: the text a match must hold (the pattern without its `\b`s), which
@@ -137,9 +156,6 @@ static NEEDLES: LazyLock<Vec<Vec<(String, Re)>>> = LazyLock::new(|| {
         .collect()
 });
 
-/// The crates whose product files' inline test modules are modules of the population: a crate is
-/// added with a row for each of its inline modules that reaches a source.
-const INLINE_CRATES: [&str; 1] = ["crates/wz-session-core"];
 /// What joins a product file's path to the inline modules that hold an inline test module.
 const INLINE_SEP: &str = "::";
 
@@ -623,17 +639,13 @@ fn inline_test_modules(text: &str) -> Vec<(Vec<String>, usize, usize)> {
     out
 }
 
-/// The inline test modules of the product files of the covered crates in `INLINE_CRATES`, by
-/// their path: the file's, then each inline module's name, joined by `INLINE_SEP`.
+/// The inline test modules of the product files of the covered crates, by their path: the
+/// file's, then each inline module's name, joined by `INLINE_SEP`.
 fn inline_files<'c>(tree: &Tree<'c>, crates: &[String]) -> Result<Population<'c>, String> {
     let mut out = Population::new();
     for path in &tree.paths {
         let krate = owner(path, crates);
-        if !crates.contains(&krate)
-            || !INLINE_CRATES.contains(&krate.as_str())
-            || !path.ends_with(".rs")
-            || is_test_path(below(path, &krate))
-        {
+        if !crates.contains(&krate) || !path.ends_with(".rs") || is_test_path(below(path, &krate)) {
             continue;
         }
         let source = tree.source(path)?;
@@ -2417,7 +2429,7 @@ fn cases() -> Vec<Case> {
     all
 }
 
-/// A product file of an inline crate: inline modules a test `cfg` makes test modules, one under
+/// A product file of a covered crate: inline modules a test `cfg` makes test modules, one under
 /// `not(test)`, one with no `cfg`, one in a comment and one nested in a module that is not.
 const INLINE_PRODUCT: &str = r#"use std::time::Instant;
 
