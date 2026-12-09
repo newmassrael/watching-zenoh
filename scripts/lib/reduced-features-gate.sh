@@ -60,8 +60,9 @@
 set -uo pipefail
 
 # Tier 2: bare is checked LIB-ONLY. Their test targets need the alloc-backed
-# encode facade that `--no-default-features` removes.
-lib_only="wz-codecs wz-ap-demo-app wz-switchboard-example"
+# encode facade that `--no-default-features` removes. A crate in tier 4 as well is
+# checked lib-only at its minimal profile.
+lib_only="wz-codecs wz-ap-demo-app wz-switchboard-example wz-capi-c"
 # Tier 3: no bare check at all. `wz-ap-demo` is a binary whose every module
 # reaches `wz::runtime_tokio`; bare deletes the runtime, so there is no
 # reduced combination of it to grade.
@@ -83,7 +84,10 @@ excluded="wz-ap-demo"
 # smaller one, so it is the minimal profile.
 # `wz-capi-pico-lib` is that crate's C library, which names its engine through its dependency on
 # it (`abi/`), so its minimal profile is the same engine named that way.
-profile_min="wz-session-mcu:session-slot wz-session-lwip:session-slot wz-mcu-session-acceptor:fixed-memory wz-runtime-zephyr:session-slot wz-mcu-multicast-e2e:fixed-memory wz-runtime-posix:session-slot wz-capi-pico:os-host wz-capi-pico-lib:abi/os-host"
+# `wz-capi-c` refuses a build without an engine as `wz-capi-pico` does, and `os-host` is its
+# smaller one too. It is also in tier 2: its tests open sessions on the tokio engine (`z_open`),
+# so its cooperative form is graded on its library alone, as its documentation's `host` set is.
+profile_min="wz-session-mcu:session-slot wz-session-lwip:session-slot wz-mcu-session-acceptor:fixed-memory wz-runtime-zephyr:session-slot wz-mcu-multicast-e2e:fixed-memory wz-runtime-posix:session-slot wz-capi-pico:os-host wz-capi-pico-lib:abi/os-host wz-capi-c:os-host"
 
 # The cargo profile an artifact crate is graded with, `<crate>:<profile>`, beside its tier: the one
 # it ships with, with the configuration named after it (`.cargo/<profile>.toml`) and the host's own
@@ -183,15 +187,16 @@ for pkg in "${members[@]}"; do
         continue
     fi
     profile="$(profile_of "$pkg")"
+    args=(clippy -p "$pkg" --no-default-features --quiet)
     if [[ " $lib_only " == *" $pkg "* ]]; then
         mode="lib-only"
-        args=(clippy -p "$pkg" --no-default-features --quiet)
-    elif [[ -n "$profile" ]]; then
-        mode="all-targets, profile $profile"
-        args=(clippy -p "$pkg" --no-default-features --features "$profile" --all-targets --quiet)
     else
         mode="all-targets"
-        args=(clippy -p "$pkg" --no-default-features --all-targets --quiet)
+        args+=(--all-targets)
+    fi
+    if [[ -n "$profile" ]]; then
+        mode="$mode, profile $profile"
+        args+=(--features "$profile")
     fi
     cargo_profile="$(ship_profile_of "$pkg")"
     if [[ -n "$cargo_profile" ]]; then
