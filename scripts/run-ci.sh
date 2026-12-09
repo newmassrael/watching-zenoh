@@ -772,10 +772,11 @@ _runci_unreached_report() {
 #   * A leg whose dependency failed, or was itself skipped, does not run; it is
 #     recorded as `skipped: depends on <dep>` and named in the verdict.
 #   * Every other leg runs whatever its siblings did. A leg never stops the lane.
-#   * A leg whose decline helper said so (`_runci_leg_declines`, on the SKIP path
-#     of each `_*_unavailable`) passes as a decline, counted apart from the legs
-#     that ran: a close where every leg declined prints a SKIP line, not an OK
-#     line, so the decline reading sees a lane that ran nothing.
+#   * A leg that declined (`_runci_skip`, or a `_*_unavailable` helper, each of
+#     which calls `_runci_leg_declines`) passes as a decline, counted apart from
+#     the legs that ran by a mark in the ledger's directory, at any width: a close
+#     where every leg declined prints a SKIP line, not an OK line, so the decline
+#     reading sees a lane that ran nothing.
 #   * `_runci_legs_close` prints every failed and every skipped leg and returns 1
 #     if there is either; the lane returns what it returns.
 #   * A malformed leg (a name outside [a-z0-9][a-z0-9._-]*, a name declared
@@ -813,7 +814,7 @@ _RUNCI_LEGS_FAILED=()
 _RUNCI_LEGS_SKIPPED=()
 _RUNCI_LEGS_PASSED=0
 _RUNCI_LEGS_DECLINED=()
-_RUNCI_LEGS_LEG_DECLINED=""
+_RUNCI_LEGS_MARKS=""
 _RUNCI_LEGS_MARK=""
 _RUNCI_LEGS_STRAY=()
 _RUNCI_LEGS_VERDICT=""
@@ -871,6 +872,14 @@ _runci_legs_open() {
             return 1
         fi
     fi
+    # Where a leg that declines leaves its mark, at any width (`_runci_leg_declines`).
+    if ! _RUNCI_LEGS_MARKS="$(_runci_lane_mktemp -d)"; then
+        echo "  $1 FAIL: no directory for its legs' declines (_runci_lane_mktemp -d)" >&2
+        _RUNCI_LEGS_STRAY+=("$1: no directory for its legs' declines")
+        _RUNCI_LEGS_MARKS=""
+        _RUNCI_LEGS_PART=""
+        return 1
+    fi
     _RUNCI_LEGS_LANE="$1"
     _RUNCI_LEGS_DECLARED=()
     _RUNCI_LEGS_UNMET=()
@@ -886,14 +895,24 @@ _runci_legs_open() {
 
 # What a decline helper calls as it prints its SKIP line and returns 0: the leg
 # running now ran nothing, and the close counts it apart from the legs that did.
-# A leg held for a width runs in a subshell, so there it leaves a mark the close
-# reads.
+# The mark is a file named for the leg in the ledger's directory, at any width,
+# so a leg that declines in a subshell of its own is still heard. Outside a leg
+# there is nothing to mark: the SKIP line is the lane's own decline, which the
+# decline reading of the lane's output judges.
 _runci_leg_declines() {
     if [[ -n "$_RUNCI_LEGS_MARK" ]]; then
         : >"$_RUNCI_LEGS_MARK"
-    else
-        _RUNCI_LEGS_LEG_DECLINED=1
     fi
+}
+
+# The one way a lane prints a decline, a `_*_unavailable` helper aside (it prints
+# its own and calls `_runci_leg_declines`): the line goes to stdout, where the
+# decline reading (lane_decline_read.py) reads it, and the leg running now, if
+# any, is marked as one that ran nothing. `runci_leg_ledger_gate` refuses an
+# `echo` or `printf` of a SKIP line anywhere else.
+_runci_skip() {
+    printf '%s\n' "$*"
+    _runci_leg_declines
 }
 
 # Forget a width and what it held. It removes nothing: a ledger opened inside a
@@ -1017,12 +1036,13 @@ _runci_leg() {
         _RUNCI_LEGS_HELD_ERR+=("$_rl_err")
         return 0
     fi
-    _RUNCI_LEGS_LEG_DECLINED=""
+    _RUNCI_LEGS_MARK="$_RUNCI_LEGS_MARKS/$_rl_leg"
     "$@"
     _rl_rc=$?
+    _RUNCI_LEGS_MARK=""
     if (( _rl_rc == 0 )); then
         _RUNCI_LEGS_PASSED=$((_RUNCI_LEGS_PASSED + 1))
-        if [[ -n "$_RUNCI_LEGS_LEG_DECLINED" ]]; then
+        if [[ -e "$_RUNCI_LEGS_MARKS/$_rl_leg" ]]; then
             _RUNCI_LEGS_DECLINED+=("$_rl_leg")
         fi
     else
@@ -1130,7 +1150,7 @@ _runci_legs_run_held() {
                 else
                     exec 2>>"$_rl_dir/$_rl_i.out"
                 fi
-                _RUNCI_LEGS_MARK="$_rl_dir/$_rl_i.declined"
+                _RUNCI_LEGS_MARK="$_RUNCI_LEGS_MARKS/${_RUNCI_LEGS_HELD[_rl_i]}"
                 "${_RUNCI_LEGS_HELD_ARGV[@]:${_RUNCI_LEGS_HELD_FROM[_rl_i]}:${_RUNCI_LEGS_HELD_ARGC[_rl_i]}}"
                 echo "$?" >"$_rl_dir/$_rl_i.rc"
             ) &
@@ -1185,7 +1205,7 @@ _runci_legs_run_held() {
             case "$_rl_word" in
                 0)
                     _RUNCI_LEGS_PASSED=$((_RUNCI_LEGS_PASSED + 1))
-                    if [[ -e "$_rl_dir/$_rl_shown.declined" ]]; then
+                    if [[ -e "$_RUNCI_LEGS_MARKS/$_rl_leg" ]]; then
                         _RUNCI_LEGS_DECLINED+=("$_rl_leg")
                     fi
                     ;;
@@ -1229,6 +1249,8 @@ _runci_legs_close() {
     if (( _RUNCI_LEGS_WIDTH > 1 )); then
         _runci_legs_run_held
     fi
+    [[ -z "$_RUNCI_LEGS_MARKS" ]] || rm -rf "$_RUNCI_LEGS_MARKS"
+    _RUNCI_LEGS_MARKS=""
     _RUNCI_LEGS_LANE=""
     _RUNCI_LEGS_CLOSED="$_rl_lane"
     local _rl_failed=${#_RUNCI_LEGS_FAILED[@]} _rl_skipped=${#_RUNCI_LEGS_SKIPPED[@]}
@@ -1246,7 +1268,7 @@ _runci_legs_close() {
         # A ledger whose every leg declined ran nothing, and says so as the decline
         # reading reads a decline (lane_decline_read.py: a SKIP line, no work line).
         if (( _rl_ran == 0 )); then
-            echo "  ${_rl_lane} SKIP (each of its ${_rl_declined} ledger leg(s) declined; none ran)"
+            _runci_skip "  ${_rl_lane} SKIP (each of its ${_rl_declined} ledger leg(s) declined; none ran)"
             return 0
         fi
         # The count of declines is spelled without the word SKIP: the line is the
@@ -1286,6 +1308,8 @@ _runci_legs_close() {
 # has already been reported against that lane.
 _runci_legs_reset() {
     _RUNCI_LEGS_LANE=""
+    _RUNCI_LEGS_MARKS=""
+    _RUNCI_LEGS_MARK=""
     _RUNCI_LEGS_PART=""
     _RUNCI_LEGS_MEMBERS=()
     _RUNCI_LEGS_STRAY=()
@@ -1541,8 +1565,7 @@ _runci_legs_selftest() {
             echo "  FX FAIL — required but the fixture tool is absent" >&2
             return 1
         fi
-        echo "  FX SKIP (the fixture tool is absent)"
-        _runci_leg_declines
+        _runci_skip "  FX SKIP (the fixture tool is absent)"
     }
     _rl_reading() {
         python3 -I -c 'import sys
@@ -1572,6 +1595,17 @@ print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
     } 2>&1 )"
     _rl_expect "at a width every leg declined closes green" "close=0" "$_rl_out"
     _rl_expect "and reads as declined" "DECLINED" "$(_rl_reading "${_rl_out%$'\n'close=*}")"
+    _rl_declining_apart() {
+        ( _rl_declining )
+    }
+    _rl_out="$( {
+        _RUNCI_LEGS_LANE=""
+        _runci_legs_open FX || exit 9
+        _runci_leg apart -- _rl_declining_apart
+        _runci_legs_close
+        echo "close=$?"
+    } 2>&1 )"
+    _rl_expect "a leg that declines in a subshell of its own is heard" "FX SKIP (each of its 1" "$_rl_out"
     _rl_out="$( {
         _RUNCI_LEGS_LANE=""
         _runci_legs_open FX || exit 9
@@ -1778,7 +1812,7 @@ run_layer() {
     # turns an unmatched name into a FAILURE instead of a silent green.
     LAYER_MATCHED=1
     if [[ -n "$RESUME" ]] && _ckpt_passed "$name"; then
-        echo "[$(_runci_ts)] INFO  Layer $name SKIP (resume: already passed on this tree)"
+        _runci_skip "[$(_runci_ts)] INFO  Layer $name SKIP (resume: already passed on this tree)"
         return 0
     fi
     echo "[$(_runci_ts)] INFO  ──── Layer $name ────"
@@ -2273,7 +2307,7 @@ layer_0_preflight_lints() {
             return 1
         fi
         have_shellcheck=0
-        echo "  shellcheck absent — 0.2 SKIP, and actionlint SC* checks will be skipped"
+        _runci_skip "  shellcheck absent — 0.2 SKIP, and actionlint SC* checks will be skipped"
     fi
 
     # R311y710 — WHICH shellcheck, said out loud when it is not the pinned one.
@@ -2364,7 +2398,7 @@ layer_0_preflight_lints() {
         # ci.yml argues that an unpinned linter is a spontaneous-red hazard;
         # telling a developer to fetch @latest here would hand them a
         # different finding set than the gate grades against.
-        echo "  actionlint SKIP (not installed; install the ci pin — see the \"Install actionlint\" step in .github/workflows/nightly.yml)"
+        _runci_skip "  actionlint SKIP (not installed; install the ci pin — see the \"Install actionlint\" step in .github/workflows/nightly.yml)"
         return 0
     fi
     # R311y417 — NO path argument. y416 passed `.github/workflows/*.yml`,
@@ -2423,7 +2457,7 @@ layer_0_preflight_lints() {
 # ─── Layer A — mnemosyne validate-workspace ─────────────────────────
 layer_a_mnemosyne() {
     if ! command -v mnemosyne-cli >/dev/null 2>&1; then
-        echo "Layer A SKIP (mnemosyne-cli not on PATH)"
+        _runci_skip "Layer A SKIP (mnemosyne-cli not on PATH)"
         return 0
     fi
     mnemosyne-cli validate-workspace
@@ -2492,7 +2526,7 @@ layer_a5_apfull_membership() {
             echo "  Layer A5 FAIL — required (WZ_A5_REQUIRE set) but mnemosyne-cli not on PATH" >&2
             return 1
         fi
-        echo "  Layer A5 SKIP (mnemosyne-cli not on PATH)"
+        _runci_skip "  Layer A5 SKIP (mnemosyne-cli not on PATH)"
         return 0
     fi
     if ! command -v python3 >/dev/null 2>&1; then
@@ -2500,7 +2534,7 @@ layer_a5_apfull_membership() {
             echo "  Layer A5 FAIL — required (WZ_A5_REQUIRE set) but python3 not on PATH" >&2
             return 1
         fi
-        echo "  Layer A5 SKIP (python3 not on PATH)"
+        _runci_skip "  Layer A5 SKIP (python3 not on PATH)"
         return 0
     fi
     python3 scripts/lib/apfull_membership.py
@@ -2509,7 +2543,7 @@ layer_a5_apfull_membership() {
 # ─── Layer B — verify-codegen.sh per codec ──────────────────────────
 layer_b_verify_codegen() {
     if [[ $SKIP_CODEGEN -eq 1 ]]; then
-        echo "Layer B SKIP (--skip-codegen)"
+        _runci_skip "Layer B SKIP (--skip-codegen)"
         return 0
     fi
     # R114's sce-codegen freshness gate, now shared rather than inlined here.
@@ -2524,7 +2558,7 @@ layer_b_verify_codegen() {
     sce_codegen_ensure "Layer B"
     case $? in
         0) ;;
-        2) echo "Layer B SKIP (see the reason above)"; return 0 ;;
+        2) _runci_skip "Layer B SKIP (see the reason above)"; return 0 ;;
         *) echo "Layer B FAIL: sce-codegen oracle" >&2; return 1 ;;
     esac
 
@@ -2790,7 +2824,7 @@ layer_b_verify_codegen() {
 # sce-codegen for Layer B), so the gate runs there.
 layer_b2_regen_diff() {
     if [[ $SKIP_CODEGEN -eq 1 ]]; then
-        echo "Layer B2 SKIP (--skip-codegen)"
+        _runci_skip "Layer B2 SKIP (--skip-codegen)"
         return 0
     fi
     # The statechart/buffer-pool regen leg shells the vendored sce-codegen
@@ -2809,7 +2843,7 @@ layer_b2_regen_diff() {
     sce_codegen_ensure "Layer B2"
     case $? in
         0) ;;
-        2) echo "Layer B2 SKIP (see the reason above)"; return 0 ;;
+        2) _runci_skip "Layer B2 SKIP (see the reason above)"; return 0 ;;
         *) echo "Layer B2 FAIL: sce-codegen oracle" >&2; return 1 ;;
     esac
     # Build the xtask first; a libxml2-absent box fails here -> SKIP, not FAIL
@@ -2822,7 +2856,7 @@ layer_b2_regen_diff() {
     local xtask_log="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/crates/target/run-ci-logs}/b2-xtask-build.log"
     mkdir -p "$(dirname "$xtask_log")"
     if ! cargo build --manifest-path xtask/Cargo.toml --quiet >"$xtask_log" 2>&1; then
-        echo "Layer B2 SKIP (xtask build failed — libxml2/sce-build toolchain absent?)"
+        _runci_skip "Layer B2 SKIP (xtask build failed — libxml2/sce-build toolchain absent?)"
         echo "  ── what the build said, so the guess above can be checked ──"
         wz_build_evidence "$xtask_log" 20
         return 0
@@ -5737,7 +5771,7 @@ layer_fm_formal_models() {
     sce_codegen_ensure "Layer FM"
     case $? in
         0) ;;
-        2) echo "Layer FM SKIP (see the reason above)"; return 0 ;;
+        2) _runci_skip "Layer FM SKIP (see the reason above)"; return 0 ;;
         *) echo "Layer FM FAIL: sce-codegen oracle" >&2; return 1 ;;
     esac
     # Named for this lane alone: shellcheck reads a name across functions, and the lanes beside
@@ -5759,8 +5793,7 @@ layer_fm_formal_models() {
                     echo "Layer FM FAIL: docs/formal/api-trace: the trace checker could not run" >&2
                     return 1
                 fi
-                echo "Layer FM SKIP (docs/formal/api-trace: the trace checker could not run; run: $bin formal install --tool tlc)"
-                _runci_leg_declines ;;
+                _runci_skip "Layer FM SKIP (docs/formal/api-trace: the trace checker could not run; run: $bin formal install --tool tlc)" ;;
             *) echo "Layer FM FAIL: docs/formal/api-trace (exit $rc)" >&2; return 1 ;;
         esac
     }
@@ -5774,8 +5807,7 @@ layer_fm_formal_models() {
                     echo "Layer FM FAIL: $manifest: a pinned formal tool is missing" >&2
                     return 1
                 fi
-                echo "Layer FM SKIP ($manifest: a pinned formal tool is missing; run: $bin formal install --tool tlc --tool apalache)"
-                _runci_leg_declines ;;
+                _runci_skip "Layer FM SKIP ($manifest: a pinned formal tool is missing; run: $bin formal install --tool tlc --tool apalache)" ;;
             *) echo "Layer FM FAIL: $manifest (exit $rc)" >&2; return 1 ;;
         esac
     }
@@ -5881,7 +5913,7 @@ layer_cmut_code_mutation() {
     local pin have parts part work rc n=0 fail=0
     local -a argv=() outcomes=() scopes_run=()
     if [[ "$ONLY_LAYER" != "Cmut" && "${WZ_RUN_LAYER_CMUT:-0}" != "1" ]]; then
-        echo "Layer Cmut SKIP (opt-in mutation lane; --layer Cmut or WZ_RUN_LAYER_CMUT=1)"
+        _runci_skip "Layer Cmut SKIP (opt-in mutation lane; --layer Cmut or WZ_RUN_LAYER_CMUT=1)"
         return 0
     fi
     if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then
@@ -6027,7 +6059,7 @@ layer_c0i_impact_ref_gate() {
                 "GITHUB_ACTIONS) but not on PATH — the section space is unreadable" >&2
             return 1
         fi
-        echo "  Layer C0i SKIP (mnemosyne-cli not on PATH; the gate reads the section space)"
+        _runci_skip "  Layer C0i SKIP (mnemosyne-cli not on PATH; the gate reads the section space)"
         return 0
     fi
 
@@ -8221,7 +8253,7 @@ layer_c1ab_cargo_test_vsock() {
     else
         # The hosted job that runs C1ab has no /dev/vsock. What the two legs would
         # have run is not measured here, and is said so: neither is counted a pass.
-        echo "  Layer C1ab SKIP: no /dev/vsock, so the legs round-trip and e2e are NOT-MEASURED"
+        _runci_skip "  Layer C1ab SKIP: no /dev/vsock, so the legs round-trip and e2e are NOT-MEASURED"
         echo "  (the vsock_pipeline and vsock_e2e tests, --ignored); load it with:"
         echo "  sudo modprobe vsock_loopback. The REQUIRED vsock coverage is Layer Z's"
         echo "  zenohd->wz interop, on the job that provisions the module."
@@ -12906,7 +12938,7 @@ layer_z8_upstream_suite() {
     # Opt-in on a machine: it needs the network (the tag is cloned) and about an hour. The hosted
     # lane names it (`--layer Z8`); a person asks with `WZ_RUN_LAYER_Z8=1`.
     if [[ "$ONLY_LAYER" != "Z8" && "${WZ_RUN_LAYER_Z8:-0}" -ne 1 ]]; then
-        echo "Layer Z8 SKIP (opt-in: needs the network and an hour; --layer Z8 or WZ_RUN_LAYER_Z8=1)"
+        _runci_skip "Layer Z8 SKIP (opt-in: needs the network and an hour; --layer Z8 or WZ_RUN_LAYER_Z8=1)"
         return 0
     fi
     local rows=()
@@ -13222,7 +13254,7 @@ layer_c1p32_pico_i686() {
             echo "  C1p32 FAIL: ${why}, and WZ_C1P32_REQUIRE is set" >&2
             return 1
         fi
-        echo "Layer C1p32 SKIP (${why}; WZ_C1P32_REQUIRE=1 makes that a failure)"
+        _runci_skip "Layer C1p32 SKIP (${why}; WZ_C1P32_REQUIRE=1 makes that a failure)"
         return 0
     fi
     # The cooperative engine's planes: the profile's that this engine has (the client's pub/sub,
@@ -15196,7 +15228,7 @@ layer_c1br_uring_fixed_buffers() {
                 echo "  C1br FAIL: ${why}, and WZ_URING_REQUIRE/GITHUB_ACTIONS is set" >&2
                 return 1
             fi
-            echo "  C1br SKIP (${why}; set WZ_URING_REQUIRE=1 to make it a FAIL)"
+            _runci_skip "  C1br SKIP (${why}; set WZ_URING_REQUIRE=1 to make it a FAIL)"
             skip=1
         fi
     }
@@ -16542,7 +16574,7 @@ layer_c1bs_live_capture() {
                 echo "  C1bs FAIL: CAP_NET_RAW is absent, with no passwordless sudo and no bwrap sandbox, and WZ_LIVECAP_REQUIRE/GITHUB_ACTIONS is set" >&2
                 return 1
             else
-                echo "  C1bs SKIP (the socket half needs CAP_NET_RAW, sudo or a bwrap sandbox; set WZ_LIVECAP_REQUIRE=1 to make it a FAIL)"
+                _runci_skip "  C1bs SKIP (the socket half needs CAP_NET_RAW, sudo or a bwrap sandbox; set WZ_LIVECAP_REQUIRE=1 to make it a FAIL)"
                 skip=1
             fi
         fi
@@ -16795,7 +16827,7 @@ layer_c1cj_replay_c_abi() {
 
     if ! command -v "$cc" >/dev/null 2>&1; then
         _runci_legs_close || return 1
-        echo "  C1cj SKIP (no C compiler: $cc); the vocabulary gate still ran"
+        _runci_skip "  C1cj SKIP (no C compiler: $cc); the vocabulary gate still ran"
         return 0
     fi
 
@@ -16843,7 +16875,7 @@ layer_c1bo_dissect_c_abi() {
     local cc bin
     cc="${CC:-cc}"
     command -v "$cc" >/dev/null 2>&1 || {
-        echo "  C1bo SKIP (no C compiler: $cc)"; return 0; }
+        _runci_skip "  C1bo SKIP (no C compiler: $cc)"; return 0; }
     bin="$(mktemp -d)/c_abi_consumer" || {
         echo "  C1bo FAIL: no temporary directory for the C consumer" >&2; return 1; }
 
@@ -18740,7 +18772,7 @@ layer_c4e_transport_axis_matrix() {
 # ─── Layer D — deploy yaml schema validate ──────────────────────────
 layer_d_validate_deploy() {
     if ! python3 -c 'import yaml' >/dev/null 2>&1; then
-        echo "Layer D SKIP (python3-yaml not installed)"
+        _runci_skip "Layer D SKIP (python3-yaml not installed)"
         return 0
     fi
     # Open-debt item 900 — the `sessions:` rules' own control group first: a
@@ -19172,7 +19204,7 @@ layer_ero_read_only_tree() {
             echo "  Ero FAIL — required (WZ_RO_TREE_REQUIRE set) but $RO_TREE_WHY" >&2
             return 1
         fi
-        echo "Layer Ero SKIP ($RO_TREE_WHY; set WZ_RO_TREE_REQUIRE=1 to make it a FAIL)"
+        _runci_skip "Layer Ero SKIP ($RO_TREE_WHY; set WZ_RO_TREE_REQUIRE=1 to make it a FAIL)"
         return 0
     fi
     local base ro_artifacts lock="" try rc=0
@@ -20000,7 +20032,7 @@ layer_f_codec_footprint() {
     # parses cargo-metadata through python3) — the same prereq-SKIP
     # discipline the other lanes use for their toolchain deps.
     if ! command -v python3 >/dev/null 2>&1; then
-        echo "Layer F SKIP (python3 not on PATH; needed by measure-codec-footprint.sh)"
+        _runci_skip "Layer F SKIP (python3 not on PATH; needed by measure-codec-footprint.sh)"
         return 0
     fi
     # R2450 (item 695 piece 3) — the AUTHORING half of the witness check, run
@@ -20214,9 +20246,9 @@ _layer_g_target() {
     # missing compiler.
     if [[ "$t" == "riscv32imac-unknown-none-elf" ]]; then
         if [[ -z "$_riscv_cc" ]]; then
-            echo "  G.6 cross-real lwip-sys $t SKIP (no riscv bare-metal C toolchain: tried riscv32-unknown-elf-gcc, riscv64-unknown-elf-gcc)"
+            _runci_skip "  G.6 cross-real lwip-sys $t SKIP (no riscv bare-metal C toolchain: tried riscv32-unknown-elf-gcc, riscv64-unknown-elf-gcc)"
         else
-            echo "  G.6 cross-real lwip-sys $t SKIP (C stage builds with $_riscv_cc; bindgen/libclang rejects the triple)"
+            _runci_skip "  G.6 cross-real lwip-sys $t SKIP (C stage builds with $_riscv_cc; bindgen/libclang rejects the triple)"
         fi
     # R311y757 — HAND THE COMPILER TO THE LANE THAT NEEDS IT. Finding it is
     # not the same as it being used: the `cc` crate looks for
@@ -20360,9 +20392,9 @@ _layer_g_target() {
     # R311y757 — same two stages, same wall; see G.6 for the measurement.
     if [[ "$t" == "riscv32imac-unknown-none-elf" ]]; then
         if [[ -z "$_riscv_cc" ]]; then
-            echo "  G.11 session-lwip cross-real $t SKIP (no riscv bare-metal C toolchain: tried riscv32-unknown-elf-gcc, riscv64-unknown-elf-gcc)"
+            _runci_skip "  G.11 session-lwip cross-real $t SKIP (no riscv bare-metal C toolchain: tried riscv32-unknown-elf-gcc, riscv64-unknown-elf-gcc)"
         else
-            echo "  G.11 session-lwip cross-real $t SKIP (C stage builds with $_riscv_cc; bindgen/libclang rejects the triple)"
+            _runci_skip "  G.11 session-lwip cross-real $t SKIP (C stage builds with $_riscv_cc; bindgen/libclang rejects the triple)"
         fi
     elif (cd crates && \
             WZ_LWIP_PORT="$(realpath lwip-sys/port/cross-test)" \
@@ -20545,9 +20577,9 @@ layer_g_cross_compile_cortex_m() {
     done
     if (( ${#runnable[@]} == 0 )); then
         for t in "${targets[@]}"; do
-            echo "  $t SKIP (rustup target not installed; add: rustup target add $t)"
+            _runci_skip "  $t SKIP (rustup target not installed; add: rustup target add $t)"
         done
-        echo "Layer G SKIP (no Phase W rustup targets installed)"
+        _runci_skip "Layer G SKIP (no Phase W rustup targets installed)"
         return 0
     fi
 
@@ -20607,7 +20639,7 @@ layer_g_cross_compile_cortex_m() {
     local rc
     for t in "${targets[@]}"; do
         if ! grep -qxF "$t" <<< "$installed"; then
-            echo "  $t SKIP (rustup target not installed; add: rustup target add $t)"
+            _runci_skip "  $t SKIP (rustup target not installed; add: rustup target add $t)"
             continue
         fi
         cat "$logs/$t.log"
@@ -21414,7 +21446,7 @@ install qemu-system-arm" || fail=1
                  "(no Layer Q rustup targets installed?); footprint measured 0 axes" >&2
             return 1
         fi
-        echo "Layer Q SKIP (no Layer Q rustup targets installed)"
+        _runci_skip "Layer Q SKIP (no Layer Q rustup targets installed)"
         return 0
     fi
     return "$fail"
@@ -21435,7 +21467,7 @@ install qemu-system-arm" || fail=1
 # CPU-per-message columns before the rates.
 layer_p_throughput_differential() {
     if [[ "${WZ_P_REQUIRE:-0}" != "1" && "$ONLY_LAYER" != "P" && "${WZ_RUN_LAYER_P:-0}" -ne 1 ]]; then
-        echo "Layer P SKIP (opt-in measurement lane; --layer P or WZ_RUN_LAYER_P=1)"
+        _runci_skip "Layer P SKIP (opt-in measurement lane; --layer P or WZ_RUN_LAYER_P=1)"
         return 0
     fi
     # The test refuses a stale release cdylib, so it is built first.
@@ -21483,7 +21515,7 @@ layer_s_pico_stability() {
     local s_required=0
     [[ "${WZ_S_REQUIRE:-0}" == "1" ]] && s_required=1
     if (( ! s_required )) && [[ "$ONLY_LAYER" != "S" && "${WZ_RUN_LAYER_S:-0}" -ne 1 ]]; then
-        echo "Layer S SKIP (opt-in stress lane; --layer S or WZ_RUN_LAYER_S=1)"
+        _runci_skip "Layer S SKIP (opt-in stress lane; --layer S or WZ_RUN_LAYER_S=1)"
         return 0
     fi
     local features="app-transport" seed="${WZ_STABILITY_SEED:-}"
@@ -21642,7 +21674,7 @@ layer_m_scouting_multicast() {
     local m_required=0
     [[ "${WZ_M_REQUIRE:-0}" == "1" ]] && m_required=1
     if (( ! m_required )) && [[ "$ONLY_LAYER" != "M" && "${WZ_RUN_LAYER_M:-0}" -ne 1 ]]; then
-        echo "Layer M SKIP (opt-in environment-flaky lane; --layer M or WZ_RUN_LAYER_M=1)"
+        _runci_skip "Layer M SKIP (opt-in environment-flaky lane; --layer M or WZ_RUN_LAYER_M=1)"
         return 0
     fi
     _m_in_crates() {
@@ -21928,7 +21960,7 @@ PY
                 "    provisioning regression, not a reason to skip the only cross-impl" \
                 "    witness scouting-active and scouting-multicast have."
         else
-            echo "Layer M SKIP wz scout->zenohd interop (zenohd not built; \
+            _runci_skip "Layer M SKIP wz scout->zenohd interop (zenohd not built; \
 run: bash scripts/build-zenohd.sh)"
         fi
     else
@@ -22000,7 +22032,7 @@ run: bash scripts/build-zenohd.sh)"
                 "    provisions it, so its absence is a provisioning regression, not a" \
                 "    reason to skip the only witnesses two atoms have."
         else
-            echo "Layer M SKIP wz->pico multicast interop (zenoh-pico CLI not built; \
+            _runci_skip "Layer M SKIP wz->pico multicast interop (zenoh-pico CLI not built; \
 run: bash scripts/build-zenoh-pico-cli.sh)"
         fi
         _runci_legs_close
@@ -22142,7 +22174,7 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
         _runci_leg pico-raweth.sudo -- _m_absent \
             "  Layer M FAIL: no non-interactive sudo for the raweth legs, but WZ_M_REQUIRE=1"
     else
-        echo "Layer M SKIP pico raweth scenario on wz (neither non-interactive sudo nor a bwrap sandbox for CAP_NET_RAW)"
+        _runci_skip "Layer M SKIP pico raweth scenario on wz (neither non-interactive sudo nor a bwrap sandbox for CAP_NET_RAW)"
     fi
     # Open-debt item 913 — the zenoh-c ABI's group: a stock zenohd joins
     # `udp/224.0.0.226:7451#iface=lo`, and upstream's `z_info.c` (events) and its printers (listing)
@@ -22159,7 +22191,7 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
                 "  Layer M FAIL: the zenoh-c oracle ($m_zenoh_c) or zenohd ($m_zenohd) is" \
                 "    absent but WZ_M_REQUIRE=1 — the hosted interop job provisions both."
         else
-            echo "Layer M SKIP zenoh-c multicast group on wz (zenoh-c oracle or zenohd absent)"
+            _runci_skip "Layer M SKIP zenoh-c multicast group on wz (zenoh-c oracle or zenohd absent)"
         fi
     else
         _runci_leg capi-c.oracle -- _runci_build_capi_c_for_oracle M
@@ -22194,7 +22226,7 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
         netns_rc=0
     fi
     if (( netns_rc == 2 && ! m_required )); then
-        echo "Layer M SKIP pico->wz #join= across a namespace (this host cannot build" \
+        _runci_skip "Layer M SKIP pico->wz #join= across a namespace (this host cannot build" \
              "a network namespace: no ip, or neither non-interactive sudo nor a bwrap sandbox)"
     elif (( netns_rc != 0 )); then
         _runci_leg netns.probe -- _m_absent \
@@ -22279,7 +22311,7 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
             "    group region witness adjudicates against it, so its absence is a" \
             "    provisioning regression, not a reason to skip."
     else
-        echo "Layer M SKIP router group region witness (zenohd not built; run: bash scripts/build-zenohd.sh)"
+        _runci_skip "Layer M SKIP router group region witness (zenohd not built; run: bash scripts/build-zenohd.sh)"
     fi
 
     # R311y200 sub plane (S3) — cross-impl REACHABILITY: a stock pico `z_sub -m peer`
@@ -22341,10 +22373,10 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
                 "  Layer M FAIL: zenohd absent ($m_zenohd) under WZ_M_REQUIRE=1; the ttl" \
                 "    witness has no other adjudicator."
         else
-            echo "Layer M SKIP multicast ttl on the wire (zenohd not built)"
+            _runci_skip "Layer M SKIP multicast ttl on the wire (zenohd not built)"
         fi
     elif (( netns_rc != 0 )); then
-        echo "Layer M SKIP multicast ttl on the wire (no network namespace on this host)"
+        _runci_skip "Layer M SKIP multicast ttl on the wire (no network namespace on this host)"
     else
         wz_test_args wz-integration-tests wz_multicast_ttl_on_the_wire_netns_zenohd_interop
         _runci_leg multicast-ttl-on-the-wire-vs-zenohd --after demo.router-group -- _runci_guarded_test "M multicast ttl on the wire vs zenohd" \
@@ -22364,7 +22396,7 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
                 "  Layer M FAIL: zenohd absent ($m_zenohd) under WZ_M_REQUIRE=1; the" \
                 "    two-session leg has no router to dial."
         else
-            echo "Layer M SKIP client + multicast peer sessions in one process (zenohd not built)"
+            _runci_skip "Layer M SKIP client + multicast peer sessions in one process (zenohd not built)"
         fi
     else
         wz_test_args wz-integration-tests wz_client_and_multicast_peer_sessions_in_one_process_zenohd
@@ -22385,7 +22417,7 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
                 "  Layer M FAIL: zenohd absent ($m_zenohd) under WZ_M_REQUIRE=1; the" \
                 "    sessions-file leg has no router to dial."
         else
-            echo "Layer M SKIP sessions file: zenohd client + group peer (zenohd not built)"
+            _runci_skip "Layer M SKIP sessions file: zenohd client + group peer (zenohd not built)"
         fi
     else
         wz_test_args wz-integration-tests wz_ap_demo_sessions_client_and_group_zenohd
@@ -22399,7 +22431,7 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # `locator-iface` (its `#iface=` tail) and a namespace, behind the probe of the `#join=` leg.
     # The same file holds the witness that two members on one address are both admitted.
     if (( netns_rc != 0 )); then
-        echo "Layer M SKIP group session re-joins a re-attached device (no network namespace on this host)"
+        _runci_skip "Layer M SKIP group session re-joins a re-attached device (no network namespace on this host)"
     else
         wz_test_args wz-integration-tests wz_ap_demo_group_rejoin_netns
         _runci_leg group-session-re-joins-a-re-attached-device --after demo.router-group -- _runci_guarded_test "M group session re-joins a re-attached device" \
@@ -25158,7 +25190,7 @@ layer_e5z_router_query_target() {
 # arbitrary-feature run.
 layer_e5u_router_unixpipe_forward() {
     if [[ "$(uname -s)" != "Linux" ]]; then
-        echo "Layer E5u SKIP (unixpipe is Linux-only; host is $(uname -s))"
+        _runci_skip "Layer E5u SKIP (unixpipe is Linux-only; host is $(uname -s))"
         return 0
     fi
     _e5u_cargo() {
@@ -26215,7 +26247,7 @@ layer_e7g_router_adminspace_read_deny() {
 # default Layer E sweep's `--skip wz_router` excludes the e2e from the oracle-less run.
 layer_e7u_router_hat_unixpipe_forward() {
     if [[ "$(uname -s)" != "Linux" ]]; then
-        echo "Layer E7u SKIP (unixpipe is Linux-only; host is $(uname -s))"
+        _runci_skip "Layer E7u SKIP (unixpipe is Linux-only; host is $(uname -s))"
         return 0
     fi
     # (1) the product-code unit on a unixpipe listen WITHOUT --zid. R2883
@@ -26264,7 +26296,7 @@ layer_e7u_router_hat_unixpipe_forward() {
 # wz_peer` excludes the e2e from the oracle-less run.
 layer_e6u_peer_unixpipe_forward() {
     if [[ "$(uname -s)" != "Linux" ]]; then
-        echo "Layer E6u SKIP (unixpipe is Linux-only; host is $(uname -s))"
+        _runci_skip "Layer E6u SKIP (unixpipe is Linux-only; host is $(uname -s))"
         return 0
     fi
     # (1) the product-code unit on a unixpipe listen WITHOUT --zid, flipped by
@@ -26973,7 +27005,7 @@ layer_c1cc_api_compat_c() {
             _runci_leg zenoh-c-oracle.provisioned -- _c1cc_absent \
                 "  Layer C1cc FAIL — required (WZ_C1CC_REQUIRE set) but the zenoh-c oracle is absent"
         else
-            echo "  Layer C1cc SKIP (zenoh-c oracle absent: headers + examples clone)"
+            _runci_skip "  Layer C1cc SKIP (zenoh-c oracle absent: headers + examples clone)"
         fi
         _runci_legs_close
         return
@@ -27655,7 +27687,7 @@ layer_c1cc_api_compat_c() {
         c1cc_netns_rc=0
     fi
     if (( c1cc_netns_rc == 2 )) && [[ -z "${WZ_C1CC_REQUIRE:-}" ]]; then
-        echo "  Layer C1cc SKIP scouting without a default route (no network namespace here)"
+        _runci_skip "  Layer C1cc SKIP scouting without a default route (no network namespace here)"
     elif (( c1cc_netns_rc != 0 )); then
         _runci_leg netns.probe -- _c1cc_absent \
             "  Layer C1cc FAIL: netns-topology probe rc=$c1cc_netns_rc (4 = the build broke; 2 under WZ_C1CC_REQUIRE = this job was meant to provision it)"
@@ -27912,7 +27944,7 @@ layer_c1ce_api_compat_c_unstable_oracle() {
             echo "  Provision it with: bash scripts/install-zenoh-c-arm.sh unstable" >&2
             return 1
         fi
-        echo "  Layer C1ce SKIP (no unstable-arm zenoh-c oracle at $shm;"
+        _runci_skip "  Layer C1ce SKIP (no unstable-arm zenoh-c oracle at $shm;"
         echo "  provision with: bash scripts/install-zenoh-c-arm.sh unstable)"
         return 0
     fi
@@ -27926,7 +27958,7 @@ layer_c1ce_api_compat_c_unstable_oracle() {
             echo "  Provision it with: bash scripts/install-zenoh-c.sh" >&2
             return 1
         fi
-        echo "  Layer C1ce SKIP (the zenoh-c examples clone is absent)"
+        _runci_skip "  Layer C1ce SKIP (the zenoh-c examples clone is absent)"
         return 0
     fi
 
@@ -28181,7 +28213,7 @@ layer_c1cd_api_compat_c_attachment() {
             echo "  Layer C1cd FAIL — required (WZ_C1CD_REQUIRE set) but an oracle is absent (zenoh-c headers+examples / zenohd / pico z_pub_attachment)" >&2
             return 1
         fi
-        echo "  Layer C1cd SKIP (needs the zenoh-c oracle AND zenohd AND the pico CLIs)"
+        _runci_skip "  Layer C1cd SKIP (needs the zenoh-c oracle AND zenohd AND the pico CLIs)"
         return 0
     fi
     _c1cd_cargo() {
@@ -29834,7 +29866,7 @@ layer_fzl_fuzz_lint() {
 layer_vcov_coverage() {
     local out="$WZ_ARTIFACTS/target/verify/coverage"
     if [[ "$ONLY_LAYER" != "Vcov" && "${WZ_RUN_LAYER_VERIFY:-0}" != "1" ]]; then
-        echo "Layer Vcov SKIP (opt-in verification lane; --layer Vcov or WZ_RUN_LAYER_VERIFY=1)"
+        _runci_skip "Layer Vcov SKIP (opt-in verification lane; --layer Vcov or WZ_RUN_LAYER_VERIFY=1)"
         return 0
     fi
     _runci_legs_open Vcov || return 1
@@ -29848,7 +29880,7 @@ layer_vcov_coverage() {
 
 layer_vtsan_thread_sanitizer() {
     if [[ "$ONLY_LAYER" != "Vtsan" && "${WZ_RUN_LAYER_VERIFY:-0}" != "1" ]]; then
-        echo "Layer Vtsan SKIP (opt-in verification lane; --layer Vtsan or WZ_RUN_LAYER_VERIFY=1)"
+        _runci_skip "Layer Vtsan SKIP (opt-in verification lane; --layer Vtsan or WZ_RUN_LAYER_VERIFY=1)"
         return 0
     fi
     _runci_legs_open Vtsan || return 1
@@ -29860,7 +29892,7 @@ layer_vtsan_thread_sanitizer() {
 
 layer_vasan_address_sanitizer() {
     if [[ "$ONLY_LAYER" != "Vasan" && "${WZ_RUN_LAYER_VERIFY:-0}" != "1" ]]; then
-        echo "Layer Vasan SKIP (opt-in verification lane; --layer Vasan or WZ_RUN_LAYER_VERIFY=1)"
+        _runci_skip "Layer Vasan SKIP (opt-in verification lane; --layer Vasan or WZ_RUN_LAYER_VERIFY=1)"
         return 0
     fi
     _runci_legs_open Vasan || return 1
@@ -29872,7 +29904,7 @@ layer_vasan_address_sanitizer() {
 
 layer_vmiri_interpreter() {
     if [[ "$ONLY_LAYER" != "Vmiri" && "${WZ_RUN_LAYER_VERIFY:-0}" != "1" ]]; then
-        echo "Layer Vmiri SKIP (opt-in verification lane; --layer Vmiri or WZ_RUN_LAYER_VERIFY=1)"
+        _runci_skip "Layer Vmiri SKIP (opt-in verification lane; --layer Vmiri or WZ_RUN_LAYER_VERIFY=1)"
         return 0
     fi
     _runci_legs_open Vmiri || return 1
