@@ -24,9 +24,9 @@
 //! simulated world (`crate::api::sim_world`), and the tokio engine's over the host's loopback
 //! (`admin_bytes_host`), so either half goes with its engine and the reference stays.
 //!
-//! The router asks its own space, so no reply waits on a link. The locators are the only bytes no
-//! engine chooses, the world's or the host stack's, and they and the crate's version are named
-//! before the comparison.
+//! The router asks its own space, so no reply waits on a link. The locators are bytes no engine
+//! chooses, the world's or the host stack's, as is the default count of sending threads, which the
+//! host's processors choose; they and the crate's version are named before the comparison.
 
 use super::*;
 
@@ -115,12 +115,24 @@ pub(super) fn line_of(reply: &crate::query::Reply) -> Option<String> {
 }
 
 /// `lines`, sorted, one each, with the router's locator `router_at` named `tcp/<router>`, every
-/// other `tcp/` locator `tcp/<client>`, and the crate's version named: the router listens on the
-/// one, and the client's link comes from a locator the world or the host's stack chose.
+/// other `tcp/` locator `tcp/<client>`, the default count of sending threads named, and the
+/// crate's version named: the router listens on the one, the client's link comes from a locator
+/// the world or the host's stack chose, and the count is the host's processors' (upstream's
+/// `commons/zenoh-config/src/defaults.rs` @ `let num = 1 + ((num_cpus::get() - 1) / 4);`).
 pub(super) fn named(mut lines: Vec<String>, router_at: &str) -> String {
     lines.sort();
+    let threads = *zenoh_config::Config::default()
+        .transport()
+        .link()
+        .tx()
+        .threads();
     name_locators(&(lines.join("\n") + "\n"), router_at)
         .replace(env!("CARGO_PKG_VERSION"), "<version>")
+        .replace(&format!("\"threads\":{threads},"), "\"threads\":<threads>,")
+        .replace(
+            &format!("\"threads\":{threads}}}"),
+            "\"threads\":<threads>}",
+        )
 }
 
 /// `text` with `router_at` named `tcp/<router>` and every other `tcp/` locator `tcp/<client>`.
