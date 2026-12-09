@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/local-ci-gates", "watching-zenoh/build-and-verify"]
+decision = '''
+The pico size rows are locked again from the hosted compiler.
+They had been locked from a build host's compiler that the lane never grades.
+'''
+changes = '''
+c1cs-relock-1209: fourteen pico_host_ceiling rows take the night run's readings.
+c1cs-relock-1209: eleven size_ledger area rows take the same run's readings.
+'''
+verification = '''
+Every row is the value night run 48068881535 printed for its moved compiler.
+Each of those rows was a WIN in that run.
+Static gates and merge_keeps_parents_gate run on the merged tree.
+The pre-push hook of the queue integrator judges the batch.
+'''
+carry = '''
+The other C1cs reds of that night run are attributed before m2b.
+'''
