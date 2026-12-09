@@ -27758,10 +27758,24 @@ layer_c1ce_api_compat_c_unstable_oracle() {
         return 0
     fi
 
-    local rc=0
+    # The oracle this lane selects is named to every leg below through the environment; the
+    # restore at the end builds for the oracle the caller named, or for none if it named none.
+    local caller_prefix="${WZ_ZENOH_C_PREFIX-}" caller_named="${WZ_ZENOH_C_PREFIX+named}"
+    local -x WZ_ZENOH_C_PREFIX="$shm"
+    _c1ce_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _c1ce_restore() {
+        if [[ -n "$caller_named" ]]; then
+            WZ_ZENOH_C_PREFIX="$caller_prefix" _runci_build_capi_c_for_oracle "C1ce restore"
+        else
+            (unset WZ_ZENOH_C_PREFIX; _runci_build_capi_c_for_oracle "C1ce restore")
+        fi
+    }
+    _runci_legs_open C1ce || return 1
     # Build the arm THIS oracle selects — resolved by reading both defines
     # rather than one.
-    WZ_ZENOH_C_PREFIX="$shm" _runci_build_capi_c_for_oracle C1ce || return 1
+    _runci_leg capi-c-oracle -- _runci_build_capi_c_for_oracle C1ce
     # R2282 (open-debt item 620) — the SYMBOL CENSUS on this arm. Its ceilings
     # are committed PER ARM (`zenoh_c_abi_symbol_census.rs::BASELINES`) and the
     # test hard-FAILs on an arm it has no row for, so all four rows exist; but
@@ -27776,10 +27790,10 @@ layer_c1ce_api_compat_c_unstable_oracle() {
         wz_exports_nothing_the_reference_does_not \
         the_census_reads_both_libraries_rather_than_nothing; do
         wz_test_args wz-integration-tests zenoh_c_abi_symbol_census
-        WZ_ZENOH_C_PREFIX="$shm" _runci_guarded_test "C1ce $leg" \
+        _runci_leg "census.${leg//_/-}" --after capi-c-oracle -- _runci_guarded_test "C1ce $leg" \
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" || rc=1
+            --exact "${WZ_TEST_PREFIX}$leg"
     done
     # The OBSERVER the publishing legs adjudicate with. Built here rather than
     # inherited from Layer C1cc, because `--layer C1ce` on its own is a supported
@@ -27787,17 +27801,17 @@ layer_c1ce_api_compat_c_unstable_oracle() {
     # `@adv`-namespace assertion is about wz's keyexpr matcher, so an observer
     # binary predating a change to it reds the lane for a reason that is no
     # longer true. That happened while these legs were being written.
-    (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
+    _runci_leg build-ap-demo -- _c1ce_cargo build -p wz-ap-demo --quiet
     # The C-compiler footprint check, now against the OTHER header. It is a
     # different mechanism from `check-capi-c-opaque-arms.sh`'s generator: one
     # asks a C compiler for `sizeof` on an installed header, the other asks
     # upstream's own build to print the sizes. Agreement between two independent
     # mechanisms is what makes the SHM arm's numbers trustworthy.
     wz_test_args wz-integration-tests zenoh_c_examples_on_wz_capi_c_dropin
-    WZ_ZENOH_C_PREFIX="$shm" _runci_guarded_test "C1ce layout" \
+    _runci_leg layout --after capi-c-oracle -- _runci_guarded_test "C1ce layout" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}the_wz_capi_c_type_footprints_equal_upstreams_on_this_installation" || rc=1
+        --exact "${WZ_TEST_PREFIX}the_wz_capi_c_type_footprints_equal_upstreams_on_this_installation"
     # R311y545 — the option-DEFAULTS differential, and this oracle is the only
     # place it can measure the unstable half. `z_publisher_options_t.reliability`
     # and `z_put_options_t.source_info` exist ONLY under Z_FEATURE_UNSTABLE_API,
@@ -27806,10 +27820,10 @@ layer_c1ce_api_compat_c_unstable_oracle() {
     # on that lane. This is the arm nobody was measuring, which is the shape
     # R311y540 paid for.
     wz_test_args wz-integration-tests zenoh_c_examples_on_wz_capi_c_dropin
-    WZ_ZENOH_C_PREFIX="$shm" _runci_guarded_test "C1ce option defaults" \
+    _runci_leg option-defaults --after capi-c-oracle -- _runci_guarded_test "C1ce option defaults" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}upstream_option_defaults_on_wz_capi_c_match_real_libzenohc" || rc=1
+        --exact "${WZ_TEST_PREFIX}upstream_option_defaults_on_wz_capi_c_match_real_libzenohc"
     # R311y566 — the `source_info` FOREIGN ADJUDICATOR, and THIS is the lane
     # where it means something. The whole source-info half of that probe sits
     # behind the header's own `#if defined(Z_FEATURE_UNSTABLE_API)`, so on the
@@ -27823,11 +27837,10 @@ layer_c1ce_api_compat_c_unstable_oracle() {
     # stock example sets the field. Damage-probed by dropping the put-side fold,
     # which prints five differing lines.
     wz_test_args wz-integration-tests zenoh_c_source_info_twice_and_diff
-    WZ_ZENOH_C_PREFIX="$shm" _runci_guarded_test "C1ce source_info adjudicator" \
+    _runci_leg source-info-adjudicator --after capi-c-oracle,build-ap-demo -- _runci_guarded_test "C1ce source_info adjudicator" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_patched_upstream_put_carries_source_info_identically_on_wz_and_libzenohc" \
-        || rc=1
+        --exact "${WZ_TEST_PREFIX}a_patched_upstream_put_carries_source_info_identically_on_wz_and_libzenohc"
     # R311y543 — the RUN legs for the ADVANCED plane, which is what this arm is
     # what makes reachable. Named --exact one per invocation, as C1cc does: a
     # rename or a silently dropped test then fails the lane instead of shrinking
@@ -27849,10 +27862,10 @@ layer_c1ce_api_compat_c_unstable_oracle() {
         upstream_z_advanced_pub_on_wz_capi_c_puts_the_same_sample_and_no_adv_leak \
         upstream_z_advanced_sub_on_wz_capi_c_receives_the_same_samples_from_real_pico; do
         wz_test_args wz-integration-tests zenoh_c_shm_and_advanced_on_wz_capi_c
-        WZ_ZENOH_C_PREFIX="$shm" _runci_guarded_test "C1ce $leg" \
+        _runci_leg "${leg//_/-}" --after capi-c-oracle,build-ap-demo -- _runci_guarded_test "C1ce $leg" \
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" || rc=1
+            --exact "${WZ_TEST_PREFIX}$leg"
     done
     # R311y573 — the zenoh-ext families (`ze_publication_cache` /
     # `ze_querying_subscriber`), the 18 symbols that were the smaller of the two
@@ -27861,10 +27874,10 @@ layer_c1ce_api_compat_c_unstable_oracle() {
     # them and this lane is the only place the leg can run. A link census says
     # the symbols exist; this says they behave as upstream's do.
     wz_test_args wz-integration-tests zenoh_c_ext_families_twice_and_diff
-    WZ_ZENOH_C_PREFIX="$shm" _runci_guarded_test "C1ce zenoh-ext families" \
+    _runci_leg zenoh-ext-families --after capi-c-oracle,build-ap-demo -- _runci_guarded_test "C1ce zenoh-ext families" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}the_zenoh_ext_families_behave_identically_on_wz_and_libzenohc" || rc=1
+        --exact "${WZ_TEST_PREFIX}the_zenoh_ext_families_behave_identically_on_wz_and_libzenohc"
     # R3130 -- the publication cache's `_time` filter. One program fills a cache and
     # asks it under forty-odd selectors built from the cached samples' own instants,
     # linked once at the real `libzenohc` and once at wz's C ABI. The real library's
@@ -27873,10 +27886,10 @@ layer_c1ce_api_compat_c_unstable_oracle() {
     # the selector alike. Red-first: with the filter's `continue` removed 29 of the
     # selectors answered differently on the wz arm and the real library's did not.
     wz_test_args wz-integration-tests zenoh_c_ext_families_twice_and_diff
-    WZ_ZENOH_C_PREFIX="$shm" _runci_guarded_test "C1ce publication cache time range" \
+    _runci_leg publication-cache-time-range --after capi-c-oracle,build-ap-demo -- _runci_guarded_test "C1ce publication cache time range" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}the_publication_cache_filters_by_the_querys_time_range_identically_on_wz_and_libzenohc" || rc=1
+        --exact "${WZ_TEST_PREFIX}the_publication_cache_filters_by_the_querys_time_range_identically_on_wz_and_libzenohc"
     # R3132 -- the querying subscriber's merge. One program holds the initial query
     # open from a cloned query, publishes live samples, then answers out of order, and
     # prints what the callback saw and when. Replies and live samples are parked until
@@ -27884,10 +27897,10 @@ layer_c1ce_api_compat_c_unstable_oracle() {
     # Red-first on the library as it was: its callback saw the live samples at once and
     # in arrival order, and the real library's lines passed in the same run.
     wz_test_args wz-integration-tests zenoh_c_ext_families_twice_and_diff
-    WZ_ZENOH_C_PREFIX="$shm" _runci_guarded_test "C1ce querying subscriber merge" \
+    _runci_leg querying-subscriber-merge --after capi-c-oracle,build-ap-demo -- _runci_guarded_test "C1ce querying subscriber merge" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_querying_subscriber_merges_replies_and_live_samples_identically_on_wz_and_libzenohc" || rc=1
+        --exact "${WZ_TEST_PREFIX}a_querying_subscriber_merges_replies_and_live_samples_identically_on_wz_and_libzenohc"
     # R3134 -- a face session's history destination. Two sessions of one library joined by a
     # link, an advanced publisher with a cache and a subscriber with history on each side,
     # and a count of how often each callback ran. A C session here is a plane plus one wz
@@ -27896,46 +27909,38 @@ layer_c1ce_api_compat_c_unstable_oracle() {
     # beside the publisher heard each of three cached samples twice, the one across the
     # link once, and the real library's arm, checked first, heard each once on both.
     wz_test_args wz-integration-tests zenoh_c_ext_families_twice_and_diff
-    WZ_ZENOH_C_PREFIX="$shm" _runci_guarded_test "C1ce history over a link" \
+    _runci_leg history-over-a-link --after capi-c-oracle,build-ap-demo -- _runci_guarded_test "C1ce history over a link" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_history_subscriber_hears_each_cached_sample_once_with_a_link_up_on_wz_and_libzenohc" || rc=1
+        --exact "${WZ_TEST_PREFIX}a_history_subscriber_hears_each_cached_sample_once_with_a_link_up_on_wz_and_libzenohc"
     # R3136 -- `scouting/gossip/multihop`. Five peers in a chain, only the first dialling what
     # gossip names, once with the key off and once on, linked at the real `libzenohc` and at wz's
     # C ABI. So the key is not observable through a C session's links, and wz agrees on both
     # settings.
     wz_test_args wz-integration-tests zenoh_c_ext_families_twice_and_diff
-    WZ_ZENOH_C_PREFIX="$shm" _runci_guarded_test "C1ce gossip multihop chain" \
+    _runci_leg gossip-multihop-chain --after capi-c-oracle,build-ap-demo -- _runci_guarded_test "C1ce gossip multihop chain" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}gossip_multihop_links_the_chain_identically_on_wz_and_libzenohc" || rc=1
+        --exact "${WZ_TEST_PREFIX}gossip_multihop_links_the_chain_identically_on_wz_and_libzenohc"
     # R3137 -- a queryable that answers a get of its OWN session. One session, a handler that
     # sends four replies, and a getter asking it three thousand times. The real library delivers
     # all four every time; wz's C ABI lost them from the sixtieth ask on, because the local plane
     # has two drainers and the Final of the get could run beside, and ahead of, the handler's
     # replies. Red-first: 2941 of 3000 asks incomplete before the change, none after.
     wz_test_args wz-integration-tests zenoh_c_ext_families_twice_and_diff
-    WZ_ZENOH_C_PREFIX="$shm" _runci_guarded_test "C1ce same-session queryable" \
+    _runci_leg same-session-queryable --after capi-c-oracle,build-ap-demo -- _runci_guarded_test "C1ce same-session queryable" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_same_session_queryable_is_heard_in_full_on_every_ask_on_wz_and_libzenohc" || rc=1
+        --exact "${WZ_TEST_PREFIX}a_same_session_queryable_is_heard_in_full_on_every_ask_on_wz_and_libzenohc"
     # REPORTED, never enforced, exactly as C1cc's is.
-    WZ_ZENOH_C_PREFIX="$shm" python3 scripts/lib/capi_c_coverage.py || rc=1
+    _runci_leg capi-c-coverage --after capi-c-oracle -- python3 scripts/lib/capi_c_coverage.py
 
     # Leave the cdylib as the DEFAULT oracle wants it. Layers that run after this
     # one read the same artifact path, and a lane that hands the next one a
     # cdylib built for a different header is the one-shared-artifact hazard this
     # tree has already been bitten by.
-    _runci_build_capi_c_for_oracle "C1ce restore" || rc=1
-    # QUOTED, and the quotes are the whole point (R311y543). The pinned 0.11.0
-    # linter hosted CI installs reports SC2086 on a bare `return $rc` and the
-    # 0.8.0 that floats on a dev machine does not, so R311y541 shipped this line
-    # and hosted CI red on Layer 0 while every local run was green. Same class
-    # R311y419 fixed five of.
-    #
-    # (This comment deliberately does not open a line with the linter's own
-    # name: a comment that does is parsed as a DIRECTIVE, which is SC1073.)
-    return "$rc"
+    _runci_leg restore-default-oracle -- _c1ce_restore
+    _runci_legs_close
 }
 
 # ─── Layer C1cq — the zenoh-c drop-in's own tests on the cooperative engine ──
