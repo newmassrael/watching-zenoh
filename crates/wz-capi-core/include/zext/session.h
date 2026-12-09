@@ -262,9 +262,12 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_session_task_arm(const z_loaned_session_t *session, size_t index);
 
 /* Run armed task index on the calling thread until it is told to stop or the
- * session ends. Z_OK once the run ended, also for a task stopped before its
- * run began; Z_EINVAL for a task not armed or run already;
- * ZEXT_ERR_SESSION_CLOSED for a session closed before the run began. */
+ * session ends. A session whose links wait for its task's first run
+ * (link-activation at-first-run) has them opened by that run first, on this
+ * thread. Z_OK once the run ended, also for a task stopped before its run
+ * began; Z_EINVAL for a task not armed or run already;
+ * ZEXT_ERR_SESSION_CLOSED for a session closed before the run began, or whose
+ * links the run could not open, which closes it. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_task_run(const z_loaned_session_t *session, size_t index);
 

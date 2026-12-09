@@ -1044,7 +1044,9 @@ pub(crate) fn engine_ref(handle: &PicoSessionHandle) -> &Engine {
 /// `options->auto_start_read_task` decides whether the session's read task runs
 /// from the open, as pico starts its executor only if it is set (default true);
 /// without it the session is connected or bound and reads nothing until
-/// `zp_start_read_task`. With `admin-space`, `options->auto_start_admin_space`
+/// `zp_start_read_task`; under `link-activation` `at-first-run` such a session
+/// opens its links at the task's first run instead, and is neither connected nor
+/// bound until then. With `admin-space`, `options->auto_start_admin_space`
 /// starts the admin space once the session is open, and a start that fails
 /// drops the session and returns its error, as pico's `z_open` does
 /// (`vendor/zenoh-pico/src/api/api.c` @ `if (opts.auto_start_admin_space) {`).
@@ -5040,9 +5042,19 @@ unsafe fn open_on_coop(
     };
     #[cfg(not(feature = "multi-thread"))]
     let until = wz_capi_coop::OpenUntil::LinkUp;
+    // A session whose read task does not start with its open holds its links back to the task's
+    // first run under `link-activation` `at-first-run` (`zp_start_read_task`, or the program's
+    // run of the task it armed); one the application drives runs no task, and one whose task the
+    // open starts runs it at once, so each opens its links here.
+    #[cfg(feature = "multi-thread")]
+    let first_run = !request.start_read_task
+        && !app_driven
+        && policy.link_activation() == wz_session_core::policy::LinkActivation::AtFirstRun;
+    #[cfg(not(feature = "multi-thread"))]
+    let first_run = false;
     // A session that is declared into first is made with its links held back, opened below once
-    // the declarations are in.
-    let held_back = before.is_some();
+    // the declarations are in, unless they wait for the first run.
+    let held_back = before.is_some() || first_run;
     let opened = assembled
         .and_then(|engine| {
             if held_back {
@@ -5113,12 +5125,21 @@ unsafe fn open_on_coop(
             z_session_drop(z_session_move(zs));
             return code;
         }
-        let linked = session_handle(z_session_loan_mut(zs))
-            .map_or(Ok(()), |handle| handle.drive.open_links(until));
+        let linked = match session_handle(z_session_loan_mut(zs)) {
+            Some(handle) if !first_run => handle.drive.open_links(until),
+            _ => Ok(()),
+        };
         if let Err(refused) = linked {
             hooks.undo();
             z_session_drop(z_session_move(zs));
             return coop_open_refusal(&refused);
+        }
+    }
+    // Links held back to the read task's first run are the run's to open.
+    #[cfg(feature = "multi-thread")]
+    if first_run {
+        if let Some(handle) = session_handle(z_session_loan_mut(zs)) {
+            handle.drive.hold_links_to_first_run();
         }
     }
     // The multi-threaded arm's read task starts with the open unless the options say not to. A
@@ -5655,7 +5676,9 @@ pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
 /// `_Z_ERR_INVALID` and changes nothing, as pico's does from its executor's
 /// thread. A system that gives no thread answers `_Z_ERR_SYSTEM_GENERIC`, as
 /// pico's task creation does where `pthread_create` refuses, and the task is
-/// not running.
+/// not running. The first start of a session whose links wait for it
+/// (`link-activation` `at-first-run`) opens them first, on the calling thread,
+/// and answers a refusal of them as `z_open` would have, the session closed.
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_start_read_task(
@@ -5665,7 +5688,12 @@ pub unsafe extern "C" fn zp_start_read_task(
     guarded(|| match session_handle(zs) {
         // No thread of the library drives a session the application drives.
         Some(handle) if handle.drive_thread.is_some() => crate::result::ZEXT_ERR_APP_DRIVEN,
-        Some(handle) => read_task_start_code(handle.drive.start_read_task()),
+        // Links held back to the task's first run (`link-activation` `at-first-run`) are opened
+        // here, before the task starts, and a refusal answers as the open would have.
+        Some(handle) => match handle.drive.open_held_links() {
+            Ok(()) => read_task_start_code(handle.drive.start_read_task()),
+            Err(refused) => coop_open_refusal(&refused),
+        },
         None => Z_ERR_NULL,
     })
 }
