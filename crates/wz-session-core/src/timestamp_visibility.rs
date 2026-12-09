@@ -262,7 +262,7 @@ mod tests {
         );
         assert_eq!(
             (hidden.rid, hidden.keyexpr, hidden.payload),
-            (1, "a/b", &b"v"[..])
+            (1, "a/b", crate::byte_run::RunRef::from(b"v"))
         );
         assert_eq!(hidden.responder, Some((&[0xAB][..], 4)));
         assert_eq!(

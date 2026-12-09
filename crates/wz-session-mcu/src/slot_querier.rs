@@ -28,6 +28,7 @@
 
 use core::cell::Cell;
 
+use wz_session_core::byte_run::RunRef;
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef, ReplySink};
 use wz_session_core::sample_kind::SampleKind;
 
@@ -157,7 +158,7 @@ pub struct Tally {
 /// Where the replies of a node's queries are delivered, by the index of the query.
 pub trait ReplyTarget: Sync {
     /// A reply of query `query` arrived.
-    fn reply(&self, query: usize, key: &str, payload: &[u8], kind: ReplyKind);
+    fn reply(&self, query: usize, key: &str, payload: RunRef<'_>, kind: ReplyKind);
 
     /// Query `query` ended: with its final, or at its deadline.
     fn finished(&self, query: usize, timed_out: bool);
@@ -280,7 +281,7 @@ impl<const Q: usize> Default for QueryState<Q> {
 }
 
 impl<const Q: usize> ReplyTarget for QueryState<Q> {
-    fn reply(&self, query: usize, key: &str, payload: &[u8], kind: ReplyKind) {
+    fn reply(&self, query: usize, key: &str, payload: RunRef<'_>, kind: ReplyKind) {
         let kept = match kind {
             ReplyKind::Put => SampleKind::Put,
             ReplyKind::Del => SampleKind::Del,

@@ -74,7 +74,7 @@ committed rows.
         the library and the headers WZ_PERF_EXTERNAL_LIB and WZ_PERF_EXTERNAL_INCLUDE name (its label,
         WZ_PERF_EXTERNAL_NAME, and the digests of both, kept in the run's local result file only)
     perf_matrix.py run --bin-dir DIR --run DIR [--reps 3] [--sizes 8,64,1024] [--transports ...]
-                       [--batching off,on] [--workloads rtt,thr] [--client-cpus 4-7] [--server-cpus 8-11]
+                       [--batching off,on] [--workloads rtt,thr] [--client-cpus CPUS] [--server-cpus CPUS]
                        [--pings 20000] [--warmup-ms 3000] [--window-s 5] [--timeout-ms 100]
                        [--reference-record FILE] [--external-record FILE] [--trace-text DIR]
                        [--cells CELL,... | --only-debts RESULT]
@@ -140,23 +140,14 @@ committed rows.
         two runs of the same cells (perf.json) at two lengths, SHORT the shorter in --warmup-ms, --window-s or
         --pings and alike in all else (LENGTH_HELD): each row of W over P with its verdict and interval at both,
         and the rows the shorter length moved; exit 0 none moved, 1 one did, 2 an input refused
-    perf_matrix.py idle-cpus [SECONDS] [PER_SIDE]
-        each CPU's busy share over SECONDS (default 5) and its physical core, and a pinning of two sides of
-        at least PER_SIDE (default 4) CPUs of whole cores, the least busy first, printed as the words
-        `pico-compare.sh perf` reads; on a shared host a moment's idle CPUs are a guess the run's own
-        validity check then grades
-    perf_matrix.py pin-sides CLIENT_VAR=[CPUS] SERVER_VAR=[CPUS]
-        the CPUs of the two sides of a pair, printed as `<client> <server> <how>` on one line: a side whose
-        CPUS are given is used as given, a side whose CPUS are empty is chosen from this host's topology
-        (topology_pinning: two whole physical cores a side, one when the host has too few, the core of CPU 0
-        left to the system); exit 2 with the reason when a given CPU cannot be run on or the host has too few
-        cores. `pico-compare.sh` calls it before a mode that pins builds or runs anything
     perf_matrix.py --selftest
-        the readers, the figures and the pinning on synthetic input
+        the readers and the figures on synthetic input
 
 A CELL is one arm, transport, batching, workload and payload size in one repetition. Its two programs are
-started afresh, the server side (pong, sub) pinned to --server-cpus and the client side (ping, pub) to
---client-cpus, in peer mode:
+started afresh, the server side (pong, sub) pinned to the server role and the client side (ping, pub) to the
+client role of the one rule of the CPUs a measurement runs on (scripts/host-bench/cpu_layout.py, plan pair: a
+side whose flag names CPUs is held to them once checked, a side whose flag is unset is derived from the host's
+topology; `cpu_layout.py idle` reads which CPUs are busy), in peer mode:
 
   * tcp        the server listens on tcp/127.0.0.1:<port>, the client connects;
   * udp        the same over udp/127.0.0.1:<port>; arms W and X, since a zenoh-pico peer accepts streams
@@ -206,6 +197,11 @@ program did not give its figures is LOST with the reason, once: a transport an a
 the arm, and running it again would only say so again. A throughput cell that delivered nothing says which
 side stopped (`stall_note`: the publisher's lost match and peers, the subscriber's last growth). The order of the arms alternates by repetition (P W, W P, ...) so a drift of the host over
 the run falls on both alike.
+
+The runner pins itself to the harness's core before the first cell, and the record carries the layout
+(`layout`, cpu_layout.py's record) beside the flags' CPU lists. `lengths` refuses two runs whose layouts do
+not compare (`cpu_layout.comparable`); a run made before the record is read as its recorded flags, marked
+LEGACY.
 
 The run directory holds `cells.jsonl` (one line per cell, written as it ends), `perf.json` (the record,
 the metrics and which way each is better, every cell, and the summary: per transport, batching, workload
@@ -263,6 +259,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 
+import cpu_layout  # noqa: E402
 from nodrop import FOREIGN_LIMIT, MAX_RUNS, RESOLUTION, busy_seconds, cpu_list  # noqa: E402
 from parity import BALLAST_MIB, CHILD_MIB, Lost, Process  # noqa: E402
 from readiness import await_listed  # noqa: E402
@@ -1602,155 +1599,6 @@ def pico_sys_include(lines: list[str]) -> str:
     return found.pop()
 
 
-def suggest_pinning(busy: dict[int, float], core_of: dict[int, tuple[int, int]],
-                    per_side: int) -> tuple[list[int], list[int]] | None:
-    """The client side's CPUs and the server side's, each at least `per_side` CPUs made of whole physical
-    cores (every CPU of a core on one side, so the two sides share no core), the least busy cores first:
-    a core is as busy as its busiest CPU. None when the host has too few cores for both."""
-    cores: dict[tuple[int, int], list[int]] = {}
-    for cpu, core in core_of.items():
-        cores.setdefault(core, []).append(cpu)
-    ranked = sorted(cores.values(), key=lambda cpus: (max(busy.get(c, 1.0) for c in cpus), min(cpus)))
-    sides = []
-    for _ in range(2):
-        side: list[int] = []
-        while ranked and len(side) < per_side:
-            side.extend(ranked.pop(0))
-        if len(side) < per_side:
-            return None
-        sides.append(sorted(side))
-    return sides[0], sides[1]
-
-
-def cpu_busy_shares(seconds: float) -> dict[int, float]:
-    """Each CPU's busy share over `seconds` (/proc/stat: user, nice, system and steal over every column)."""
-
-    def sample() -> dict[int, tuple[int, int]]:
-        out = {}
-        with open("/proc/stat", encoding="ascii") as stat:
-            for line in stat:
-                words = line.split()
-                if words and words[0].startswith("cpu") and words[0] != "cpu":
-                    ticks = [int(x) for x in words[1:9]]
-                    out[int(words[0][3:])] = (ticks[0] + ticks[1] + ticks[2] + ticks[7], sum(ticks))
-        return out
-
-    first = sample()
-    time.sleep(seconds)
-    second = sample()
-    return {cpu: (second[cpu][0] - first[cpu][0]) / max(1, second[cpu][1] - first[cpu][1])
-            for cpu in second if cpu in first}
-
-
-def cpu_cores() -> dict[int, tuple[int, int]]:
-    """Each online CPU's physical core, as (package, core id) from sysfs."""
-    out = {}
-    for topology in sorted(pathlib.Path("/sys/devices/system/cpu").glob("cpu[0-9]*/topology")):
-        cpu = int(topology.parent.name[3:])
-        try:
-            out[cpu] = (int((topology / "physical_package_id").read_text()),
-                        int((topology / "core_id").read_text()))
-        except (OSError, ValueError):
-            continue
-    return out
-
-
-def cmd_idle_cpus(seconds: float, per_side: int) -> int:
-    busy = cpu_busy_shares(seconds)
-    core_of = {cpu: core for cpu, core in cpu_cores().items() if cpu in busy}
-    for cpu in sorted(busy):
-        print(f"  cpu{cpu:<3} core {core_of.get(cpu, ('?', '?'))}  busy {busy[cpu] * 100:5.1f}%")
-    pinning = suggest_pinning(busy, core_of, per_side)
-    if pinning is None:
-        print(f"perf-matrix: this host has too few cores for two sides of {per_side} CPUs", flush=True)
-        return 1
-    client, server = pinning
-    print(f"PICO_CMP_CLIENT_CPUS={','.join(map(str, client))} PICO_CMP_SERVER_CPUS={','.join(map(str, server))}",
-          flush=True)
-    return 0
-
-
-#: The CPU whose physical core a pinning from the topology leaves to the system: interrupts, timers and the
-#: kernel's housekeeping threads land there, and a side pinned beside them would measure them.
-SYSTEM_CPU = 0
-#: Whole physical cores a side is given from the topology, then what it falls back to on a host with too few:
-#: one core is still a pair of threads on an SMT host, and a process held to a single thread measured a 2 ms
-#: scheduler tick in both libraries.
-SIDE_CORES = (2, 1)
-
-
-def topology_pinning(core_of: dict[int, tuple[int, int]], allowed: set[int],
-                     given: list[tuple[str, str]]) -> tuple[list[list[int]], str]:
-    """The CPUs of each side of a pair (client, then server), in the order of `given`: a (variable, CPU list)
-    per side, the list empty for a side the host's topology chooses.
-
-    A given side is used as it is, once each of its CPUs is one this process may run on. A side not given is
-    SIDE_CORES[0] whole physical cores, or SIDE_CORES[1] a side when too few are left: every CPU of a core on
-    one side, so the sides share no core, cores of more threads first (a hybrid CPU's performance cores),
-    then the lowest CPU. Left out: the core of SYSTEM_CPU, every core a given side touches, and a core one of
-    whose CPUs this process may not run on. Returns the sides and how they were chosen; Refused with the
-    sentence that says why when a given CPU cannot be run on or the host has too few cores."""
-    sides: list[list[int] | None] = []
-    for name, spec in given:
-        if not spec:
-            sides.append(None)
-            continue
-        try:
-            cpus = sorted(set(cpu_list(spec)))
-        except ValueError:
-            cpus = []
-        if not cpus:
-            raise Refused(f"{name}={spec} is not a CPU list (6,7 or 4-7)")
-        outside = [cpu for cpu in cpus if cpu not in allowed]
-        if outside:
-            raise Refused(f"{name}={spec} names CPU {','.join(map(str, outside))}, which this process "
-                          f"may not run on (it may run on {','.join(map(str, sorted(allowed)))})")
-        sides.append(cpus)
-    missing = [name for (name, _), side in zip(given, sides) if side is None]
-    if not missing:
-        return [side for side in sides if side is not None], "given"
-    taken = {cpu for side in sides if side is not None for cpu in side}
-    cores: dict[tuple[int, int], list[int]] = {}
-    for cpu, core in core_of.items():
-        cores.setdefault(core, []).append(cpu)
-    reserved = core_of.get(SYSTEM_CPU)
-    free = sorted((sorted(cpus) for core, cpus in cores.items()
-                   if core != reserved and all(c in allowed and c not in taken for c in cpus)),
-                  key=lambda cpus: (-len(cpus), cpus[0]))
-    for per_side in SIDE_CORES:
-        if len(free) < per_side * len(missing):
-            continue
-        for i, side in enumerate(sides):
-            if side is None:
-                chosen = free[:per_side]
-                del free[:per_side]
-                sides[i] = sorted(cpu for cpus in chosen for cpu in cpus)
-        how = (f"{' and '.join(missing)} from the topology, {per_side} whole core{'s' if per_side > 1 else ''} "
-               f"a side, the core of CPU {SYSTEM_CPU} left to the system")
-        return [side for side in sides if side is not None], how
-    beside = " or a given side" if taken else ""
-    raise Refused(f"this host has {len(free)} whole core{'' if len(free) == 1 else 's'} this process may run on "
-                  f"outside the core of CPU {SYSTEM_CPU}{beside}, and {' and '.join(missing)} need one core "
-                  f"a side at least; name the CPUs of each side to run here")
-
-
-def cmd_pin_sides(words: list[str]) -> int:
-    given = []
-    for word in words:
-        name, eq, spec = word.partition("=")
-        if not eq or not name:
-            print(__doc__, file=sys.stderr)
-            return 64
-        given.append((name, spec))
-    try:
-        sides, how = topology_pinning(cpu_cores(), set(os.sched_getaffinity(0)), given)
-    except Refused as why:
-        print(f"perf-matrix: {why}", file=sys.stderr)
-        return 2
-    print(" ".join(",".join(map(str, side)) for side in sides), how, flush=True)
-    return 0
-
-
 def second_pass(cells: list[dict]) -> list[int]:
     """The cells to run once more at the end: those lost because the host was busy, and no other (a cell
     that failed on its own would fail the same way again)."""
@@ -2338,7 +2186,15 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"perf-matrix: every debt of {args.only_debts} lies outside the axes; nothing to measure", flush=True)
         return 0
     transports = [t for t in transports if any(cell[0] == t for cell in chosen)]
+    try:
+        layout = cpu_layout.resolve("pair", {"client": args.client_cpus, "server": args.server_cpus},
+                                    {"client": "--client-cpus", "server": "--server-cpus"})
+    except cpu_layout.Refused as why:
+        print(f"perf-matrix: NOT-MEASURED, no layout on this host: {why}", flush=True)
+        return 2
+    args.client_cpus, args.server_cpus = layout.spec("client"), layout.spec("server")
     record = host_record(args)
+    record["layout"] = layout.record()
     if record["engine"] is None or record["stdlib"] is None:
         print("perf-matrix: NOT-MEASURED, the run names no record of the build it measures that states its "
               "engine and its standard library (--reference-record, written by `reference --engine --stdlib`)",
@@ -2374,6 +2230,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         record["selection"] = {"by": by, "cells": [cell_key(cell) for cell in chosen]}
         if by == "only-debts":
             record["selection"]["debts_of"] = str(args.only_debts)
+    print(f"perf-matrix: layout {layout.said()}", flush=True)
+    layout.pin_harness()
     matrix = Matrix(args, run, absent)
     plan = [(rep, transport, batching, size, workload, arm)
             for rep in range(1, args.reps + 1)
@@ -3391,6 +3249,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
             print(f"perf-gate: the run measured {len(selected)} cell(s) it was asked for "
                   f"({doc['record']['selection'].get('by', 'unsaid')}); the rows of the others are not measured",
                   flush=True)
+        print(f"perf-gate: the run's layout: {cpu_layout.describe(run_layout(doc.get('record')))}", flush=True)
         table = pathlib.Path(args.table) if args.table else PLATFORMS[platform]
         outcomes = [gate_pair("P", cells, table, [], engine, platform, stdlib, preset, selected)]
         if external.get("status") == "built":
@@ -3931,10 +3790,22 @@ def cmd_phases(path: pathlib.Path) -> int:
 
 
 #: What two runs read against each other by `lengths` may differ in: a cell's length alone. Everything else a
-#: verdict could move with is held equal: the tree, the host and its pinning, the cells and the repetitions.
+#: verdict could move with is held equal: the tree, the host, the cells and the repetitions, and the CPU layout,
+#: which must compare (cpu_layout.comparable).
 LENGTH_KEYS = ("warmup_ms", "window_s", "pings")
-LENGTH_HELD = ("tree", "tree_dirty", "host", "client_cpus", "server_cpus", "sizes", "reps", "timeout_ms", "engine",
-               "stdlib", "preset", "platform")
+LENGTH_HELD = ("tree", "tree_dirty", "host", "sizes", "reps", "timeout_ms", "engine", "stdlib", "preset", "platform")
+#: The roles of a run's layout and the keys its record states their CPU lists under; and the CPUs a run made before
+#: the layout record ran on when it records none: the flags' old fixed defaults.
+LAYOUT_FLAGS = {"client": "client_cpus", "server": "server_cpus"}
+LEGACY_LAYOUT = {"client": "4-7", "server": "8-11"}
+
+
+def run_layout(record: object) -> dict:
+    """The CPU layout a run's record states (cpu_layout.recorded), Refused when it is of another shape."""
+    try:
+        return cpu_layout.recorded(record, LAYOUT_FLAGS, LEGACY_LAYOUT)
+    except (cpu_layout.Refused, ValueError) as why:
+        raise Refused(f"the run's layout: {why}") from None
 
 
 def length_rows(long_doc: dict, short_doc: dict) -> list[dict]:
@@ -3949,6 +3820,9 @@ def length_rows(long_doc: dict, short_doc: dict) -> list[dict]:
     differ = [key for key in LENGTH_HELD if long_record.get(key) != short_record.get(key)]
     if differ:
         raise Refused(f"the two runs differ in {', '.join(differ)}, not in a cell's length alone")
+    placed = cpu_layout.comparable(run_layout(long_record), run_layout(short_record))
+    if placed is not None:
+        raise Refused(f"the two runs ran on CPU layouts that do not compare: {placed}")
     lengths = [(long_record.get(key), short_record.get(key)) for key in LENGTH_KEYS]
     if not all(isinstance(a, int) and isinstance(b, int) for a, b in lengths) \
             or any(b > a for a, b in lengths) or all(a == b for a, b in lengths):
@@ -4619,48 +4493,6 @@ def cmd_selftest() -> int:
            all(r["w_over_p"] == {} for r in only_w)
            and any(r["arms"].get("P", {}).get("not_applicable") for r in only_w))
     expect("the report names every figure of a row", any("msgs_per_s" in line for line in report_lines(rows)))
-
-    # Four cores of two threads (core i holds CPUs i and i + 4); core 2 idle, core 1 nearly, core 3
-    # half busy on one thread, core 0 busy.
-    core_of = {cpu: (0, cpu % 4) for cpu in range(8)}
-    busy = {0: 0.9, 4: 0.8, 1: 0.1, 5: 0.0, 2: 0.0, 6: 0.0, 3: 0.0, 7: 0.5}
-    expect("the least busy whole cores go to the client side first, then the server side",
-           suggest_pinning(busy, core_of, 2) == ([2, 6], [1, 5]))
-    expect("a side is filled with whole cores until it has enough CPUs, and the sides share no core",
-           suggest_pinning(busy, core_of, 3) == ([1, 2, 5, 6], [0, 3, 4, 7]))
-    expect("a host with too few cores for both sides is refused", suggest_pinning(busy, core_of, 5) is None)
-
-    def pinned(topology: dict[int, tuple[int, int]], allowed: set[int], client: str = "", server: str = ""):
-        try:
-            return topology_pinning(topology, allowed, [("C", client), ("S", server)])
-        except Refused as why:
-            return str(why)
-
-    # A hybrid host: six cores of two threads (core i holds CPUs 2i and 2i + 1), then ten of one thread.
-    hybrid = {cpu: (0, cpu // 2) for cpu in range(12)}
-    hybrid.update({cpu: (0, cpu - 6) for cpu in range(12, 22)})
-    sides, how = pinned(hybrid, set(hybrid))
-    expect("on a hybrid host each side is two two-thread cores, past the core of CPU 0",
-           sides == [[2, 3, 4, 5], [6, 7, 8, 9]] and "2 whole cores a side" in how)
-    # Four cores of two threads, core i holding CPUs i and i + 4: three are left past the core of CPU 0.
-    eight = {cpu: (0, cpu % 4) for cpu in range(8)}
-    sides, how = pinned(eight, set(eight))
-    expect("an eight-thread host falls back to one whole core a side",
-           sides == [[1, 5], [2, 6]] and "1 whole core a side" in how)
-    two = {0: (0, 0), 1: (0, 1), 2: (0, 0), 3: (0, 1)}
-    expect("a host with one core past the core of CPU 0 is refused, and says so",
-           pinned(two, set(two)).startswith("this host has 1 whole core"))
-    expect("a core one of whose CPUs this process may not run on is not a candidate",
-           pinned(eight, {0, 1, 2, 3, 4, 5, 6})[0] == [[1, 5], [2, 6]]
-           and pinned(eight, {0, 1, 2, 3, 4, 5}).startswith("this host has 1 whole core"))
-    sides, how = pinned(eight, set(eight), client="3,7")
-    expect("a given side is kept and the other side avoids its core",
-           sides == [[3, 7], [1, 2, 5, 6]] and how.startswith("S from the topology, 2 whole cores"))
-    expect("two given sides are used as given", pinned(eight, set(eight), "1", "2") == ([[1], [2]], "given"))
-    expect("a given CPU this process may not run on is refused by its variable",
-           pinned(eight, set(eight), client="6,7,8").startswith("C=6,7,8 names CPU 8"))
-    expect("a given side that is not a CPU list is refused",
-           pinned(eight, set(eight), server="x").startswith("S=x is not"))
 
     stalled_pub = {"sent": "9", "failed": "0", "start_ns": "1000000000", "batch_cycles": "5",
                    "lost_match_ns": "3500000000", "matched_at_end": "0", "peers_at_end": "0"}
@@ -5511,6 +5343,21 @@ def cmd_selftest() -> int:
                                                 {"record": long_record, "cells": won}))
            and refused_call(lambda: length_rows({"record": long_record, "cells": won},
                                                 {"record": dict(short_record, pings=40000), "cells": won})))
+    placed = {"schema": cpu_layout.SCHEMA, "roles": {"client": [4, 5, 6, 7], "server": [8, 9, 10, 11]},
+              "cores": {"client": [[4, 5], [6, 7]], "server": [[8, 9], [10, 11]]}, "how": "derived"}
+    expect("two runs on one layout are read, a run made before the record against its recorded flags",
+           bool(length_rows({"record": dict(long_record, layout=placed), "cells": won},
+                            {"record": dict(short_record, layout=placed), "cells": won}))
+           and bool(length_rows({"record": long_record, "cells": won},
+                                {"record": dict(short_record, layout=placed), "cells": won})))
+    regrouped = dict(placed, cores={"client": [[4, 6], [5, 7]], "server": [[8, 9], [10, 11]]})
+    expect("two runs whose layouts do not compare are refused, though their flags agree",
+           refused_call(lambda: length_rows({"record": dict(long_record, layout=placed), "cells": won},
+                                            {"record": dict(short_record, layout=regrouped), "cells": won}))
+           and refused_call(lambda: length_rows(
+               {"record": dict(long_record, layout=placed), "cells": won},
+               {"record": dict(short_record, layout=dict(placed, roles={"client": [1, 5], "server": [2, 6]})),
+                "cells": won})))
     print(f"  perf-matrix selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
@@ -5590,16 +5437,6 @@ def main(argv: list[str]) -> int:
         return cmd_run_text_order(pathlib.Path(argv[2]), pathlib.Path(argv[3]), pathlib.Path(argv[4]))
     if len(argv) >= 5 and argv[1] == "run-text":
         return cmd_run_text(pathlib.Path(argv[2]), pathlib.Path(argv[3]), [pathlib.Path(a) for a in argv[4:]])
-    if len(argv) == 4 and argv[1] == "pin-sides":
-        return cmd_pin_sides(argv[2:])
-    if 2 <= len(argv) <= 4 and argv[1] == "idle-cpus":
-        try:
-            seconds = float(argv[2]) if len(argv) > 2 else 5.0
-            per_side = int(argv[3]) if len(argv) > 3 else 4
-        except ValueError:
-            print(__doc__, file=sys.stderr)
-            return 64
-        return cmd_idle_cpus(seconds, per_side)
     if len(argv) < 2 or argv[1] != "run":
         print(__doc__, file=sys.stderr)
         return 64
@@ -5611,8 +5448,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--transports", default=",".join(TRANSPORTS))
     parser.add_argument("--batching", default="off,on")
     parser.add_argument("--workloads", default=",".join(WORKLOADS))
-    parser.add_argument("--client-cpus", default="4-7")
-    parser.add_argument("--server-cpus", default="8-11")
+    parser.add_argument("--client-cpus", default="", help="the client side's CPUs; unset, derived (cpu_layout.py)")
+    parser.add_argument("--server-cpus", default="", help="the server side's CPUs; unset, derived (cpu_layout.py)")
     parser.add_argument("--pings", type=int, default=20000)
     parser.add_argument("--warmup-ms", type=int, default=3000)
     parser.add_argument("--window-s", type=int, default=5)
