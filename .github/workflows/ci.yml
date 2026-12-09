@@ -7690,7 +7690,7 @@ jobs:
           set -o pipefail
           source scripts/lib/guarded-test.sh
           _runci_guarded_test "portability wz-session-core on ${{ runner.os }}" \
-            cargo test -p wz-session-core 2>&1 | tee "$RUNNER_TEMP/session-core.log"
+            cargo test --no-fail-fast -p wz-session-core 2>&1 | tee "$RUNNER_TEMP/session-core.log"
           grep -E 'skip: WZ_DEPLOY_REPORT_REQUIRE' "$RUNNER_TEMP/session-core.log" || true
 
       - name: cargo test — wz-runtime-tokio AP surface (unit)

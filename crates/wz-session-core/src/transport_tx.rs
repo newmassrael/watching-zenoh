@@ -5191,9 +5191,10 @@ pub(crate) enum Handover {
     /// Behind what the link holds (`wz_hands_queued`).
     #[cfg(any(wz_hands_queued, all(test, wz_tests_hand_queued)))]
     Queued,
+    // The three below are made by `TxRoute::send_unframed` alone, which only a unicast session has.
     /// Ahead of what the link has queued: the frame carries no sequence number
     /// ([`BoxedLinkDriver::send_urgent`](crate::link::BoxedLinkDriver::send_urgent)).
-    #[cfg(feature = "transport-keepalive")]
+    #[cfg(all(feature = "session-unicast", feature = "transport-keepalive"))]
     Urgent,
     /// Only where the link can begin it now, its sender keeping it otherwise
     /// ([`BoxedLinkDriver::tx_offer`](crate::link::BoxedLinkDriver::tx_offer) of a lent slot,
@@ -5203,10 +5204,14 @@ pub(crate) enum Handover {
     Offered,
     /// As the link's last write, a Close
     /// ([`BoxedLinkDriver::tx_last`](crate::link::BoxedLinkDriver::tx_last)).
-    #[cfg(feature = "codec-close")]
+    #[cfg(all(feature = "session-unicast", feature = "codec-close"))]
     Last,
     /// As [`Self::Last`], for a link taken down at once.
-    #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "codec-close",
+        feature = "transport-keepalive"
+    ))]
     LastAtOnce,
 }
 
@@ -5255,13 +5260,17 @@ impl Handover {
                 reliability,
                 priority,
             )),
-            #[cfg(feature = "transport-keepalive")]
+            #[cfg(all(feature = "session-unicast", feature = "transport-keepalive"))]
             Self::Urgent => Some(BoxedLinkDriver::send_urgent(driver, bytes, reliability)),
             #[cfg(wz_link_keeps)]
             Self::Offered => BoxedLinkDriver::tx_offer_copied(driver, bytes, reliability, priority),
-            #[cfg(feature = "codec-close")]
+            #[cfg(all(feature = "session-unicast", feature = "codec-close"))]
             Self::Last => Some(BoxedLinkDriver::tx_last(driver, bytes, reliability, false)),
-            #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
+            #[cfg(all(
+                feature = "session-unicast",
+                feature = "codec-close",
+                feature = "transport-keepalive"
+            ))]
             Self::LastAtOnce => Some(BoxedLinkDriver::tx_last(driver, bytes, reliability, true)),
         }
     }

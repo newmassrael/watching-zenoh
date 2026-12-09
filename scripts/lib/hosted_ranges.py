@@ -23,6 +23,18 @@ of its job found and is skipped only when a prerequisite of its job failed (the 
 Shards of a lane across jobs fold into one verdict (`fold`). Each attempt of a run is an
 observation of its own at the run's commit.
 
+## The verdict on each commit
+
+A replaced run ends `cancelled`, and its commit would read as having no verdict. When a push run
+that ran ends, `push-range-verdict.yml` sets its verdict on every commit of its range as a commit
+status of one context (`STATUS_CONTEXT`, `publish_statuses`): the head's says the run is its own,
+every other commit's names the run and the head that judged it in its place, and how many commits
+that run judged. The status is written from the derivation above at the moment the run ends, so a
+reader of one commit (`gh api repos/<repo>/commits/<sha>/status`) is told by which run, and whether
+inherited, without reading the run list. A run cancelled after it ran gives `error`: it judged
+nothing to its end. The statuses are the derivation published, not a second source: a reader that
+doubts one reads the ranges again.
+
 ## Finding the culprit (TAP's culprit finding)
 
 For a unit red in the newest run that judged it, the search reads the push runs back to the
@@ -54,6 +66,9 @@ whose `debt` is its repay item; the search does not run for it.
         range, its conclusion and its red units; JSON lines with --json
     hosted_ranges.py --repo <owner/name> --range <run id>
         the range of one run, one line (`ci.yml`'s nightly-verdict job prints its own)
+    hosted_ranges.py --repo <owner/name> --publish <run id> [--apply]
+        the verdict of an ended run set on each commit of its range as a commit status
+        (`STATUS_CONTEXT`); without --apply it prints the statuses it would set
     hosted_ranges.py --repo <owner/name> --culprits [--unit <id>] [--since YYYY-MM-DD] [--apply]
         for each unit red in the newest run (or the one named): its span, the candidates by
         digest, and the culprit or the next commit to judge, one JSON line each; with --apply the
@@ -126,6 +141,13 @@ PAGE_SIZES = (100, 50, 25)
 WIDER_PAGE_ATTEMPTS = 2
 #: The exit status of a reading some of whose reads still failed after the retries.
 PARTIAL = 3
+#: The context of the commit status a push run's verdict is set on each commit of its range with.
+STATUS_CONTEXT = "ci.yml push range"
+#: A run's conclusion, as the state of the statuses of its range; a conclusion not here sets none.
+STATUS_STATE = {"success": "success", "failure": "failure", "timed_out": "failure",
+                "startup_failure": "failure", "cancelled": "error"}
+#: The longest description a commit status takes (docs.github.com, "Create a commit status").
+STATUS_DESCRIPTION_MAX = 140
 
 
 class Range(NamedTuple):
@@ -337,6 +359,34 @@ def range_line(rng: Range, commits: list[str]) -> str:
     if rng.unread:
         line += f" (unless one of these that could not be read ran: {'; '.join(rng.unread)})"
     return line
+
+
+class Status(NamedTuple):
+    """A commit status to set: on `commit`, `state` with `description`."""
+    commit: str
+    state: str
+    description: str
+
+
+def publish_statuses(rng: Range, commits: list[str]) -> list[Status]:
+    """The commit statuses that set an ended run's verdict on each commit of its range (`commits`,
+    newest first; its head alone when it has no base). None while the run is in flight, and none
+    for a conclusion `STATUS_STATE` does not map: the run has no verdict to set."""
+    run = rng.run
+    state = STATUS_STATE.get(str(run.get("conclusion")))
+    if run.get("status") in IN_FLIGHT or state is None:
+        return []
+    head = run["head_sha"]
+    judged = commits or [head]
+    out = []
+    for commit in judged:
+        if commit == head:
+            text = f"run {run['id']}, its own push run: {run['conclusion']}"
+        else:
+            text = (f"run {run['id']} at {head[:12]} judged it with {len(judged) - 1} other(s), its own "
+                    f"replaced: {run['conclusion']}")
+        out.append(Status(commit, state, text[:STATUS_DESCRIPTION_MAX]))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -560,9 +610,10 @@ def cmd_list(repo: str, since: dt.date, as_json: bool) -> int:
     return PARTIAL if unread else 0
 
 
-def cmd_range(repo: str, run_id: int) -> int:
-    """The range of one run: the push runs are read a day at a time back from today until the run
-    and the run that ran before it are both found."""
+def find_range(repo: str, run_id: int) -> tuple[Range, list[str]] | None:
+    """The range of one run and its commits: the push runs are read a day at a time back from today
+    until the run and the run that ran before it are both found; None when they are not in 14 days,
+    or when the run did not run (it was replaced)."""
     day = dt.datetime.now(dt.timezone.utc).date()
     counted: dict[int, tuple[dict, int | None]] = {}
     for _ in range(14):
@@ -570,12 +621,51 @@ def cmd_range(repo: str, run_id: int) -> int:
             counted[int(run["id"])] = (run, job_count(repo, run))
         for rng in ranges([counted[int(run["id"])] for run in newest_first([r for r, _ in counted.values()])]):
             if int(rng.run["id"]) == run_id and rng.base is not None:
-                commits = first_parents(rng.base["head_sha"], rng.run["head_sha"])
-                print(range_line(rng, commits))
-                return 0
+                return rng, first_parents(rng.base["head_sha"], rng.run["head_sha"])
         day -= dt.timedelta(days=1)
-    print(f"hosted-ranges: run {run_id} and the run before it were not found in 14 days of push runs")
-    return 1
+    return None
+
+
+def cmd_range(repo: str, run_id: int) -> int:
+    """The range of one run, one line."""
+    found = find_range(repo, run_id)
+    if found is None:
+        print(f"hosted-ranges: run {run_id} and the run before it that ran were not found in 14 days of push runs")
+        return 1
+    print(range_line(*found))
+    return 0
+
+
+def cmd_publish(repo: str, run_id: int, apply: bool) -> int:
+    """Set an ended run's verdict on each commit of its range (`publish_statuses`); a dry run
+    prints the statuses. Exit 0, or 1 when the range was not found or a status was refused."""
+    found = find_range(repo, run_id)
+    if found is None:
+        print(f"hosted-ranges: run {run_id} and the run before it that ran were not found in 14 days of push "
+              "runs, or the run was replaced: no status set")
+        return 1
+    rng, commits = found
+    print(range_line(rng, commits))
+    statuses = publish_statuses(rng, commits)
+    if not statuses:
+        print(f"hosted-ranges: run {run_id} has no verdict to set ({rng.run.get('status')}, "
+              f"{rng.run.get('conclusion')})")
+        return 0
+    target = str(rng.run.get("html_url", ""))
+    refused = 0
+    for status in statuses:
+        if not apply:
+            print(f"would set {status.state} on {status.commit[:12]}: {status.description}")
+            continue
+        try:
+            gh("api", "-X", "POST", f"repos/{repo}/statuses/{status.commit}", "-f", f"state={status.state}",
+               "-f", f"context={STATUS_CONTEXT}", "-f", f"description={status.description}",
+               "-f", f"target_url={target}")
+            print(f"set {status.state} on {status.commit[:12]}: {status.description}")
+        except (subprocess.CalledProcessError, Unread) as err:
+            refused += 1
+            print(f"hosted-ranges: the status of {status.commit[:12]} was not set: {err}")
+    return 1 if refused else 0
 
 
 def quarantined(unit: str, head: str, digest_of: Callable[[str], str | None]) -> dict | None:
@@ -868,6 +958,25 @@ def selftest() -> int:
           and [m["unread"] for m in missed] == ["the jobs of run 7 at g", "the jobs of run 11 at d"], (history, missed))
     check("the runs read still bound the span", red_span("L", history, set()) == Span("L", "d", "i", "i"),
           red_span("L", history, set()))
+    # Red if a replaced commit is left with no status, the head is told it was replaced, a run in
+    # flight or with no verdict sets one, or a cancelled run that ran is read as a pass.
+    ended = Range(run(9, "c", "failure"), run(7, "a"))
+    sets = publish_statuses(ended, ["c", "b"])
+    check("an ended run sets its verdict on each commit of its range, the replaced named so",
+          [(s.commit, s.state) for s in sets] == [("c", "failure"), ("b", "failure")]
+          and "its own push run" in sets[0].description and "replaced" in sets[1].description
+          and "run 9 at c" in sets[1].description and "1 other(s)" in sets[1].description, sets)
+    check("a run with no base sets its head alone",
+          [s.commit for s in publish_statuses(Range(run(4, "d", "success"), None), [])] == ["d"])
+    check("a run in flight sets nothing",
+          publish_statuses(Range(run(9, "c", None, "in_progress"), run(7, "a")), ["c"]) == [])
+    check("a run cancelled after it ran sets error, never a pass",
+          {s.state for s in publish_statuses(Range(run(5, "e", "cancelled"), run(4, "d")), ["e"])} == {"error"})
+    check("a conclusion with no verdict sets nothing",
+          publish_statuses(Range(run(5, "e", "neutral"), run(4, "d")), ["e"]) == [])
+    long = publish_statuses(Range(run(10**12, "f" * 40, "success"), run(1, "a")), ["e" * 40])
+    check("a description fits a commit status",
+          all(len(s.description) <= STATUS_DESCRIPTION_MAX for s in long), long)
     print(f"hosted-ranges selftest: {total - failed}/{total} arm(s) pass")
     return 1 if failed else 0
 
@@ -876,6 +985,7 @@ def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
     repo, since, as_json, run_id, culprits, only, apply = None, None, False, None, False, None, False
+    publish = None
     it = iter(argv)
     try:
         for key in it:
@@ -889,6 +999,8 @@ def main(argv: list[str]) -> int:
                 run_id = int(next(it))
             elif key == "--culprits":
                 culprits = True
+            elif key == "--publish":
+                publish = int(next(it))
             elif key == "--unit":
                 only = next(it)
             elif key == "--apply":
@@ -898,13 +1010,16 @@ def main(argv: list[str]) -> int:
     except (StopIteration, ValueError):
         print(__doc__, file=sys.stderr)
         return 2
-    if not repo or (run_id is not None and culprits) or ((only or apply) and not culprits):
+    modes = sum((run_id is not None, culprits, publish is not None))
+    if not repo or modes > 1 or (only and not culprits) or (apply and not (culprits or publish is not None)):
         print(__doc__, file=sys.stderr)
         return 2
     since = since or dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=DAYS)
     try:
         if run_id is not None:
             return cmd_range(repo, run_id)
+        if publish is not None:
+            return cmd_publish(repo, publish, apply)
         if culprits:
             return cmd_culprits(repo, since, only, apply)
         return cmd_list(repo, since, as_json)
