@@ -17320,13 +17320,14 @@ layer_c4_preset_matrix() {
         preset-cortex-m0-minimal
     )
     local p
+    _c4_build() {
+        (cd crates && cargo build -p wz --no-default-features --features "$1" --quiet)
+    }
+    _runci_legs_open C4 || return 1
     for p in "${presets[@]}"; do
-        if ! (cd crates && cargo build -p wz --no-default-features --features "$p" --quiet); then
-            echo "  C4 FAIL: wz preset $p did not build"
-            return 1
-        fi
-        echo "  C4 wz $p OK"
+        _runci_leg "$p" -- _c4_build "$p"
     done
+    _runci_legs_close
 }
 
 # ─── consumer-plane subset SSOT (R311fp) ────────────────────────────
@@ -17454,15 +17455,15 @@ _wz_consumer_plane_subsets() {
 # handshake-only (empty extras) is now build-guarded at the facade too.
 layer_c4b_facade_subset_matrix() {
     local base="runtime-tokio,transport-unicast,transport-link-tcp,transport-keepalive,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-literal,keyexpr-canon"
-    local name extra feats
+    local name extra
+    _c4b_build() {
+        (cd crates && cargo build -p wz --no-default-features --features "$1" --quiet)
+    }
+    _runci_legs_open C4b || return 1
     while IFS=$'\t' read -r name extra; do
-        feats="$base${extra:+,$extra}"
-        if ! (cd crates && cargo build -p wz --no-default-features --features "$feats" --quiet); then
-            echo "  C4b FAIL: wz facade subset $name did not build"
-            return 1
-        fi
-        echo "  C4b wz subset $name OK"
+        _runci_leg "$name" -- _c4b_build "$base${extra:+,$extra}"
     done < <(_wz_consumer_plane_subsets)
+    _runci_legs_close
 }
 
 # ─── wz-runtime-tokio coherent-subset wrapper ───────────────────────
