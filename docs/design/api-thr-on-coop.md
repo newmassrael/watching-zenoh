@@ -115,30 +115,18 @@ the copy where it is one slice.
 
 ## 6. Measurements for the main session
 
-From the repository root, through `bx` on the host of section 1, alone.
+From the repository root, through `bx` on the host of section 1; M-A1 and M-A3 hold the machine alone.
 
 - **M-A1, where each arm's CPU goes, by program, library and function** (as M2 of the fan-out lane):
-
-  ```
-  R=target/ap-matrix/apithr-a1/$(date -u +%Y%m%dT%H%M%SZ) && \
-  python3 -I scripts/host-bench/ap_matrix.py run --cells 'api/thr/p2p/8' --reps 1 --run $R/build && \
-  perf record -g -a -o $R/p2p8.data -- python3 -I scripts/host-bench/ap_matrix.py run \
-      --cells 'api/thr/p2p/8' --reps 3 --bin-dir $R/build/bin --run $R/prof && \
-  perf report --no-children -g none --sort comm,dso,sym --percent-limit 0.3 --stdio -i $R/p2p8.data
-  ```
-
-  Decides A2, A3 and A4 by the rows of `z_sub_thr_W` and `z_pub_thr_W` and their threads, against
-  `z_*_U`'s. On the base and again on S1's tip.
-- **M-A2, the calls a message of each publisher** (decides A1): with `B=$R/build/bin` of M-A1's build,
-  for each arm `a` in `U W`:
-
-  ```
-  taskset -c 8-11 $B/z_sub_thr_$a -s 1000000 -n 100000 -m peer -l tcp/127.0.0.1:17447 \
-      --no-multicast-scouting >$R/sub_$a.txt 2>&1 & s=$!; sleep 2
-  timeout -s INT 6 strace -f -c -o $R/pub_$a.strace taskset -c 4-7 $B/z_pub_thr_$a 8 -t -n 100000 \
-      -m peer -e tcp/127.0.0.1:17447 --no-multicast-scouting >$R/pub_$a.txt 2>&1
-  kill -INT $s; wait $s; cat $R/pub_$a.strace $R/pub_$a.txt
-  ```
+  `bx --command apithr-a1`. The programs are built once and `api/thr/p2p/8` is run again under
+  `perf record -a`, and the report is sorted by program, library and symbol. Decides A2, A3 and A4 by
+  the rows of `z_sub_thr_W` and `z_pub_thr_W` and their threads, against `z_*_U`'s. On the base and
+  again on S1's tip.
+- **M-A2, the calls a message of each publisher** (decides A1): `bx --command apithr-a2`. For each arm
+  the subscriber is started in the background, the publisher runs 6 s under `strace -f -c`, and the
+  command prints the call table beside both programs' printed rounds. The subscriber is a background
+  child of a shell without job control, which ignores SIGINT, so it is stopped with SIGTERM and
+  `timeout -k` bounds it; stopped with SIGINT, it held a run until the build machine ended it.
 
   A1 holds if W's `sendto` (or `write`) calls are about its puts (the sum of its printed rounds), and U's
   a small fraction of its own. `strace` slows both arms; the ratio of calls to puts is what is read.
