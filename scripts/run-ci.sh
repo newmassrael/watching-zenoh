@@ -16998,7 +16998,7 @@ layer_c1st_abi_stamp() {
 # Each ready platform's `bundle_from_sdk` is read from its SDK (`--sdk-bundle-check`).
 layer_c1sp_cross_platforms() {
     command -v python3 >/dev/null 2>&1 || { echo "  C1sp FAIL: python3 is absent"; return 1; }
-    local ready required id work rc=0
+    local ready required id work
     ready="$(python3 scripts/lib/wz_package.py --ready)" || return 1
     required="$(python3 scripts/lib/wz_package.py --required-platforms)" || return 1
     for id in $required; do
@@ -17006,58 +17006,79 @@ layer_c1sp_cross_platforms() {
             echo "  C1sp NOTE: platform $id states a green lane; its toolchain is not provisioned here, so it was not run"
         fi
     done
-    [ -z "$ready" ] && { echo "  C1sp: no cross platform is provisioned on this machine"; return "$rc"; }
+    [ -z "$ready" ] && { echo "  C1sp: no cross platform is provisioned on this machine"; return 0; }
     # What each platform is asked for is the entry's own plan (`--lane-plan`): the artifacts its
     # operating system supports that need no declaration, packaged twice with the same manifest bytes,
     # and every registered node (a node artifact is made from one declaration, so each is a package of
     # its own), each verified and the first also packaged twice. A platform is never asked for what the
     # entry refuses it by name.
-    local arts nodes node first plan_line
-    for id in $ready; do
+    local arts nodes node first
+    _c1sp_workdir() {
+        work="$(_runci_lane_mktemp -d)"
+    }
+    _c1sp_plan() {
+        local plan_line
         arts=() nodes=()
         while IFS= read -r plan_line; do
             case "$plan_line" in
                 "artifact "*) arts+=(--artifact "${plan_line#artifact }") ;;
                 "node "*) nodes+=("${plan_line#node }") ;;
             esac
-        done < <(python3 scripts/lib/wz_package.py --lane-plan "$id") || return 1
-        work="$(mktemp -d)" || return 1
-        if python3 scripts/lib/wz_package.py --platform "$id" "${arts[@]}" --out "$work/a" \
-            && python3 scripts/lib/wz_package.py --platform "$id" "${arts[@]}" --out "$work/b" \
+        done < <(python3 scripts/lib/wz_package.py --lane-plan "$1")
+    }
+    # The platform's artifacts packaged twice with the same manifest bytes, the first verified.
+    _c1sp_package() {
+        local id="$1" work="$2"
+        shift 2
+        if python3 scripts/lib/wz_package.py --platform "$id" "$@" --out "$work/a" \
+            && python3 scripts/lib/wz_package.py --platform "$id" "$@" --out "$work/b" \
             && cmp "$work/a/wz-target-manifest.json" "$work/b/wz-target-manifest.json" \
             && python3 scripts/lib/wz_package.py --verify "$work/a"; then
             echo "  C1sp OK: $id (${#nodes[@]} node(s) to follow)"
         else
             echo "  C1sp FAIL: $id did not package, reproduce or verify"
-            rc=1
+            return 1
         fi
+    }
+    _c1sp_sdk_bundle() {
+        python3 scripts/lib/wz_package.py --sdk-bundle-check "$1" || {
+            echo "  C1sp FAIL: $1 bundles a library its SDK does not provide as declared"
+            return 1
+        }
+    }
+    # One node of the platform packaged and verified; the first one also packaged twice.
+    _c1sp_node() {
+        local id="$1" work="$2" node="$3" first="$4"
+        if python3 scripts/lib/wz_package.py --platform "$id" --artifact declared-node --node "$node" \
+            --out "$work/n-$node" \
+            && python3 scripts/lib/wz_package.py --verify "$work/n-$node" \
+            && { [ "$first" -eq 0 ] || {
+                python3 scripts/lib/wz_package.py --platform "$id" --artifact declared-node \
+                    --node "$node" --out "$work/n2-$node" \
+                    && cmp "$work/n-$node/wz-target-manifest.json" "$work/n2-$node/wz-target-manifest.json"
+            }; }; then
+            echo "  C1sp OK: $id node $node"
+        else
+            echo "  C1sp FAIL: $id node $node did not package, reproduce or verify"
+            return 1
+        fi
+    }
+    _runci_legs_open C1sp || return 1
+    for id in $ready; do
+        _runci_leg "workdir.$id" -- _c1sp_workdir
+        _runci_leg "plan.$id" -- _c1sp_plan "$id"
+        _runci_leg "package.$id" --after "workdir.$id,plan.$id" -- _c1sp_package "$id" "$work" "${arts[@]}"
         # What the row bundles from its SDK (T5) is read from the SDK here, whether or not an artifact
         # needs it today: each library is found by the platform's linker, is the library it names and
         # needs only what the row assumes or bundles.
-        if ! python3 scripts/lib/wz_package.py --sdk-bundle-check "$id"; then
-            echo "  C1sp FAIL: $id bundles a library its SDK does not provide as declared"
-            rc=1
-        fi
+        _runci_leg "sdk-bundle.$id" -- _c1sp_sdk_bundle "$id"
         first=1
         for node in "${nodes[@]}"; do
-            if python3 scripts/lib/wz_package.py --platform "$id" --artifact declared-node --node "$node" \
-                --out "$work/n-$node" \
-                && python3 scripts/lib/wz_package.py --verify "$work/n-$node" \
-                && { [ "$first" -eq 0 ] || {
-                    python3 scripts/lib/wz_package.py --platform "$id" --artifact declared-node \
-                        --node "$node" --out "$work/n2-$node" \
-                        && cmp "$work/n-$node/wz-target-manifest.json" "$work/n2-$node/wz-target-manifest.json"
-                }; }; then
-                echo "  C1sp OK: $id node $node"
-            else
-                echo "  C1sp FAIL: $id node $node did not package, reproduce or verify"
-                rc=1
-            fi
+            _runci_leg "node.$id.$node" --after "workdir.$id,plan.$id" -- _c1sp_node "$id" "$work" "$node" "$first"
             first=0
         done
-        rm -rf "$work"
     done
-    return "$rc"
+    _runci_legs_close
 }
 
 # R311y612 (§5.11) — wz-capture at `--no-default-features`, which NO lane had.
