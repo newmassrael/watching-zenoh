@@ -44,8 +44,11 @@ every crate and checked every crate's dependencies again, ten times over; dealt 
 dependencies are checked in the one shard (or the few, for a crate heavier than a shard's share)
 that documents it. A crate weighs its configurations at its measured seconds per configuration
 (`c1bzr_crate_weights.tsv`, refreshed from a run's own `C1bzr: <crate>, <n> configuration(s),
-<s>s` lines with `weights`); the crates are dealt heaviest first to the least loaded shard, and a
-crate heavier than a shard's share is cut into contiguous runs of its configurations. Every shard
+<s>s` lines with `weights`); the crates are laid end to end heaviest first and the line is cut into
+equal lengths, one per shard, so a crate is split only where a cut falls through it and no shard
+carries more than its share and one configuration. Dealt whole, heaviest first to the least
+loaded shard, the last crates of the deal left shards a crate's weight apart, and the heaviest
+shard of a sixteen-shard night was cancelled at the limit. Every shard
 computes the same deal from the same tree, so the shards are a partition whatever the weights say:
 they decide the balance, never which configurations are measured. A shard can judge the rising
 direction alone. Only the union of every shard can judge the falling one, so each shard writes
@@ -209,11 +212,14 @@ def read_weights(text: str) -> dict[str, float]:
 def deal(crates: list[str], shards: int, rates: dict[str, float]) -> list[int]:
     """The shard of each configuration, given the crate of each in the workspace's fixed order.
 
-    A crate's configurations go to one shard together, or, for a crate heavier than a shard's
-    share, to a few shards in contiguous runs; the pieces are dealt heaviest first to the least
-    loaded shard, ties by crate name and then by shard number. A crate with no rate weighs the
-    median rate, and no crate weighs under a second per configuration. The result depends on
-    the list and the rates alone."""
+    The crates are laid end to end, heaviest first (ties by name), each its configurations in
+    their order, and the line is cut into `shards` equal lengths: a configuration goes to the
+    shard its middle falls in. A crate's configurations stay together but where a cut falls
+    through them, so a shard's dependencies are checked for few crates, and no shard carries
+    more than its share and one configuration (half of one at either cut). A crate with no rate weighs the median
+    rate, and no crate weighs under a second per configuration. The arithmetic is in whole
+    milliseconds, so the port computes the same deal; the result depends on the list and the
+    rates alone."""
     if shards < 1:
         raise ValueError("a deal needs at least one shard")
     known = sorted(rates.values())
@@ -221,24 +227,16 @@ def deal(crates: list[str], shards: int, rates: dict[str, float]) -> list[int]:
     members: dict[str, list[int]] = {}
     for index, crate in enumerate(crates):
         members.setdefault(crate, []).append(index)
-    # A floor of a second: no `cargo doc` is free, and weightless pieces would all land on one shard.
-    rate = {crate: max(rates.get(crate, median), 1.0) for crate in members}
+    # A floor of a second: no `cargo doc` is free, and a weightless crate would sit on no length.
+    rate = {crate: int(max(rates.get(crate, median), 1.0) * 1000 + 0.5) for crate in members}
     whole = sum(len(indices) * rate[crate] for crate, indices in members.items())
-    share = whole / shards if whole else 1.0
-    pieces: list[tuple[float, str, int, list[int]]] = []
-    for crate, indices in members.items():
-        weight = len(indices) * rate[crate]
-        cut = max(1, min(len(indices), shards, -(-int(weight * 1000) // max(int(share * 1000), 1))))
-        for part in range(cut):
-            run = indices[part * len(indices) // cut : (part + 1) * len(indices) // cut]
-            pieces.append((len(run) * rate[crate], crate, part, run))
-    loads = [0.0] * shards
     owner = [0] * len(crates)
-    for weight, crate, part, run in sorted(pieces, key=lambda p: (-p[0], p[1], p[2])):
-        target = min(range(shards), key=lambda s: (loads[s], s))
-        loads[target] += weight
-        for index in run:
-            owner[index] = target
+    laid = 0
+    for crate in sorted(members, key=lambda c: (-len(members[c]) * rate[c], c)):
+        for index in members[crate]:
+            # The middle `laid + rate / 2` over the share `whole / shards`, kept whole by doubling.
+            owner[index] = min(shards - 1, (2 * laid + rate[crate]) * shards // (2 * whole))
+            laid += rate[crate]
     return owner
 
 
@@ -371,15 +369,23 @@ def measure(args: argparse.Namespace) -> int:
     mine = 0
     # Per crate: configurations measured and seconds spent, printed so a shard's clock is legible.
     spent: dict[str, list[float]] = {}
-    for index, (crate, label, arguments) in enumerate(listed):
-        if owner[index] != args.shard or (only is not None and crate not in only):
-            continue
-        mine += 1
-        start = time.monotonic()
-        measured.add(crate, label, document(crate, arguments))
-        tally = spent.setdefault(crate, [0, 0.0])
-        tally[0] += 1
-        tally[1] += time.monotonic() - start
+    # The same clock a configuration at a time, beside the findings: a shard cancelled at its
+    # limit prints no per-crate line, and without these its crates would keep their old rates in
+    # `weights` run after run, the very crates that made it slow. The job prints this file when
+    # the findings are absent, in the line `weights` reads.
+    with Path(args.out).with_suffix(".clock").open("w", encoding="utf-8") as clock:
+        for index, (crate, label, arguments) in enumerate(listed):
+            if owner[index] != args.shard or (only is not None and crate not in only):
+                continue
+            mine += 1
+            start = time.monotonic()
+            measured.add(crate, label, document(crate, arguments))
+            took = time.monotonic() - start
+            tally = spent.setdefault(crate, [0, 0.0])
+            tally[0] += 1
+            tally[1] += took
+            clock.write(f"  C1bzr: {crate}, 1 configuration(s), {took:.0f}s\n")
+            clock.flush()
     for crate, (count, seconds) in spent.items():
         print(f"  C1bzr: {crate}, {count} configuration(s), {seconds:.0f}s")
     print(f"  C1bzr: shard {args.shard} of {args.shards}: {mine} of {len(listed)} configuration(s)")
@@ -516,15 +522,22 @@ def selftest() -> int:
         assert refusals(after[1:], Path(scratch)) == []
         assert refusals([(NOWHERE, NOWHERE, "error: x")], Path(scratch)) == []
 
-    # The deal: whole crates to one shard, a heavy crate in contiguous runs, every index dealt once.
-    assert deal(["a"] * 4 + ["b"] * 4 + ["c"] * 2, 2, {"a": 1, "b": 1, "c": 1}) == [0] * 4 + [1] * 4 + [0] * 2
-    assert deal(["h"] * 6 + ["l"] * 2, 2, {"h": 1, "l": 1}) == [0, 0, 0, 1, 1, 1, 0, 0]
+    # The deal: the crates laid heaviest first and cut into equal lengths, a crate in contiguous
+    # runs, every index dealt once, no shard past its share by more than one configuration.
+    assert deal(["a"] * 4 + ["b"] * 4 + ["c"] * 2, 2, {"a": 1, "b": 1, "c": 1}) == [0] * 5 + [1] * 5
+    assert deal(["h"] * 6 + ["l"] * 2, 2, {"h": 1, "l": 1}) == [0] * 4 + [1] * 4
     assert deal(["x", "y"], 2, {}) == [0, 1]
     assert deal(["z"] * 4 + ["w"] * 4, 2, {"z": 0, "w": 0}) == [1] * 4 + [0] * 4
-    assert deal(["a"], 3, {"a": 5}) == [0]
+    # One configuration's middle is the middle of the line.
+    assert deal(["a"], 3, {"a": 5}) == [1]
     mixed = ["p"] * 30 + ["q"] * 7 + ["r"] * 2 + ["s"] * 11
-    owner = deal(mixed, 4, {"p": 9, "q": 2, "r": 40, "s": 3})
-    assert owner == deal(mixed, 4, {"p": 9, "q": 2, "r": 40, "s": 3}) and set(owner) <= set(range(4)), owner
+    weights = {"p": 9, "q": 2, "r": 40, "s": 3}
+    owner = deal(mixed, 4, weights)
+    assert owner == deal(mixed, 4, weights) and set(owner) <= set(range(4)), owner
+    # `p` heaviest, cut twice; `r` across the last cut; `s` and `q` whole on the last shard.
+    assert owner == [0] * 11 + [1] * 11 + [2] * 8 + [3] * 7 + [2, 3] + [3] * 11, owner
+    loads = [sum(weights[c] for c, s in zip(mixed, owner) if s == shard) for shard in range(4)]
+    assert max(loads) <= sum(weights[c] for c in mixed) / 4 + max(weights.values()), loads
     for crate in "pqrs":
         runs = [owner[i] for i, c in enumerate(mixed) if c == crate]
         blocks = [shard for i, shard in enumerate(runs) if i == 0 or runs[i - 1] != shard]
