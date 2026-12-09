@@ -1,6 +1,7 @@
 # Test fixtures: a test provides what it needs, and the lanes use the same door
 
-Status: steps A to D are in place for the zenoh-pico oracle and the zenohd routers. Step E (choosing
+Status: steps A to D are in place for the zenoh-pico oracle and the zenohd routers, the
+shared-memory variant included. Step E (choosing
 less than a lane) is a design, below, with nothing of it built yet.
 
 ## The defect
@@ -67,17 +68,13 @@ consequences:
 
 ## What is left, in order
 
-1. **The shared-memory router in the Rust tests.** `zenohd_shm_binary` and
-   `zenoh_shm_example_binary` return `None`, and 36 call sites skip, unless
-   `WZ_ZENOHD_SHM_REQUIRE` is set. The fixture `zenohd-shm` is declared. The resolvers should
-   ask for it and return a path, and the call sites should lose their skip.
-2. **zenoh-c** as a fixture of the fixture store, keyed by its pinned release and checksum. This
+1. **zenoh-c** as a fixture of the fixture store, keyed by its pinned release and checksum. This
    removes the C1cc and C1cd declines.
-3. **Binaries cargo builds** (wz-ap-demo with a lane's feature set, the e2e helpers). These are a
+2. **Binaries cargo builds** (wz-ap-demo with a lane's feature set, the e2e helpers). These are a
    fixture kind of their own: the recipe is a cargo build of the crate with the lane's feature set, and the key
    is cargo's own fingerprint, so the store is cargo's target directory. The helper runs the build
    itself, as `built_fixture.rs` does, instead of naming the command in a panic.
-4. **Decline classes.** Every `_runci_skip` and `_*_unavailable` gets one of two classes:
+3. **Decline classes.** Every `_runci_skip` and `_*_unavailable` gets one of two classes:
    - environment: hardware, a kernel module, a privilege, a host tool of the machine;
    - unprovisioned: something the tree can build.
 
