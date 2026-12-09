@@ -25679,29 +25679,34 @@ layer_e11_apfull_advanced_pubsub_pico() {
 layer_e12_apfull_adminspace_pico() {
     # The probe decodes the ONE leg pico cannot: the metrics document outgrew
     # pico's reassembly bound once it carried the node registry (R2844).
-    (cd crates && cargo build -p wz-ap-demo --no-default-features \
-        --features preset-ap-full --quiet \
-        && cargo build -p wz-e2e-admin-probe --quiet) || return 1
+    _e12_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E12 || return 1
+    _runci_leg demo -- _e12_cargo build -p wz-ap-demo --no-default-features \
+        --features preset-ap-full --quiet
+    _runci_leg admin-probe -- _e12_cargo build -p wz-e2e-admin-probe --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
-        _pico_cli_unavailable "Layer E12" || return 1
-        return 0
+        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E12"
+    else
+        # Named `--exact` one per invocation, like E9 and E11 and for the same reason:
+        # a rename or a silently-dropped test then fails the lane instead of shrinking
+        # it quietly.
+        for leg in \
+            apfull_adminspace_plane_decoded_by_a_real_pico_z_get \
+            apfull_adminspace_read_gate_denies_every_leg_to_a_real_pico_z_get \
+            apfull_adminspace_write_applied_and_observed_by_a_real_pico \
+            apfull_adminspace_write_gate_refuses_an_unpermitted_pico_put \
+            apfull_router_hat_linkstate_decoded_by_a_real_pico_z_get \
+            apfull_storage_host_hotreload_state_flip_seen_by_a_real_pico; do
+            wz_test_args wz-integration-tests apfull_adminspace_pico_interop
+            _runci_leg "adminspace.$leg" --after demo,admin-probe -- _runci_guarded_test "E12 adminspace $leg" \
+                cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+                --exact "${WZ_TEST_PREFIX}$leg"
+        done
     fi
-    # Named `--exact` one per invocation, like E9 and E11 and for the same reason:
-    # a rename or a silently-dropped test then fails the lane instead of shrinking
-    # it quietly.
-    for leg in \
-        apfull_adminspace_plane_decoded_by_a_real_pico_z_get \
-        apfull_adminspace_read_gate_denies_every_leg_to_a_real_pico_z_get \
-        apfull_adminspace_write_applied_and_observed_by_a_real_pico \
-        apfull_adminspace_write_gate_refuses_an_unpermitted_pico_put \
-        apfull_router_hat_linkstate_decoded_by_a_real_pico_z_get \
-        apfull_storage_host_hotreload_state_flip_seen_by_a_real_pico; do
-        wz_test_args wz-integration-tests apfull_adminspace_pico_interop
-        _runci_guarded_test "E12 adminspace $leg" \
-            cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" || return 1
-    done
+    _runci_legs_close
 }
 
 # ─── Layer E13 — AP-full STORAGE plane against a real zenoh-pico ───────
