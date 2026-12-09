@@ -97,10 +97,6 @@ rows of `nondefault-tests-gate.sh`, and the configurations the `allfeat_clippy_p
                                             shapes are expected to take, by workspace (TIME lines)
     preflight_shapes.py units [--lanes L,M] the plan of [checks.preflight] (JSON Lines, bx reads it)
     preflight_shapes.py check [--lanes L,M] the plan; exit 1 while a lane is PARTIAL or UNDERIVED
-    preflight_shapes.py run-shape --cwd D [--env K=V]... -- cargo ...
-                                            one unit: build one shape, print PASS, or FAIL with its
-                                            first error lines; exit 0, 1, or 3 when the machine has
-                                            no standard library for the shape's target
     preflight_shapes.py report --units U --results R
                                             one line a shape from bx's results, a failure first
     preflight_shapes.py record --results R --history H
@@ -108,9 +104,11 @@ rows of `nondefault-tests-gate.sh`, and the configurations the `allfeat_clippy_p
                                             machine-local history `plan --history` reads
     preflight_shapes.py --selftest
 
+A unit runs `scripts/lib/shape_runner.py` (one shape: PASS, or FAIL with its first error lines),
+a program of its own so that the blob in every shape's key is the run's and not this reader's.
+
 Exit: 0 done; 1 a shape failed, or (check) a lane is not derived; 2 usage, or no plan could be made;
-3 (run-shape) the machine cannot build the shape's target, (report) no shape failed and one was not
-measured.
+3 (report) no shape failed and one was not measured.
 """
 
 from __future__ import annotations
@@ -136,19 +134,18 @@ from typing import Callable, Iterable, Protocol
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import runci_plan  # noqa: E402  (a sibling: the dispatch table, read one way)
+import shape_runner  # noqa: E402  (the run a unit makes)
+from shape_runner import HOST, NO_TARGET, ROOT, SAY  # noqa: E402
 import plan_store  # noqa: E402
 import row_table  # noqa: E402
 
 RUNCI = "scripts/run-ci.sh"
-#: The file whose ERE names the lines of a build log that carry an error: one statement of it.
-BUILD_EVIDENCE = "scripts/lib/build-evidence.sh"
 #: The file that states how `wz_test_args` finds a test file's target.
 TEST_TARGET = "scripts/lib/test_target.sh"
 #: The names a lane's text gives the repository root: they hold the root whatever the text binds.
 ROOT_NAMES = frozenset({"repo_root", "REPO_ROOT", "ROOT", "REPO", "root", "repo", "_wz_tt_root"})
-#: What stands for the root in a value, and for the machine's host triple until a unit runs.
-ROOT = "@ROOT@"
-HOST = "{host}"
+#: The program a unit runs (`shape_runner.py`), whose blob is in every shape's key.
+RUNNER = "scripts/lib/shape_runner.py"
 #: Functions of the dispatch script whose output is a fact of the machine a unit runs on, not of
 #: the text. A plan is refused while the script no longer defines one of them.
 MACHINE_FUNCTIONS = {"rust_host_triple": HOST}
@@ -183,16 +180,8 @@ UNKNOWN_WORD = "@UNKNOWN@"
 MAX_ITERATIONS = 128
 #: How deep a function call is followed.
 MAX_DEPTH = 8
-#: The exit status of a unit whose machine has no standard library for its target: bx reads it as
-#: `unmeasured_status`, no verdict, and tries the unit on another machine.
-NO_TARGET = 3
 #: The exit of `report` when no shape failed and one was not measured (2 is a usage error's).
 UNMEASURED_EXIT = 3
-#: What a failed shape prints: its first error lines, then its tail.
-FIRST_LINES = 16
-TAIL_LINES = 30
-#: The prefix of every line a unit prints, so a reader of bx's output finds them.
-SAY = "preflight:"
 #: bx's grammar for a unit's name and for each of its `exclusive` keys: `is_unit_name` of bx's
 #: crates/bx-fleet/src/declaration.rs (release 39e27728), which `check_unit` of its plan-line
 #: reader (crates/bx-fleet/src/checks.rs) applies to both. A line that breaks it is not a refused
@@ -2825,7 +2814,7 @@ def bx_name_problems(units_: Iterable[dict]) -> list[str]:
 
 
 def unit(shape: Shape, workspace: str) -> dict:
-    argv = ["python3", "scripts/lib/preflight_shapes.py", "run-shape", "--cwd", shape.cwd or "."]
+    argv = ["python3", RUNNER, "--cwd", shape.cwd or "."]
     for e in shape.env:
         argv += ["--env", e]
     return {"name": shape.name(), "argv": argv + ["--", "cargo", *shape.cargo()],
@@ -3724,81 +3713,6 @@ def spent_lines(plan: Plan) -> list[str]:
 # -- a unit ------------------------------------------------------------------------------------
 
 
-def error_markers(text: str) -> re.Pattern[str]:
-    """`WZ_BUILD_ERROR_MARKERS` of `build-evidence.sh` as a python pattern: one statement of what
-    an error line of a build is."""
-    m = re.search(r"(?m)^WZ_BUILD_ERROR_MARKERS='([^']*)'", text)
-    if m is None:
-        raise ValueError(f"{BUILD_EVIDENCE} states no WZ_BUILD_ERROR_MARKERS")
-    return re.compile(m.group(1).replace("[[:space:]]", r"\s"), re.M)
-
-
-def evidence(output: str, markers: re.Pattern[str]) -> list[str]:
-    """What a failed shape prints: its first error lines with their numbers, then its tail, as
-    `wz_build_evidence` prints a failed build."""
-    lines = output.splitlines()
-    first = [f"{n}:{line}" for n, line in enumerate(lines, 1) if markers.search(line)][:FIRST_LINES]
-    out = (["  -- the first error line(s) of the build, with their line numbers --", *first] if first
-           else ["  -- no line of the build carries an error marker; the tail follows --"])
-    out.append(f"  -- the build's last {TAIL_LINES} line(s) --")
-    return out + lines[-TAIL_LINES:]
-
-
-def bound(root: Path, env: list[str], argv: list[str], host: Callable[[], str]) -> tuple[dict[str, str], list[str]]:
-    """A unit's environment and command as it runs: `ROOT` the checkout it runs in, `HOST` the host
-    of the toolchain there (`host`, asked only when a word names it). Bound where the unit runs and
-    not where it is planned: a fleet machine's checkout is not at the planner's path, and a value a
-    build reads with `include!(env!(..))` must be absolute, since a relative one is read from the
-    source file's directory."""
-    def word(w: str) -> str:
-        w = w.replace(ROOT, str(root))
-        return w.replace(HOST, host()) if HOST in w else w
-
-    return dict(e.split("=", 1) for e in (word(w) for w in env)), [word(w) for w in argv]
-
-
-def run_shape(root: Path, cwd: str, env: list[str], argv: list[str]) -> int:
-    """One unit: build the shape, say PASS or FAIL; NO_TARGET when the machine has no standard
-    library for its target."""
-    where = root / cwd
-    host: str | None = None
-
-    def host_of() -> str:
-        nonlocal host
-        if host is None:
-            done = subprocess.run(["rustc", "-vV"], cwd=where, capture_output=True, text=True, check=False)
-            m = re.search(r"(?m)^host: (\S+)", done.stdout)
-            if m is None:
-                raise RuntimeError(f"rustc -vV named no host: {done.stderr.strip()}")
-            host = m.group(1)
-        return host
-
-    env_words, argv = bound(root, env, argv, host_of)
-    shown_cmd = f"cd {cwd} && " + (" ".join(f"{k}={shlex.quote(v)}" for k, v in env_words.items()) + " "
-                                   if env_words else "") + shlex.join(argv)
-    if "--target" in argv:
-        target = argv[argv.index("--target") + 1]
-        if not target.endswith(".json"):
-            done = subprocess.run(["rustc", "--print", "target-libdir", "--target", target], cwd=where,
-                                  capture_output=True, text=True, check=False)
-            libdir = done.stdout.strip()
-            if done.returncode != 0 or not libdir or not Path(libdir).is_dir():
-                print(f"{SAY} NO-TARGET this machine's toolchain has no standard library for {target}: "
-                      f"{shown_cmd}", flush=True)
-                return NO_TARGET
-    started = time.monotonic()
-    done = subprocess.run(argv, cwd=where, env={**os.environ, **env_words}, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True, check=False)
-    secs = round(time.monotonic() - started)
-    if done.returncode == 0:
-        print(f"{SAY} PASS ({secs}s) {shown_cmd}", flush=True)
-        return 0
-    print(f"{SAY} FAIL (exit {done.returncode}, {secs}s) {shown_cmd}", flush=True)
-    markers = error_markers((root / BUILD_EVIDENCE).read_text(encoding="utf-8"))
-    print("\n".join(evidence(done.stdout or "", markers)), flush=True)
-    return 1
-
-
 def report(units_text: str, results_text: str) -> tuple[list[str], int]:
     """One line per shape from a `bx --checks --results` file, and the exit: 1 when a shape failed,
     UNMEASURED_EXIT when none failed and one was not measured."""
@@ -4313,7 +4227,7 @@ def selftest() -> int:
 
     u = unit(clip, workspace_of(tree, clip))
     expect("a unit", u["exclusive"] == ["cargo-target:crates"] and u["unmeasured_status"] == [NO_TARGET]
-           and u["argv"][:6] == ["python3", "scripts/lib/preflight_shapes.py", "run-shape", "--cwd", "crates", "--"]
+           and u["argv"][:5] == ["python3", RUNNER, "--cwd", "crates", "--"]
            and re.fullmatch(r"clippy:x:[0-9a-f]{8}", u["name"]), u)
     paths = ["crates", ".", "deploy/mcu-qemu-demo", "deploy/zephyr-app/rust", "a:b", "a/b", "a_b",
              "a_2fb", "sp ace/é", "x" * 200, "y" * 200]
@@ -4341,7 +4255,7 @@ def selftest() -> int:
         return [argv[i + 1] for i in range(k) if argv[i] == "--env"], argv[k + 1:]
 
     rendered = [unit(s, workspace_of(tree, s)) for r in readings.values() for s, _ in r.shapes]
-    ran = [bound(Path("/r"), *handed(u), lambda: "x86_64-unknown-linux-gnu") for u in rendered]
+    ran = [shape_runner.bound(Path("/r"), *handed(u), lambda: "x86_64-unknown-linux-gnu") for u in rendered]
     expect("no unit runs with @ROOT@ or the host's placeholder left in a word or a value",
            len(ran) > 5 and not any(ROOT in w or HOST in w for env, argv in ran for w in [*env.values(), *argv]),
            [argv for _, argv in ran])
@@ -4378,10 +4292,6 @@ def selftest() -> int:
         ("a/src/y.rs", 'std::env::var("WZ_RUNTIME_ONLY")'),
     ]) == {"WZ_N", "WZ_M", "WZ_K", "OTHER"})
 
-    markers = error_markers("WZ_BUILD_ERROR_MARKERS='^error(\\[E[0-9]+\\])?:|^[[:space:]]*error:'\n")
-    shown_ev = evidence("a\nerror[E0308]: mismatched\nb\n   error: aborting\n", markers)
-    expect("first error lines, then the tail", shown_ev[1:3] == ["2:error[E0308]: mismatched", "4:   error: aborting"],
-           shown_ev)
     lines, rc = report(json.dumps(u) + "\n" + json.dumps(unit(t1, "crates")) + "\n",
                        json.dumps({"name": u["name"], "exit": 0}) + "\n" + json.dumps({"name": t1.name(), "exit": 101}))
     expect("a report puts a failure first", rc == 1 and lines[0].startswith("FAIL") and lines[1].startswith("PASS"), lines)
@@ -4396,25 +4306,6 @@ def main(argv: list[str] | None = None) -> int:
     if args == ["--selftest"]:
         return selftest()
     root = HERE.parents[1]
-    if args[:1] == ["run-shape"]:
-        # Read by hand: the command after `--` holds a `--` of its own (a clippy's lints).
-        cwd, env, i = ".", [], 1
-        while i < len(args) and args[i] != "--":
-            if args[i] in ("--cwd", "--env") and i + 1 < len(args):
-                if args[i] == "--cwd":
-                    cwd = args[i + 1]
-                else:
-                    env.append(args[i + 1])
-                i += 2
-                continue
-            print(f"{SAY} run-shape takes --cwd D, --env K=V and -- cargo ..., and was given {args[i]}",
-                  file=sys.stderr)
-            return 2
-        command = args[i + 1:]
-        if not command or command[0] != "cargo":
-            print(f"{SAY} run-shape runs a cargo command, and was given {command}", file=sys.stderr)
-            return 2
-        return run_shape(root, cwd, env, command)
     ap = argparse.ArgumentParser(description="the cargo build shapes of the lanes (see the docstring)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("plan", "units", "check"):
