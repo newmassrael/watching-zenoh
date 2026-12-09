@@ -231,7 +231,8 @@ jobs:
   # needs it: a job runs only when the plan names it, and a lane step is skipped when the plan reuses
   # a hosted pass at its key; the step summary names each reuse and the run it reuses. A plan that
   # cannot be made names every job. lane-verdicts.yml records the run's outcomes against it.
-  # A night draws its audit share (AUDIT_SHARE); a push does not.
+  # A night draws its audit share (AUDIT_SHARE); a push does not. It runs on every run, so its `if`
+  # names neither run (scripts/lib/lanes_gate.py, CADENCE): the push jobs and the night's need it.
   plan:
     name: what this run reuses (lane reuse plan)
     runs-on: ubuntu-22.04
