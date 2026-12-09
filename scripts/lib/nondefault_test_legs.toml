@@ -3336,7 +3336,10 @@
 # three), and a config's table of sets, read back by the set doors (`link_table`). Off by
 # default, as zenoh-pico states no such set.
 "wz-capi-pico:link_sets:::e56bee03" = "wz-capi-pico|hook|link_sets::|"
+"wz-capi-pico:link_sets:::e56bee03 config-limits" = ""
+"wz-capi-pico:link_sets:::e56bee03 config-policy" = ""
 "wz-capi-pico:link_sets:::e56bee03 get-options" = ""
+"wz-capi-pico:link_sets:::e56bee03 interest-answer" = ""
 "wz-capi-pico:link_sets:::e56bee03 switch-doors" = ""
 
 # What one link is opened with apart from the session's (`link-settings`): the door's unit

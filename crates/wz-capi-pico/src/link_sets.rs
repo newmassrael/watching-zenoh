@@ -1349,14 +1349,14 @@ pub(crate) mod tests {
         }
 
         /// What one liveliness get heard: the tokens handed to it, and its end.
-        #[cfg(feature = "get-options")]
+        #[cfg(all(feature = "get-options", feature = "interest-answer"))]
         #[derive(Default)]
         struct Snapshot {
             tokens: AtomicUsize,
             ended: AtomicUsize,
         }
 
-        #[cfg(feature = "get-options")]
+        #[cfg(all(feature = "get-options", feature = "interest-answer"))]
         unsafe extern "C" fn heard_token(
             _reply: *mut crate::get::z_loaned_reply_t,
             context: *mut c_void,
@@ -1366,7 +1366,7 @@ pub(crate) mod tests {
                 .fetch_add(1, Ordering::SeqCst);
         }
 
-        #[cfg(feature = "get-options")]
+        #[cfg(all(feature = "get-options", feature = "interest-answer"))]
         unsafe extern "C" fn snapshot_ended(context: *mut c_void) {
             (*context.cast::<Snapshot>())
                 .ended
@@ -1378,15 +1378,31 @@ pub(crate) mod tests {
         /// and its snapshot on slot 0, asked after it on the one link the dialler has, hears it.
         /// The CONTROL is that second snapshot. Turned red by a door that drops the set
         /// (`zext_liveliness_get`'s `links`, `GetFrom::Liveliness`'s `links`), or by a body
-        /// that asks a snapshot of every link (`get_family`'s `get_on_link_set`).
-        #[cfg(feature = "get-options")]
+        /// that asks a snapshot of every link (`get_family`'s `get_on_link_set`). The listener
+        /// answers a peer's Interest under its `interest-answer` policy, which zenoh-pico's
+        /// unicast session does not, so the build has that policy.
+        #[cfg(all(feature = "get-options", feature = "interest-answer"))]
         #[test]
         fn a_liveliness_get_on_a_set_asks_the_links_of_the_set_alone() {
             let locator = listen_locator();
             // SAFETY: every pointer is to a live value of this frame; each snapshot's context
             // outlives its get, which ended before the context goes.
             unsafe {
-                let listener = open(Z_CONFIG_LISTEN_KEY, &locator, c"off");
+                let mut config = config_for(Z_CONFIG_LISTEN_KEY, &locator, c"off");
+                assert_eq!(
+                    zext_config_set_policy(
+                        z_config_loan_mut(&mut config),
+                        c"interest-answer".as_ptr(),
+                        c"on".as_ptr(),
+                    ),
+                    Z_OK,
+                    "the listener answers a peer's Interest"
+                );
+                let mut listener: z_owned_session_t = core::mem::zeroed();
+                assert_eq!(
+                    z_open(&mut listener, z_config_move(&mut config), core::ptr::null()),
+                    Z_OK
+                );
                 let dialler = open(Z_CONFIG_CONNECT_KEY, &locator, c"on");
                 let alive = key("demo/links/alive");
                 let mut token: crate::liveliness::z_owned_liveliness_token_t = core::mem::zeroed();
