@@ -509,3 +509,114 @@ about 2,200 in the encoding, the transmit lock, the buffer and the socket's writ
 send is now within 1.0 to 1.1 of that; the gap left is the engine's publish, about 1,000 more than
 pico's, which is the put's lane (step 12.4.3, the ring's holds, waits for the change the same lane
 makes to the ring and the place, and stays at about 40 a frame).
+
+## 15. The get after step 7: a step at each layer
+
+### 15.1 Measured basis
+
+The get at `56ef247d45` (pc5, the 1,200 and 200 runs) costs W 14,584 and P 11,836 instructions an
+operation (1.23). The caller's thread spends W 5,988 and P 4,205 (`op_get`), the read thread W
+8,435 and P 7,466. By layer:
+
+| layer | W | P | W - P |
+|---|---:|---:|---:|
+| the door (`z_get` less `Session::get`; `z_get` less `_z_query`) | 745 | 172 | +573 |
+| the issue around the send (`get_on` less `lend_on`; `_z_query` less `_z_send_n_msg`) | 2,058 | 1,339 | +719 |
+| the request's send (`lend_on`; `_z_send_n_msg`) | 2,619 | 2,148 | +471 |
+| the read's socket, frame walk and turn | 2,858 | 2,467 | +391 |
+| the decode of the reply and the Final (`read_response`, `read_response_final`; `_z_network_message_decode`) | 1,849 | 1,599 | +250 |
+| the reply and the Final handed to the program (`take_record`; `_z_handle_network_message`) | 3,728 | 3,400 | +328 |
+
+### 15.2 What W does at each layer that zenoh-pico does not
+
+1. **Every hold's let-go reads the inputs of two memos** (across the layers). A get lets the
+   session's lock go five times (`CoreGuard::drop` 900 for 5 calls), and each let-go gathers the
+   inputs of the session's due (`left_dues` 245, a tuple of six counters of five structures) and of
+   the filters' verdicts (`publish_verdicts` 185, five more) to compare them with what the last
+   let-go read. zenoh-pico's unlock is the unlock (`_z_mutex_unlock` 180 for the get's six). The
+   lock itself is the cheaper on W (`RawLock` 99); the memos' reads are what W adds.
+2. **The door moves the get three times before the engine reads it** (+573). `get_family` 312 of
+   its own: the moved parts read (`GetMoved::of` 88), a `GetSource` built and taken apart into a
+   `GetFor`, a request made of the options (`GetMoved::request`), and a `GetAsk` of it, each by
+   value; `session_source` 108 of its own around them. zenoh-pico's door reads its options where
+   they lie (`z_get_with_parameters_substr` 91 of its own).
+3. **The issue is the one body of every get** (+719). `get_on` 582 of its own (`ask_legs`
+   inlined): a query's parts copied (`QueryParts`), a `LegAsk` and a `GetSend` of ten cells
+   written for whatever kind and reach the get has, the destination, groups, the router and the
+   session's own queryables decided as data; the faces walked twice (`next_face_on` 234,
+   `up_wire` 176, two calls each). zenoh-pico's `_z_query` 191 of its own and
+   `_z_transport_get_peers_count` 140.
+4. **The request crosses five bodies between the issue and the link's frame** (+471):
+   `LendInto::on`, `GetSend::send_to`, `dispatch_network_message_in` 187 of its own,
+   `TxRoute::write` 119, `push_within` 178, each reading again what the message is and where it goes
+   (about 830 in all against zenoh-pico's locks and its own 370). The encode is the cheaper on W
+   (`store_tx` 917 against 1,390).
+5. **The read computes its link's due at each datagram** (+391). `LinkSession::due_ms` 162 for two
+   calls (`TransportTimers::next_due_ms` 110), where zenoh-pico's read task reads no timer
+   (its lease is a task of its own); the rest is spread over the read's own bodies (`receive` 412,
+   `dispatch_datagram` 406, `pump` 393 of their own) against zenoh-pico's buffer compaction
+   (`_z_unicast_update_rx_buffer` 571) and its wait (`_z_socket_wait_readable` 388).
+6. **The reply's chain is read with the judging hook's general dispatch** (+250).
+   `walk_chain_with` 746 (`ChainAdmission::show` 424 with `note` 209) against
+   `_z_msg_ext_decode_iter` 608: each entry looked up against the rules of its carrier and noted
+   by the one hook every message's chain is read with.
+7. **The Final is handed under two holds and a sweep** (+328). `hand_ended_gets` 2,214: two
+   guards' drops (226), the marked rows' retirement (`retire_marked` 165), the held reply's block
+   zeroed and freed (`memset` 92, `give_block` 115), where zenoh-pico's Final takes its lock once,
+   calls the program with the held reply and drops the pending query
+   (`vendor/zenoh-pico/src/session/query.c` @
+   `pen_qry->_callback(&pen_rep->_reply, pen_qry->_arg);`). Holding the reply until the Final is
+   the same on both.
+
+### 15.3 Steps
+
+Each step is named by the layer it replaces, and the send's and the holds' are every operation's;
+the order and the expected figures are in section 16.3, beside the put's.
+
+## 16. The put after the prepared puts, and the steps of both
+
+### 16.1 Measured basis
+
+The put at `2d6d5e90b9` (pc5, the 12,000 and 2,000 runs), with the host CPU lane's prepared puts
+merged, costs W 2,907 and P 2,540 instructions an operation (1.14). By layer:
+
+| layer | W | P | W - P |
+|---|---:|---:|---:|
+| the door (`op_put` less `publish_filtered`; `op_put` less `_z_write`) | 309 | 637 | -328 |
+| the engine's publish (`publish_filtered` less `send_as`; `_z_write` less `_z_send_n_msg`) | 685 | 155 | +530 |
+| the message's send (`send_as`; `_z_send_n_msg`) | 1,751 | 1,586 | +165 |
+
+The door is the cheaper on W: zenoh-pico clones and drops the payload's bytes (`z_bytes_clone` 162,
+`z_bytes_drop` 195). The encode is the cheaper on W as well (`push_whole` 353 against
+`_z_network_message_encode` 618 and `_z_transport_message_encode` 202).
+
+### 16.2 What W does that zenoh-pico does not
+
+1. **The message crosses four bodies before its frame is written** (put, get, every declaration):
+   `send_as` 148, `dispatch_network_message_in` 189, `TxRoute::write` 119 and `push_within` 144 of
+   their own, 600 a message, each reading again what the message is and where it goes (the
+   deferral, the droppable reading, the conduit's priority, the windows, the lean flag, the place's
+   terms), before `send_whole` (step 7) writes the frame. zenoh-pico's send has two bodies of its
+   own (`_z_send_n_msg` 52, `_z_transport_tx_send_n_msg` 117).
+2. **The prepared put is read as a plan of every face** (+530): `put_on_links` 231 of its own
+   (the slot's words read and checked, the faces' set rebuilt of them, the key named again),
+   `send_prepared` 113 (the send lock tried, the session's closed word, the holder marked) and
+   `legs_after_take` 222 (each face of the set walked, its wire found, its actions made), where
+   zenoh-pico's `_z_write` makes the message and hands it to its one transport (74 of its own).
+
+### 16.3 Steps, in order of their share
+
+| step | layer | structure | expected |
+|---|---|---|---:|
+| 8 | send, every operation | a message the session sends whole enters the link's place from the leg: the conduit, its terms and its window read once in the leg's body, with no dispatch, route or push between it and `send_whole` | -450 a frame |
+| 9 | every hold | the session keeps one word that moves with any input of its due or its verdicts; a let-go compares that word alone | -300 a get, -100 a put |
+| 10 | put's engine | a prepared put keeps the place of the face it goes to where its plan reaches one, and is written through it with no walk of a set | -350 a put |
+| 11 | get's issue | the query to the session's faces, the shape every plain `z_get` has, issued by a body of its own; the general body for the rest | -400 a get |
+| 12 | get's door | the door writes the request once where the engine reads it | -300 a get |
+| 13 | get's handing | the Final ends the get and hands its reply in the hold that read it | -250 a get |
+| 14 | read | the link's due kept as a word its timers write, read at a datagram | -150 a get |
+| 15 | decode | the response's chain read by a hook made for the response's carriers | -150 a get |
+
+Each step is one commit, measured against the tip before it with `put`, `get` and `declare-qbl`
+where it is every operation's and with its own operation otherwise, and reverted where it does not
+reduce. The expected figures are of the readings above, not measurements.
