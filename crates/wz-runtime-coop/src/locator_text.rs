@@ -506,7 +506,7 @@ impl MetadataReader {
 /// [`DialRefused::Unsupported`]: its link would offer another band or class than the one the text
 /// asked for.
 fn metadata_part(metadata: &str, reader: MetadataReader) -> Result<(), DialRefused> {
-    use wz_session_core::locator::config_span_keys;
+    use wz_session_core::locator_grammar::config_keys;
     if !pairs_well_formed(metadata) {
         return Err(DialRefused::BadAddress);
     }
@@ -527,13 +527,11 @@ fn metadata_part(metadata: &str, reader: MetadataReader) -> Result<(), DialRefus
         let link_reads_class = reader == MetadataReader::Quic;
         #[cfg(not(feature = "quic"))]
         let link_reads_class = false;
-        if config_span_keys(metadata)
-            .any(|key| key == "prio" || (key == "rel" && !link_reads_class))
-        {
+        if config_keys(metadata).any(|key| key == "prio" || (key == "rel" && !link_reads_class)) {
             return Err(DialRefused::Unsupported);
         }
     }
-    if let Some(key) = config_span_keys(metadata).find(|key| !reader.knows(key)) {
+    if let Some(key) = config_keys(metadata).find(|key| !reader.knows(key)) {
         tell_passed_over(key);
     }
     Ok(())
