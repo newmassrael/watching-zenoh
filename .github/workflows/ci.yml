@@ -2267,6 +2267,7 @@ jobs:
           package: ${{ steps.package-mt.outputs.directory }}
           control: "false"
           minutes: "34"
+          save: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
 
       - name: zenoh-pico's single-threaded programs on the single-threaded DLL, without the control
         if: ${{ !cancelled() }}
@@ -2277,6 +2278,7 @@ jobs:
           package: ${{ steps.package-st.outputs.directory }}
           control: "false"
           minutes: "11"
+          save: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
 
   # Layer C1co, in a job of its own: the pico build without `peer`, on each engine, dials the
   # full build's listener (`hold_a_listener`) and publishes, answers and asks through it. It is

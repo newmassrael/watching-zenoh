@@ -34,6 +34,9 @@ inputs:
   minutes:
     description: The calling step's `timeout-minutes`, counted from this action's first step
     required: true
+  save:
+    description: "`true` saves a router this run built for the runs after it: a run of main's own head, never a candidate's (`sha`), which is dispatched on main to judge another commit. The caller passes `github.ref == 'refs/heads/main' && !inputs.sha`, its own input; an action reads only its own (scripts/lib/night_dispatch.py --check holds that)"
+    required: true
 runs:
   using: composite
   steps:
@@ -43,9 +46,11 @@ runs:
         WZ_PACKAGE_ARCH: ${{ inputs.arch }}
         WZ_PACKAGE_DIR: ${{ inputs.package }}
         WZ_PROGRAMS_MINUTES: ${{ inputs.minutes }}
+        WZ_PROGRAMS_SAVE: ${{ inputs.save }}
       run: |
         echo "WZ_PROGRAMS_START=$(date +%s)" >> "$GITHUB_ENV"
         [[ "$WZ_PROGRAMS_MINUTES" =~ ^[1-9][0-9]*$ ]] || { echo "::error::\`minutes\` is a whole number of minutes, not '$WZ_PROGRAMS_MINUTES'"; exit 1; }
+        [[ "$WZ_PROGRAMS_SAVE" == true || "$WZ_PROGRAMS_SAVE" == false ]] || { echo "::error::\`save\` is true or false, not '$WZ_PROGRAMS_SAVE'"; exit 1; }
         set -- "$(cygpath -u "$WZ_PACKAGE_DIR")"/*-windows-"$WZ_PACKAGE_ARCH"-nostd-*.zip
         if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
           line="pico-upstream on Windows $WZ_PACKAGE_ARCH: no verdict, its prerequisite failed: $WZ_PACKAGE_DIR holds no single nostd package of this width"
@@ -90,7 +95,8 @@ runs:
     # The router is a function of its version, its channel and the runner, so a run takes the one an
     # earlier run built rather than building it again inside its own deadline: on a push run of
     # 2026-12-08 the build took 307 s of the 28 minutes the programs had. `cargo install` finds a
-    # restored router installed and returns; on a miss it builds, and a run on main saves the build.
+    # restored router installed and returns; on a miss it builds, and a run of main's own head saves
+    # the build (`save`; a candidate's run, dispatched on main to judge another commit, does not).
     - name: Restore the router an earlier run built at this pin
       id: zenohd-cache
       uses: actions/cache/restore@v4
@@ -111,8 +117,8 @@ runs:
           exit 1
         fi
 
-    - name: Save the router for the next run (a miss on main only)
-      if: github.ref == 'refs/heads/main' && steps.zenohd-cache.outputs.cache-hit != 'true'
+    - name: Save the router for the next run (a miss, on a run that saves)
+      if: inputs.save == 'true' && steps.zenohd-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
       with:
         path: ${{ runner.temp }}/zenohd
