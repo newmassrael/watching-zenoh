@@ -14807,15 +14807,20 @@ layer_c1ns_nostd_members_isolated() {
 # unification, and a dev-dependency edit that pulls it back in cfg's
 # `new_multicast` away — which a bare run would report as green.
 layer_c1s_runtime_tokio_multicast_tests() {
+    _c1s_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1s || return 1
     # R311y414 review — `--lib`-scoped for the same reason as C1r: an unscoped
     # guard is satisfied by ANY summary line in the run, so it would survive the
     # arrival of a second target printing the same count. The whole-crate run
     # below still covers everything the crate grows.
-    _runci_guarded_test C1s cargo test -p wz-runtime-tokio-multicast-tests --lib --quiet \
-        || return 1
-    (cd crates \
-        && cargo test -p wz-runtime-tokio-multicast-tests --quiet \
-        && cargo clippy -p wz-runtime-tokio-multicast-tests --all-targets --quiet -- -D warnings)
+    _runci_leg lib -- _runci_guarded_test C1s cargo test -p wz-runtime-tokio-multicast-tests --lib --quiet
+    _runci_leg test-runtime-tokio-multicast-tests -- \
+        _c1s_cargo test -p wz-runtime-tokio-multicast-tests --no-fail-fast --quiet
+    _runci_leg clippy-runtime-tokio-multicast-tests-alltargets -- \
+        _c1s_cargo clippy -p wz-runtime-tokio-multicast-tests --all-targets --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C2 — cargo clippy --deny warnings ────────────────────────
