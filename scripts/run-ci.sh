@@ -27414,163 +27414,164 @@ layer_e17_stats_registry_writes_upstreams_document() {
 layer_e18_zenoh_family_conformance() {
     uring_raise_memlock $((64 * 1024 * 1024))
     echo "  E18: RLIMIT_MEMLOCK soft=$(uring_soft_memlock_bytes) hard=$(uring_hard_memlock_bytes) bytes (-1 = unlimited)"
-    _runci_guarded_test "Layer E18 (differential, zenoh-result)" \
+    _runci_legs_open E18 || return 1
+    _runci_leg zenoh-result -- _runci_guarded_test "Layer E18 (differential, zenoh-result)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_result || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-runtime)" \
+        --test zenoh_result
+    _runci_leg zenoh-runtime -- _runci_guarded_test "Layer E18 (differential, zenoh-runtime)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_runtime || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-core)" \
+        --test zenoh_runtime
+    _runci_leg zenoh-core -- _runci_guarded_test "Layer E18 (differential, zenoh-core)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_core || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-keyexpr)" \
+        --test zenoh_core
+    _runci_leg zenoh-keyexpr -- _runci_guarded_test "Layer E18 (differential, zenoh-keyexpr)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_keyexpr || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-keyexpr formats)" \
+        --test zenoh_keyexpr
+    _runci_leg zenoh-keyexpr-format -- _runci_guarded_test "Layer E18 (differential, zenoh-keyexpr formats)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_keyexpr_format || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-keyexpr trees)" \
+        --test zenoh_keyexpr_format
+    _runci_leg zenoh-keyexpr-tree -- _runci_guarded_test "Layer E18 (differential, zenoh-keyexpr trees)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_keyexpr_tree || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-protocol core)" \
+        --test zenoh_keyexpr_tree
+    _runci_leg zenoh-protocol-core -- _runci_guarded_test "Layer E18 (differential, zenoh-protocol core)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_protocol_core || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-protocol common)" \
+        --test zenoh_protocol_core
+    _runci_leg zenoh-protocol-common -- _runci_guarded_test "Layer E18 (differential, zenoh-protocol common)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_protocol_common || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-protocol network)" \
+        --test zenoh_protocol_common
+    _runci_leg zenoh-protocol-network -- _runci_guarded_test "Layer E18 (differential, zenoh-protocol network)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_protocol_network || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-protocol transport)" \
+        --test zenoh_protocol_network
+    _runci_leg zenoh-protocol-transport -- _runci_guarded_test "Layer E18 (differential, zenoh-protocol transport)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_protocol_transport || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-codec core)" \
+        --test zenoh_protocol_transport
+    _runci_leg zenoh-codec-core -- _runci_guarded_test "Layer E18 (differential, zenoh-codec core)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_codec_core || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-codec messages)" \
+        --test zenoh_codec_core
+    _runci_leg zenoh-codec-messages -- _runci_guarded_test "Layer E18 (differential, zenoh-codec messages)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_codec_messages || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-codec network)" \
+        --test zenoh_codec_messages
+    _runci_leg zenoh-codec-network -- _runci_guarded_test "Layer E18 (differential, zenoh-codec network)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_codec_network || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-codec transport)" \
+        --test zenoh_codec_network
+    _runci_leg zenoh-codec-transport -- _runci_guarded_test "Layer E18 (differential, zenoh-codec transport)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_codec_transport || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-shm core)" \
+        --test zenoh_codec_transport
+    _runci_leg zenoh-shm-core -- _runci_guarded_test "Layer E18 (differential, zenoh-shm core)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_shm_core || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-shm metadata)" \
+        --test zenoh_shm_core
+    _runci_leg zenoh-shm-metadata -- _runci_guarded_test "Layer E18 (differential, zenoh-shm metadata)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_shm_metadata || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-shm buffers)" \
+        --test zenoh_shm_metadata
+    _runci_leg zenoh-shm-buffers -- _runci_guarded_test "Layer E18 (differential, zenoh-shm buffers)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_shm_buffers || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-shm provider)" \
+        --test zenoh_shm_buffers
+    _runci_leg zenoh-shm-provider -- _runci_guarded_test "Layer E18 (differential, zenoh-shm provider)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_shm_provider || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-util time range)" \
+        --test zenoh_shm_provider
+    _runci_leg zenoh-util-time-range -- _runci_guarded_test "Layer E18 (differential, zenoh-util time range)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_util_time_range || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-util process)" \
+        --test zenoh_util_time_range
+    _runci_leg zenoh-util-process -- _runci_guarded_test "Layer E18 (differential, zenoh-util process)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_util_process || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-util loader)" \
+        --test zenoh_util_process
+    _runci_leg zenoh-util-loader -- _runci_guarded_test "Layer E18 (differential, zenoh-util loader)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_util_loader || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-util net)" \
+        --test zenoh_util_loader
+    _runci_leg zenoh-util-net -- _runci_guarded_test "Layer E18 (differential, zenoh-util net)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_util_net || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-util timer)" \
+        --test zenoh_util_net
+    _runci_leg zenoh-util-timer -- _runci_guarded_test "Layer E18 (differential, zenoh-util timer)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_util_timer || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh bytes)" \
+        --test zenoh_util_timer
+    _runci_leg zenoh-bytes -- _runci_guarded_test "Layer E18 (differential, zenoh bytes)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_bytes || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh cancellation)" \
+        --test zenoh_bytes
+    _runci_leg zenoh-cancellation -- _runci_guarded_test "Layer E18 (differential, zenoh cancellation)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_cancellation || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh config api)" \
+        --test zenoh_cancellation
+    _runci_leg zenoh-api-config -- _runci_guarded_test "Layer E18 (differential, zenoh config api)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_api_config || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh handlers)" \
+        --test zenoh_api_config
+    _runci_leg zenoh-api-handlers -- _runci_guarded_test "Layer E18 (differential, zenoh handlers)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_api_handlers || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh key_expr and selector)" \
+        --test zenoh_api_handlers
+    _runci_leg zenoh-api-key-expr -- _runci_guarded_test "Layer E18 (differential, zenoh key_expr and selector)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_api_key_expr || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh sample and qos)" \
+        --test zenoh_api_key_expr
+    _runci_leg zenoh-api-sample -- _runci_guarded_test "Layer E18 (differential, zenoh sample and qos)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_api_sample || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh session open and close)" \
+        --test zenoh_api_sample
+    _runci_leg zenoh-api-session -- _runci_guarded_test "Layer E18 (differential, zenoh session open and close)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_api_session || return 1
+        --test zenoh_api_session
     # A peer that listens and declares a publisher before a router dials it, in both orders, with an
     # upstream router and an upstream client behind it: the two crates deliver alike. Two tests, the
     # comparison and the control that a peer which delivers nothing is a difference.
-    _runci_guarded_test "Layer E18 (differential, zenoh peer publisher before a router)" \
+    _runci_leg zenoh-api-peer-publisher-before-router -- _runci_guarded_test "Layer E18 (differential, zenoh peer publisher before a router)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_api_peer_publisher_before_router || return 1
+        --test zenoh_api_peer_publisher_before_router
     # A client that enables its admin space, asked for `@/<zid>/client` by an upstream client through
     # an upstream router: the two crates answer alike. Two tests, the comparison and the control that
     # a client which answers nothing is a difference.
-    _runci_guarded_test "Layer E18 (differential, zenoh client admin space)" \
+    _runci_leg zenoh-api-client-admin-space -- _runci_guarded_test "Layer E18 (differential, zenoh client admin space)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_api_client_admin_space || return 1
+        --test zenoh_api_client_admin_space
     # A client asks its own admin key while it declares and withdraws a queryable without pause,
     # upstream's router and client against wz's: the GETs end within a multiple of upstream's own
     # times. Five tests: the comparison, the control that a slower subject fails the contract, the
     # choice of arms the measurements beside them run, the match of a GET to its router steps, and
     # the reading of the router link's queues.
-    _runci_guarded_test "Layer E18 (differential, zenoh admin get beside declarations)" \
+    _runci_leg zenoh-api-admin-get-beside-declarations -- _runci_guarded_test "Layer E18 (differential, zenoh admin get beside declarations)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_api_admin_get_beside_declarations || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh timestamp stack stamp)" \
+        --test zenoh_api_admin_get_beside_declarations
+    _runci_leg zenoh-ts-stack-stamp -- _runci_guarded_test "Layer E18 (differential, zenoh timestamp stack stamp)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_ts_stack_stamp || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh push put chain)" \
+        --test zenoh_ts_stack_stamp
+    _runci_leg zenoh-push-put-chain -- _runci_guarded_test "Layer E18 (differential, zenoh push put chain)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_push_put_chain || return 1
+        --test zenoh_push_put_chain
     # A timestamp, a timestamp stack, a responder and a source info whose length is one byte longer
     # and one byte shorter than their fields: upstream reads across the body's end, a wz participant
     # refuses the extension as malformed. Four tests, one an extension.
-    _runci_guarded_test "Layer E18 (differential, zenoh ext body extent)" \
+    _runci_leg zenoh-ext-body-extent -- _runci_guarded_test "Layer E18 (differential, zenoh ext body extent)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_ext_body_extent || return 1
+        --test zenoh_ext_body_extent
     # zenoh-ext's serialization: the bytes both crates write for the same values, the lengths
     # `internal` exposes, each crate reading the other's bytes, and the payloads both refuse.
-    _runci_guarded_test "Layer E18 (differential, zenoh-ext serialization)" \
+    _runci_leg zenoh-ext-serialization -- _runci_guarded_test "Layer E18 (differential, zenoh-ext serialization)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_ext_serialization || return 1
+        --test zenoh_ext_serialization
     # A batch of several transport messages (Frames of both reliabilities, a KeepAlive behind a
     # Frame), written by upstream's codec: the observer's reader and the participant's read the
     # same messages, in the same Frames and order, as upstream's reader. Two tests, one a reader.
-    _runci_guarded_test "Layer E18 (differential, zenoh rx batch)" \
+    _runci_leg zenoh-rx-batch -- _runci_guarded_test "Layer E18 (differential, zenoh rx batch)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_rx_batch || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-config files)" \
+        --test zenoh_rx_batch
+    _runci_leg zenoh-config-file -- _runci_guarded_test "Layer E18 (differential, zenoh-config files)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_config_file || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-config keys)" \
+        --test zenoh_config_file
+    _runci_leg zenoh-config-map -- _runci_guarded_test "Layer E18 (differential, zenoh-config keys)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_config_map || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-config types)" \
+        --test zenoh_config_map
+    _runci_leg zenoh-config-types -- _runci_guarded_test "Layer E18 (differential, zenoh-config types)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_config_types || return 1
+        --test zenoh_config_types
     # The shared-memory arm of zenoh-codec is its own package (`conformance/differential-shm`): with
     # the feature a Put has an ext_shm field and a ZSlice a kind, so it cannot share a build with the
     # tests of the arm every build has.
-    _runci_guarded_test "Layer E18 (differential, zenoh-codec shared-memory core)" \
+    _runci_leg shm.zenoh-codec-shm-core -- _runci_guarded_test "Layer E18 (differential, zenoh-codec shared-memory core)" \
         cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml \
-        --test zenoh_codec_shm_core || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-codec shared-memory messages)" \
+        --test zenoh_codec_shm_core
+    _runci_leg shm.zenoh-codec-shm-messages -- _runci_guarded_test "Layer E18 (differential, zenoh-codec shared-memory messages)" \
         cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml \
-        --test zenoh_codec_shm_messages || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh bytes shared-memory)" \
+        --test zenoh_codec_shm_messages
+    _runci_leg shm.zenoh-bytes-shm -- _runci_guarded_test "Layer E18 (differential, zenoh bytes shared-memory)" \
         cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml \
-        --test zenoh_bytes_shm || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh session shared-memory)" \
+        --test zenoh_bytes_shm
+    _runci_leg shm.zenoh-session-shm -- _runci_guarded_test "Layer E18 (differential, zenoh session shared-memory)" \
         cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml \
-        --test zenoh_session_shm || return 1
+        --test zenoh_session_shm
     # Sessions of both crates in one process, linked over TCP and in a multicast group, hand each
     # other shared memory.
     #
@@ -27582,19 +27583,25 @@ layer_e18_zenoh_family_conformance() {
     # WZ_E18_MULTICAST_REQUIRE=1 (hosted CI) makes that a failure.
     local probe_out transport_leg="Layer E18 (differential, zenoh transport shared-memory)"
     local -a shm_group_skip=()
-    if ! (cd crates && cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml \
-        --test zenoh_transport_shm --no-run); then
+    _e18_transport_shm_build() {
+        (cd crates && cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml \
+            --test zenoh_transport_shm --no-run) && return 0
         echo "  Layer E18 FAIL: the shared-memory transport tests did not build"
         return 1
-    fi
-    probe_out="$( (cd crates && cargo test --locked \
-        --manifest-path ../conformance/differential-shm/Cargo.toml --test zenoh_transport_shm \
-        -- --ignored --exact the_host_hands_a_group_put_between_two_upstream_members) 2>&1 )" || true
-    printf '%s\n' "$probe_out" >&2
-    # The probe is a reading of the host, not a leg: what it answers is whether its one named test
-    # passed, which libtest prints as that test's own line.
-    if ! grep -qxF 'test the_host_hands_a_group_put_between_two_upstream_members ... ok' \
-        <<< "$probe_out"; then
+    }
+    # The probe reads the host: what it answers is whether its one named test passed, which libtest
+    # prints as that test's own line. It is a leg only because hosted CI makes a host that hands no
+    # group put a failure; elsewhere it passes and names the group cells NOT-MEASURED, and the leg
+    # after it reads the label and the skips it chose.
+    _e18_group_probe() {
+        probe_out="$( (cd crates && cargo test --locked \
+            --manifest-path ../conformance/differential-shm/Cargo.toml --test zenoh_transport_shm \
+            -- --ignored --exact the_host_hands_a_group_put_between_two_upstream_members) 2>&1 )" || true
+        printf '%s\n' "$probe_out" >&2
+        if grep -qxF 'test the_host_hands_a_group_put_between_two_upstream_members ... ok' \
+            <<< "$probe_out"; then
+            return 0
+        fi
         if [[ "${WZ_E18_MULTICAST_REQUIRE:-0}" == "1" ]]; then
             echo "  Layer E18 FAIL: this host hands no group put between two upstream members, and WZ_E18_MULTICAST_REQUIRE is set"
             return 1
@@ -27604,63 +27611,66 @@ layer_e18_zenoh_family_conformance() {
             --skip a_member_of_another_batch_size)
         # A leg of its own: the group cells' names are not this leg's to lose.
         transport_leg="Layer E18 (differential, zenoh transport shared-memory, link cells only)"
-    fi
-    _runci_guarded_test "$transport_leg" \
+    }
+    _runci_leg shm.zenoh-transport-shm.build -- _e18_transport_shm_build
+    _runci_leg shm.group-probe --after shm.zenoh-transport-shm.build -- _e18_group_probe
+    _runci_leg shm.zenoh-transport-shm --after shm.group-probe -- _runci_guarded_test "$transport_leg" \
         cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml \
-        --test zenoh_transport_shm -- "${shm_group_skip[@]}" || return 1
+        --test zenoh_transport_shm -- "${shm_group_skip[@]}"
     # The top crate on the cooperative engine is its own package (`conformance/differential-coop`):
     # the engine is a feature of the one crate, and the default build `../differential` takes
     # selects the tokio one. Two members of a group put to each other for every pair of crates, and
     # a member that falls silent leaves an observer of either crate by its lease, each held to what
     # upstream's members do.
-    _runci_guarded_test "Layer E18 (differential, the cooperative engine's group)" \
+    _runci_leg coop.zenoh-group -- _runci_guarded_test "Layer E18 (differential, the cooperative engine's group)" \
         cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
-        --test zenoh_group || return 1
+        --test zenoh_group
     # The same package, two peers over a TCP link on the loopback for every pair of crates: a put,
     # the value of a get and its reply each way, and a liveliness token told, found and gone with
     # the session that held it, each held to what two upstream peers do.
-    _runci_guarded_test "Layer E18 (differential, the cooperative engine's peer link)" \
+    _runci_leg coop.zenoh-unicast -- _runci_guarded_test "Layer E18 (differential, the cooperative engine's peer link)" \
         cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
-        --test zenoh_unicast || return 1
+        --test zenoh_unicast
     # The same package at the edges of two peers' exchanges: a mebibyte in fragments, a slow
     # subscriber under Block and under Drop, a get's timeout and its four consolidation modes, and a
     # get in flight across a close of either session, each held to what two upstream peers do.
-    _runci_guarded_test "Layer E18 (differential, the cooperative engine's edges)" \
+    _runci_leg coop.zenoh-edges -- _runci_guarded_test "Layer E18 (differential, the cooperative engine's edges)" \
         cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
-        --test zenoh_edges || return 1
+        --test zenoh_edges
     # The same package across a router and a lost link: two clients through an upstream router for
     # every pair of crates (a wz router waits for step T8 of docs/design/tokio-engine-exit.md, 3.9),
     # two peers the same way, which meet by the router's gossip as upstream's peers do, and a
     # dialler that loses its listener and links to a new one on the same endpoint, its declarations
     # reaching it again.
-    _runci_guarded_test "Layer E18 (differential, the cooperative engine's clients through a router)" \
+    _runci_leg coop.zenoh-routed -- _runci_guarded_test "Layer E18 (differential, the cooperative engine's clients through a router)" \
         cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
-        --test zenoh_routed || return 1
-    _runci_guarded_test "Layer E18 (differential, the cooperative engine's peers through a router)" \
+        --test zenoh_routed
+    _runci_leg coop.zenoh-routed-peers -- _runci_guarded_test "Layer E18 (differential, the cooperative engine's peers through a router)" \
         cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
-        --test zenoh_routed_peers || return 1
-    _runci_guarded_test "Layer E18 (differential, the cooperative engine's relinked dialler)" \
+        --test zenoh_routed_peers
+    _runci_leg coop.zenoh-relinked -- _runci_guarded_test "Layer E18 (differential, the cooperative engine's relinked dialler)" \
         cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
-        --test zenoh_relinked || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-buffers)" \
+        --test zenoh_relinked
+    _runci_leg zenoh-buffers -- _runci_guarded_test "Layer E18 (differential, zenoh-buffers)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_buffers || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-collections)" \
+        --test zenoh_buffers
+    _runci_leg zenoh-collections -- _runci_guarded_test "Layer E18 (differential, zenoh-collections)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_collections || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-task)" \
+        --test zenoh_collections
+    _runci_leg zenoh-task -- _runci_guarded_test "Layer E18 (differential, zenoh-task)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_task || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-sync)" \
+        --test zenoh_task
+    _runci_leg zenoh-sync -- _runci_guarded_test "Layer E18 (differential, zenoh-sync)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_sync || return 1
-    _runci_guarded_test "Layer E18 (differential, zenoh-macros)" \
+        --test zenoh_sync
+    _runci_leg zenoh-macros -- _runci_guarded_test "Layer E18 (differential, zenoh-macros)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
-        --test zenoh_macros || return 1
-    _runci_guarded_test "Layer E18 (the patched graph)" \
-        cargo test --locked --manifest-path ../conformance/patch-scenario/Cargo.toml || return 1
-    _runci_guarded_test "Layer E18 (the control graph)" \
-        cargo test --locked --manifest-path ../conformance/patch-control/Cargo.toml || return 1
+        --test zenoh_macros
+    _runci_leg patched-graph -- _runci_guarded_test "Layer E18 (the patched graph)" \
+        cargo test --locked --manifest-path ../conformance/patch-scenario/Cargo.toml --no-fail-fast
+    _runci_leg control-graph -- _runci_guarded_test "Layer E18 (the control graph)" \
+        cargo test --locked --manifest-path ../conformance/patch-control/Cargo.toml --no-fail-fast
+    _runci_legs_close
 }
 
 # ─── Layer Qa — a stock zenohd reconfigures a wz MCU under QEMU ───
