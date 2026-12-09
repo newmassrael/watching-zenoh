@@ -2621,9 +2621,9 @@ class Piece:
     source: str | None
     owner: str | None
     area: str | None
-    # Whether these are bytes of the language runtime inlined here and given to the file of the
-    # call that inlined them (`to_frames`).
-    inlined: bool = False
+    # The language runtime file whose bytes these are, inlined here and given to the file of the
+    # call that inlined them (`to_frames`); None for bytes of the file the line table names.
+    inlined: str | None = None
     # Whether the line table names no source for these bytes and they are given to the file of the
     # frame that holds them (`frame_file`).
     framed: bool = False
@@ -2686,7 +2686,7 @@ def attribute(bodies: Iterable[Body], spans: list[Span],
         own = source_at(spans, starts, body.address)
         named, by_name = name_area(rules, body, areas)
         low, high = body.address, body.address + body.size
-        sizes: dict[tuple[str | None, str | None, str | None, bool, bool], int] = {}
+        sizes: dict[tuple[str | None, str | None, str | None, str | None, bool], int] = {}
         covered = unsourced = 0
         at = max(bisect.bisect_right(starts, low) - 1, 0)
         while at < len(spans) and spans[at].start < high:
@@ -2699,11 +2699,11 @@ def attribute(bodies: Iterable[Body], spans: list[Span],
             if span.source is None:
                 unsourced += count
                 continue
-            moved = span.inlined is not None
+            moved = span.inlined
             owner = owners.get(span.source, (None, None))[0]
             if named is not None and span.source == own:
                 used |= by_name
-                key: tuple[str, str | None, str | None, bool, bool] = (
+                key: tuple[str, str | None, str | None, str | None, bool] = (
                     span.source, owner, named, moved, span.framed)
             else:
                 prefix = owner_rule(rules, owner) if owner is not None else None
@@ -4011,7 +4011,8 @@ def explain_area(side: str, pieces: Iterable[Piece], demangled: Mapping[str, str
     bodies, `framed` the bytes of no source line counted in it by the file of the frame that
     holds them (`frame_file`), in `framed_bodies` bodies, and `symbol_placed` the bytes of no
     source line and no frame counted in it by its body's symbols (`symbol_piece`), in
-    `symbol_placed_bodies` bodies. Each owner's row also names the bodies that hold its bytes
+    `symbol_placed_bodies` bodies, and `runtime` the inlined bytes by the language runtime module
+    they are of (`runtime_label`). Each owner's row also names the bodies that hold its bytes
     (`owner_symbols`)."""
     owners: dict[str, dict[int, int]] = {}
     files: dict[str, dict[int, int]] = {}
@@ -4019,6 +4020,7 @@ def explain_area(side: str, pieces: Iterable[Piece], demangled: Mapping[str, str
     held: dict[int, tuple[Body, dict[str, int]]] = {}
     total = 0
     inlined: dict[int, int] = {}
+    runtime: dict[str, dict[int, int]] = {}
     framed: dict[int, int] = {}
     placed: dict[int, int] = {}
     for piece in pieces:
@@ -4026,6 +4028,8 @@ def explain_area(side: str, pieces: Iterable[Piece], demangled: Mapping[str, str
         body = piece.body
         if piece.inlined:
             inlined[body.address] = inlined.get(body.address, 0) + piece.size
+            sizes = runtime.setdefault(runtime_label(piece.inlined), {})
+            sizes[body.address] = sizes.get(body.address, 0) + piece.size
         if piece.framed:
             framed[body.address] = framed.get(body.address, 0) + piece.size
         if piece.symbol_placed:
@@ -4052,11 +4056,18 @@ def explain_area(side: str, pieces: Iterable[Piece], demangled: Mapping[str, str
            "inlined": sum(inlined.values()), "inlined_bodies": len(inlined),
            "framed": sum(framed.values()), "framed_bodies": len(framed),
            "symbol_placed": sum(placed.values()), "symbol_placed_bodies": len(placed),
-           "owners": ranked_owners, "symbols": symbols}
+           "runtime": _ranked(runtime, "owner"), "owners": ranked_owners, "symbols": symbols}
     if side == "wz":
         out["files"] = _ranked(files, "file")
         out["generics"] = [row for row in _ranked(generics, "function") if row["bodies"] > 1]
     return out
+
+
+def runtime_label(path: str) -> str:
+    """The language runtime module a file inlined into a library is of: the standard library's
+    owner read from its path (`std_owner`, `core::option`), else the file itself (a C toolchain
+    header, a file below `library/` outside a crate's `src`)."""
+    return std_owner(path) or path
 
 
 def piece_area(piece: Piece) -> str:
@@ -4240,6 +4251,9 @@ def explain_lines(report: dict, previous: object) -> list[str]:
                      f"wz {wz.get('symbol_placed', 0)} B in {wz.get('symbol_placed_bodies', 0)} "
                      f"bodies, zenoh-pico {pico.get('symbol_placed', 0)} B in "
                      f"{pico.get('symbol_placed_bodies', 0)} bodies")
+        lines += explain_table("language runtime inlined into the area's wz functions, by its "
+                               "module", wz.get("runtime", []), EXPLAIN_FILES,
+                               ("bytes", "bodies"), lambda row: row["owner"])
         lines += explain_table("wz modules", wz["owners"], EXPLAIN_OWNERS,
                                ("bytes", "bodies"), lambda row: row["owner"])
         lines += explain_owner_bodies("wz modules by the bodies that hold their bytes",
@@ -7211,6 +7225,11 @@ def cmd_selftest() -> int:
            ireport["areas"]["x"]["wz"]["inlined"] == 0x20
            and ireport["areas"]["x"]["wz"]["inlined_bodies"] == 1
            and ireport["areas"]["language"]["wz"]["inlined"] == 0
+           and ireport["areas"]["x"]["wz"]["runtime"]
+           == [{"owner": "core::ptr", "bytes": 24, "bodies": 1, "largest": 24},
+               {"owner": "core::option", "bytes": 8, "bodies": 1, "largest": 8}]
+           and ireport["areas"]["language"]["wz"]["runtime"] == []
+           and "      " + f"{24:>8} {1:>8}  core::ptr" in ilines
            and "    language runtime code inlined into functions and counted here by its caller's "
                "file: wz 32 B in 1 bodies, zenoh-pico 0 B in 0 bodies" in ilines
            and "    code of no source line counted here by the file of its frame: wz 0 B in 0 "
