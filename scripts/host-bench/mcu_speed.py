@@ -107,6 +107,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -213,6 +214,15 @@ READY_S = 60.0
 #: Seconds the run waits, once a put cell's image is done, for the probe to say the end marker came.
 MARKER_S = 10.0
 CELL_S = 300.0
+#: The attempts a cell (an arm, threading arm, workload and size) may spend, over all its repetitions,
+#: on running again a repetition the emulator did not carry (Invalid: QEMU's user network could not
+#: hand the guest's card a frame, so the attempt measured the emulator). Such an attempt is no
+#: repetition of either arm, so it is thrown away and the cell run again, to fill the repetitions an
+#: interval needs. The bound keeps a host whose emulator cannot carry the cell from running it without
+#: end: the matrix's runs carried all but one attempt in 132, so three spare attempts per cell leave a
+#: cell short only on a host that fails it again and again, and then the rows are not measured, which
+#: says so, and not red.
+INVALID_RETRIES = 3
 ROUTER_S = 20.0
 
 
@@ -1028,6 +1038,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 2
     side = RouterSide(router.pid, run / "zenohd.log")
     cells: list[dict] = []
+    spares: dict[tuple, int] = {}
     try:
         with (run / "cells.jsonl").open("w", encoding="utf-8") as jsonl:
             for rep in range(1, args.reps + 1):
@@ -1040,25 +1051,37 @@ def cmd_run(args: argparse.Namespace) -> int:
                                     print(f"mcu-speed: refused: the router exited ({router.returncode})",
                                           file=sys.stderr)
                                     return 2
-                                cell = {"arm": arm, "threads": thread_arm, "workload": workload, "size": size,
-                                        "rep": rep}
-                                if image_workload(workload) == "sub":
-                                    cell["offered_rate"] = offered_rate(plan, size)
-                                try:
-                                    cell["figures"], cell["layers"] = run_cell(
-                                        plan, images / f"{arm}-{thread_arm}.elf", workload, size,
-                                        run / f"r{rep}-{arm}-{thread_arm}-{workload}-{size}", side)
-                                    cell["status"] = "measured"
-                                except Invalid as why:
-                                    cell["status"] = "invalid"
-                                    cell["why"] = str(why)
-                                    if why.layers is not None:
-                                        cell["layers"] = why.layers
-                                except Lost as why:
-                                    cell["status"] = "lost"
-                                    cell["why"] = str(why)
-                                    if why.layers is not None:
-                                        cell["layers"] = why.layers
+                                name = f"r{rep}-{arm}-{thread_arm}-{workload}-{size}"
+
+                                def attempt(number: int, arm: str = arm, thread_arm: str = thread_arm,
+                                            workload: str = workload, size: int = size, rep: int = rep,
+                                            name: str = name) -> dict:
+                                    cell = {"arm": arm, "threads": thread_arm, "workload": workload,
+                                            "size": size, "rep": rep}
+                                    if image_workload(workload) == "sub":
+                                        cell["offered_rate"] = offered_rate(plan, size)
+                                    stem = name if number == 1 else f"{name}-a{number}"
+                                    try:
+                                        cell["figures"], cell["layers"] = run_cell(
+                                            plan, images / f"{arm}-{thread_arm}.elf", workload, size,
+                                            run / stem, side)
+                                        cell["status"] = "measured"
+                                    except Invalid as why:
+                                        cell["status"] = "invalid"
+                                        cell["why"] = str(why)
+                                        if why.layers is not None:
+                                            cell["layers"] = why.layers
+                                        print(f"mcu-speed: r{rep} {arm} {thread_arm} {workload} {size} B attempt "
+                                              f"{number} not carried: {why}", flush=True)
+                                    except Lost as why:
+                                        cell["status"] = "lost"
+                                        cell["why"] = str(why)
+                                        if why.layers is not None:
+                                            cell["layers"] = why.layers
+                                    return cell
+
+                                key = (arm, thread_arm, workload, size)
+                                cell, spares[key] = retried(attempt, spares.get(key, INVALID_RETRIES))
                                 cells.append(cell)
                                 jsonl.write(json.dumps(cell, sort_keys=True) + "\n")
                                 jsonl.flush()
@@ -1078,6 +1101,24 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(f"mcu-speed: {sum(c['status'] == 'measured' for c in cells)} of {len(cells)} cell(s) measured; "
           f"{run / 'mcu-speed.json'}", flush=True)
     return 0
+
+
+def retried(attempt: Callable[[int], dict], spare: int) -> tuple[dict, int]:
+    """One repetition of a cell: `attempt(n)` runs its n-th attempt, and an attempt the emulator did not
+    carry is thrown away and the repetition run again while the cell has `spare` attempts left. The
+    repetition says how many attempts it took and why each thrown-away one was not carried; returned
+    with the spare attempts left. A repetition the stacks lost is a result and is not run again."""
+    thrown: list[str] = []
+    while True:
+        cell = attempt(len(thrown) + 1)
+        if cell["status"] != "invalid" or spare == 0:
+            break
+        thrown.append(cell.get("why", "no reason given"))
+        spare -= 1
+    cell["attempts"] = len(thrown) + 1
+    if thrown:
+        cell["invalid_attempts"] = thrown
+    return cell, spare
 
 
 # -- the gate ------------------------------------------------------------------------------------------------
