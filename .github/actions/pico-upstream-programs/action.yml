@@ -35,7 +35,7 @@ inputs:
     description: The calling step's `timeout-minutes`, counted from this action's first step
     required: true
   save:
-    description: "`true` saves a router this run built for the runs after it: a run of main's own head, never a candidate's (`sha`), which is dispatched on main to judge another commit. The caller passes `github.ref == 'refs/heads/main' && !inputs.sha`, its own input; an action reads only its own (scripts/lib/night_dispatch.py --check holds that)"
+    description: "`false` on a candidate's run (`sha`), which is dispatched on main to judge another commit and saves nothing. Each save is also held to main's own runs here, as every save states it (workflow_cache_budget_gate). The caller passes `!inputs.sha`, its own input; an action reads only its own (scripts/lib/night_dispatch.py --check holds that)"
     required: true
 runs:
   using: composite
@@ -118,7 +118,7 @@ runs:
         fi
 
     - name: Save the router for the next run (a miss, on a run that saves)
-      if: inputs.save == 'true' && steps.zenohd-cache.outputs.cache-hit != 'true'
+      if: github.ref == 'refs/heads/main' && inputs.save == 'true' && steps.zenohd-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
       with:
         path: ${{ runner.temp }}/zenohd
@@ -130,7 +130,7 @@ runs:
     # from this run's programs, once per declaration; pre-push gate 0w holds the move back until
     # the key is saved.
     - name: Read the release the router pin is declared to move to (a run that saves)
-      if: inputs.save == 'true'
+      if: github.ref == 'refs/heads/main' && inputs.save == 'true'
       shell: bash
       run: |
         next="$(python scripts/lib/router_pin_warm.py --next | tr -d '\r')" \
@@ -148,7 +148,7 @@ runs:
 
     - name: Look for the declared router a run of main saved
       id: zenohd-next-cache
-      if: inputs.save == 'true' && env.ZENOHD_NEXT_VERSION != ''
+      if: github.ref == 'refs/heads/main' && inputs.save == 'true' && env.ZENOHD_NEXT_VERSION != ''
       uses: actions/cache/restore@v4
       with:
         path: ${{ runner.temp }}/zenohd-next
@@ -157,7 +157,7 @@ runs:
 
     - name: Build the declared router (no run of main saved it yet)
       id: zenohd-next-build
-      if: inputs.save == 'true' && env.ZENOHD_NEXT_VERSION != '' && steps.zenohd-next-cache.outputs.cache-hit != 'true'
+      if: github.ref == 'refs/heads/main' && inputs.save == 'true' && env.ZENOHD_NEXT_VERSION != '' && steps.zenohd-next-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         temp="$(cygpath -u "$RUNNER_TEMP")"
@@ -174,7 +174,7 @@ runs:
         echo "$line" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Save the declared router for the landing that moves the pin
-      if: inputs.save == 'true' && steps.zenohd-next-build.outputs.built == 'true'
+      if: github.ref == 'refs/heads/main' && inputs.save == 'true' && steps.zenohd-next-build.outputs.built == 'true'
       uses: actions/cache/save@v4
       with:
         path: ${{ runner.temp }}/zenohd-next
