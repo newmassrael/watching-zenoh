@@ -105,10 +105,51 @@ Result expected: one write a batch on the publisher, the subscriber's reads a ba
 time limit (zenoh's, a millisecond) bounds what a stream's last message waits, as upstream's backoff does.
 Judged by M-A3; reverted if `api/thr/p2p/8` and `api/thr/r1/8` do not fall in CPU a message.
 
-### S2: a descriptor registered once while the session holds it (A2), if M-A1 on S1's tip shows it
+### S2: a readiness set registered once for its owner's life (A2), if M-A1 on S1's tip shows it
 
-The driver keeps a registration a descriptor across waits, dropped when a turn no longer names it, so a
-descriptor is never waited on past the turn that let it go (the contract of `DrivenSession::turn`).
+**The waits today (R).** With the read team (`read-team`, which this crate's `engine-coop` turns on)
+the faces are an owner's, and an owner's turn names one handle: its readiness set
+(`DriveHandle::Set`, `PoolOwner::turn` in `crates/wz-capi-coop/src/engine/owners.rs`). A wait of
+`owner_turns` then costs the reactor's registration of the set (`epoll_ctl` ADD), the worker's wait,
+the set's deregistration (`epoll_ctl` DEL), and the turn's own read of the set
+(`EpollSet::wait`, `epoll_wait` with no bound, `crates/wz-runtime-posix/src/net/ready.rs`): four calls
+and a task's wake a wait. The seat's `read_turns` names the session's wake, and the sockets of links no
+owner holds yet (a handshake under way).
+
+**What a wait weighs after S1 (estimate, M decides).** A wait is made a batch the subscriber reads, not a
+message: with S1 the publisher writes a batch a write, so the subscriber's set rings once a batch of up to
+64 KiB, some thousands of 8-byte messages. Two `epoll_ctl` calls a batch are then a few nanoseconds a
+message: S2 is not expected to move `api/thr/*`. It is expected to move the round trip cells
+(`api/lat/*`), where each message is a wait on each side. So S2 is taken only if M-A1 on S1's tip shows
+the registrations in `z_sub_thr_W`'s rows, or a round trip cell reads them.
+
+**The structure.** An owner's set is a box leaked for the rest of the process, never freed nor moved
+(`OwnerPool::set`), so its number names that set for the life of the owner's turns, whatever the
+session does inside a turn. `owner_turns` registers it with the reactor at its first wait and keeps the
+registration until the future ends; the port states it on `DrivenOwner` (every turn of an owner names the
+same set). A socket or a wake of the seat keeps today's registration a wait: a turn may close a link and the
+next socket may take its number, which a registration kept past the turn would wait on as the old one (the
+contract of `DrivenSession::turn`).
+
+**The rule that keeps a ring from being lost.** The reactor's registration is edge-triggered and the set is
+level-triggered inside it. A registration made at each wait reads the set's level at that moment; one kept
+across waits sees an edge only when the set gets a new event. So:
+
+- the driver clears the registration's readiness before each turn, so an event the set gets after the
+  turn read it is a new edge and ends the next wait;
+- what the set held at the turn's read and the turn did not take (more ready links than the 32 events a
+  read asks, or a link whose read the turn bounded) is the turn's to say: such a turn answers `ms: 0`
+  and the driver turns again at once. Today's per-wait registration hides a turn that does not say so;
+  a kept one would leave that input until the wait's bound. `OwnerPool::owner_turn` answers the least
+  `wait_ms` of its faces' passes (`own_pass`), and 32 events at most are read a turn
+  (`EpollSet::wait`), so the precondition is that a pass which left input answers 0 and that a read of
+  a full array is followed by a turn at once; it is read from `own_pass` and tested before the
+  registration is kept: a test whose owner has more
+  ready links than one read takes ends its next wait at once, not at its bound.
+
+**Its tests.** A write on a link of the set after a turn ends the next wait (the edge after the clear); a set
+with input left by a turn is turned again at once; the registration is made once over many waits (a count
+of the reactor's registrations in the driver's test double); and the owner dropped deregisters it once.
 
 ### S3: the delivery without a copy of the key a sample (A3), if M-A1 shows it
 
