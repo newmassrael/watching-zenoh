@@ -4889,6 +4889,30 @@
         "One WZ_JOBS knob; reference parity S, R token, B and C.",
         "Core defect: an interest answer sends no current state."
       ]
+    },
+    "Round 5013": {
+      "decision_summary": "- Land batch 32: the panic gate reads indirect calls by candidate.\n- A region is laid into an empty slot, so no old value is dropped.\n- Worker counts come from one jobs rule: WZ_JOBS, the grant, or 1.\n- Hosted jobs set WZ_JOBS from the runner's processors.",
+      "changes_bullets": [
+        "npind at 72370ba1df.",
+        "jobs at 368615232e."
+      ],
+      "verification_bullets": [
+        "No-panic measure on the tip: pico-client indirect_only 82, as committed.",
+        "capic rows move between reaching and indirect-only; their sum is kept.",
+        "Jobs: wz-corpus jobs tests, clippy, and each changed module selftest.",
+        "Not run locally: 32-bit layout, Windows; hosted CI."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "P1 declare_row growth: repay after the parent explain.",
+        "Handle generations: table of holder slots, pool row N.",
+        "No-panic pico reaching 52: SCE requests A and B, then the pin.",
+        "Jobs: a workflow lint row for the WZ_JOBS first step.",
+        "Core defect: an interest answer sends no current state."
+      ]
     }
   },
   "inventory_entries": {
