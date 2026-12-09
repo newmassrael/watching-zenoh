@@ -18060,15 +18060,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Err(FanoutError::ExceedsCapacity);
             };
             // A session whose transport is its group has no link to offer the put to: the put is
-            // the group's one write.
+            // the group's one write, made as the form makes every put's write to its group: under
+            // the session's lock where the faces share it, and where they share its send lock,
+            // under that lock alone once the session's is let go of (`Self::fan_out_after_take`).
             #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
             if !core.0.engine.config.groups.is_empty() {
+                #[cfg(not(wz_send_lock))]
                 return self.put_on_group_rows_held(
                     &core.0,
                     Self::group_put(put, leg.send),
                     leg.reach,
                     None,
                 );
+                #[cfg(wz_send_lock)]
+                {
+                    let groups = core.0.groups_reached(leg.reach);
+                    let mut core = core;
+                    let send = core.send.take();
+                    debug_assert!(send.is_some(), "a put's take holds the session's send lock");
+                    drop(core);
+                    let sent =
+                        self.put_on_group_rows_after_take(Self::group_put(put, leg.send), groups);
+                    drop(send);
+                    return sent;
+                }
             }
             #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
             if again.is_none() {

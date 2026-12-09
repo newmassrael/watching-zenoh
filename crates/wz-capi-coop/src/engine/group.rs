@@ -1782,7 +1782,9 @@ impl<
 
     /// The messages the group's link lost in this join's life
     /// (`GroupTxCounts::messages_lost_this_life`), which each member of the group reports as its
-    /// link's: `None` in a build that keeps no such count (`link-facts`).
+    /// link's: `None` in a build that keeps no such count (`link-facts`). Read only by the rows of
+    /// the links a session tells (`connectivity`).
+    #[cfg(feature = "connectivity")]
     pub(super) fn messages_lost_this_life(&self) -> Option<u64> {
         #[cfg(feature = "link-facts")]
         {
