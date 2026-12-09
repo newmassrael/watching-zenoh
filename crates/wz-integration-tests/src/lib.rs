@@ -4286,6 +4286,24 @@ pub mod common {
     /// pulls off the wire against a value derived independently of the relay,
     /// so a wrong constant surfaces as a mismatch rather than as an empty list.
     const T_MID_FRAME_LOCAL: u8 = 0x05;
+    /// `INIT` is `0x01` and `OPEN` is `0x02` — `wz_codecs::wire_const::T_MID_INIT` and
+    /// `T_MID_OPEN`, zenoh `id::INIT` and `id::OPEN`
+    /// (`commons/zenoh-protocol/src/transport/mod.rs`). Spelled locally for the reason the block
+    /// above gives. The handshake they open goes before a batch size is agreed, so what a leg
+    /// holds to the negotiated size is read past them ([`CountingRelay::session_batch_lengths`]).
+    const T_MID_INIT_LOCAL: u8 = 0x01;
+    const T_MID_OPEN_LOCAL: u8 = 0x02;
+
+    /// Whether a recorded batch, its two-byte length first, opens with an INIT or OPEN message.
+    fn opens_the_handshake(segment: &[u8]) -> bool {
+        segment.get(2).is_some_and(|header| {
+            matches!(
+                header & TRANSPORT_MID_MASK,
+                T_MID_INIT_LOCAL | T_MID_OPEN_LOCAL
+            )
+        })
+    }
+
     const FLAG_FRAGMENT_MORE: u8 = 0x40;
     const FLAG_FRAGMENT_RELIABLE: u8 = 0x20;
     const FLAG_EXT_CHAIN: u8 = 0x80;
@@ -4536,6 +4554,21 @@ pub mod common {
                 .expect("relay recording")
                 .iter()
                 .filter(|(wrote, _)| *wrote == side)
+                .map(|(_, segment)| segment.len() - 2)
+                .collect()
+        }
+
+        /// [`Self::batch_lengths`] past the handshake: the batches `side` wrote that do not open
+        /// with an INIT or OPEN message. The size a link negotiates binds the batches written once
+        /// the handshake agreed it; the Init and the Open go before, and their cookie can be wider
+        /// than a small batch (zenoh-pico writes its OpenSyn whole over a batch of 64), so a leg
+        /// that holds a sender to the negotiated size reads these.
+        pub fn session_batch_lengths(&self, side: Side) -> Vec<usize> {
+            self.recording
+                .lock()
+                .expect("relay recording")
+                .iter()
+                .filter(|(wrote, segment)| *wrote == side && !opens_the_handshake(segment))
                 .map(|(_, segment)| segment.len() - 2)
                 .collect()
         }
@@ -10181,6 +10214,59 @@ mod tests {
         assert_eq!(relay.batch_lengths(Side::FromListener), [1, 1]);
         assert_eq!(relay.dialer_to_acceptor_count(), 1);
         assert_eq!(relay.acceptor_to_dialer_count(), 2);
+    }
+
+    /// The session's batches are read past the handshake on each side: a batch that opens with
+    /// an INIT (`0x01`) or an OPEN (`0x02`), whatever its flags, is left out, and every other batch
+    /// is kept, in order. Red on a reading that keeps the handshake (it then equals
+    /// `batch_lengths`) or that reads the MID off the length prefix instead of the header.
+    #[test]
+    fn the_counting_relay_reads_the_session_batches_past_the_handshake() {
+        use super::common::{spawn_counting_relay, RelayFault};
+        use super::wire_tap::Side;
+        use std::io::{Read as _, Write as _};
+        use std::net::{TcpListener, TcpStream};
+
+        let upstream = TcpListener::bind("127.0.0.1:0").expect("a stand-in upstream binds");
+        let port = upstream
+            .local_addr()
+            .expect("the upstream's address")
+            .port();
+        let relay = spawn_counting_relay(port, 0x06, RelayFault::None);
+        let mut client = TcpStream::connect(("127.0.0.1", relay.port())).expect("the client dials");
+        let (mut served, _) = upstream.accept().expect("the relay dials the upstream");
+        let relay_batch = |from: &mut TcpStream, to: &mut TcpStream, batch: &[u8]| {
+            let length = u16::try_from(batch.len()).unwrap().to_le_bytes();
+            from.write_all(&length).unwrap();
+            from.write_all(batch).unwrap();
+            let mut received = vec![0_u8; 2 + batch.len()];
+            to.read_exact(&mut received).unwrap();
+            assert_eq!(received[2..], *batch, "the batch is forwarded whole");
+        };
+        // An InitSyn, an OpenSyn wider than the rest (OPEN with its Z flag, 0x02 | 0x80), then a
+        // FRAGMENT and a FRAME; the upstream answers with an InitAck (0x01 | 0x20), an OpenAck
+        // (0x02 | 0x20) and a FRAME.
+        let mut open_syn = vec![0x82_u8];
+        open_syn.resize(80, 0x01);
+        let dialer: [&[u8]; 4] = [
+            &[0x01, 9, 9],
+            open_syn.as_slice(),
+            &[0x66, 1, 2, 3],
+            &[0x05, 9],
+        ];
+        let listener: [&[u8]; 3] = [&[0x21, 7, 7, 7, 7], &[0x22, 1], &[0x05, 1, 2]];
+        relay_batch(&mut client, &mut served, dialer[0]);
+        relay_batch(&mut served, &mut client, listener[0]);
+        relay_batch(&mut client, &mut served, dialer[1]);
+        relay_batch(&mut served, &mut client, listener[1]);
+        relay_batch(&mut client, &mut served, dialer[2]);
+        relay_batch(&mut client, &mut served, dialer[3]);
+        relay_batch(&mut served, &mut client, listener[2]);
+
+        assert_eq!(relay.batch_lengths(Side::FromDialer), [3, 80, 4, 2]);
+        assert_eq!(relay.session_batch_lengths(Side::FromDialer), [4, 2]);
+        assert_eq!(relay.batch_lengths(Side::FromListener), [5, 2, 3]);
+        assert_eq!(relay.session_batch_lengths(Side::FromListener), [3]);
     }
 }
 
