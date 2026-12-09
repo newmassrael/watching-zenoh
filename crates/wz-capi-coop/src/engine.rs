@@ -17095,7 +17095,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The faces' part of `put` where each face's leg is sent apart (`Self::put_on_links`): one
     /// take of the session answers the put (`Self::decide_put`), names its leg (its key the put's
     /// own text, so the leg outlives the take) and reads the faces it goes to, those that are up
-    /// (`Self::mark_faces_up`), with the plan of a bare put that found none; the session is
+    /// (`Self::faces_reached`), with the plan of a bare put that found none; the session is
     /// let go of, and each of those faces is sent the leg with its own send place held and nothing
     /// of the session (`Self::legs_unheld`), a droppable put's place tried, as zenoh-pico's put
     /// writes each peer under that peer's transmit lock. A put the take finds held back is sent
@@ -17134,8 +17134,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PutBy::Options(opts) => Some((opts, opts.push_metadata())),
             PutBy::Plain { .. } => None,
         };
-        // The put's reach is kept here, not in its leg: the take that decides the put marks the
-        // faces it reaches alone (`Self::mark_faces_up`), and the groups' rows it reaches are read
+        // The put's reach is kept here, not in its leg: the take that decides the put reads the
+        // faces it reaches alone (`Self::faces_reached`), and the groups' rows it reaches are read
         // under the same take.
         let links = put.links();
         // The take holds no face's place, and a droppable put that finds the session held is
@@ -17289,7 +17289,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 leg
             }
         };
-        let take = self.mark_faces_up(&core.0, reach);
+        let reached = self.faces_reached(&core.0, reach);
         if plans {
             Self::keep_plan(&core.0, put, leg.named, deciding);
         }
@@ -17326,7 +17326,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ..
         }) = put.by
         {
-            return match self.atomic_on_faces(&leg, take, *admission_retry) {
+            return match self.atomic_on_faces(&leg, &reached, *admission_retry) {
                 Ok(Some(sent)) => (Some(Answer::Through(keyexpr)), groups.and(Ok(sent))),
                 Ok(None) => (Some(Answer::Dropped), Ok(0)),
                 Err(error) => (Some(Answer::Through(keyexpr)), Err(error)),
@@ -17340,17 +17340,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ..
         }) = put.by
         {
-            let sent = groups.and(self.retry_on_faces(&leg, droppable, take, *retry));
+            let sent = groups.and(self.retry_on_faces(&leg, droppable, &reached, *retry));
             return (Some(Answer::Through(keyexpr)), sent);
         }
         // Every put waits for a face's room with none of the face's send place held, within its
         // own wait (`Self::legs_unheld`). A group that failed answers the put, as the faces'
         // failure would.
-        let sent = groups.and(self.legs_unheld(&leg, take, drops));
+        let sent = groups.and(self.legs_unheld(&leg, &reached, drops));
         (Some(Answer::Through(keyexpr)), sent)
     }
 
-    /// The faces' legs of a put whose take is numbered `take` (`Self::put_on_faces`), dropped
+    /// The faces' legs of a put whose take read `reached` (`Self::put_on_faces`), dropped
     /// once its wait is spent when `droppable`, sent as every send that waits for room with
     /// nothing held is (`Self::until_room`), within the put's own wait (`SendWait`): each face the
     /// take found up is sent `leg` under a hold of its send place by a send that waits for
@@ -17367,14 +17367,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn legs_unheld(
         &self,
         leg: &LinkLeg<'_>,
-        take: u64,
+        reached: &DroppedOn,
         droppable: bool,
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
         let sender = self.chain_sender();
         let wait = SendWait::of(droppable);
         self.until_room(
-            take,
+            reached.as_of(),
             &wait,
             |spent, again, no_room| {
                 let how = if spent {
@@ -17406,7 +17406,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // one's is, and takes the place as one does.
                 let first_droppable = droppable && again.is_none();
                 let pass =
-                    self.on_face_legs(first_droppable, take, again.map(Again::faces), &mut on);
+                    self.on_face_legs(first_droppable, reached, again.map(Again::faces), &mut on);
                 if pass.is_err() {
                     outcome = pass;
                 }
@@ -17421,7 +17421,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The faces' legs of a put that states the admission retry `retry` (`Self::put_on_faces`),
     /// passed as every engine passes them (`RetryPasses`): the first pass offers `leg` to each
-    /// face the take numbered `take` found up, without waiting for room (`LinkLeg::offer_to`,
+    /// face the take that read `reached` found up, without waiting for room (`LinkLeg::offer_to`,
     /// `Self::offer_face_legs`). A pass in which some face had no room waits `delay_ms` with
     /// nothing of the session held, has every link write what it owes under a take of the
     /// session, so a slot its stack has since taken the bytes of is free again, and offers the leg
@@ -17435,7 +17435,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         leg: &LinkLeg<'_>,
         droppable: bool,
-        take: u64,
+        reached: &DroppedOn,
         retry: AdmissionRetry,
     ) -> Result<usize, FanoutError> {
         // A pass after the first offers the put only to a link that admitted it and had no room.
@@ -17447,10 +17447,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut passes = RetryPasses::of(retry);
         let mut again = None;
         loop {
-            let mut no_room = DroppedOn::none(take);
+            let mut no_room = DroppedOn::none(reached.as_of());
             let sent = self.offer_face_legs(
                 droppable,
-                take,
+                reached,
                 again.as_ref(),
                 &mut no_room,
                 &mut passes,
@@ -17473,8 +17473,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The faces' legs of a put that states the all-or-none form (`Self::put_on_faces`), in the
-    /// two phases every engine takes (`wz_session_core::atomic_tx`): each face the take numbered
-    /// `take` found up is asked, under its send place, to promise room for the whole frame chain
+    /// two phases every engine takes (`wz_session_core::atomic_tx`): each face the take that read
+    /// `reached` found up is asked, under its send place, to promise room for the whole frame chain
     /// of its own Push, built as its link names the key, without waiting
     /// (`SessionLinkActions::try_reserve_wire_frames` of `SessionLinkActions::wire_frames_of`);
     /// the promises are kept with nothing of the session or of a face held, and only when no face
@@ -17494,7 +17494,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn atomic_on_faces(
         &self,
         leg: &LinkLeg<'_>,
-        take: u64,
+        reached: &DroppedOn,
         retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
     ) -> Result<Option<usize>, FanoutError> {
         use wz_session_core::atomic_tx::LegRoom;
@@ -17524,14 +17524,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     Ok(0)
                 };
-                self.on_face_legs(false, take, None, &mut reserve)?;
+                self.on_face_legs(false, reached, None, &mut reserve)?;
                 match refused {
                     Some(error) => Err(error),
                     None => Ok(asked),
                 }
             },
             |held| {
-                let mut promised_on = DroppedOn::none(take);
+                let mut promised_on = DroppedOn::none(reached.as_of());
                 for promised in &held {
                     promised_on.insert(promised.at);
                 }
@@ -17548,7 +17548,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 // A face that went down since its promise is passed over, and its promise is
                 // given back as `held` drops.
-                self.on_face_legs(false, take, Some(&promised_on), &mut send)
+                self.on_face_legs(false, reached, Some(&promised_on), &mut send)
             },
             |delay_ms| {
                 sleep_ms(u32::from(delay_ms));
@@ -22250,11 +22250,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let Some(core) = self.live() else {
                     return 0;
                 };
-                let take = self.mark_faces_up(&core.0, Reach::every());
+                let reached = self.faces_reached(&core.0, Reach::every());
                 drop(core);
                 let _ = self.on_face_legs(
                     false,
-                    take,
+                    &reached,
                     None,
                     &mut |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
                         if tx

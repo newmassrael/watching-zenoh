@@ -4139,7 +4139,7 @@ fn a_faces_legs_are_written_in_the_order_of_their_decisions() {
 /// leg was decided on a link the face holds no more, and is counted as reaching no link, while
 /// the face that stays is told and the operation returns once the gone face's place comes free.
 /// The CONTROL is the face that stays, told while the other's place is held. Turned red by a leg
-/// written on a link that went (`plan::FaceLegs::on_its_link`).
+/// written on a link that went (`plan::Leg::is_on`, `FaceGate::link`).
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
 fn a_leg_to_a_face_that_went_before_its_write_reaches_no_link() {
