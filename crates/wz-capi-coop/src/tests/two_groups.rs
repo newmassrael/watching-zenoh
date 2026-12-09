@@ -4,15 +4,14 @@
 //! One session in two multicast groups, over a transport the program supplies: each group is a
 //! link of its own, opened with its own locator, and what one group's members send reaches the
 //! session through that group's link alone. The program's stacks are the port's in-memory groups
-//! (`wz_capi_port::test_groups`). Every session is stepped by its read task.
+//! (`wz_capi_port::test_groups`), on the simulated world's clock and entropy. Every session is
+//! stepped by the test's turns (`group_stack::Turns`).
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use wz_capi_port::group::{GroupDeclarations, GroupJoin};
 use wz_capi_port::test_groups::Groups;
 use wz_capi_port::{PeerLists, SessionDrive, SubscriberSink, WireKey};
-use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::app_transport::SessionTransport;
 use wz_session_core::link_restriction::LinkSlot;
 use wz_session_core::locality::Locality;
@@ -20,11 +19,14 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
-use super::group_stack::{profile, Engine};
+use super::group_stack::{profile, Turns, WorldMember as Engine};
 use super::{client_config, config_zid};
 use crate::tests::app_links;
 use crate::EngineHold;
 use crate::{CoopConfig, OpenError};
+
+/// The seed of every world here.
+const SEED: u64 = 0x2e0_9a0b;
 
 /// The first group.
 const FIRST: &str = "udp/239.7.7.1:7451#iface=lan7";
@@ -57,8 +59,9 @@ fn member_config(member: u8, endpoints: &[&str]) -> CoopConfig {
     }
 }
 
-/// Open a session for `member` over a stack of `groups`.
+/// Open a session for `member` over a stack of `groups`, stepped by `turns`.
 fn open_member(
+    turns: &Turns,
     groups: &Arc<Groups>,
     member: u8,
     config: CoopConfig,
@@ -67,24 +70,18 @@ fn open_member(
         groups.transport(member),
         &config.limits,
     ));
-    Engine::open(links, PosixClock, PosixEntropy, config)
+    turns.open_links(links, config)
 }
 
-/// Open `member` in `endpoints` and start its read task.
-fn started(groups: &Arc<Groups>, member: u8, endpoints: &[&str]) -> EngineHold<Engine> {
-    let engine = open_member(groups, member, member_config(member, endpoints))
-        .expect("the member joins its groups");
-    SessionDrive::start_read_task(&*engine).expect("the read task starts");
-    engine
-}
-
-/// Wait, for at most five seconds, until `done`.
-fn eventually(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+/// Open `member` in `endpoints`, stepped by `turns`.
+fn started(
+    turns: &Turns,
+    groups: &Arc<Groups>,
+    member: u8,
+    endpoints: &[&str],
+) -> EngineHold<Engine> {
+    open_member(turns, groups, member, member_config(member, endpoints))
+        .expect("the member joins its groups")
 }
 
 /// The zids `engine` lists as members of its groups, sorted, one entry per group a member is
@@ -144,11 +141,12 @@ fn holds(heard: &Arc<Mutex<Vec<Vec<u8>>>>, payload: &[u8]) -> bool {
 /// Red when a session joins only its first group, or delivers one group's datagrams to another.
 #[test]
 fn a_session_in_two_groups_exchanges_with_each_and_carries_nothing_between_them() {
+    let turns = Turns::new(SEED);
     let groups = Arc::new(Groups::default());
-    let both = started(&groups, 1, &[FIRST, SECOND]);
-    let first = started(&groups, 2, &[FIRST]);
-    let second = started(&groups, 3, &[SECOND]);
-    eventually("each session to list the members of its groups", || {
+    let both = started(&turns, &groups, 1, &[FIRST, SECOND]);
+    let first = started(&turns, &groups, 2, &[FIRST]);
+    let second = started(&turns, &groups, 3, &[SECOND]);
+    turns.until("each session to list the members of its groups", || {
         members(&both) == [zid(2), zid(3)]
             && members(&first) == [zid(1)]
             && members(&second) == [zid(1)]
@@ -160,7 +158,7 @@ fn a_session_in_two_groups_exchanges_with_each_and_carries_nothing_between_them(
     put(&both, "demo/two/both", b"from-both");
     put(&first, "demo/two/first", b"from-first");
     put(&second, "demo/two/second", b"from-second");
-    eventually("each put to reach the members of its group", || {
+    turns.until("each put to reach the members of its group", || {
         holds(&at_first, b"from-both")
             && holds(&at_second, b"from-both")
             && holds(&at_both, b"from-first")
@@ -197,20 +195,21 @@ fn a_session_in_two_groups_exchanges_with_each_and_carries_nothing_between_them(
 /// every group of the session.
 #[test]
 fn each_group_is_a_link_of_its_own_and_its_datagrams_reach_its_session_alone() {
+    let turns = Turns::new(SEED);
     let groups = Arc::new(Groups::default());
-    let both = started(&groups, 1, &[FIRST, SECOND]);
+    let both = started(&turns, &groups, 1, &[FIRST, SECOND]);
     assert_eq!(
         groups.opened_by(1),
         [FIRST.to_owned(), SECOND.to_owned()],
         "one group link a group, each opened with its own locator"
     );
-    let first = started(&groups, 2, &[FIRST]);
-    eventually(
+    let first = started(&turns, &groups, 2, &[FIRST]);
+    turns.until(
         "the session in both to list the first group's member",
         || !members(&both).is_empty(),
     );
     // A few beacons more: a datagram dispatched to both groups would list the member twice.
-    std::thread::sleep(Duration::from_millis(3 * profile().join_interval_ms));
+    turns.for_ms(3 * profile().join_interval_ms);
     assert_eq!(members(&both), [zid(2)], "listed once, by its own group");
     for engine in [&first, &both] {
         SessionDrive::close(&**engine);
@@ -222,26 +221,26 @@ fn each_group_is_a_link_of_its_own_and_its_datagrams_reach_its_session_alone() {
 /// Red when a group's cap is read off another group's profile, or not read.
 #[test]
 fn a_groups_member_cap_is_its_own() {
+    let turns = Turns::new(SEED);
     let groups = Arc::new(Groups::default());
     let mut config = member_config(1, &[FIRST, SECOND]);
     if let Some(first) = config.groups.first_mut() {
         first.profile.max_sessions = Some(1);
     }
-    let capped = open_member(&groups, 1, config).expect("the capped session joins");
-    SessionDrive::start_read_task(&*capped).expect("the read task starts");
+    let capped = open_member(&turns, &groups, 1, config).expect("the capped session joins");
     let members_of = [
-        started(&groups, 2, &[FIRST]),
-        started(&groups, 3, &[FIRST]),
-        started(&groups, 4, &[SECOND]),
-        started(&groups, 5, &[SECOND]),
+        started(&turns, &groups, 2, &[FIRST]),
+        started(&turns, &groups, 3, &[FIRST]),
+        started(&turns, &groups, 4, &[SECOND]),
+        started(&turns, &groups, 5, &[SECOND]),
     ];
-    eventually("every member to list the capped session", || {
+    turns.until("every member to list the capped session", || {
         members_of
             .iter()
             .all(|engine| members(engine).contains(&zid(1)))
     });
     // A few beacons more, so the turned-away member's JOINs have been read and refused.
-    std::thread::sleep(Duration::from_millis(3 * profile().join_interval_ms));
+    turns.for_ms(3 * profile().join_interval_ms);
     let listed = members(&capped);
     let of_first = listed
         .iter()
