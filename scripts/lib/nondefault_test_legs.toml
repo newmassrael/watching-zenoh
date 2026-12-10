@@ -3756,6 +3756,11 @@
 "wz-capi-pico:publisher_settings:::3d7ebc6a" = "wz-capi-pico|hook|publisher_settings::|"
 "wz-capi-pico:publisher_settings:::3d7ebc6a publisher-settings" = ""
 
+# Two threads asking one sample marshal for a view at once (`pubsub::tests::`), under the model
+# checker's every schedule and its memory-order model (`wz-host-sync`'s `model`).
+"wz-capi-pico:pubsub::tests::two_threads_asking_one_marshal:e3927ecf" = "wz-capi-pico|hook|pubsub::tests::two_threads_asking_one_marshal|"
+"wz-capi-pico:pubsub::tests::two_threads_asking_one_marshal:e3927ecf model" = ""
+
 # A scout's window in memory the program lends (`scout-storage`): the size door, the lent
 # door over the host's sockets and their refusals (`scout::tests::`); with `config-policy` a
 # config the open refuses is refused a size. The module's other tests ride along.
@@ -4026,8 +4031,9 @@
 # checker's bound, the refusals of a deadlock, a lost increment, a lost wake and a spin that never
 # gives way among them
 # (`tests/model_locks.rs`, with a thread of `std`'s a run starts, which `model` carries through
-# `std-thread`), and its guard that fails a run whose thread waits outside the model
-# (`tests/model_outside.rs`), both of whose `required-features` is this feature.
+# `std-thread`), its guard that fails a run whose thread waits outside the model
+# (`tests/model_outside.rs`), and its memory-order model of the crate's atomics, held by the litmus
+# tests (`tests/model_atomics.rs`), each of whose `required-features` is this feature.
 "wz-host-sync:models:::e3927ecf" = "wz-host-sync|hook|models::|"
 "wz-host-sync:models:::e3927ecf model" = ""
 
