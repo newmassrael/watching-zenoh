@@ -15,7 +15,7 @@ use wz_capi_port::{QueryRow, QueryableSink, SessionApi, SessionDrive, WireKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_sink::{QueryRef, ReplyError};
-#[cfg(wz_finals_kept)]
+#[cfg(feature = "queryable")]
 use wz_session_core::reply_stage::ReplyParts;
 
 use super::entity_tables::{lowered, open_under};
@@ -1186,7 +1186,7 @@ fn a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted(
 /// (`SessionLinkActions::write_reply_parts`), which refuses the reply to its callback as if the
 /// held replies had no room for it, or by a reply the link had no room for that holds the reply
 /// rather than what went to the link (`reply_behind_owed`).
-#[cfg(wz_finals_kept)]
+#[cfg(feature = "queryable")]
 #[test]
 fn an_unwritable_reply_held_for_a_link_with_no_room_reaches_the_router_as_its_err() {
     /// More replies than a link's batch and the replies held take together.
