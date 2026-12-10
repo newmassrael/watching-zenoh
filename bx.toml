@@ -816,21 +816,6 @@ outputs = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt", "deploy/tes
 when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
         "deploy/test-sets/pending/times/*.txt"]
 
-# THE SHERIFF OF HOSTED REDS (docs/design/red-lifecycle.md 5) reads main's hosted runs, which no key
-# of the tree names, so it is no derivation of the landing: `[land] derive` no longer names it. It
-# stays declared for one landing more, because the integrator takes the derive list from main and
-# runs it against the candidate's declaration: an item that took the list entry and the action out
-# together would be refused by the list it removes. The next item removes the action.
-[actions.red-sheriff]
-run = "python3 -I scripts/lib/red_life.py --sheriff --apply"
-inputs = [
-    "deploy/red-lanes.json",
-    "deploy/quarantine.json",
-    ".github/workflows/**",
-    "scripts/lib/**",
-]
-outputs = ["deploy/red-lanes.json"]
-
 # THE WHOLE GATE AS A SET OF CHECKS the fleet judges unit by unit (bx RFC 0004): `bx --checks ci`.
 # A unit is one lane of `scripts/run-ci.sh`, run the way a hosted job runs it, or one part of a lane
 # the planner cuts into parts (Layer Qzk, a ceiling group a unit: `Qzk:<part>`; Layer Cmut, a mutation
@@ -962,9 +947,10 @@ driver = "python3 scripts/lib/atomic_store_merge.py %O %A %B %P"
 paths  = ["deploy/tokio_exit_ratchet.json"]
 driver = "python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B --marker-size=%L"
 
-# THE RED LANES FILE IS MERGED BY ITS ROWS. The landing's derive `red-sheriff` opens and closes the
-# rows of hosted reds in deploy/red-lanes.json, and an item names a row's owner or writes the fleet's
-# rows; the two meet there as a text conflict though no row conflicts. scripts/lib/red_lanes.py
+# THE RED LANES FILE IS MERGED BY ITS ROWS. The red sheriff (scripts/lib/red_life.py --sheriff
+# --land, a timer on a machine that reads GitHub) lands the rows of hosted reds in
+# deploy/red-lanes.json as an item of its own, and an item names a row's owner or writes the fleet's
+# rows; two such items meet there as a text conflict though no row conflicts. scripts/lib/red_lanes.py
 # --merge merges row by row: a row one side wrote or closed is that side's, a field both sides
 # changed differently refuses, which returns the item as a conflict (docs/design/red-lifecycle.md 5).
 # .gitattributes names the same driver as `wz-red-lanes` for a session's own clone.
