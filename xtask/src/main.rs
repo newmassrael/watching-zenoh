@@ -99,6 +99,8 @@ const CODECS: &[&str] = &[
     "undecl_queryable",
     "undecl_token",
     // Composing codecs.
+    // The body a chain that states its admission reads a timestamp entry by.
+    "timestamp_ext",
     "hello",
     "ext_entry",
     "ext_envelope",

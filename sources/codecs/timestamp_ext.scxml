@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!-- The body of the timestamp extension a network message carries (`0x2`, a
+     ZBuf, not mandatory), as a chain that states its admission reads it
+     (docs/adr/0199 D4 of the pinned SCE): the entry's bytes after its header.
+
+     Upstream reads it as a ZBuf whose bytes are a timestamp
+     (`commons/zenoh-codec/src/network/mod.rs` @
+     `let timestamp: uhlc::Timestamp = self.codec.read(&mut *reader)?;`), and
+     zenoh-pico refuses an id longer than sixteen bytes
+     (`vendor/zenoh-pico/src/protocol/codec/message.c` @
+     `if (len > sizeof(id->id)) {`). A body that leaves bytes after the
+     timestamp is read past under a set that reads past a body's unread bytes,
+     as zenoh-pico reads each body from a reader of its own.
+
+     Wire shape:
+       byte 0+ : ext_size (VLE u64, the bytes of the timestamp)
+       byte ?+ : ts       (codec timestamp, bound to ext_size bytes) -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="big" name="timestamp_ext">
+  <sce:import src="timestamp.scxml" kind="codec" as="codec_zenoh_timestamp"/>
+  <datamodel>
+    <sce:field id="ext_size" sce:type="uint64" sce:byte="0" sce:bit-size="vle"/>
+    <sce:embed id="ts" type="codec_zenoh_timestamp" sce:byte="1"
+               sce:length-from="ext_size"/>
+  </datamodel>
+</scxml>
