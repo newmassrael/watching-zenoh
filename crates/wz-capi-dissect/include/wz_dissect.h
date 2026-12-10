@@ -7178,6 +7178,14 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  * NOT a closed set a consumer may switch on: it says what THIS build has, and
  * a later build may list more. An addition; nothing retires.
  *
+ * Revision 6 -- `functions` lists every pcap function this ABI exports, in
+ * declaration order, each as {"name":"wz_dissect_pcap_…","subsumed_by":…}:
+ * `subsumed_by` names the function that answers the same question with more
+ * arguments, and is null for a function that is the current shape. A program
+ * choosing which function to call reads it here or beside the declaration. The
+ * list's earlier key carries the same rows at this revision and is retiring: the
+ * next revision drops it, so read `functions`.
+ *
  * The third key is why the document moved to revision 2. A consumer
  * writing a format DEFINITION (see the declarations function above) needs the
  * type spellings before it has a capture to try them on, and a list copied
