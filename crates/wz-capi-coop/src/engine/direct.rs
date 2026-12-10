@@ -4694,6 +4694,12 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// no lock by the looks that find the faces owing.
     #[cfg(wz_finals_kept)]
     owes: owed::OwesMark,
+    /// Whether the face is owed changes of the declarations its link had no room for, where the
+    /// tables keep what each face was told: written by the take that leaves it so
+    /// (`Session::note_owing`), read with no lock by the read of the face, which writes them once
+    /// its link has room, and by a send made after a take, which writes them first.
+    #[cfg(wz_send_lock)]
+    told_owed: AtomicBool,
     /// The read half of the face's row: when the face is next due, written by the holder of its
     /// read slot, and where the table holds rows past the dial role's the marks a walk of the
     /// rows reads, each read with no lock: a read of several faces waits for the earliest of them
@@ -5230,6 +5236,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).owed_spent).write(AtomicBool::new(false));
             #[cfg(wz_finals_kept)]
             addr_of_mut!((*at).owes).write(owed::OwesMark::new());
+            #[cfg(wz_send_lock)]
+            addr_of_mut!((*at).told_owed).write(AtomicBool::new(false));
             #[cfg(wz_plans)]
             super::plan::FaceLegs::init_at(addr_of_mut!((*at).legs));
             #[cfg(any(feature = "listen", feature = "group"))]
@@ -10450,7 +10458,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Have `face`'s pump stepped no later than `at_us`, an earlier due its entry holds kept:
     /// what a sender on another thread that made the pump due arms, beside the holder of the read
     /// slot, which arms the due a step leaves (`Self::arm_pump`).
-    #[cfg(any(feature = "group", wz_plans))]
+    #[cfg(any(feature = "group", wz_plans, wz_send_lock))]
     #[inline(always)]
     fn arm_pump_earlier(&self, face: &DirectFace<L, C, Abi>, at_us: u64) {
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -10854,6 +10862,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(wz_finals_kept))]
         let owes = false;
+        // A face owed changes of the declarations its link had no room for is written them before
+        // its input is read, so nothing it answers overtakes what they declare.
+        #[cfg(wz_send_lock)]
+        if self.told_owes(face.row) {
+            self.write_told();
+        }
         // Read after what was owed was sent: a send past its wait may have asked the session for
         // its close (`SessionLinkActions::settle_blocking_expiry`), which its service raises.
         let input = if now_us >= face.read.due.pump_us() || pump.owes_out_of_band() {
@@ -10987,6 +11001,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             due_us
         };
+        // A face still owed changes of the declarations is waited on for its room as well.
+        #[cfg(wz_send_lock)]
+        let owes = owes || self.told_owes(face.row);
         // A step that ended the pump or moved the link's session tells the life an event: its
         // entry armed at once, so the turn looks at it.
         let moved = face.tell_facts(read, mark, taken != 0, owes);
@@ -11010,6 +11027,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.arm_life(face, now_us);
         }
         self.arm_pump(face, due_us);
+    }
+
+    /// Whether the face at place `at` is owed changes of the declarations its link had no room
+    /// for (`DirectFace::told_owed`), read with no lock.
+    #[cfg(wz_send_lock)]
+    pub(super) fn told_owes(&self, at: usize) -> bool {
+        self.direct
+            .get(at)
+            .is_some_and(|face| face.told_owed.load(Ordering::Acquire))
+    }
+
+    /// Note on each face whether it is owed changes of the declarations still, after a take that
+    /// wrote what its link had room for (`Replays::owing_faces`): a face found owing anew has its
+    /// read due, which writes what it owes once its link has room. The faces left owing.
+    #[cfg(wz_send_lock)]
+    pub(super) fn note_owing(&self, core: &mut EngineState<L, C, Abi>) -> super::ToldFaces {
+        let owing = core.owing_faces();
+        let now_us = core.now_us();
+        for at in 0..core.faces.places() {
+            let Some(face) = self.direct.get(at) else {
+                continue;
+            };
+            let owes = owing.has(at);
+            if face.told_owed.swap(owes, Ordering::AcqRel) != owes && owes {
+                self.arm_pump_earlier(face, now_us);
+            }
+        }
+        owing
+    }
+
+    /// Write every face what it is owed of the declarations, under one take, each change asked for
+    /// room once (`Replays::tell_owed_faces`): what the read of a face left owing writes.
+    #[cfg(wz_send_lock)]
+    #[inline(never)]
+    fn write_told(&self) {
+        let _ = self.live_on_link(|core, tx| {
+            let now_ms = core.now_us() / 1000;
+            core.tell_owed_faces(&mut Legs::now(tx, None), now_ms);
+            let _ = self.note_owing(core);
+        });
     }
 
     /// Whether the read of the link at place `at` owes it answers it had no room for: a reply the
