@@ -174,11 +174,12 @@ tests).
   line counts as not passed, the rule `rerun_tests_inside` already holds. The outer call then
   returns `RanInChild`, and the test returns without running its body a second time.
 - **A stack of its own has no route out**, so what a recipe fetches is made before it. A fixture
-  whose recipe reaches past the machine says so (`fetches = true`, held to the recipe's text by
-  `fixtures.py --check`: zenoh-c's download, zenohd's clone). Inside a network (`WZ_NET_FIXTURE`
+  whose recipe reaches past the machine says so (`fetches = true`, held by `fixtures.py --check`
+  to the text of its script inputs: zenoh-c's download, zenohd's clone, the Mbed TLS archive the
+  zenoh-pico build fetches). Inside a network (`WZ_NET_FIXTURE`
   set) a missing one is a failure that names where it is made: the door's list, or in the base
   network the lane's `_runci_fixture` leg. A recipe that builds from the tree and its submodules
-  (zenoh-pico, the SCE) runs inside a network as anywhere, and a fixture cargo builds from this
+  (the SCE) runs inside a network as anywhere, and a fixture cargo builds from this
   tree (store `cargo`) builds offline (`CARGO_NET_OFFLINE`), from the tree and the local
   registry; neither is listed.
 - **The stack has its own `/sys`.** The sandbox mounts a sysfs of its network namespace, so a

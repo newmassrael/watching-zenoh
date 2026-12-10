@@ -30,13 +30,14 @@
 #   entry's copy. A recipe that does not make one of them has failed.
 # fetches: true when the recipe reaches past the machine (curl, wget, git clone or fetch): it cannot
 #   run inside a network fixture, whose stack reaches nothing past itself, so a test there finds it
-#   made or fails saying where to make it. Held to the recipe script's text (`fixtures.py --check`).
+#   made or fails saying where to make it. Held to the text of its script inputs (`fixtures.py --check`).
 
 schema = "wz-fixtures/1"
 
 [[fixture]]
 name = "zenoh-pico"
 recipe = ["bash", "scripts/build-zenoh-pico-cli.sh"]
+fetches = true
 inputs = [
     "scripts/build-zenoh-pico-cli.sh",
     "scripts/install-mbedtls.sh",

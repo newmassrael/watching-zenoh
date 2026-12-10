@@ -91,7 +91,8 @@ REQUIRED = ("name", "recipe", "inputs")
 #: A recipe that reaches past the machine (a download, a clone) says so with `fetches = true`: it
 #: cannot run inside a network fixture, whose stack reaches nothing past itself, and a recipe that
 #: builds from the tree and its submodules can. The declaration is held to the recipe's own text
-#: (`fetch_problem`), so neither side can say one thing while the script does another.
+#: and the scripts it runs, its script inputs (`fetch_problem`), so neither side can say one
+#: thing while the scripts do another.
 FLAGS = ("fetches",)
 #: A line of a recipe script that reaches past the machine: a command, not a message naming one.
 FETCH_COMMAND = re.compile(
@@ -749,18 +750,18 @@ def ensure(name: str, host: Host, checkout: Path = CHECKOUT, environ: dict[str, 
     return _ensure_one(fx, checkout, environ, log, out, host, fixtures)
 
 
-def fetch_problem(fx: Fixture, script: str | None, text: str | None) -> str | None:
-    """What is wrong between `fx`'s `fetches` and its recipe script's text (None when the
-    recipe runs no script of the tree, or the script is not there to read)."""
-    if script is None or text is None:
-        return None
-    line = FETCH_COMMAND.search(text)
-    if line and not fx.fetches:
-        return (f"{fx.name}: its recipe {script} reaches past the machine ({line.group(0).strip()}) "
-                "and the fixture does not declare `fetches = true`")
-    if fx.fetches and not line:
-        return (f"{fx.name}: declares `fetches = true` and its recipe {script} runs no curl, wget, "
-                "git clone or git fetch")
+def fetch_problem(fx: Fixture, scripts: dict[str, str]) -> str | None:
+    """What is wrong between `fx`'s `fetches` and the text of the scripts its recipe runs (its
+    script inputs, path to text: the recipe and every script it sources or runs)."""
+    fetching = [(path, line.group(0).strip()) for path, text in sorted(scripts.items())
+                for line in [FETCH_COMMAND.search(text)] if line]
+    if fetching and not fx.fetches:
+        path, line = fetching[0]
+        return (f"{fx.name}: its recipe reaches past the machine ({path}: {line}) and the fixture "
+                "does not declare `fetches = true`")
+    if fx.fetches and not fetching:
+        return (f"{fx.name}: declares `fetches = true` and no script its recipe runs "
+                f"({', '.join(sorted(scripts)) or 'none'}) runs curl, wget, git clone or git fetch")
     return None
 
 
@@ -829,9 +830,9 @@ def check(host: Host, decl: Path = DECL, checkout: Path = CHECKOUT) -> list[str]
         script = next((w for w in fx.recipe if w.endswith((".sh", ".py"))), None)
         if script and script not in fx.inputs:
             problems.append(f"{fx.name}: its recipe runs {script}, which is not one of its inputs")
-        recipe_file = checkout / script if script else None
-        fetch = fetch_problem(fx, script, recipe_file.read_text(encoding="utf-8")
-                              if recipe_file is not None and recipe_file.is_file() else None)
+        fetch = fetch_problem(fx, {path: (checkout / path).read_text(encoding="utf-8")
+                                   for path in fx.inputs if path.endswith((".sh", ".py"))
+                                   and (checkout / path).is_file()})
         if fetch:
             problems.append(fetch)
         for read in sorted({m for w in fx.locate for m in re.findall(r"scripts/[\w./-]+\.(?:sh|py)", w)}):
@@ -1394,13 +1395,15 @@ def selftest() -> int:
         loud_fx = Fixture(**{**quiet_fx.__dict__, "fetches": True})
         clone = "set -e\nif ! curl -sSLf https://example.invalid/x -o x; then exit 1; fi\n"
         told = 'say "  git clone --depth 1 <the source>"\n'
-        expect(fetch_problem(quiet_fx, "q.sh", clone) is not None,
+        expect(fetch_problem(quiet_fx, {"q.sh": clone}) is not None,
                "a recipe that downloads passed undeclared")
-        expect(fetch_problem(loud_fx, "q.sh", told) is not None,
+        expect(fetch_problem(quiet_fx, {"q.sh": told, "lib/get.sh": clone}) is not None,
+               "a recipe that downloads through a script it runs passed undeclared")
+        expect(fetch_problem(loud_fx, {"q.sh": told}) is not None,
                "a declared fetch whose recipe only names one in a message passed")
-        expect(fetch_problem(loud_fx, "q.sh", clone) is None and fetch_problem(quiet_fx, "q.sh", told) is None,
+        expect(fetch_problem(loud_fx, {"q.sh": clone}) is None and fetch_problem(quiet_fx, {"q.sh": told}) is None,
                "a declaration that matches its recipe was refused")
-        expect(fetch_problem(quiet_fx, "q.sh", "  git -C src fetch --depth 1 origin v1\n") is not None,
+        expect(fetch_problem(quiet_fx, {"q.sh": "  git -C src fetch --depth 1 origin v1\n"}) is not None,
                "a git fetch in another directory was not read as a fetch")
         try:
             parse(_DECL.replace('name = "fx"', 'name = "fx"\nfetches = "yes"'))
