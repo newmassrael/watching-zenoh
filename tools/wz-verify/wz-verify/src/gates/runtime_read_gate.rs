@@ -595,21 +595,36 @@ fn selftest() -> Report {
         .collect();
     let mut bad = good.clone();
     bad.push((BAD[0].0.to_string(), BAD[0].1.to_string()));
-    // (files, floor, exit code wanted, what a wrong code means)
-    let runs: [(&[(String, String)], usize, u8, &str); 3] = [
-        (
-            &good,
-            good.len() + 1,
-            1,
-            "a population under the floor passed",
-        ),
-        (&bad, 1, 1, "a read without a declaration passed"),
-        (&good, 1, 0, "a declared population failed"),
+    struct Case<'a> {
+        files: &'a [(String, String)],
+        floor: usize,
+        want: u8,
+        wrong: &'static str,
+    }
+    let cases = [
+        Case {
+            files: &good,
+            floor: good.len() + 1,
+            want: 1,
+            wrong: "a population under the floor passed",
+        },
+        Case {
+            files: &bad,
+            floor: 1,
+            want: 1,
+            wrong: "a read without a declaration passed",
+        },
+        Case {
+            files: &good,
+            floor: 1,
+            want: 0,
+            wrong: "a declared population failed",
+        },
     ];
-    for (files, floor, want, what) in runs {
+    for case in cases {
         let mut quiet = Report::default();
-        let code = run(files, &fixture_kind, floor, &mut quiet);
-        expect(&mut report, code == want, what.to_string());
+        let code = run(case.files, &fixture_kind, case.floor, &mut quiet);
+        expect(&mut report, code == case.want, case.wrong.to_string());
     }
     if failures > 0 {
         report.code = 1;
