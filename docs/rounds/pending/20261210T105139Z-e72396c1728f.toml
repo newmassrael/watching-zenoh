@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- An undeclaration reads its row once: undeclare_retracted takes the filter, table, quota and told place in its one lookup and hands them back with the answer, so one undeclaration no longer looks the same row up four or five times; the step is recorded on the size register with its measured bytes and the api twin's line attribution.
+'''
+changes = '''
+- 7d6f00856a refactor(session-core): read the listener row once per undeclaration
+- 39ed15788d refactor: name UndeclaredRead
+- f6fe8f36d2 docs(size): U1 reading, rem-U1 and cfg-L1 rows, one-session-config step
+- f84427586e docs(size): render README
+- ed16c58a3c docs(size): rem-U1 measured, api attribution
+- e72396c172 docs(size): render README
+'''
+verification = '''
+- By bx: check wz-session-core --all-targets rc 0; --lib undeclar 22 and rows_told 3 passed; clippy -p wz-session-core --all-targets -D warnings rc 0; 14 static gates. size-verdict 2077422432..f84427586e: client -359, pdef -50, api +38 (inlined body, attributed by line).
+'''
+carry = '''
+- The api twin's +38 is carried to the next step (undeclare as one body without a row type, branch sessionsback-u2-1210). No test covers the refused path that tells the row again.
+'''
