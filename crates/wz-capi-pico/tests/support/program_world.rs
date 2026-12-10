@@ -24,9 +24,9 @@ use wz_capi_pico::time_base::{
     zext_time_base_t,
 };
 use wz_capi_pico::{
-    z_close, z_config_loan_mut, z_config_move, z_open, z_open_options_t, z_owned_config_t,
-    z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, ZResult,
-    Z_OK,
+    z_close, z_config_loan_mut, z_config_move, z_internal_session_check, z_open, z_open_options_t,
+    z_owned_config_t, z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut,
+    z_session_move, ZResult, Z_OK,
 };
 
 /// The program's time a turn moves on: a step of a program's cycle.
@@ -128,7 +128,13 @@ impl World {
                     self.stepped.borrow_mut().push(node.key());
                     Ok(node)
                 }
-                refused => Err(refused),
+                refused => {
+                    assert!(
+                        !z_internal_session_check(&*node.0),
+                        "a refused open leaves its session null"
+                    );
+                    Err(refused)
+                }
             }
         }
     }
