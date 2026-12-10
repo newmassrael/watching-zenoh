@@ -835,6 +835,12 @@ pub enum OpenRefusal {
     LinksPastBuild,
 }
 
+impl From<crate::face_links::LinksPastFace> for OpenRefusal {
+    fn from(_: crate::face_links::LinksPastFace) -> Self {
+        Self::LinksPastBuild
+    }
+}
+
 impl OpenRefusal {
     /// The configuration key or keys the refusal is about, as a zenoh user writes them.
     pub const fn key(self) -> &'static str {
@@ -3277,6 +3283,15 @@ mod tests {
         assert_eq!(
             OpenRefusal::LinksPastBuild.key(),
             "transport/unicast/max_links"
+        );
+        // A count past the links a face holds, judged where any engine states it, is this
+        // refusal, by the same key.
+        let past = crate::face_links::admit_max_links(wz_session_core::face::FACE_LINKS + 1)
+            .expect_err("one past the face");
+        assert_eq!(OpenRefusal::from(past), OpenRefusal::LinksPastBuild);
+        assert_eq!(
+            OpenRefusal::LinksPastBuild.key(),
+            crate::face_links::MAX_LINKS_KEY
         );
     }
 

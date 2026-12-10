@@ -16,6 +16,8 @@
 //!   `interceptors`, into the router core's interceptor configuration.
 //! * `accept_bounds`, `configured_zid`: what an accept is given and the identity a session is
 //!   opened on, as values every engine holds.
+//! * `face_links`: how many links to one peer a face of this build holds, judged at every door
+//!   a count comes in by.
 //! * `session_defaults` (with `session-defaults`): what a session applies itself above its
 //!   links, compiled once from the document.
 //! * `gossip_policy`, `scouting_plan` (with `zenoh-config`): how a node gossips and scouts, as
@@ -37,6 +39,7 @@ pub mod accept_bounds;
 pub mod auth_statement;
 pub mod configured_zid;
 pub mod declaration_aggregation;
+pub mod face_links;
 // The rules are the router core's, where their enforcers are; the reader names them here.
 pub use wz_router_core::interceptor_rules;
 pub mod node_defaults;
