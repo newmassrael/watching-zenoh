@@ -11601,6 +11601,44 @@ fn a_faces_loss_ends_its_legs_and_its_leaving_forgets_them() {
     assert_eq!(tables.answer_leg(three.handle, 8), None);
 }
 
+/// A face's loss takes its bit from a get its deadline ended as from a standing one, and ends
+/// neither again: the timed-out get keeps its end, and a standing get another face still owes
+/// stands. Turned red by a loss that passes over a get no longer standing (its bit kept, so the
+/// face that takes the place next is read as owing it), or that ends a get another face owes.
+#[test]
+fn a_faces_loss_takes_its_bit_from_an_ended_get_and_ends_no_get_another_face_owes() {
+    use crate::get_legs::{LegColumn, LegOwes};
+    let mut tables = of_build::<Calls>();
+    let ended = begun_get(&mut tables, GetKind::Query, 1);
+    let owed = begun_get(&mut tables, GetKind::Query, 2);
+    assert!(tables.owe_leg(ended.handle, 3, LegOwes::Final));
+    assert!(tables.owe_leg(owed.handle, 3, LegOwes::Final));
+    assert!(tables.owe_leg(owed.handle, 5, LegOwes::Final));
+    assert!(tables.time_out_get(ended.handle));
+    tables.lose_face_legs(3);
+    let row = |tables: &Tables, get: &GetBegun| {
+        tables
+            .pending_get(get.request)
+            .map(|(_, row)| (row.end(), row.owed().owes(3), row.owed().owes(5)))
+    };
+    assert_eq!(
+        row(&tables, &ended),
+        Some((GetEnd::TimedOut, false, false)),
+        "the ended get's bit is taken and its end kept"
+    );
+    assert_eq!(
+        row(&tables, &owed),
+        Some((GetEnd::Standing, false, true)),
+        "the other face still owes the standing get"
+    );
+    assert_eq!(
+        tables.answer_leg(owed.handle, 3),
+        None,
+        "CONTROL: the lost face's Final is stray"
+    );
+    assert_eq!(tables.answer_leg(owed.handle, 5), Some(LegEnded::Over));
+}
+
 /// A snapshot's Interest id is a bijection of its get's slot and generation: a live get's id
 /// maps back to it, two live gets' ids differ, an id whose get was retired, or whose slot a later
 /// get holds, is stale, and an id below the snapshots' range is no snapshot's. Turned red by an
