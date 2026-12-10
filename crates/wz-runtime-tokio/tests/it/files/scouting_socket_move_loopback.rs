@@ -27,8 +27,8 @@
 //! Scout to another group whenever some socket of the host holds that group on the port (a
 //! co-joiner, which a loopback two-node lane always has). A scouting socket does not bind the
 //! wildcard on unix: it binds its group's address, as upstream's does
-//! (`zenoh/src/net/runtime/orchestrator.rs`, `bind_mcast_port`), so the kernel hands it only
-//! datagrams addressed to its group (`RxBind::Group`, R3126). The wildcard bind belongs to a
+//! (`zenoh/src/net/runtime/orchestrator.rs` @ `pub async fn bind_mcast_port(`), so the kernel
+//! hands it only datagrams addressed to its group (`RxBind::Group`, R3126). The wildcard bind belongs to a
 //! multicast LINK, and on Linux and Android wz clears `IP_MULTICAST_ALL` on it when it asks for
 //! each datagram's destination (`wz_dgram_dest::ask_destination`), so it too is handed only the
 //! groups it joined. The second test asserts that property of both sockets: a Scout to another

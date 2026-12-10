@@ -217,11 +217,11 @@ expiry"). No step waits in between: a stopped face is waited on for its room and
 ### Against the originals
 
 zenoh 1.10.2 reads a link in one loop that hands each batch to its messages' handlers before it
-reads the next (`io/zenoh-transport/src/unicast/universal/link.rs:528`,
+reads the next (`io/zenoh-transport/src/unicast/universal/link.rs` @
 `transport.read_messages(batch, link, #[cfg(feature = "stats")] &stats)?;`). An answer made there
 that may not be dropped is pushed with `wait_before_close` as its deadline
-(`io/zenoh-transport/src/common/pipeline.rs:901`, `(self.status.waits.wait_before_close, None)`)
-and waits for room inside that push (`pipeline.rs:910`,
+(`io/zenoh-transport/src/common/pipeline.rs` @ `(self.status.waits.wait_before_close, None)`)
+and waits for room inside that push (`io/zenoh-transport/src/common/pipeline.rs` @
 `let mut sent = queue.push_network_message(msg, priority, &mut deadline)?;`): the read of the link
 stops at the first answer it has no room for, and two peers that fill each other's stream both stop
 until the deadline closes the transport. zenoh-pico sends its replies and Finals blocking from its
