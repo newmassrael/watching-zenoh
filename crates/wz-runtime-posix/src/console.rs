@@ -176,7 +176,8 @@ mod tests {
     fn a_line_that_fits_is_one_write_at_its_end() {
         let mut writes = Writes::default();
         let mut line = Line::<_, 16>::new(&mut writes);
-        write!(line, "{:>5} {}", "WARN", "link").unwrap();
+        let level = "WARN";
+        write!(line, "{level:>5} link").unwrap();
         line.end();
         assert_eq!(writes.0, [b" WARN link\n".to_vec()]);
     }
