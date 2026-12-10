@@ -2934,8 +2934,8 @@ mod sessions {
                 };
                 assert_eq!(
                     zext_publisher_set_settings(z_publisher_loan(&publisher), &any),
-                    ZEXT_ERR_UNSUPPORTED,
-                    "its reach is not changed"
+                    Z_EINVAL,
+                    "a publisher for one node is given no reach of the session's own"
                 );
             }
 

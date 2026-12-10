@@ -1739,6 +1739,8 @@ fn a_puts_way_is_read_off_its_filters_word() {
         verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict {
             holds_back,
             wanted_here,
+            shut_own: holds_back,
+            shut_peers: holds_back,
         });
     };
     publish(&tables, false, false);
@@ -1752,7 +1754,10 @@ fn a_puts_way_is_read_off_its_filters_word() {
         Some(PutWay::Goes),
         "CONTROL: a plain put that brings its facts"
     );
-    assert_eq!(verdicts.way(bare, PutBrings::Options), Some(PutWay::Goes));
+    assert_eq!(
+        verdicts.way(bare, PutBrings::Options(Locality::Any)),
+        Some(PutWay::Goes)
+    );
     assert_eq!(
         verdicts.way(to_all, PutBrings::Nothing),
         Some(PutWay::Goes),
@@ -1775,13 +1780,13 @@ fn a_puts_way_is_read_off_its_filters_word() {
         "facts that admit the session"
     );
     assert_eq!(
-        verdicts.way(to_all, PutBrings::Options),
+        verdicts.way(to_all, PutBrings::Options(Locality::Any)),
         Some(PutWay::Goes),
         "a put by options is the general publish's already"
     );
     publish(&tables, true, false);
     for brings in [
-        PutBrings::Options,
+        PutBrings::Options(Locality::Any),
         PutBrings::Facts(Locality::Remote),
         PutBrings::Nothing,
     ] {
@@ -1794,7 +1799,7 @@ fn a_puts_way_is_read_off_its_filters_word() {
     assert!(tables.undeclare_write_filter_quietly(bare).is_some());
     publish(&tables, false, false);
     assert_eq!(
-        verdicts.way(bare, PutBrings::Options),
+        verdicts.way(bare, PutBrings::Options(Locality::Any)),
         None,
         "a row let go of"
     );
@@ -1830,7 +1835,10 @@ fn a_plain_put_of_a_filter_addressed_to_one_node_is_not_plain() {
         verdicts.way(filter, PutBrings::Nothing),
         Some(PutWay::NotPlain)
     );
-    assert_eq!(verdicts.way(filter, PutBrings::Options), Some(PutWay::Goes));
+    assert_eq!(
+        verdicts.way(filter, PutBrings::Options(Locality::Any)),
+        Some(PutWay::Goes)
+    );
 }
 
 /// Every row of any kind of the one table of entities and every write filter, declared or
@@ -2130,6 +2138,150 @@ fn the_sessions_own_subscribers_count_only_where_the_filter_asks_and_their_origi
     subscribe(&mut tables, "k", Locality::Any, 2);
     assert_eq!(tables.write_filter_open(counting, &NoPeers), Some(carried));
     assert_eq!(tables.write_filter_open(blind, &NoPeers), Some(false));
+}
+
+/// A change of a filter's reach (`SessionTables::reach_write_filter`) moves what its answer counts as a
+/// declaration with that reach would: a filter that counted the peers alone and is changed to the
+/// session's own alone is shut by the peers and opened by the session's own subscriber where the
+/// build carries it, and changed back is opened by the peers again. The plain way, worked out from
+/// the reach before, is let go of. A filter the tables do not hold is refused. CONTROL: the answer
+/// before the change. Turned red by a change that leaves `count_peers` or `count_local` as they
+/// were, or keeps the plain way.
+#[test]
+fn a_filters_reach_changed_moves_what_its_answer_counts() {
+    let carried = cfg!(feature = "carries-local-subscriber");
+    let mut tables = of_build::<Calls>();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "k", false)
+        .unwrap()
+        .handle;
+    subscribe(&mut tables, "k", Locality::Any, 1);
+    let peers = Peers::default();
+    peers.declares.set(true);
+    assert_eq!(
+        tables.write_filter_open(filter, &peers),
+        Some(true),
+        "CONTROL: the peers open it"
+    );
+    #[cfg(feature = "alloc")]
+    {
+        let way = crate::publish_options::PlainPutParams {
+            destination: Locality::Remote,
+            qos: None,
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        };
+        tables.keep_write_filter_plain(filter, Some((way, KeyexprRef::by_id(0))));
+        assert!(tables
+            .write_filters()
+            .get(filter)
+            .unwrap()
+            .plain()
+            .is_some());
+    }
+    assert!(tables.reach_write_filter(filter, true, false));
+    let row = tables.write_filters().get(filter).unwrap();
+    assert_eq!(row.count_local(), carried);
+    assert_eq!(row.counts_peers(), !WRITE_FILTERS_KEEP_PEERS);
+    #[cfg(feature = "alloc")]
+    assert!(
+        row.plain().is_none(),
+        "the way of the reach before is let go of"
+    );
+    peers.written.set(1);
+    assert_eq!(
+        tables.write_filter_open(filter, &peers),
+        Some(carried || !WRITE_FILTERS_KEEP_PEERS),
+        "the session's own subscriber opens it where carried, the peers no more"
+    );
+    assert!(tables.reach_write_filter(filter, false, true));
+    peers.written.set(2);
+    assert_eq!(tables.write_filter_open(filter, &peers), Some(true));
+    assert!(!tables.write_filters().get(filter).unwrap().count_local());
+    let _ = tables.undeclare_write_filter(filter, |_, _| {});
+    assert!(
+        !tables.reach_write_filter(filter, true, true),
+        "a filter gone"
+    );
+}
+
+/// Each half of a filter's reach is answered apart, whatever reach the row keeps
+/// (`SessionTables::write_filter_row_answer`): the peers' answer by what they declare, the
+/// session's own by its subscribers where the session delivers to them; a row addressed to one node
+/// is opened by no subscriber of the session. A write that states its own reach is judged by the
+/// word's halves (`FilterVerdicts::way`): one that may reach the session's own alone goes where
+/// that half is open though the row's own reach is held back, one that may reach the peers alone
+/// is held back where theirs is shut. Turned red by a reach read off the row's counts, or a way
+/// that judges a stated reach by the row's verdict.
+#[test]
+fn a_write_that_states_its_reach_is_judged_by_that_reach_alone() {
+    use crate::filter_verdicts::{FilterVerdicts, PutBrings, PutWay, RowVerdict};
+    let carried = cfg!(feature = "carries-local-subscriber");
+    let mut tables = of_build::<Calls>();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "k", false)
+        .unwrap()
+        .handle;
+    subscribe(&mut tables, "k", Locality::Any, 1);
+    let peers = Peers::default();
+    let row = tables.write_filters().get(filter).unwrap();
+    let answer = tables.write_filter_row_answer(row, &peers, true);
+    assert_eq!(
+        answer.own, carried,
+        "the row asked none, the half is read all the same"
+    );
+    assert!(!answer.peers);
+    assert!(!answer.by_row, "the row counts the peers alone");
+    assert_eq!(
+        Some(answer.by_row),
+        tables.write_filter_open(filter, &peers),
+        "the row's answer is the one the filter gives"
+    );
+    assert!(
+        !tables.write_filter_row_answer(row, &peers, false).own,
+        "not delivered here"
+    );
+    let verdicts = FilterVerdicts::new();
+    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict {
+        holds_back: true,
+        shut_own: false,
+        shut_peers: true,
+        ..RowVerdict::default()
+    });
+    assert_eq!(
+        verdicts.way(filter, PutBrings::Options(Locality::SessionLocal)),
+        Some(PutWay::Goes)
+    );
+    assert_eq!(
+        verdicts.way(filter, PutBrings::Options(Locality::Remote)),
+        Some(if WRITE_FILTERS_KEEP_PEERS {
+            PutWay::HeldBack
+        } else {
+            PutWay::Goes
+        }),
+        "the peers' half: shut where the rows keep it"
+    );
+    assert_eq!(
+        verdicts.way(filter, PutBrings::Facts(Locality::Any)),
+        Some(PutWay::Goes),
+        "plain facts open by the session's own half"
+    );
+    assert_eq!(
+        verdicts.way(filter, PutBrings::Nothing),
+        Some(PutWay::HeldBack),
+        "a bare put is judged by the row's reach"
+    );
+    #[cfg(feature = "publish-statements")]
+    {
+        let node = SessionZid::new(&[0xc7]).expect("a zid");
+        assert!(tables.address_write_filter(filter, node));
+        let row = tables.write_filters().get(filter).unwrap();
+        assert!(
+            !tables.write_filter_row_answer(row, &peers, true).own,
+            "a write to one node reaches no subscriber of the session"
+        );
+    }
 }
 
 /// A write filter declared to count no peer, an entity's that sends to its own session alone, is

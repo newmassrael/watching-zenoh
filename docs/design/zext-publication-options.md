@@ -127,10 +127,10 @@ absent value), and otherwise:
   `ZEXT_SEND_NO_ROUTE`, read when the write is made; the write is never widened to the others, as
   a get's destination never widens a get (`zext_get`). An all-zero id is `Z_EINVAL`. The session's
   `targeted-publication` policy admits it (`ZEXT_ERR_POLICY_OFF` while it is off; section 6). A
-  publisher's write is refused a destination with `ZEXT_ERR_UNSUPPORTED`: a publisher's reach is
-  what its write filter counts and its matching listeners report, fixed when it is declared (below,
-  and section 2 refuses changing it for the same reason); a program that addresses one write to one
-  node makes it through `zext_put`.
+  publisher's write is refused a destination with `ZEXT_ERR_UNSUPPORTED`: the node a publisher
+  writes to is what its write filter counts and its matching listeners report, fixed when it is
+  declared (below; section 2 has no member that moves it); a program that addresses one write to
+  one node makes it through `zext_put`.
 - **Report.** Written last, before the door returns, on every path that reads the options: the code
   says whether the call succeeded, the outcome what became of the write. A `struct_size` of the
   report under its base refuses the call with `Z_EINVAL` before anything is sent.
@@ -265,12 +265,28 @@ changes the members `stated` names, from the next write on; a write in flight on
 sent wholly with the settings before the change or wholly with those after it. The members are bytes
 of zenoh-pico's values, as in section 1, and `reserved` keeps the struct free of padding on every
 target; a value an enum does not name is `Z_EINVAL`, and a `stated` bit or a reserved byte this
-library does not have is `ZEXT_ERR_UNSUPPORTED`. A destination other than the publisher's is refused
-with `ZEXT_ERR_UNSUPPORTED`, the publisher left as it was, and no member names the node a publisher
-was declared for (section 1), which no change moves: a publisher's destination is what its write
-filter counts and its matching listeners report, fixed when it is declared, and a destination that
-changed under them would make their answers lie. The destination it has is taken, so the settings
-read back are taken whole. `zext_publisher_get_encoding` writes the encoding the publisher was declared
+library does not have is `ZEXT_ERR_UNSUPPORTED`. The destination (`allowed_destination`) is changed
+as the other members are, and with it what the publisher's write filter counts: from the change on,
+its matching status counts the session's own subscribers where the new destination admits them and
+the peers' where it admits them, and its matching listeners are told a change of it. No member names
+the node a publisher was declared for (section 1), which no change moves; a destination that admits
+the session's own subscribers is refused such a publisher with `Z_EINVAL`, as its declaration
+refuses one, since its writes reach no subscriber of the session. The settings read back are taken
+whole.
+
+A write in flight while the destination changes is judged wholly by the destination it read. The
+write reads the publisher's word once, its destination among its bits, and the engine judges it by
+its filter's published word with nothing taken; that word keeps, beside the verdict by the reach the
+row keeps, whether the filter holds a write back by each half of a reach, the session's own
+subscribers and the peers' declarations, whatever reach the row keeps
+(`wz_session_core::filter_verdicts`). A write that states its reach (one by options, a plain one
+with its facts) is held back where neither half its destination admits is open, so a write made
+before the change goes as the old destination would and one made after as the new would, never by
+the halves of each. A bare write goes by its filter's plain way, which was worked out from the
+reach the row keeps and is withdrawn by the change, so it is judged by the row's verdict. The change
+stores the word first and then tells the filter's row under the engine's hold, reading the word
+again until the destination told is the one the word holds, so of two changes on two threads the
+row ends at the one the word ends at. `zext_publisher_get_encoding` writes the encoding the publisher was declared
 with as section 5's parts (`ZEXT_ERR_NOT_FOUND` for one declared with none, `out` left as it was);
 changing it is a write's own (`z_publisher_put_options_t::encoding`), so no door changes a
 publisher's.
@@ -291,8 +307,8 @@ leaves every member as it was withdraws nothing. No heap.
 **Why this shape.** One sized struct for the read and the change: a setting added later (a
 publisher's own deadline, say) is a member past the base, read back and changed by the same two
 doors, `stated` saying which. The read writes the destination so a program sees all a publisher sends
-with; refusing its change keeps a fact the write filter depends on fixed, which a door added later can
-lift only with a filter that recounts.
+with; its change recounts the write filter under the engine's hold, and the verdict's two halves let
+a write judge itself by the reach it was made with, so no lock is added to a write.
 
 ## 3. A subscriber's and a queryable's options, changed without undeclaring
 
@@ -472,9 +488,12 @@ the same bytes and reads the same way, as zenoh-pico itself cannot tell the two 
   `zext_publisher_delete` refuse a destination with `ZEXT_ERR_UNSUPPORTED`: a write that went
   elsewhere than the publisher's node would not be what its filter and its listeners counted. A
   one-off addressed write is made through `zext_put`.
-- **A live publisher's destination is not changed.** `zext_publisher_set_settings` refuses a
-  locality other than the publisher's (section 2) and has no member for its node, like the rest of
-  its reach.
+- **A live publisher's locality is changed; its node is not.** `zext_publisher_set_settings`
+  changes `allowed_destination` (section 2): the write filter's row is told the new reach under the
+  engine's hold, its listeners are told what that moved, and a write in flight is judged by the
+  reach it read, through the two halves of the filter's published word. The node a publisher was
+  declared for has no member and moves with no change; a locality admitting the session's own
+  subscribers is refused such a publisher with `Z_EINVAL`.
 - **A subscriber's and a queryable's settings (section 3).** Carried to a lane of its own: the
   entity row's origin and completeness read and written as a call's shared row allows, a re-telling
   under the same id in both engines, and the matching listeners re-read. The C surface of section 3

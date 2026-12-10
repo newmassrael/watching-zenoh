@@ -537,13 +537,15 @@ zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
                             zext_publisher_settings_t *out);
 /* Changes the members stated names, from the publisher's next write on; a
  * write in flight on another thread is sent wholly with the settings before
- * or wholly with those after. allowed_destination is taken only as the one
- * the publisher has (ZEXT_ERR_UNSUPPORTED otherwise: its write filter and its
- * matching listeners count the reach it was declared with), so the settings
- * read back are taken whole. Refused, nothing changes: ZEXT_ERR_NULL for a NULL
- * argument; Z_EINVAL for a short struct or a value the enum does not name;
- * ZEXT_ERR_UNSUPPORTED for a stated bit, a reserved byte or a byte past the
- * struct this library does not have. */
+ * or wholly with those after, and judged by its write filter by the
+ * destination it was sent with. A changed allowed_destination moves what the
+ * publisher's write filter counts: its matching status and its matching
+ * listeners, told of a change, count by the new one. The settings read back
+ * are taken whole. Refused, nothing changes: ZEXT_ERR_NULL for a NULL
+ * argument; Z_EINVAL for a short struct, a value the enum does not name, or
+ * a destination admitting the session's own subscribers on a publisher
+ * declared for one node; ZEXT_ERR_UNSUPPORTED for a stated bit, a reserved
+ * byte or a byte past the struct this library does not have. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_publisher_set_settings(const z_loaned_publisher_t *publisher,
                             const zext_publisher_settings_t *settings);

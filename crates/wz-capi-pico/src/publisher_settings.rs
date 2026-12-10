@@ -9,9 +9,11 @@
 //! zenoh-pico keeps what `z_declare_publisher` stored and has no door that reads it back or
 //! changes it. Here the settings are the publisher's own word (`PublisherBits`), read whole by
 //! each write with no lock and stored whole by a change, so a write is sent wholly with the
-//! settings before a change or wholly with those after it. The destination is read back and never
-//! changed: it is what the publisher's write filter counts and its matching listeners report,
-//! fixed when it is declared.
+//! settings before a change or wholly with those after it. The destination is one of them: a
+//! change of it is told to the publisher's write filter, whose status and matching listeners count
+//! by it from then on, and a write in flight is judged by the destination it read
+//! (`docs/design/zext-publication-options.md`, section 2). The node a publisher was declared for
+//! is no setting and moves with no change.
 
 use crate::encoding_parts::{parts_of, zext_encoding_parts_t};
 use crate::locality::z_locality_t;
@@ -99,9 +101,15 @@ fn settings_of(levels: QosLevels) -> zext_publisher_settings_t {
 
 /// What `settings` make of `levels`, the levels a publisher sends with: the members they state
 /// laid over them, or the code they answer. `ZEXT_ERR_UNSUPPORTED` for a bit of `stated` this
-/// library has no member for, a reserved byte that is not zero, or a destination other than the
-/// publisher's; `Z_EINVAL` for a value a member's zenoh-pico enum does not name.
-fn changed(settings: &zext_publisher_settings_t, levels: QosLevels) -> Result<QosLevels, ZResult> {
+/// library has no member for or a reserved byte that is not zero; `Z_EINVAL` for a value a
+/// member's zenoh-pico enum does not name, and for a destination that admits the session's own
+/// entities on a publisher addressed to one node (`addressed`), whose writes reach no entity of
+/// the session.
+fn changed(
+    settings: &zext_publisher_settings_t,
+    levels: QosLevels,
+    addressed: bool,
+) -> Result<QosLevels, ZResult> {
     if settings.reserved != [0; 7] {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
@@ -122,11 +130,14 @@ fn changed(settings: &zext_publisher_settings_t, levels: QosLevels) -> Result<Qo
             crate::locality::Z_LOCALITY_REMOTE => Locality::Remote,
             _ => return Err(Z_EINVAL),
         };
-        // The write filter counts, and the matching listeners report, the reach the publisher
-        // was declared with; a destination that moved under them would make both lie.
-        if destination != levels.destination {
-            return Err(ZEXT_ERR_UNSUPPORTED);
+        // A write to one node reaches no subscriber of the session, as its declaration said.
+        if addressed && destination.allows_local() {
+            return Err(Z_EINVAL);
         }
+        return Ok(QosLevels {
+            destination,
+            ..qos.laid_over(levels)
+        });
     }
     Ok(qos.laid_over(levels))
 }
@@ -161,12 +172,13 @@ pub unsafe extern "C" fn zext_publisher_get_settings(
 
 /// Change the members `settings` states of the settings `publisher` sends with, from its next
 /// write on; a write in flight on another thread is sent wholly with the settings before or wholly
-/// with those after. A destination is taken only as the one the publisher has. Refused, the
-/// publisher left as it was: `Z_ERR_NULL` for a null `publisher` or `settings`; `Z_EINVAL` for
-/// a `struct_size` short of the struct or a value a member's enum does not name;
+/// with those after, and judged by the destination it read. A changed destination moves what the
+/// publisher's write filter counts and its matching listeners are told by. Refused, the publisher
+/// left as it was: `Z_ERR_NULL` for a null `publisher` or `settings`; `Z_EINVAL` for a
+/// `struct_size` short of the struct, a value a member's enum does not name, or a destination
+/// admitting the session's own entities on a publisher declared for one node;
 /// `ZEXT_ERR_UNSUPPORTED` for a member this library does not have (a bit of `stated`, a reserved
-/// byte or a byte past its struct that is not zero) and for a destination other than the
-/// publisher's.
+/// byte or a byte past its struct that is not zero).
 ///
 /// # Safety
 /// `publisher` is null or a live loaned publisher; `settings` is null or a struct of
@@ -186,8 +198,10 @@ pub unsafe extern "C" fn zext_publisher_set_settings(
             Ok(settings) => settings,
             Err(code) => return code,
         };
+        // A publisher's node is fixed for its life, so it is read once, before the change.
+        let addressed = handle.addressed();
         handle
-            .change_levels(|levels| changed(&settings, levels))
+            .change_levels(|levels| changed(&settings, levels, addressed))
             .map_or_else(|code| code, |()| Z_OK)
     })
 }
@@ -309,7 +323,7 @@ mod tests {
         settings.is_express = 1;
         settings.congestion_control = 1;
         settings.reliability = 1;
-        let changed_levels = changed(&settings, levels()).expect("taken");
+        let changed_levels = changed(&settings, levels(), false).expect("taken");
         assert_eq!(
             changed_levels,
             QosLevels {
@@ -322,7 +336,7 @@ mod tests {
         settings.congestion_control = 1;
         settings.reliability = 1;
         assert_eq!(
-            changed(&settings, levels()),
+            changed(&settings, levels(), false),
             Ok(QosLevels {
                 congestion_control: CongestionControl::Block,
                 reliability: Reliability::BestEffort,
@@ -330,26 +344,25 @@ mod tests {
             })
         );
         assert_eq!(
-            changed(&settings_of(levels()), levels()),
+            changed(&settings_of(levels()), levels(), false),
             Ok(levels()),
             "the settings read back are taken as they are"
         );
     }
 
     /// Refused changes: a bit or a reserved byte this library does not have, a value no enum
-    /// names, a destination other than the publisher's. Turned red by a change that takes any of
-    /// them.
+    /// names. Turned red by a change that takes any of them.
     #[test]
     fn a_change_refuses_what_it_cannot_take() {
         let base = levels();
         assert_eq!(
-            changed(&stating(1 << 5), base),
+            changed(&stating(1 << 5), base, false),
             Err(ZEXT_ERR_UNSUPPORTED),
             "a bit past the members"
         );
         let mut reserved = stating(0);
         reserved.reserved[6] = 1;
-        assert_eq!(changed(&reserved, base), Err(ZEXT_ERR_UNSUPPORTED));
+        assert_eq!(changed(&reserved, base, false), Err(ZEXT_ERR_UNSUPPORTED));
         for (bit, set) in [
             (
                 ZEXT_QOS_PRIORITY,
@@ -363,17 +376,50 @@ mod tests {
         ] {
             let mut settings = stating(bit);
             set(&mut settings);
-            assert_eq!(changed(&settings, base), Err(Z_EINVAL), "{settings:?}");
+            assert_eq!(
+                changed(&settings, base, false),
+                Err(Z_EINVAL),
+                "{settings:?}"
+            );
         }
-        for other in [Locality::Any, Locality::SessionLocal] {
+    }
+
+    /// A destination is changed as the other members are, alone where it alone is stated; on a
+    /// publisher addressed to one node one that admits the session's own entities is refused with
+    /// `Z_EINVAL`, and `Remote`, the one it has, is taken. Turned red by a destination left as it
+    /// was, or one admitting the session taken for a publisher whose writes go to one node.
+    #[test]
+    fn a_destination_is_changed_unless_its_publisher_is_for_one_node() {
+        let base = levels();
+        for other in [Locality::Any, Locality::SessionLocal, Locality::Remote] {
             let mut settings = stating(ZEXT_QOS_DESTINATION);
             settings.allowed_destination = other as u8;
             assert_eq!(
-                changed(&settings, base),
-                Err(ZEXT_ERR_UNSUPPORTED),
-                "a destination other than the publisher's"
+                changed(&settings, base, false),
+                Ok(QosLevels {
+                    destination: other,
+                    ..base
+                }),
+                "{other:?}"
+            );
+            assert_eq!(
+                changed(&settings, base, true),
+                if other.allows_local() {
+                    Err(Z_EINVAL)
+                } else {
+                    Ok(base)
+                },
+                "addressed: {other:?}"
             );
         }
+        let mut settings = stating(ZEXT_QOS_PRIORITY);
+        settings.priority = 6;
+        settings.allowed_destination = Locality::Any as u8;
+        assert_eq!(
+            changed(&settings, base, false).map(|levels| levels.destination),
+            Ok(base.destination),
+            "CONTROL: a destination not stated is not changed"
+        );
     }
 
     /// The three doors refuse a null publisher, writing nothing. Turned red by a door that
@@ -603,22 +649,22 @@ mod sessions {
                 zext_publisher_set_settings(loaned, &change),
                 ZEXT_ERR_UNSUPPORTED
             );
+            assert_eq!(
+                zext_publisher_set_settings(loaned, core::ptr::null()),
+                Z_ERR_NULL
+            );
+            assert_eq!(read(&publisher), changed, "every refusal left it as it was");
             let mut moved = changed;
             moved.allowed_destination = if changed.allowed_destination == Locality::Any as u8 {
                 Locality::Remote as u8
             } else {
                 Locality::Any as u8
             };
-            assert_eq!(
-                zext_publisher_set_settings(loaned, &moved),
-                ZEXT_ERR_UNSUPPORTED,
-                "a destination other than the publisher's"
-            );
-            assert_eq!(
-                zext_publisher_set_settings(loaned, core::ptr::null()),
-                Z_ERR_NULL
-            );
-            assert_eq!(read(&publisher), changed, "every refusal left it as it was");
+            assert_eq!(zext_publisher_set_settings(loaned, &moved), Z_OK);
+            assert_eq!(read(&publisher), moved, "the destination alone moved");
+            until_heard(&world, "the moved destination", &publisher, || {
+                heard_with(6)
+            });
             assert_eq!(
                 zext_publisher_set_settings(loaned, &changed),
                 Z_OK,

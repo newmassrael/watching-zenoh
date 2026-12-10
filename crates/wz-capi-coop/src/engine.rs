@@ -8841,13 +8841,17 @@ fn owned_filter<Abi: EngineCallbacks>(
 /// its subscribers and its queryables in a build carrying each while `policy` turns
 /// `local-subscriber` and `local-queryable` on.
 fn counts_own(plane: FilterPlane, count_local: bool, policy: &SessionPolicy) -> bool {
-    let delivers_locally = match plane {
-        FilterPlane::Subscribers => cfg!(feature = "local-subscriber") && policy.local_subscriber(),
-        FilterPlane::Queryables { .. } => {
-            cfg!(feature = "local-queryable") && policy.local_queryable()
-        }
-    };
-    delivers_locally && count_local
+    delivers_own(plane_of(plane), policy) && count_local
+}
+
+/// Whether the session delivers to its own entities of `plane`'s kind: its subscribers and its
+/// queryables in a build carrying each while `policy` turns `local-subscriber` and
+/// `local-queryable` on.
+fn delivers_own(plane: Plane, policy: &SessionPolicy) -> bool {
+    match plane {
+        Plane::Subscribers => cfg!(feature = "local-subscriber") && policy.local_subscriber(),
+        Plane::Queryables { .. } => cfg!(feature = "local-queryable") && policy.local_queryable(),
+    }
 }
 
 /// Whether the batch window of the link of `actions` took `step`. Out of line, so the walk over
@@ -11904,11 +11908,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 if forget {
                     row.forget_plan();
                 }
+                // A put that states its reach is judged by its halves, so one made before a
+                // change of its publisher's reach goes as that reach would
+                // (`FilterVerdicts::way`).
+                let answer = (judged && (row.node().is_some() || !inputs.unasked)).then(|| {
+                    tables.write_filter_row_answer(
+                        row,
+                        &peers,
+                        delivers_own(row.plane(), &self.engine.policy),
+                    )
+                });
                 RowVerdict {
-                    holds_back: judged
-                        && (row.node().is_some() || !inputs.unasked)
-                        && !tables.write_filter_row_open(row, &peers),
+                    holds_back: answer.is_some_and(|answer| !answer.by_row),
                     wanted_here: self.wanted_here(row.key()),
+                    shut_own: answer.is_some_and(|answer| !answer.own),
+                    shut_peers: answer.is_some_and(|answer| !answer.peers),
                 }
             });
     }
@@ -16875,7 +16889,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         let brings = match put.by {
-            PutBy::Options(_) => PutBrings::Options,
+            PutBy::Options(opts) => PutBrings::Options(opts.allowed_destination),
             PutBy::Plain {
                 given: Some(params),
                 ..
@@ -23967,6 +23981,51 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The way is written where a dropped put reads it as this hold lets the session go.
             core.0.engine.republish();
         }
+    }
+
+    /// Whether every write of write filter `filter`'s entity is addressed to one node
+    /// (`SessionApi::address_write_filter`), which is stated as the entity is declared and moves
+    /// no more: `false` for a filter the session does not hold and a closed session.
+    pub fn write_filter_addressed(&self, filter: FilterId) -> bool {
+        let Some(handle) = row_of(filter) else {
+            return false;
+        };
+        let Some(core) = self.live() else {
+            return false;
+        };
+        tables(&core.0.app)
+            .kept_write_filter(handle)
+            .is_some_and(|row| row.node().is_some())
+    }
+
+    /// Change where write filter `filter`'s entity sends (a publisher whose destination changed)
+    /// to `destination`: under one hold, the filter's row counts what a filter declared with it
+    /// would (the session's own entities where it admits them and the session delivers to them,
+    /// the peers where it admits them), its plain way, worked out from the reach before, is let go
+    /// of, and its listeners are read again and told once the hold is let go of. A put made with
+    /// either reach is judged by the reach it states (`FilterVerdicts::way`), so none in flight is
+    /// judged by half of each. Nothing for a filter the session does not hold or a closed session.
+    pub fn reach_write_filter(&self, filter: FilterId, destination: Locality) {
+        let Some(handle) = row_of(filter) else {
+            return;
+        };
+        let changed = {
+            let Some(core) = self.live() else {
+                return;
+            };
+            let tables = tables(&core.0.app);
+            let Some(plane) = tables.kept_write_filter(handle).map(|row| row.plane()) else {
+                return;
+            };
+            tables.reach_write_filter(
+                handle,
+                delivers_own(plane, &core.0.engine.policy) && destination.allows_local(),
+                destination.allows_remote(),
+            );
+            core.0.engine.republish();
+            self.read_matching(&core.0)
+        };
+        self.tell_matching(changed);
     }
 
     /// The session's [`SessionApi::limit_write_filter_links`].

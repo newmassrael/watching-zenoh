@@ -56,22 +56,32 @@ const WAY_LOCAL: u32 = 1 << 4;
 /// One of the session's own subscribers wants what the row's key carries: a plain put that may
 /// reach the session is the general publish's, which hands it there.
 const WANTED_HERE: u32 = 1 << 5;
+/// The filter holds back a write that may reach the session's own entities alone.
+const SHUT_OWN: u32 = 1 << 6;
+/// The filter holds back a write that may reach the peers alone.
+const SHUT_PEERS: u32 = 1 << 7;
 
 /// What a hold reads of a write filter's row off the rest of the session
 /// ([`FilterVerdicts::publish`]); the row's own facts the walk reads itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RowVerdict {
-    /// The filter holds what it filters back on this session.
+    /// The filter holds what it filters back on this session, by the reach its row keeps.
     pub holds_back: bool,
     /// One of the session's own subscribers wants what the row's key carries.
     pub wanted_here: bool,
+    /// By the session's own entities, the filter holds a write back: what a write that states its
+    /// own reach is judged by beside [`Self::shut_peers`], whatever reach the row keeps.
+    pub shut_own: bool,
+    /// By the peers' declarations, the filter holds a write back.
+    pub shut_peers: bool,
 }
 
 /// What a put through a write filter brings of its own ([`FilterVerdicts::way`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PutBrings {
-    /// Its options: it is the general publish's whatever the row keeps.
-    Options,
+    /// Its options, which state where it may go: it is the general publish's whatever the row
+    /// keeps.
+    Options(Locality),
     /// The facts of a plain put, of which the way reads the destination.
     Facts(Locality),
     /// Nothing: a plain put sent by the way its row keeps.
@@ -261,6 +271,12 @@ impl FilterVerdicts {
             if verdict.wanted_here {
                 word |= WANTED_HERE;
             }
+            if verdict.shut_own {
+                word |= SHUT_OWN;
+            }
+            if verdict.shut_peers {
+                word |= SHUT_PEERS;
+            }
             if row.node().is_some() {
                 word |= NODE;
             }
@@ -278,14 +294,25 @@ impl FilterVerdicts {
     /// written: held back, not plain on this session (a plain put of a row addressed to one node,
     /// a bare put of a row that keeps no way, a plain put a subscriber of the session wants), or
     /// as it came. `None` where nothing was written for that row.
+    ///
+    /// A put that states where it may go is held back by that reach, whatever reach the row keeps
+    /// (the word's two halves, [`RowVerdict::shut_own`] and [`RowVerdict::shut_peers`]): its
+    /// entity's reach may change between the read that made the put and this one, and the put is
+    /// then judged wholly by the reach it was made with. A bare put goes by the row's way, which
+    /// was worked out from the row's reach, and is judged by it.
     pub fn way(&self, filter: WriteFilterHandle, brings: PutBrings) -> Option<PutWay> {
         let word = word_of(&self.words, filter, PUBLISHED)?;
-        if word & HOLDS_BACK != 0 {
-            return Some(PutWay::HeldBack);
-        }
         let local = match brings {
-            PutBrings::Options => return Some(PutWay::Goes),
-            PutBrings::Facts(destination) => destination.allows_local(),
+            PutBrings::Options(destination) | PutBrings::Facts(destination) => {
+                if shut_for(word, destination) {
+                    return Some(PutWay::HeldBack);
+                }
+                if matches!(brings, PutBrings::Options(_)) {
+                    return Some(PutWay::Goes);
+                }
+                destination.allows_local()
+            }
+            PutBrings::Nothing if word & HOLDS_BACK != 0 => return Some(PutWay::HeldBack),
             PutBrings::Nothing if word & NO_WAY != 0 => return Some(PutWay::NotPlain),
             PutBrings::Nothing => word & WAY_LOCAL != 0,
         };
@@ -296,6 +323,17 @@ impl FilterVerdicts {
             PutWay::NotPlain
         })
     }
+}
+
+/// Whether the filter whose word is `word` holds back a write that may go where `destination`
+/// says: open where one half the destination admits is open. In a build whose rows keep no
+/// column for the peers ([`crate::session_tables::WRITE_FILTERS_KEEP_PEERS`]) every filter counts
+/// the peers, as its row does.
+fn shut_for(word: u32, destination: Locality) -> bool {
+    let own = destination.allows_local() && word & SHUT_OWN == 0;
+    let peers = (!crate::session_tables::WRITE_FILTERS_KEEP_PEERS || destination.allows_remote())
+        && word & SHUT_PEERS == 0;
+    !(own || peers)
 }
 
 /// The bits of a row's word its plain way sets: none kept, or whether the one kept admits the

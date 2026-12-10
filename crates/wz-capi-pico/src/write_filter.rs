@@ -271,6 +271,25 @@ impl WriteFilter {
         engine.keep_write_filter_plain(self.id, plain);
     }
 
+    /// Change where this filter's entity sends to `destination` (a publisher whose settings moved
+    /// its destination): the engine's row counts what a filter declared with it would, and its
+    /// listeners are told what changed (`wz_capi_coop::Session::reach_write_filter`).
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) fn reach(
+        &self,
+        engine: &EngineHold,
+        destination: wz_session_core::locality::Locality,
+    ) {
+        engine.reach_write_filter(self.id, destination);
+    }
+
+    /// Whether every write of this filter's entity is addressed to one node, which is fixed when
+    /// the entity is declared (`wz_capi_coop::Session::write_filter_addressed`).
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) fn addressed(&self, engine: &EngineHold) -> bool {
+        engine.write_filter_addressed(self.id)
+    }
+
     /// A put or a delete of the entity this filter is for, unless the filter holds it back: the
     /// engine's one entry for it (`publish_filtered`), on the key the engine's record of the filter
     /// keeps and names. A write with no options of its own (`FilteredWrite::Bare`, how the entity
