@@ -444,6 +444,15 @@ config WZ_CAP_GET_OPTIONS
 	  A get told how it ended (the ended member of zext_get's options, and zext_liveliness_get, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_LINK_REPORT
+	bool "link-report"
+	default n
+	select WZ_CAP_GET_OPTIONS
+	select WZ_CAP_PUBLICATION_OPTIONS
+	help
+	  What became of each send of a get, link by link, in an array the program owns (the report member of zext_get's options, zext_link_report_t, wz-own).
+	  Exported by: pico.
+
 config WZ_CAP_CALLBACKS_REFUSED
 	bool "callbacks-refused"
 	default n
@@ -751,6 +760,13 @@ config WZ_CAP_PLACED_CHANNELS
 	default n
 	help
 	  Channels for samples, queries and replies laid out over memory the program hands over: a full one refuses the newest or drops the oldest, as its options say, and counts what it lost, and a receive waits until an absolute deadline (zext_channel_*, wz-own doors).
+	  Exported by: pico.
+
+config WZ_CAP_SCOUT_STORAGE
+	bool "scout-storage"
+	default n
+	help
+	  A scout whose window, its table of Hellos and its read buffer, lies in memory the program lends for the call, and the bytes it takes for a config (zext_scout_in, zext_scout_storage_size, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_SHARED_KEY_IDS

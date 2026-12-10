@@ -2279,14 +2279,26 @@ impl Sim {
     /// engine's own over the world's sockets, lending its session [`ROUTER_TX_SLOTS`] slots of its
     /// batch as the host's stand-in's links do (`router_links`).
     pub(super) fn tcp_stand_in(&self, at: SocketAddr, zid: u8, catch_all: CatchAll) -> StandIn {
-        let batch = usize::from(super::params(WhatAmI::Router, zid).batch_size);
+        self.tcp_stand_in_announcing(at, zid, WhatAmI::Router, catch_all)
+    }
+
+    /// [`Self::tcp_stand_in`], announcing itself as `whatami`: a peer listening where the session
+    /// dials it, as a router does not.
+    pub(super) fn tcp_stand_in_announcing(
+        &self,
+        at: SocketAddr,
+        zid: u8,
+        whatami: WhatAmI,
+        catch_all: CatchAll,
+    ) -> StandIn {
+        let batch = usize::from(super::params(whatami, zid).batch_size);
         let listener = IpLinks::<SimUdpSocket, SimTcpDial>::new(at.ip(), SimTcpDial::on(at.ip()))
             .with_tx_buffers(ROUTER_TX_SLOTS, batch)
             .open_listener(Locator::tcp(at))
             .expect("the stand-in's port is free");
         let listening = StandInListening {
             listener,
-            node: stand_in_node(zid, WhatAmI::Router, catch_all),
+            node: stand_in_node(zid, whatami, catch_all),
             entropy: SeededEntropy(self.seed ^ STAND_IN_STREAM),
             clock: self.clock(),
         };

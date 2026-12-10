@@ -33,7 +33,7 @@ pub const READS: Reads = Reads {
     graph: false,
     paths: &[],
     env: &[],
-    outside: &[],
+    outside: &["the location of the tree"],
 };
 
 /// The variable the rule reads.

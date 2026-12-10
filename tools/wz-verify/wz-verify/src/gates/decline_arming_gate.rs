@@ -44,7 +44,7 @@ pub const READS: Reads = Reads {
     graph: false,
     paths: &[""],
     env: &[],
-    outside: &["the location of the tree"],
+    outside: &["the location of the tree", "the tree --root names"],
 };
 
 const VAR: &str = "WZ_DECLINED_EXPECT";

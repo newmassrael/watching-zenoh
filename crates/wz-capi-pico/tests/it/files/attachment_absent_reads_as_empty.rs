@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! A sample that carried no attachment reads as an empty attachment, measured between two
-//! sessions of the simulated world (`support/program_world.rs`) over the program's transport,
-//! right after one that carried an attachment.
+//! sessions of the simulated world (`crate::world`) over streams of the program's transport
+//! (`crate::streams`), right after one that carried an attachment. Every wait is a count of
+//! turns, so the outcome is the same on every host.
 //!
 //! zenoh-pico's sample holds its attachment by value, the empty bytes when the message carried
 //! none, and `z_sample_attachment` answers its address
@@ -11,8 +12,7 @@
 //! never NULL. Its own attachment examples hand the answer to the bytes calls without a check for
 //! NULL (`vendor/zenoh-pico/examples/unix/c11/z_sub_attachment.c` @ `ze_deserializer_from_bytes(attachment);`).
 
-// The two sessions run in the simulated world: driven by the program on its own time, linked by
-// its transport.
+// The two sessions are driven by the program on its own time over the program's transport.
 #![cfg(all(
     feature = "peer",
     feature = "app-transport",
@@ -22,21 +22,21 @@
 ))]
 
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use wz_capi_pico::matching::{z_matching_status_t, z_publisher_get_matching_status};
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_len, z_bytes_move, z_bytes_to_string, z_closure_sample,
-    z_config_default, z_declare_publisher, z_declare_subscriber, z_loaned_bytes_t,
-    z_loaned_sample_t, z_owned_config_t, z_owned_publisher_t, z_owned_session_t, z_owned_string_t,
-    z_owned_subscriber_t, z_publisher_drop, z_publisher_loan, z_publisher_move, z_put,
-    z_put_options_default, z_put_options_t, z_sample_attachment, z_session_loan, z_string_data,
-    z_string_drop, z_string_len, z_string_loan, z_string_move, z_undeclare_subscriber,
-    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
+    z_config_default, z_config_loan_mut, z_declare_subscriber, z_loaned_bytes_t, z_loaned_sample_t,
+    z_owned_config_t, z_owned_string_t, z_owned_subscriber_t, z_put, z_put_options_default,
+    z_put_options_t, z_sample_attachment, z_session_loan, z_string_data, z_string_drop,
+    z_string_len, z_string_loan, z_string_move, z_undeclare_subscriber, z_view_keyexpr_from_str,
+    z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+    Z_CONFIG_LISTEN_KEY, Z_OK,
 };
 
 use crate::streams::Streams;
-use crate::world::World;
+use crate::world::{Node, World};
 
 const PUT_KEY: &std::ffi::CStr = c"demo/attachment/absent";
 const CARRIED: &std::ffi::CStr = c"carried";
@@ -77,19 +77,20 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, _ctx: *mut c_vo
     SAMPLES.lock().unwrap().push(read);
 }
 
-/// A config at its defaults, which the world's streams give a locator and a transport.
-unsafe fn config() -> z_owned_config_t {
+/// A session of `world` over `streams` whose `key` names the streams' locator.
+unsafe fn open(world: &World, streams: &Arc<Streams>, key: u8) -> Node {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    cfg
+    assert_eq!(
+        zp_config_insert(z_config_loan_mut(&mut cfg), key, Streams::LOCATOR.as_ptr()),
+        Z_OK
+    );
+    streams.carry(&mut cfg);
+    world.open(&mut cfg).expect("a session of the world opens")
 }
 
 /// A put on `key` through `session`, with `attachment` moved in when one is given.
-unsafe fn put(
-    session: &z_owned_session_t,
-    key: &z_view_keyexpr_t,
-    attachment: Option<&std::ffi::CStr>,
-) {
+unsafe fn put(session: &Node, key: &z_view_keyexpr_t, attachment: Option<&std::ffi::CStr>) {
     let mut payload = std::mem::zeroed();
     assert_eq!(
         z_bytes_copy_from_str(&mut payload, c"sample".as_ptr()),
@@ -104,7 +105,7 @@ unsafe fn put(
     }
     assert_eq!(
         z_put(
-            z_session_loan(session),
+            z_session_loan(&**session),
             z_view_keyexpr_loan(key),
             z_bytes_move(&mut payload),
             &options,
@@ -113,20 +114,9 @@ unsafe fn put(
     );
 }
 
-/// How many samples the subscriber has read.
+/// How many samples the subscriber has.
 fn samples() -> usize {
     SAMPLES.lock().unwrap().len()
-}
-
-/// Whether `publisher` counts a peer's subscriber on its key: the subscriber's declaration has
-/// reached the publisher's session, so a put of that session on the key is sent to it.
-unsafe fn matching(publisher: &z_owned_publisher_t) -> bool {
-    let mut status = z_matching_status_t { matching: false };
-    assert_eq!(
-        z_publisher_get_matching_status(z_publisher_loan(publisher), &mut status),
-        Z_OK
-    );
-    status.matching
 }
 
 /// A subscriber's sample that carried no attachment, after one that carried an attachment, reads
@@ -139,8 +129,10 @@ fn a_sample_with_no_attachment_after_one_with_an_attachment_reads_as_empty() {
     let world = World::new();
     let streams = Streams::new();
 
+    // SAFETY: fresh configs, sessions and a subscriber of this frame, all released before it
+    // returns; each call is handed what the C API asks of it, as a C program hands it.
     unsafe {
-        let listener = streams.open_listening(&world, &mut config());
+        let listener = open(&world, &streams, Z_CONFIG_LISTEN_KEY);
         let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
         let mut closure = std::mem::zeroed();
         assert_eq!(
@@ -160,28 +152,24 @@ fn a_sample_with_no_attachment_after_one_with_an_attachment_reads_as_empty() {
             Z_OK
         );
 
-        let publisher = streams.open_dialling(&world, &mut config());
+        let publisher = open(&world, &streams, Z_CONFIG_CONNECT_KEY);
+        world.until("the publisher's link to come up", || {
+            world.faces_up(&publisher) > 0
+        });
         let mut ke: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(z_view_keyexpr_from_str(&mut ke, PUT_KEY.as_ptr()), Z_OK);
-        let mut probe: z_owned_publisher_t = std::mem::zeroed();
-        assert_eq!(
-            z_declare_publisher(
-                z_session_loan(&*publisher),
-                &mut probe,
-                z_view_keyexpr_loan(&ke),
-                std::ptr::null(),
-            ),
-            Z_OK
-        );
-        world.until(
-            "the subscriber's declaration to reach the publisher",
-            || matching(&probe),
-        );
-
-        put(&publisher, &ke, Some(CARRIED));
-        world.until("the sample put with the attachment", || samples() > 0);
+        // Put with the attachment until the subscriber's declaration has reached the publisher.
+        for _ in 0..250 {
+            if samples() > 0 {
+                break;
+            }
+            put(&publisher, &ke, Some(CARRIED));
+            world.for_ms(20);
+        }
+        assert!(samples() > 0, "the subscriber never received a sample");
+        let before = samples();
         put(&publisher, &ke, None);
-        world.until("the sample put with none", || samples() > 1);
+        world.until("the plain sample", || samples() > before);
 
         let carried = Seen {
             null: false,
