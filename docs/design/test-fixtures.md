@@ -546,6 +546,18 @@ its pass at its digest from an earlier run, by the per-lane landing ruling of 20
 test of this step is a change that moves the input of one form only (a source under that form's
 feature, or its row) and selects that leg, and no other leg of the lane, in the change tier.
 
+As built (step 4). `runci_plan.LEG_TABLE_PARTED` names C1bnl, a lane of `INPUT_PARTED` whose part
+is one leg: `row_table.leg_part`, the package and twelve hex digits of the SHA-256 of the leg's
+name, which stays when the leg's rows change. `nondefault_legs.py parts` lists them and
+`--only-part` plans that one leg; run-ci.sh hands the part key to the gate as `WZ_LEGS_PART`,
+which refuses it with shards. `lane_digest._leg_narrow` (and `Digester::leg_narrow` in wz-plan)
+keys a part by its package's closure, as a member's part, and by the leg's name and row in place
+of the table's blob (`LEG_ROWS`), so a row of one leg moves that leg alone; a source of a package
+moves every leg whose package's closure holds it. Two steps narrower are left: the closure under
+the leg's own features (`feature_closure`, which drops the optional dependencies the form does
+not turn on), and the crate's sources a cfg of a feature outside the form leaves out. Both are
+selections the night sweep holds, as the C1bzr part's are.
+
 ### How it fits the current pieces
 
 - **lane_digest.py.** A lane whose spec runs `cargo test` with a name filter (the `wz_test_args`
