@@ -983,7 +983,8 @@ mod handle_tests {
                 Z_OK
             );
         }
-        let loaned_publisher = z_publisher_loan(&publisher);
+        // SAFETY: the publisher is live, a loan of its own block.
+        let loaned_publisher = unsafe { z_publisher_loan(&publisher) };
         let loaned_querier = core::ptr::from_ref(&querier).cast::<z_loaned_querier_t>();
         // SAFETY: both entities stand until their undeclarations below.
         let (engine, publisher_filter_id, querier_filter_id) = unsafe {
