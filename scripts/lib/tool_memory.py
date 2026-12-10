@@ -350,10 +350,13 @@ _BOOT = (
 @dataclass(frozen=True)
 class Measured:
     """One run: `peak_kb` the child's own resident peak, `held_kb` the most anonymous memory and
-    swap it held, `group_kb` the most its whole group held (proportionally, its build children
-    too), `rc` its status (None when stopped), `stopped` why ("" when it ended by itself)."""
+    swap it held, `forks_kb` the most it and its forks held (proportionally: what its budget
+    holds), `group_kb` the most its whole group held (the programs it runs too), `rc` its status
+    (None when stopped), `stopped` why ("" when it ended by itself). `peak_mb` is what the budget
+    is judged against: a program the tool runs (git, cargo) is not the tool's memory."""
     peak_kb: int
     held_kb: int
+    forks_kb: int
     group_kb: int
     rc: int | None
     stopped: str
@@ -361,7 +364,7 @@ class Measured:
 
     @property
     def peak_mb(self) -> float:
-        return max(self.peak_kb, self.held_kb, self.group_kb) / 1024
+        return max(self.peak_kb, self.held_kb, self.forks_kb) / 1024
 
 
 def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
@@ -376,13 +379,14 @@ def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
                                  pass_fds=(write_end,), start_new_session=True)
     finally:
         os.close(write_end)
-    hwm = held = group = polls = 0
+    hwm = held = forks = group = polls = 0
     stopped = ""
     while child.poll() is None:
         now_hwm, now_held = _status_kb(child.pid)
         hwm, held = max(hwm, now_hwm), max(held, now_held)
         if polls % GROUP_POLLS == 0:
             group = max(group, _group_kb(child.pid, False))
+            forks = max(forks, _group_kb(child.pid, True))
         polls += 1
         if max(held, group) > cap_mb * 1024:
             stopped = f"held {max(held, group) // 1024} MB, over the cap of {cap_mb} MB"
@@ -400,7 +404,7 @@ def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
     with os.fdopen(read_end, "rb") as pipe:
         reported = pipe.read().split()
     peak = int(reported[-1]) if reported else hwm
-    return Measured(peak, held, group, None if stopped else child.returncode, stopped, seconds)
+    return Measured(peak, held, forks, group, None if stopped else child.returncode, stopped, seconds)
 
 
 def verdict(name: str, mem_mb: int, got: Measured) -> str | None:
@@ -490,13 +494,15 @@ def census_commands(root: pathlib.Path = ROOT) -> list[tuple[str, list[str]]]:
 
 def census(out_path: pathlib.Path | None, cap_mb: int, timeout: float, also: list[str]) -> int:
     """Measure each `also` command line, then every census command, one after another, a line each
-    as it ends: own peak, most held, most the group held (KB), seconds, status, command."""
+    as it ends: own peak, most held, most it and its forks held, most the group held (KB), seconds,
+    status, command."""
     sink = open(out_path, "w", encoding="utf-8", buffering=1) if out_path else None
     try:
         extra = [(words[0], words[1:]) for words in (line.split() for line in also) if words]
         for script, args in [*extra, *census_commands()]:
             got = measure(script, args, cap_mb=cap_mb, timeout=timeout)
-            line = "\t".join((str(got.peak_kb), str(got.held_kb), str(got.group_kb), f"{got.seconds:.1f}",
+            line = "\t".join((str(got.peak_kb), str(got.held_kb), str(got.forks_kb), str(got.group_kb),
+                              f"{got.seconds:.1f}",
                               "stopped" if got.rc is None else str(got.rc), " ".join([script, *args]),
                               got.stopped))
             print(line.rstrip("\t"), flush=True)
@@ -623,6 +629,9 @@ def selftest() -> int:
                and spawned.peak_kb < small.peak_kb + (40 << 10), (small, spawned))
         # Red if the group were not read: the child's 96 MB would be seen nowhere.
         expect("memory a tool's child holds is its group's", spawned.group_kb >= 80 << 10, spawned)
+        # Red if the budget were judged against the whole group: the child's 96 MB is no fork's.
+        expect("memory a program the tool runs holds is not what its budget judges",
+               spawned.peak_mb < small.peak_mb + 40, spawned)
         capped = measure(f"{LIB}/balloons.py", [], cap_mb=64, cwd=root)
         expect("a run past the cap is stopped, its status None", capped.rc is None
                and "over the cap of 64 MB" in capped.stopped, capped)
@@ -652,6 +661,7 @@ def selftest() -> int:
         forked = measure(f"{LIB}/forks.py", [], cap_mb=1024, cwd=root)
         expect("a forked worker that takes the group past its budget ends OVER_BUDGET",
                forked.rc == OVER_BUDGET, forked)
+        expect("a tool's forks are what its budget judges", forked.forks_kb >= 60 << 10, forked)
         norow = subprocess.run([sys.executable, "-I", str(lib / "norow.py")], capture_output=True, text=True)
         expect("a tool that holds itself with no table stops on its first run",
                norow.returncode != 0 and "has no table" in norow.stderr, norow.stderr[-300:])

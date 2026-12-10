@@ -8,7 +8,8 @@
 # bx: a session does not run it on its own machine.
 #
 # The values were set from the census of 2026-12-10 (tool_memory.py --census through bx): a
-# selftest at 1.5 times its peak, a tool at twice the most it held of its own, at least 512 MB.
+# selftest at 1.5 times its peak here or there, at least 128 MB; a tool at twice the most it held
+# of its own, at least 512 MB.
 # A budget is raised only by a change that says, measured, why the tool holds more.
 
 [tool."abi_register.py"]
@@ -16,7 +17,7 @@ mem_mb = 512
 where = "local"
 
 [tool."abi_register.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."abi_stamp_gate.py"]
@@ -24,7 +25,7 @@ mem_mb = 512
 where = "local"
 
 [tool."abi_stamp_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."accessor_reach_census.py"]
@@ -32,7 +33,7 @@ mem_mb = 512
 where = "local"
 
 [tool."accessor_reach_census.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."admin_node_stream_steps.py"]
@@ -40,7 +41,7 @@ mem_mb = 512
 where = "local"
 
 [tool."admin_node_stream_steps.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."admin_node_verdict.py"]
@@ -48,7 +49,7 @@ mem_mb = 512
 where = "local"
 
 [tool."admin_node_verdict.py --selftest"]
-mem_mb = 96
+mem_mb = 128
 where = "local"
 
 [tool."admin_tls_probe.py"]
@@ -56,7 +57,7 @@ mem_mb = 512
 where = "local"
 
 [tool."admin_tls_probe.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."apfull_membership.py"]
@@ -64,7 +65,7 @@ mem_mb = 512
 where = "local"
 
 [tool."apfull_membership.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."api_trace_check.py"]
@@ -72,7 +73,7 @@ mem_mb = 512
 where = "local"
 
 [tool."api_trace_check.py --selftest"]
-mem_mb = 384
+mem_mb = 512
 where = "local"
 
 [tool."apt_package_census.py"]
@@ -80,7 +81,7 @@ mem_mb = 512
 where = "local"
 
 [tool."apt_package_census.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."armed_oracle_census.py"]
@@ -88,7 +89,7 @@ mem_mb = 512
 where = "local"
 
 [tool."armed_oracle_census.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."artifact_filenames.py"]
@@ -96,7 +97,7 @@ mem_mb = 512
 where = "local"
 
 [tool."artifact_filenames.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."artifact_reap.py"]
@@ -104,7 +105,7 @@ mem_mb = 512
 where = "local"
 
 [tool."artifact_reap.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."artifact_root.py"]
@@ -112,7 +113,7 @@ mem_mb = 512
 where = "local"
 
 [tool."artifact_root.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."atom_test_graph.py"]
@@ -120,7 +121,7 @@ mem_mb = 512
 where = "local"
 
 [tool."atom_test_graph.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."atomic_store_merge.py"]
@@ -128,7 +129,7 @@ mem_mb = 512
 where = "local"
 
 [tool."atomic_store_merge.py --selftest"]
-mem_mb = 96
+mem_mb = 128
 where = "local"
 
 [tool."binary_freshness_lint.py"]
@@ -136,7 +137,7 @@ mem_mb = 512
 where = "local"
 
 [tool."binary_freshness_lint.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."build_normalization.py"]
@@ -144,7 +145,7 @@ mem_mb = 512
 where = "local"
 
 [tool."build_normalization.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."bump_sweep.py"]
@@ -157,7 +158,7 @@ mem_mb = 4096
 where = "bx"
 
 [tool."bump_sweep.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."cache_prune.py"]
@@ -165,7 +166,7 @@ mem_mb = 512
 where = "local"
 
 [tool."cache_prune.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."capability_cost_gate.py"]
@@ -173,7 +174,7 @@ mem_mb = 512
 where = "local"
 
 [tool."capability_cost_gate.py --selftest"]
-mem_mb = 96
+mem_mb = 128
 where = "local"
 
 [tool."capacity_text_gate.py"]
@@ -181,7 +182,7 @@ mem_mb = 512
 where = "local"
 
 [tool."capacity_text_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."capi_abi_baseline_gate.py"]
@@ -194,7 +195,7 @@ mem_mb = 2048
 where = "bx"
 
 [tool."capi_abi_baseline_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."capi_abi_pin.py"]
@@ -202,7 +203,7 @@ mem_mb = 512
 where = "local"
 
 [tool."capi_abi_pin.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."capi_bound_names.py"]
@@ -214,7 +215,7 @@ mem_mb = 512
 where = "local"
 
 [tool."capi_c_abi_pin.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."capi_c_config_surface.py"]
@@ -230,7 +231,7 @@ mem_mb = 512
 where = "local"
 
 [tool."capi_c_engine_symbol_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."capi_c_opaque_arms.py"]
@@ -242,7 +243,7 @@ mem_mb = 512
 where = "local"
 
 [tool."capi_c_wz_door_header.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."capi_header_subsumption.py"]
@@ -254,7 +255,7 @@ mem_mb = 512
 where = "local"
 
 [tool."capi_headers.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."capi_library_build.py"]
@@ -262,7 +263,7 @@ mem_mb = 512
 where = "local"
 
 [tool."capi_library_build.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."capi_manual.py"]
@@ -270,7 +271,7 @@ mem_mb = 512
 where = "local"
 
 [tool."capi_manual.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."capi_replay_abi_pin.py"]
@@ -278,7 +279,7 @@ mem_mb = 512
 where = "local"
 
 [tool."capi_replay_abi_pin.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."capi_unknown_value_policy.py"]
@@ -286,7 +287,7 @@ mem_mb = 512
 where = "local"
 
 [tool."capi_unknown_value_policy.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."capture_anonymise.py"]
@@ -294,7 +295,7 @@ mem_mb = 512
 where = "local"
 
 [tool."capture_anonymise.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."cargo_activation.py"]
@@ -302,7 +303,7 @@ mem_mb = 512
 where = "local"
 
 [tool."cargo_activation.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."cargo_workspaces.py"]
@@ -310,7 +311,7 @@ mem_mb = 512
 where = "local"
 
 [tool."cargo_workspaces.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."cdylib_soname_gate.py"]
@@ -322,7 +323,7 @@ mem_mb = 512
 where = "local"
 
 [tool."census_shard_plan.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."changed_crate_packages.py"]
@@ -330,7 +331,7 @@ mem_mb = 512
 where = "local"
 
 [tool."changed_crate_packages.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."changed_gate_selftests.py"]
@@ -338,7 +339,7 @@ mem_mb = 512
 where = "local"
 
 [tool."changed_gate_selftests.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."commit_verdict.py"]
@@ -346,7 +347,7 @@ mem_mb = 512
 where = "local"
 
 [tool."commit_verdict.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."completeness_gate.py"]
@@ -354,7 +355,7 @@ mem_mb = 512
 where = "local"
 
 [tool."completeness_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."config_reader_source.py"]
@@ -362,7 +363,7 @@ mem_mb = 512
 where = "local"
 
 [tool."config_reader_source.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."crate_layer_gate.py"]
@@ -370,7 +371,7 @@ mem_mb = 512
 where = "local"
 
 [tool."crate_layer_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."crossimpl_audit.py"]
@@ -382,7 +383,7 @@ mem_mb = 512
 where = "local"
 
 [tool."crossimpl_corpus.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."debt_plane_census.py"]
@@ -390,7 +391,7 @@ mem_mb = 512
 where = "local"
 
 [tool."debt_plane_census.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."deepenable_audit.py"]
@@ -398,7 +399,7 @@ mem_mb = 512
 where = "local"
 
 [tool."deepenable_audit.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."deploy_sessions.py"]
@@ -406,7 +407,7 @@ mem_mb = 512
 where = "local"
 
 [tool."deploy_sessions.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."depth_axis_census.py"]
@@ -414,7 +415,7 @@ mem_mb = 512
 where = "local"
 
 [tool."depth_axis_census.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."derive_outputs_gate.py"]
@@ -422,7 +423,7 @@ mem_mb = 512
 where = "local"
 
 [tool."derive_outputs_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."derived_merge.py"]
@@ -430,7 +431,7 @@ mem_mb = 512
 where = "local"
 
 [tool."derived_merge.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."dll_lanes.py"]
@@ -443,7 +444,7 @@ mem_mb = 4096
 where = "bx"
 
 [tool."dll_lanes.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."doc_feature_sets.py"]
@@ -451,7 +452,7 @@ mem_mb = 512
 where = "local"
 
 [tool."doc_feature_sets.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."doc_part_sources.py"]
@@ -459,7 +460,7 @@ mem_mb = 512
 where = "local"
 
 [tool."doc_part_sources.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."doc_rows.py"]
@@ -467,7 +468,7 @@ mem_mb = 512
 where = "local"
 
 [tool."doc_rows.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."domain_census.py"]
@@ -479,7 +480,7 @@ mem_mb = 512
 where = "local"
 
 [tool."drop_in_header_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."elf_facts.py"]
@@ -487,7 +488,7 @@ mem_mb = 512
 where = "local"
 
 [tool."elf_facts.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."engine_swap_perf_gate.py"]
@@ -495,7 +496,7 @@ mem_mb = 512
 where = "local"
 
 [tool."engine_swap_perf_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."ensure_zenohd_at_pin.py"]
@@ -503,7 +504,7 @@ mem_mb = 512
 where = "local"
 
 [tool."ensure_zenohd_at_pin.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."facility_trace.py"]
@@ -511,7 +512,7 @@ mem_mb = 512
 where = "local"
 
 [tool."facility_trace.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."failed_lane_evidence_gate.py"]
@@ -519,7 +520,7 @@ mem_mb = 512
 where = "local"
 
 [tool."failed_lane_evidence_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."family_notice_gate.py"]
@@ -527,7 +528,7 @@ mem_mb = 512
 where = "local"
 
 [tool."family_notice_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."feature_closure.py"]
@@ -535,7 +536,7 @@ mem_mb = 512
 where = "local"
 
 [tool."feature_closure.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."feature_gate_diagnostic.py"]
@@ -551,7 +552,7 @@ mem_mb = 512
 where = "local"
 
 [tool."feature_public_surface_census.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."fixtures.py"]
@@ -559,7 +560,7 @@ mem_mb = 512
 where = "local"
 
 [tool."fixtures.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."footprint_attribution.py"]
@@ -567,7 +568,7 @@ mem_mb = 512
 where = "local"
 
 [tool."footprint_attribution.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."formal_tools.py"]
@@ -575,7 +576,7 @@ mem_mb = 512
 where = "local"
 
 [tool."formal_tools.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."fuzz_seeds.py"]
@@ -583,7 +584,7 @@ mem_mb = 512
 where = "local"
 
 [tool."fuzz_seeds.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."gate_ledger.py"]
@@ -591,7 +592,7 @@ mem_mb = 512
 where = "local"
 
 [tool."gate_ledger.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."gate_provenance_lint.py"]
@@ -599,7 +600,7 @@ mem_mb = 512
 where = "local"
 
 [tool."gate_provenance_lint.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."gate_reason_claims.py"]
@@ -615,7 +616,7 @@ mem_mb = 512
 where = "local"
 
 [tool."git_tree.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."gitlinks.py"]
@@ -623,7 +624,7 @@ mem_mb = 512
 where = "local"
 
 [tool."gitlinks.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."hosted_cancelled_kind.py"]
@@ -631,7 +632,7 @@ mem_mb = 512
 where = "local"
 
 [tool."hosted_cancelled_kind.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."hosted_pending_kind.py"]
@@ -639,7 +640,7 @@ mem_mb = 512
 where = "local"
 
 [tool."hosted_pending_kind.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."hosted_ranges.py"]
@@ -647,7 +648,7 @@ mem_mb = 512
 where = "local"
 
 [tool."hosted_ranges.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."image_top_report.py"]
@@ -659,7 +660,7 @@ mem_mb = 512
 where = "local"
 
 [tool."inline_copies_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."install_zenoh_c_inputs_selftest.py"]
@@ -679,7 +680,7 @@ mem_mb = 512
 where = "local"
 
 [tool."jobs.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."kit_compare.py"]
@@ -687,7 +688,7 @@ mem_mb = 512
 where = "local"
 
 [tool."kit_compare.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."kit_rest_probe.py"]
@@ -699,7 +700,7 @@ mem_mb = 512
 where = "local"
 
 [tool."kit_size_delta.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."land_flow_stats.py"]
@@ -707,7 +708,7 @@ mem_mb = 512
 where = "local"
 
 [tool."land_flow_stats.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."land_preflight.py"]
@@ -715,7 +716,7 @@ mem_mb = 512
 where = "local"
 
 [tool."land_preflight.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."lane_decl.py"]
@@ -723,7 +724,7 @@ mem_mb = 512
 where = "local"
 
 [tool."lane_decl.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."lane_decline_read.py"]
@@ -731,7 +732,7 @@ mem_mb = 512
 where = "local"
 
 [tool."lane_decline_read.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 # Census 2026-12-10 (bx, 30 cores): --check 2742 MB its own, 10187 MB with its forked workers.
@@ -752,7 +753,7 @@ mem_mb = 512
 where = "local"
 
 [tool."lane_graph.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."lane_input_closure.py"]
@@ -760,7 +761,7 @@ mem_mb = 512
 where = "local"
 
 [tool."lane_input_closure.py --selftest"]
-mem_mb = 64
+mem_mb = 192
 where = "local"
 
 [tool."lane_reach_gate.py"]
@@ -768,7 +769,7 @@ mem_mb = 512
 where = "local"
 
 [tool."lane_reach_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."lane_verdicts.py"]
@@ -781,7 +782,7 @@ mem_mb = 512
 where = "bx"
 
 [tool."lane_verdicts.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."lanes_gate.py"]
@@ -789,7 +790,7 @@ mem_mb = 512
 where = "local"
 
 [tool."lanes_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."layer_e_oracle_scope_gate.py"]
@@ -797,7 +798,7 @@ mem_mb = 512
 where = "local"
 
 [tool."layer_e_oracle_scope_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."logic_census_coverage_gate.py"]
@@ -805,7 +806,7 @@ mem_mb = 512
 where = "local"
 
 [tool."logic_census_coverage_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."loop_milestone.py"]
@@ -813,7 +814,7 @@ mem_mb = 512
 where = "local"
 
 [tool."loop_milestone.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."merge_keeps_parents_gate.py"]
@@ -821,7 +822,7 @@ mem_mb = 512
 where = "local"
 
 [tool."merge_keeps_parents_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."merge_tests.py"]
@@ -829,7 +830,7 @@ mem_mb = 512
 where = "local"
 
 [tool."merge_tests.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."message_catalog.py"]
@@ -837,7 +838,7 @@ mem_mb = 512
 where = "local"
 
 [tool."message_catalog.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."message_catalog_map.py"]
@@ -845,7 +846,7 @@ mem_mb = 512
 where = "local"
 
 [tool."message_catalog_map.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."nda_scan_selftest.py"]
@@ -857,7 +858,7 @@ mem_mb = 512
 where = "local"
 
 [tool."night_dispatch.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."no_allocator_link_gate.py"]
@@ -865,7 +866,7 @@ mem_mb = 512
 where = "local"
 
 [tool."no_allocator_link_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."no_heap_ratchet_gate.py"]
@@ -873,7 +874,7 @@ mem_mb = 512
 where = "local"
 
 [tool."no_heap_ratchet_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."no_panic_gate.py"]
@@ -886,7 +887,7 @@ mem_mb = 1536
 where = "bx"
 
 [tool."no_panic_gate.py --selftest"]
-mem_mb = 96
+mem_mb = 128
 where = "local"
 
 [tool."nondefault_feature_legs_gate.py"]
@@ -894,7 +895,7 @@ mem_mb = 512
 where = "local"
 
 [tool."nondefault_feature_legs_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."nondefault_legs.py"]
@@ -902,7 +903,7 @@ mem_mb = 512
 where = "local"
 
 [tool."nondefault_legs.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."offline_build.py"]
@@ -910,7 +911,7 @@ mem_mb = 512
 where = "local"
 
 [tool."offline_build.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."oracle_pin_gate.py"]
@@ -918,7 +919,7 @@ mem_mb = 512
 where = "local"
 
 [tool."oracle_pin_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."oracle_store.py"]
@@ -930,7 +931,7 @@ mem_mb = 512
 where = "local"
 
 [tool."out_source_hash_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."pc_profile.py"]
@@ -942,7 +943,7 @@ mem_mb = 512
 where = "local"
 
 [tool."pico_ceiling_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."pico_host_ceiling.py"]
@@ -950,7 +951,7 @@ mem_mb = 512
 where = "local"
 
 [tool."pico_host_ceiling.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."pico_option_field_reader_gate.py"]
@@ -958,7 +959,7 @@ mem_mb = 512
 where = "local"
 
 [tool."pico_option_field_reader_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."pico_upstream_programs.py"]
@@ -966,7 +967,7 @@ mem_mb = 512
 where = "local"
 
 [tool."pico_upstream_programs.py --selftest"]
-mem_mb = 96
+mem_mb = 128
 where = "local"
 
 [tool."pico_windows_package.py"]
@@ -982,7 +983,7 @@ mem_mb = 512
 where = "local"
 
 [tool."pin_constant_binding_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."pinned_library_gate.py"]
@@ -990,7 +991,7 @@ mem_mb = 512
 where = "local"
 
 [tool."pinned_library_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."plan_store.py"]
@@ -998,7 +999,7 @@ mem_mb = 512
 where = "local"
 
 [tool."plan_store.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."platform_surface_matrix.py"]
@@ -1006,7 +1007,7 @@ mem_mb = 512
 where = "local"
 
 [tool."platform_surface_matrix.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."postsubmit.py"]
@@ -1014,7 +1015,7 @@ mem_mb = 512
 where = "local"
 
 [tool."postsubmit.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."preflight_shapes.py"]
@@ -1022,7 +1023,7 @@ mem_mb = 512
 where = "local"
 
 [tool."preflight_shapes.py --selftest"]
-mem_mb = 64
+mem_mb = 192
 where = "local"
 
 [tool."prose_dep_graph_gate.py"]
@@ -1030,7 +1031,7 @@ mem_mb = 512
 where = "local"
 
 [tool."prose_dep_graph_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."publish_selector_paths.py"]
@@ -1038,7 +1039,7 @@ mem_mb = 512
 where = "local"
 
 [tool."publish_selector_paths.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."python_floor_lint.py"]
@@ -1050,7 +1051,7 @@ mem_mb = 512
 where = "local"
 
 [tool."quarantine_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."reason_citation_gate.py"]
@@ -1066,7 +1067,7 @@ mem_mb = 512
 where = "local"
 
 [tool."reason_review_pin_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."red_lanes.py"]
@@ -1074,7 +1075,7 @@ mem_mb = 512
 where = "local"
 
 [tool."red_lanes.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."reduced_docs_gate.py"]
@@ -1082,7 +1083,7 @@ mem_mb = 512
 where = "local"
 
 [tool."reduced_docs_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."reduced_points_gate.py"]
@@ -1090,7 +1091,7 @@ mem_mb = 512
 where = "local"
 
 [tool."reduced_points_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."release_proof_ledger_gate.py"]
@@ -1098,7 +1099,7 @@ mem_mb = 512
 where = "local"
 
 [tool."release_proof_ledger_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."relicense_spdx.py"]
@@ -1106,7 +1107,7 @@ mem_mb = 512
 where = "local"
 
 [tool."relicense_spdx.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."removed_module_callers_gate.py"]
@@ -1114,7 +1115,7 @@ mem_mb = 512
 where = "local"
 
 [tool."removed_module_callers_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."resource_budget_gate.py"]
@@ -1122,7 +1123,7 @@ mem_mb = 512
 where = "local"
 
 [tool."resource_budget_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."retarget_test_refs.py"]
@@ -1130,7 +1131,7 @@ mem_mb = 512
 where = "local"
 
 [tool."retarget_test_refs.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."rocksdb_engine.py"]
@@ -1142,7 +1143,7 @@ mem_mb = 512
 where = "local"
 
 [tool."round_descriptor.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."router_pin_warm.py"]
@@ -1150,7 +1151,7 @@ mem_mb = 512
 where = "local"
 
 [tool."router_pin_warm.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."row_table.py"]
@@ -1158,7 +1159,7 @@ mem_mb = 512
 where = "local"
 
 [tool."row_table.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."runci_plan.py"]
@@ -1171,7 +1172,7 @@ mem_mb = 128
 where = "bx"
 
 [tool."runci_plan.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."runtime_mutable_surface_gate.py"]
@@ -1179,7 +1180,7 @@ mem_mb = 512
 where = "local"
 
 [tool."runtime_mutable_surface_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."rust_api_surface.py"]
@@ -1187,7 +1188,7 @@ mem_mb = 512
 where = "local"
 
 [tool."rust_api_surface.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."rust_comments.py"]
@@ -1199,7 +1200,7 @@ mem_mb = 512
 where = "local"
 
 [tool."rust_residue_census.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."sce_autoroll.py"]
@@ -1207,7 +1208,7 @@ mem_mb = 512
 where = "local"
 
 [tool."sce_autoroll.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."sce_feature_model.py"]
@@ -1215,7 +1216,7 @@ mem_mb = 512
 where = "local"
 
 [tool."sce_feature_model.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."sce_pin_copies.py"]
@@ -1223,7 +1224,7 @@ mem_mb = 512
 where = "local"
 
 [tool."sce_pin_copies.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."sequential_rates.py"]
@@ -1231,7 +1232,7 @@ mem_mb = 512
 where = "local"
 
 [tool."sequential_rates.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."session_slot_bytes.py"]
@@ -1239,7 +1240,7 @@ mem_mb = 512
 where = "local"
 
 [tool."session_slot_bytes.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."shape_runner.py"]
@@ -1247,7 +1248,7 @@ mem_mb = 512
 where = "local"
 
 [tool."shape_runner.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."shipped_names.py"]
@@ -1255,7 +1256,7 @@ mem_mb = 512
 where = "local"
 
 [tool."shipped_names.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."sibling_import_path_gate.py"]
@@ -1263,7 +1264,7 @@ mem_mb = 512
 where = "local"
 
 [tool."sibling_import_path_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."size_form_share.py"]
@@ -1271,7 +1272,7 @@ mem_mb = 512
 where = "local"
 
 [tool."size_form_share.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 # --explain reads a whole library's DWARF; held at 4096 until its census.
@@ -1280,7 +1281,7 @@ mem_mb = 4096
 where = "local"
 
 [tool."size_ledger_gate.py --selftest"]
-mem_mb = 96
+mem_mb = 128
 where = "local"
 
 [tool."size_register_gate.py"]
@@ -1288,7 +1289,7 @@ mem_mb = 512
 where = "local"
 
 [tool."size_register_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."soft_job_gate.py"]
@@ -1296,7 +1297,7 @@ mem_mb = 512
 where = "local"
 
 [tool."soft_job_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."stack_bound_gate.py"]
@@ -1304,7 +1305,7 @@ mem_mb = 512
 where = "local"
 
 [tool."stack_bound_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."stack_frame_gate.py"]
@@ -1312,7 +1313,7 @@ mem_mb = 512
 where = "local"
 
 [tool."stack_frame_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."stalled_run_watch.py"]
@@ -1320,7 +1321,7 @@ mem_mb = 512
 where = "local"
 
 [tool."stalled_run_watch.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."stream_fault.py"]
@@ -1328,7 +1329,7 @@ mem_mb = 512
 where = "local"
 
 [tool."stream_fault.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."test_discipline_gate.py"]
@@ -1336,7 +1337,7 @@ mem_mb = 512
 where = "local"
 
 [tool."test_discipline_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."test_legs.py"]
@@ -1344,7 +1345,7 @@ mem_mb = 512
 where = "local"
 
 [tool."test_legs.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."test_sets.py"]
@@ -1352,7 +1353,7 @@ mem_mb = 512
 where = "local"
 
 [tool."test_sets.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."test_sources.py"]
@@ -1360,7 +1361,7 @@ mem_mb = 512
 where = "local"
 
 [tool."test_sources.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."text_owner_gate.py"]
@@ -1368,7 +1369,7 @@ mem_mb = 512
 where = "local"
 
 [tool."text_owner_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."token_plane_parity_gate.py"]
@@ -1376,7 +1377,7 @@ mem_mb = 512
 where = "local"
 
 [tool."token_plane_parity_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."tokio_exit_ratchet.py"]
@@ -1384,7 +1385,7 @@ mem_mb = 512
 where = "local"
 
 [tool."tokio_exit_ratchet.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."tokio_share_gate.py"]
@@ -1392,7 +1393,7 @@ mem_mb = 512
 where = "local"
 
 [tool."tokio_share_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."tool_memory.py"]
@@ -1400,7 +1401,7 @@ mem_mb = 512
 where = "local"
 
 [tool."tool_memory.py --selftest"]
-mem_mb = 512
+mem_mb = 384
 where = "local"
 
 [tool."tree_root.py"]
@@ -1408,7 +1409,7 @@ mem_mb = 512
 where = "local"
 
 [tool."tree_root.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."unit_times.py"]
@@ -1416,7 +1417,7 @@ mem_mb = 512
 where = "local"
 
 [tool."unit_times.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."unwired_lane_lint.py"]
@@ -1428,7 +1429,7 @@ mem_mb = 512
 where = "local"
 
 [tool."upstream_carries_the_surface.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."upstream_feature_census.py"]
@@ -1436,7 +1437,7 @@ mem_mb = 512
 where = "local"
 
 [tool."upstream_feature_census.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."upstream_link_axis_gate.py"]
@@ -1444,7 +1445,7 @@ mem_mb = 512
 where = "local"
 
 [tool."upstream_link_axis_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."upstream_reads_the_surface.py"]
@@ -1452,7 +1453,7 @@ mem_mb = 512
 where = "local"
 
 [tool."upstream_reads_the_surface.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."upstream_release_distance.py"]
@@ -1460,7 +1461,7 @@ mem_mb = 512
 where = "local"
 
 [tool."upstream_release_distance.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."upstream_switch_map.py"]
@@ -1468,7 +1469,7 @@ mem_mb = 512
 where = "local"
 
 [tool."upstream_switch_map.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."validate_once.py"]
@@ -1476,7 +1477,7 @@ mem_mb = 512
 where = "local"
 
 [tool."validate_once.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."verdict_leg_mutation.py"]
@@ -1484,7 +1485,7 @@ mem_mb = 512
 where = "local"
 
 [tool."verdict_leg_mutation.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."verify_plan.py"]
@@ -1492,7 +1493,7 @@ mem_mb = 512
 where = "local"
 
 [tool."verify_plan.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."wz_config.py"]
@@ -1508,7 +1509,7 @@ mem_mb = 512
 where = "local"
 
 [tool."wz_key_set.py --selftest"]
-mem_mb = 96
+mem_mb = 128
 where = "local"
 
 [tool."wz_node.py"]
@@ -1516,7 +1517,7 @@ mem_mb = 512
 where = "local"
 
 [tool."wz_node.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."wz_package.py"]
@@ -1524,7 +1525,7 @@ mem_mb = 512
 where = "local"
 
 [tool."wz_package.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."z8_expectation_gate.py"]
@@ -1532,7 +1533,7 @@ mem_mb = 512
 where = "local"
 
 [tool."z8_expectation_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."z8_upstream_suite.py"]
@@ -1540,7 +1541,7 @@ mem_mb = 512
 where = "local"
 
 [tool."z8_upstream_suite.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."zenoh_c_archive_arm.py"]
@@ -1548,7 +1549,7 @@ mem_mb = 512
 where = "local"
 
 [tool."zenoh_c_archive_arm.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."zenoh_c_census_arm_reach.py"]
@@ -1556,7 +1557,7 @@ mem_mb = 512
 where = "local"
 
 [tool."zenoh_c_census_arm_reach.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."zenoh_c_oracle_arms.py"]
@@ -1564,7 +1565,7 @@ mem_mb = 512
 where = "local"
 
 [tool."zenoh_c_oracle_arms.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."zenoh_stats_golden.py"]
@@ -1576,7 +1577,7 @@ mem_mb = 512
 where = "local"
 
 [tool."zephyr_board_table_gate.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."zephyr_cargo_lines.py"]
@@ -1584,7 +1585,7 @@ mem_mb = 512
 where = "local"
 
 [tool."zephyr_cargo_lines.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
 
 [tool."zephyr_patch_queue.py"]
@@ -1592,5 +1593,5 @@ mem_mb = 512
 where = "local"
 
 [tool."zephyr_patch_queue.py --selftest"]
-mem_mb = 64
+mem_mb = 128
 where = "local"
