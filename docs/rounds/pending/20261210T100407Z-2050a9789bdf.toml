@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The claim's bottleneck table is filled from the records of 12-04 to 12-10: the constraint over the window is the main landing queue's integrator, and a quarter of critical-path time is unrecorded rework between a return and its re-submission, which the claim now asks bx to record as its own span.
+'''
+changes = '''
+- 2050a9789b docs(flow): the one-off bottleneck table and the rework span claim
+'''
+verification = '''
+- 16 static gates rc 0; the table is read from 6,321 queue records and 61,555 bx records; hosted runs were not read (TLS timeout) and 1,043 bx jobs name their host in free text.
+'''
+carry = '''
+- Nothing is carried.
+'''
