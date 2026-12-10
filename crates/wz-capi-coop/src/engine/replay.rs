@@ -192,9 +192,26 @@ pub(super) enum TurnEnd {
     EndsLink,
 }
 
-/// How [`Replays::tell_owed`] sends one change to the face's link, as [`Legs::tell`] answers.
-pub(super) type OwedTell<'t, C, L, Abi> = dyn FnMut(&super::FaceLink<'_, C, L, Abi>, Option<DeclaredRow>, &Delta<'_>) -> Option<bool>
-    + 't;
+/// How [`Replays::tell_owed`] sends one change to the face's link: what the link answered it.
+pub(super) type OwedTell<'t, C, L, Abi> =
+    dyn FnMut(&super::FaceLink<'_, C, L, Abi>, Option<DeclaredRow>, &Delta<'_>) -> OwedSend + 't;
+
+/// What a face's link answered one change [`Replays::tell_owed`] sent it ([`OwedTell`]): whether
+/// it took it, as [`Legs::tell`] answers, and whether its sends had ended when it answered, its
+/// writer gone.
+#[derive(Clone, Copy)]
+pub(super) struct OwedSend {
+    pub(super) took: Option<bool>,
+    pub(super) ended: bool,
+}
+
+impl OwedSend {
+    /// Whether the link refused the change with its sends ended: nothing more is told over it, and
+    /// its receive ends it once it has read what its peer sent before its end.
+    fn refused_ended(self) -> bool {
+        self.took == Some(false) && self.ended
+    }
+}
 
 /// What a write of what a face is owed came to ([`Replays::tell_owed`]): what it left of the link,
 /// and whether a link refused the declaration the operation fails whole
@@ -950,7 +967,9 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// What the link has no room for stays owed, and so does what it refused, but a refusal
     /// excludes the face where a refusal excludes, ends a paced turn as a refused turn does, and
     /// is the face's miss otherwise, unless it is of `whole`, the declaration the operation fails
-    /// whole, which the operation takes back.
+    /// whole, which the operation takes back. A refusal by a link whose sends had ended, its writer
+    /// gone, gives the face's replay up and leaves the link to its receive, nothing more owed over
+    /// it.
     fn tell_owed(
         &mut self,
         at: usize,
@@ -1455,7 +1474,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let turn = self.tell_owed(
                 at,
                 now_ms,
-                &mut |wire, row, delta| legs.tell(at, wire, row, delta, &mut None),
+                &mut |wire, row, delta| legs.tell_owed_change(at, wire, row, delta),
                 None,
             );
             turn.end
@@ -1559,6 +1578,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "interest-answer")]
         let mut asked = asked_by(asks, face.up.facts.as_ref(), held.row);
         let mut told = false;
+        // Whether a link refused a change with its sends ended: it stays so, so the write stops.
+        let mut sends_ended = false;
         let ended = loop {
             let wrote = write_owed(tables, at, link, budget, &mut |read, owed, change| {
                 let row = match owed {
@@ -1567,7 +1588,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 #[cfg(feature = "interest-answer")]
                 let took = tell_face_by(
-                    &mut |row, delta, _| tell(&wire, row, delta),
+                    &mut |row, delta, _| {
+                        let answer = tell(&wire, row, delta);
+                        sends_ended |= answer.refused_ended();
+                        answer.took
+                    },
                     row,
                     change,
                     asked.as_mut().map(|peer| (peer.reborrow(), read)),
@@ -1576,7 +1601,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(not(feature = "interest-answer"))]
                 let took = {
                     let _ = read;
-                    tell(&wire, row, change)
+                    let answer = tell(&wire, row, change);
+                    sends_ended |= answer.refused_ended();
+                    answer.took
                 };
                 match took {
                     Some(true) => {
@@ -1591,7 +1618,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A refusal outside a turn is the refusing face's miss alone, as zenoh-pico's peer
                 // reads no peer's refusal: the face is held to hold it, and told the rest.
                 WriteEnd::Refused(owed)
-                    if !cfg!(feature = "declaration-refusal-excludes")
+                    if !sends_ended
+                        && !cfg!(feature = "declaration-refusal-excludes")
                         && turn.is_none()
                         && whole.map(Owed::Declared) != Some(owed) =>
                 {
@@ -1601,6 +1629,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         let stopped = match ended {
+            _ if sends_ended => None,
             WriteEnd::Done => {
                 if let Some(turn) = turn.as_mut() {
                     turn.cursor = ReplayCursor::idle();
@@ -1610,7 +1639,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .and_then(|turn| turn.end.take())
                     .or_else(|| face.up.replay.take_end());
                 match end.map(|end| tell(&wire, None, &end)) {
-                    Some(Some(true)) | None => None,
+                    Some(answer) if answer.took == Some(true) => None,
+                    None => None,
+                    Some(answer) if answer.refused_ended() => {
+                        sends_ended = true;
+                        None
+                    }
                     Some(_) => {
                         face.up.replay.owe_end_again();
                         Some(Stopped {
@@ -1651,6 +1685,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 })
             }
         };
+        // A link whose sends ended under the write is told nothing more, and is not ended here: its
+        // receive ends it once it has read what its peer sent before its end, which an end asked
+        // of it now would lose.
+        if sends_ended {
+            face.up.replay.discard();
+            tables.owes_nothing(at);
+            return out;
+        }
         if let Some(turn) = turn {
             out.end = face.up.replay.end_turn(
                 turn,
@@ -1681,7 +1723,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let turn = self.tell_owed(
                 at,
                 now_ms,
-                &mut |wire, row, delta| legs.tell(at, wire, row, delta, &mut None),
+                &mut |wire, row, delta| legs.tell_owed_change(at, wire, row, delta),
                 whole,
             );
             refused |= turn.whole_refused;
@@ -3505,8 +3547,33 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         &self,
         wire: &super::FaceLink<'_, C, L, Abi>,
         delta: &Delta<'_>,
-    ) -> Option<bool> {
-        super::send_through(wire, self.tx, &ControlMsg::Change(delta))
+    ) -> OwedSend {
+        let ended = core::cell::Cell::new(false);
+        let took = super::send_through(wire, self.tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+            let took = ControlMsg::Change(delta).send_to(actions);
+            ended.set(!took && !actions.sends_open());
+            took
+        });
+        OwedSend {
+            took,
+            ended: ended.get(),
+        }
+    }
+
+    /// [`Self::tell`] of a change a face is owed (`Replays::tell_owed`), with whether a refusal
+    /// was its link's with its sends ended ([`Self::take_ended`]).
+    fn tell_owed_change(
+        &mut self,
+        at: usize,
+        wire: &super::FaceLink<'_, C, L, Abi>,
+        row: Option<DeclaredRow>,
+        delta: &Delta<'_>,
+    ) -> OwedSend {
+        let took = self.tell(at, wire, row, delta, &mut None);
+        OwedSend {
+            took,
+            ended: self.take_ended(),
+        }
     }
 
     /// How many declarations a turn of a transfer tells through these legs at most: a plan's room,
