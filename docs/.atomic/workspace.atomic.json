@@ -5902,6 +5902,21 @@
         "quic_link a_failed_send_apart_ends_the_link and session-lwip a_peer_that_never_reads_ends_the_link_at_its_lease are red on main (lane flakezero).",
         "Client driver over its ceiling by 4.8K: edge-LK3 and the faces drain and wait (lane sessionsback)."
       ]
+    },
+    "Round 5067": {
+      "decision_summary": "- Every reply that cannot be written is answered by an Err in the same envelope, counted once, on the link, hold and group paths alike.",
+      "changes_bullets": [
+        "3c7eb0356b fix(reply): Answer every unwritable reply by an Err, held or grouped"
+      ],
+      "verification_bullets": [
+        "Red first on a witness commit (hold write and group stage); after: staged_replies ran 5 and 2, sink ran 1, session-mcu stage ran 1; clippy -D warnings rc 0 on session-core, session-mcu, coop, tokio; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "coop engine-level test of reply_behind_owed and the Denied branch (lane nr-c1co)."
+      ]
     }
   },
   "inventory_entries": {
