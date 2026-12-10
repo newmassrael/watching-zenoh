@@ -148,13 +148,6 @@ unsafe extern "C" fn on_reply_drop(ctx: *mut c_void) {
 unsafe fn open(world: &World, streams: &Arc<Streams>, key: u8) -> Node {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    cfg
-}
-
-/// Whether `querier` counts a peer's queryable on its key: the queryable's declaration has
-/// reached the querier's session.
-unsafe fn matching(querier: &z_owned_querier_t) -> bool {
-    let mut status = z_matching_status_t { matching: false };
     assert_eq!(
         zp_config_insert(z_config_loan_mut(&mut cfg), key, Streams::LOCATOR.as_ptr()),
         Z_OK

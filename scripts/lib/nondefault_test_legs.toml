@@ -3054,9 +3054,6 @@
 "wz-capi-pico:files::app_transport_doors::link_cause:::ec257cf3 link-event-cause" = ""
 "wz-capi-pico:files::app_transport_doors::link_cause:::ec257cf3 object-pool" = ""
 
-# A sample with no attachment after one with an attachment, read between two sessions of the
-# simulated world of `it` (`files::attachment_absent_reads_as_empty::`): the program's transport,
-# the time base and the drive doors, so it waits by turns and never on the wall clock.
 # A sample with no attachment after one with an attachment, between two sessions of the
 # simulated world of `it` (`files::attachment_absent_reads_as_empty::`): the program's
 # transport, the time base and the drive doors, beside the default build.
@@ -3119,9 +3116,6 @@
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 scout" = ""
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 unstable-api" = ""
 
-# A reply and a sample with no encoding after one with an encoding, read between two sessions of
-# the simulated world of `it` (`files::encoding_absent_reads_as_default::`), in the build the
-# world needs, as the row of `files::attachment_absent_reads_as_empty::` builds it.
 # A reply and a sample with no encoding after one with an encoding, between two sessions of
 # the simulated world of `it` (`files::encoding_absent_reads_as_default::`): the program's
 # transport, the time base and the drive doors, beside the default build.
@@ -3283,9 +3277,6 @@
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d object-pool" = ""
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d placed-channels" = ""
 
-# What a querier's get moves in, read between two sessions of the simulated world of `it`
-# (`files::querier_get_moved_parts::`), in the build the world needs, as the row of
-# `files::attachment_absent_reads_as_empty::` builds it.
 # What a querier's get moves in, between two sessions of the simulated world of `it`
 # (`files::querier_get_moved_parts::`): the program's transport, the time base and the drive
 # doors, beside the default build.

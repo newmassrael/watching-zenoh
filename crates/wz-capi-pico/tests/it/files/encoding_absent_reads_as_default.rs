@@ -28,7 +28,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_pico::matching::{z_matching_status_t, z_publisher_get_matching_status};
+use wz_capi_pico::matching::z_matching_status_t;
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_move, z_closure_query, z_closure_reply, z_closure_sample,
     z_config_default, z_config_loan_mut, z_declare_querier, z_declare_queryable,
@@ -147,13 +147,6 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, _ctx: *mut c_vo
 unsafe fn open(world: &World, streams: &Arc<Streams>, key: u8) -> Node {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    cfg
-}
-
-/// Whether `querier` counts a peer's queryable on its key: the queryable's declaration has
-/// reached the querier's session.
-unsafe fn querier_matching(querier: &z_owned_querier_t) -> bool {
-    let mut status = z_matching_status_t { matching: false };
     assert_eq!(
         zp_config_insert(z_config_loan_mut(&mut cfg), key, Streams::LOCATOR.as_ptr()),
         Z_OK
@@ -348,31 +341,11 @@ fn a_sample_with_no_encoding_after_one_with_an_encoding_reads_as_the_default() {
             "every sample put with the encoding reads it: {samples:?}"
         );
         assert_eq!(
-            z_declare_publisher(
-                z_session_loan(&*publisher),
-                &mut probe,
-                z_view_keyexpr_loan(&ke),
-                std::ptr::null(),
-            ),
-            Z_OK
-        );
-        world.until(
-            "the subscriber's declaration to reach the publisher",
-            || publisher_matching(&probe),
+            samples.last(),
+            Some(&default_seen()),
+            "the sample put with none reads the default: {samples:?}"
         );
 
-        put(&publisher, &ke, Some(CARRIED));
-        world.until("the sample put with the encoding", || samples() > 0);
-        put(&publisher, &ke, None);
-        world.until("the sample put with none", || samples() > 1);
-
-        assert_eq!(
-            SAMPLES.lock().unwrap().clone(),
-            vec![carried_seen(), default_seen()],
-            "the sample put with the encoding reads it, the one put with none the default"
-        );
-
-        z_publisher_drop(z_publisher_move(&mut probe));
         z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber));
         world.close(publisher);
         world.close(listener);

@@ -24,7 +24,6 @@
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 
-use wz_capi_pico::matching::{z_matching_status_t, z_publisher_get_matching_status};
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_len, z_bytes_move, z_bytes_to_string, z_closure_sample,
     z_config_default, z_config_loan_mut, z_declare_subscriber, z_loaned_bytes_t, z_loaned_sample_t,
@@ -181,13 +180,17 @@ fn a_sample_with_no_attachment_after_one_with_an_attachment_reads_as_empty() {
             len: 0,
             text: Some(String::new()),
         };
+        let samples = SAMPLES.lock().unwrap().clone();
+        assert!(
+            samples[..before].iter().all(|read| *read == carried),
+            "every sample put with the attachment reads it: {samples:?}"
+        );
         assert_eq!(
-            SAMPLES.lock().unwrap().clone(),
-            vec![carried, empty],
-            "the sample put with the attachment reads it, the one put with none reads it empty"
+            samples.last(),
+            Some(&empty),
+            "the sample put with none reads an empty attachment: {samples:?}"
         );
 
-        z_publisher_drop(z_publisher_move(&mut probe));
         z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber));
         world.close(publisher);
         world.close(listener);
