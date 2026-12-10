@@ -3752,6 +3752,8 @@ layer_c0_test_discipline() {
     # by no lane: each drives its rules on synthetic input, a text read with no build. The
     # message catalog's selftest ends by checking the fixture's tables are current.
     _runci_leg app_plane_oracle.selftest -- bash scripts/app-plane-oracle.sh --selftest
+    # The key of the gates binary's store and what the store keeps, on a fixture repository.
+    _runci_leg wz_verify_store.selftest -- bash scripts/wz-verify.sh --selftest
     _runci_leg loop_milestone.selftest -- python3 scripts/lib/loop_milestone.py --selftest
     _runci_leg zephyr_cargo_lines.selftest -- python3 scripts/lib/zephyr_cargo_lines.py --selftest
     _runci_leg capture_anonymise.selftest -- python3 scripts/lib/capture_anonymise.py --selftest
