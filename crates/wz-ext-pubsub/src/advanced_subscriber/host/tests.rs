@@ -4771,6 +4771,142 @@ fn a_miss_listener_is_a_row_of_its_subscriptions_listener_rows() {
     );
 }
 
+/// A listener undeclared from inside its own call: the undeclare returns, the call ends, the
+/// closure is let go of once it has, and the next hole is told to nobody. Run on a thread of its
+/// own and awaited with a bound, as a retraction that waits for the walk calling it never returns.
+/// Turned red by a walk that calls a listener under a lock its retraction takes (`each_locked`).
+#[test]
+fn a_listener_undeclared_from_its_own_call_returns_and_is_told_no_more() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering::SeqCst;
+    let (done, outcome) = mpsc::channel();
+    std::thread::spawn(move || {
+        let script = Script::new(1);
+        let subscriber = EngineSubscriber::declare(
+            &engine(&script),
+            "demo/data",
+            AdvancedSubscriberOptions::new(),
+            |_| {},
+        )
+        .expect("the subscriber declares");
+        let own: Arc<Mutex<Option<super::super::state::SampleMissListener>>> =
+            Arc::new(Mutex::new(None));
+        let told = Arc::new(AtomicUsize::new(0));
+        let held = Arc::new(());
+        let (me, count, in_closure) = (Arc::clone(&own), Arc::clone(&told), Arc::clone(&held));
+        let listener = subscriber.sample_miss_listener(move |_| {
+            let _ = &in_closure;
+            count.fetch_add(1, SeqCst);
+            let taken = me.lock().unwrap().take();
+            if let Some(listener) = taken {
+                listener.undeclare();
+            }
+        });
+        *own.lock().unwrap() = Some(listener);
+        let mut live = script.callback(0);
+        live(&sample(0, 10).record());
+        live(&sample(4, 14).record());
+        let after_first = Arc::strong_count(&held);
+        live(&sample(8, 18).record());
+        let _ = done.send((told.load(SeqCst), after_first, Arc::strong_count(&held)));
+        drop(live);
+        drop(subscriber);
+    });
+    let (told, after_first, after_second) = outcome
+        .recv_timeout(Duration::from_secs(10))
+        .expect("an undeclare made inside its own call returns");
+    assert_eq!(told, 1, "told the first hole, and not the second");
+    assert_eq!(
+        after_first, 1,
+        "the closure let go of once its call returned"
+    );
+    assert_eq!(after_second, 1);
+}
+
+/// A listener whose subscriber went first retracts nothing: the subscriber's undeclare let go of
+/// its closure, and the listener's own undeclare after it finds nothing and holds nothing. Turned
+/// red by a teardown that leaves the listener's closure standing.
+#[test]
+fn a_listener_retracted_after_its_subscriber_retracts_nothing() {
+    let script = Script::new(1);
+    let subscriber = EngineSubscriber::declare(
+        &engine(&script),
+        "demo/data",
+        AdvancedSubscriberOptions::new(),
+        |_| {},
+    )
+    .expect("the subscriber declares");
+    let held = Arc::new(());
+    let in_closure = Arc::clone(&held);
+    let listener = subscriber.sample_miss_listener(move |_| {
+        let _ = &in_closure;
+    });
+    assert_eq!(
+        Arc::strong_count(&held),
+        2,
+        "the listener holds its closure"
+    );
+    drop(subscriber);
+    assert_eq!(Arc::strong_count(&held), 1, "the subscriber let go of it");
+    listener.undeclare();
+    assert_eq!(Arc::strong_count(&held), 1);
+}
+
+/// A subscriber holds as many listeners as its bound, each told every hole, and refuses one past
+/// it, whose closure is let go of at once and never called; a second subscriber's listeners are
+/// told its own holes alone. Turned red by a bound counted across subscribers, or a hole told to
+/// another subscriber's listeners.
+#[test]
+fn a_subscriber_tells_its_own_listeners_up_to_its_bound() {
+    let script = Script::new(1);
+    let declare = || {
+        EngineSubscriber::declare(
+            &engine(&script),
+            "demo/data",
+            AdvancedSubscriberOptions::new(),
+            |_| {},
+        )
+        .expect("the subscriber declares")
+    };
+    let (first, second) = (declare(), declare());
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let listeners: Vec<_> = (0..wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS)
+        .map(|n| {
+            let told = Arc::clone(&told);
+            first.sample_miss_listener(move |miss| told.lock().unwrap().push((n, miss.nb())))
+        })
+        .collect();
+    let held = Arc::new(());
+    let in_closure = Arc::clone(&held);
+    let refused = first.sample_miss_listener(move |_| {
+        let _ = &in_closure;
+        panic!("a listener past the bound is never called");
+    });
+    assert_eq!(Arc::strong_count(&held), 1, "its closure let go of at once");
+    let other = Arc::new(Mutex::new(Vec::new()));
+    let o = Arc::clone(&other);
+    let _second_listener =
+        second.sample_miss_listener(move |miss| o.lock().unwrap().push(miss.nb()));
+    let mut live = script.callback(0);
+    live(&sample(0, 10).record());
+    live(&sample(3, 13).record());
+    let expected: Vec<(usize, u32)> = (0..wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS)
+        .map(|n| (n, 2))
+        .collect();
+    assert_eq!(
+        *told.lock().unwrap(),
+        expected,
+        "each told once, in the order declared"
+    );
+    assert!(
+        other.lock().unwrap().is_empty(),
+        "the other subscriber was told nothing"
+    );
+    drop(live);
+    drop(refused);
+    drop(listeners);
+}
+
 /// A subscriber run in the background is the engine's alone: its handle let go of holds nothing of
 /// its part, which stands while its rows do and is freed once, as the engine lets its column go
 /// with them. Turned red by a background that frees the part with the handle, or a part the
