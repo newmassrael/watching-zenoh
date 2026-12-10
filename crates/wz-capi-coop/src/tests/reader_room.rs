@@ -724,6 +724,143 @@ fn a_peers_interest_read_on_a_full_link_is_answered_whole_once_it_has_room() {
     });
 }
 
+/// The Interest a client asks of [`interest_stopped_for_room`]: its subscribers on `demo/**`,
+/// those it holds now and those it declares later.
+#[cfg(feature = "interest-answer")]
+const STOPPED: u64 = 61;
+/// The subscribers of [`interest_stopped_for_room`], on long keys: their answer is past one batch
+/// of the build.
+#[cfg(feature = "interest-answer")]
+const STOPPED_SUBSCRIBERS: usize = 24;
+
+/// A session holding [`STOPPED_SUBSCRIBERS`] subscribers, the first declared first, whose answer
+/// to Interest [`STOPPED`] of a client stopped for room partway; room is given back and nothing
+/// more is stepped. The CONTROL is the answer's Final, not told while the link had no room. The
+/// stand-in, the session and the subscribers' rows in the order declared.
+#[cfg(feature = "interest-answer")]
+fn interest_stopped_for_room(
+    sim: &Sim,
+    seed: u64,
+) -> (
+    super::sim::StandIn,
+    EngineHold<IpEngine>,
+    Vec<wz_capi_port::EntityRow>,
+) {
+    let peer = sim.tcp_stand_in_announcing(
+        STAND_IN_AT,
+        ROUTER_ZID,
+        wz_session_core::WhatAmI::Client,
+        CatchAll::None,
+    );
+    let config = CoopConfig {
+        whatami: wz_session_core::WhatAmI::Peer,
+        zid: config_zid(0xc4),
+        tx_queue: queue(true),
+        endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+        ..sim.config()
+    };
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
+        .expect("a build carrying interest-answer admits it on");
+    let session = sim
+        .open_ip_keyed(
+            super::sim::SESSION_HOST,
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+        )
+        .expect("the session opens");
+    let long = "k".repeat(200);
+    let rows = (0..STOPPED_SUBSCRIBERS)
+        .map(|n| silent_subscriber(&session, &format!("demo/answered/{n:02}/{long}")))
+        .collect();
+    sim.rest(&session);
+    sim.withhold_room(STAND_IN_AT);
+    peer.send(Command::AskSubscribers(STOPPED, "demo/**"));
+    let mut steps = 0;
+    sim.steps_until(&session, 0, "steps with the link taking no bytes", || {
+        steps += 1;
+        steps > 20
+    });
+    assert!(
+        !stopped_answered(&peer).1,
+        "CONTROL: the answer stopped for room (seed {seed:#x})"
+    );
+    sim.give_room(STAND_IN_AT);
+    (peer, session, rows)
+}
+
+/// How many declarations answered [`STOPPED`] and whether its Final came.
+#[cfg(feature = "interest-answer")]
+fn stopped_answered(peer: &super::sim::StandIn) -> (usize, bool) {
+    peer.seen(|seen| {
+        let told = seen
+            .subscriber_answers
+            .iter()
+            .filter(|asked| **asked == STOPPED)
+            .count();
+        (told, seen.interest_finals.contains(&STOPPED))
+    })
+}
+
+/// A subscriber declared while a client's Interest is answered and its answer waits for room is
+/// told the client once, as the declaration it asked for later: the answer, going on, tells what
+/// the session held when the Interest was read, as a whole answer does, and not the subscriber
+/// made after it, which the answer's count of declarations shows too. CONTROL: the answer ends.
+/// Turned red by an answer that goes on reading rows made after it stopped.
+#[cfg(all(feature = "listen", feature = "interest-answer"))]
+#[test]
+fn a_subscriber_declared_while_an_answer_waits_for_room_is_told_once() {
+    const LATE: &str = "demo/answered/late";
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, session, _rows) = interest_stopped_for_room(&sim, seed);
+        let _late = silent_subscriber(&session, LATE);
+        sim.rest(&session);
+        let (answered, ended) = stopped_answered(&peer);
+        assert!(ended, "CONTROL: the answer ends (seed {seed:#x})");
+        let late = peer.seen(|seen| {
+            seen.subscribers_told
+                .iter()
+                .filter(|(_, _, key)| key.as_deref() == Some(LATE))
+                .map(|(answers, ..)| *answers)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            late,
+            [None],
+            "told once, as a later declaration (seed {seed:#x})"
+        );
+        assert_eq!(
+            answered, STOPPED_SUBSCRIBERS,
+            "the answer tells the subscribers held at the read (seed {seed:#x})"
+        );
+        assert!(!SessionDrive::is_closed(&*session), "the session is kept");
+    });
+}
+
+/// A subscriber the answer told before it stopped for room, gone before it goes on, moves none of
+/// the rest out of the answer: each subscriber held at the read is answered, the one gone among
+/// those told before. Turned red by an answer that goes on at a count of rows, which the one gone
+/// moved by one, so a subscriber is passed over.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn a_subscriber_gone_while_an_answer_waits_for_room_passes_none_over() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, session, mut rows) = interest_stopped_for_room(&sim, seed);
+        let _ = session.undeclare_entity(rows.remove(0));
+        sim.rest(&session);
+        assert_eq!(
+            stopped_answered(&peer),
+            (STOPPED_SUBSCRIBERS, true),
+            "every subscriber held at the read is answered once (seed {seed:#x})"
+        );
+        assert!(!SessionDrive::is_closed(&*session), "the session is kept");
+    });
+}
+
 /// The aggregate Interest of [`aggregate_stopped_for_room`], on the key [`AGGREGATED`].
 #[cfg(all(feature = "listen", feature = "interest-answer"))]
 const AGGREGATE: u64 = 52;
