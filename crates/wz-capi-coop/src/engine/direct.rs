@@ -2317,11 +2317,13 @@ pub(super) struct RowWord(LinkWord);
 #[cfg(any(feature = "listen", feature = "group"))]
 unsafe impl Sync for RowWord {}
 
-/// The session's timers over its face rows (`wz_session_core::session_timers`): the bound of
-/// every row's entries (`ReadHalf::due`), which a wait reads in place of the rows
-/// (`Session::timers_due_us`), lowered by each arm (`Session::arm_life`,
-/// `Session::arm_pump`) and written anew where it came (`Session::settle_timers`). Where
-/// the dial role's face is the only face there is none: its one row is read whole.
+/// The session's timers over its face rows (`wz_session_core::session_timers`): the one bound
+/// of every due a read waits for, each row's entries (`ReadHalf::due`) and its link's due word
+/// (`RowWord`), which a wait reads in place of the rows (`Session::timers_due_us`), lowered by
+/// each arm (`Session::arm_life`, `Session::arm_pump`) and by each write of a link's word that
+/// takes, the bound lent with the word (`Session::due_bound`), and written anew where it came
+/// (`Session::settle_timers`). Where the dial role's face is the only face there is none: its
+/// one row is read whole.
 #[cfg(any(feature = "listen", feature = "group"))]
 pub(super) struct RowsTimers(SessionTimers<ReadWord>);
 
@@ -2333,27 +2335,6 @@ unsafe impl Sync for RowsTimers {}
 #[cfg(any(feature = "listen", feature = "group"))]
 impl RowsTimers {
     /// The bound of rows none of which is due.
-    pub(super) fn new() -> Self {
-        Self(SessionTimers::new())
-    }
-}
-
-/// The bound of the rows' link due words (`RowWord`), lent with each word
-/// (`wz_session_core::due_word::DueLend`): every write of a link that takes lowers it, so a wait
-/// walks the words, every row's once, only after one was written (`Session::links_due_us`).
-/// A word is read only once its link is established, and a link that comes up arms its lease
-/// monitor, a write of its word that takes: the bound comes down with it.
-#[cfg(any(feature = "listen", feature = "group"))]
-pub(super) struct LinkTimers(SessionTimers<LinkWord>);
-
-// SAFETY: as `RowWord`'s: an atomic word is written and read from any thread, and a cell word by
-// the one thread of its form.
-#[cfg(any(feature = "listen", feature = "group"))]
-unsafe impl Sync for LinkTimers {}
-
-#[cfg(any(feature = "listen", feature = "group"))]
-impl LinkTimers {
-    /// The bound of words none of which is lent.
     pub(super) fn new() -> Self {
         Self(SessionTimers::new())
     }
@@ -5370,7 +5351,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// When the row's link's due word says the link is next due, in microseconds from
     /// `epoch_us`, `u64::MAX` while the link is not established: what a link let go of left in
-    /// the word ends no wait. Read by the walk of the rows' words (`Session::links_due_us`)
+    /// the word ends no wait. Read by the walk of the rows' dues (`Session::walk_dues`)
     /// and by the face's own turn (`Session::step_owed`).
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
@@ -10536,60 +10517,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// When the faces are next due, as a wait reads it with nothing of the session held: the
-    /// bound of the rows' entries (`RowsTimers`) and that of the rows' link due words
-    /// (`Self::links_due_us`). Never past a due; earlier where a due moved later since the last
-    /// walk, which the pass the bound ends walks (`Self::settle_timers`).
+    /// one bound of the rows' dues (`RowsTimers`), the rows walked first where a link's word was
+    /// written since the last walk, which lowers it to be read at once. Never past a due; earlier
+    /// where a due moved later since the last walk, which the pass the bound ends walks
+    /// (`Self::settle_timers`).
     #[cfg(any(feature = "listen", feature = "group"))]
     fn timers_due_us(&self) -> u64 {
-        self.timers.0.next_us().min(self.links_due_us())
-    }
-
-    /// The bound a link's due word is lent with (`wz_session_core::due_word::DueLend`): every
-    /// write of the link that takes lowers it.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    #[inline(always)]
-    fn due_bound(&self) -> NonNull<SessionTimers<LinkWord>> {
-        NonNull::from(&self.link_timers.0)
-    }
-
-    /// When the rows' link due words are next due (`LinkTimers`): the bound the words' lend
-    /// lowers to at once at every write of a link that takes, the words walked anew, every row's
-    /// once, only where one was written since the last walk.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    fn links_due_us(&self) -> u64 {
-        let due_us = self.link_timers.0.next_us();
+        let due_us = self.timers.0.next_us();
         if due_us != wz_session_core::due_word::DUE_READ_ANEW {
             return due_us;
         }
-        self.walk_dues(true)
+        self.walk_dues()
     }
 
-    /// The one walk of the rows for their dues: the bound of their entries written anew from
-    /// them and, where `links`, the bound of their link due words from the words, which only a
-    /// reader of the words reads (`RowWord`); the words' bound as the walk leaves it. Each bound
-    /// is set to never before the rows are read and lowered after them, as
-    /// `SessionTimers::walk` writes one, so a due armed or a word written meanwhile lowers it
-    /// itself. Out of line: every walk of either bound is this body.
+    /// The bound a link's due word is lent with (`wz_session_core::due_word::DueLend`), the rows'
+    /// one bound: every write of the link that takes lowers it. A row's entries and its link's
+    /// word are words of one kind in every form (`ReadWord` is the lock kind's word), so the
+    /// one bound serves both.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn due_bound(&self) -> NonNull<SessionTimers<LinkWord>> {
+        NonNull::from(&self.timers.0)
+    }
+
+    /// The one walk of the rows for their dues: each row's entries and its link's due word, which
+    /// only a reader of the words reads (`RowWord`), the bound written anew from them and
+    /// answered as the walk leaves it. The bound is set to never before the rows are read and
+    /// lowered after them, as `SessionTimers::walk` writes it, so a due armed or a word written
+    /// meanwhile lowers it itself. Out of line: every walk of the bound is this body.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(never)]
-    fn walk_dues(&self, links: bool) -> u64 {
-        if links {
-            self.link_timers.0.begin_walk();
-        }
-        self.timers.0.begin_walk();
-        let mut rows_us = NEVER;
-        let mut words_us = NEVER;
-        for face in self.direct.walked() {
-            rows_us = rows_us.min(face.read.due.earliest_us());
-            if links {
-                words_us = words_us.min(face.word_due_us(self.epoch_us));
-            }
-        }
-        self.timers.0.lower(rows_us);
-        if links {
-            self.link_timers.0.lower(words_us);
-        }
-        self.link_timers.0.next_us()
+    fn walk_dues(&self) -> u64 {
+        self.timers.0.walk(|| {
+            self.direct.walked().fold(NEVER, |due_us, face| {
+                due_us
+                    .min(face.read.due.earliest_us())
+                    .min(face.word_due_us(self.epoch_us))
+            })
+        })
     }
 
     /// The end of every pass's steps, the walk's (`Self::turn_rows`), the kept set's
@@ -10607,17 +10572,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The end of a pass that read the clock at `now_us` (`None`: a pass that turned no face):
-    /// where the bound of the rows' entries came by then, or the bound of the links' due words,
-    /// the rows walked once for each bound that came and that bound written anew. A bound that did
-    /// not come is not read past: a pass on a steady face walks no row.
+    /// where the rows' bound came by then, the rows walked once and the bound written anew. A
+    /// bound that did not come is not read past: a pass on a steady face walks no row.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
     fn settle_timers(&self, now_us: Option<u64>) {
         if bound_came(self.timers.0.next_us(), now_us) {
-            self.walk_dues(false);
-        }
-        if bound_came(self.link_timers.0.next_us(), now_us) {
-            self.walk_dues(true);
+            self.walk_dues();
         }
     }
 
@@ -12060,7 +12021,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // link it holds, and the word is written by the link it is lent to, as its form
                 // allows (`RowWord`); a link let go of may still have it read anew (a close's
                 // re-arm), which costs the next wait a read, and a read reads it only while the
-                // row's link is established (`DirectFace::word_due_us`). The words' bound lies
+                // row's link is established (`DirectFace::word_due_us`). The rows' bound lies
                 // in the engine, which outlives every link, and is written as the words are
                 // (`Self::due_bound`).
                 #[cfg(any(feature = "listen", feature = "group"))]
@@ -14046,7 +14007,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (self.timers.0.next_us(), dues)
     }
 
-    /// The bound of the rows' entries, the one a wait reads, after a walk of the rows and after a
+    /// The rows' one bound, the one a wait reads, after a walk of the rows and after a
     /// link's word is lent with the bound links are lent (`Self::due_bound`): a word of the test's
     /// own, so no link's lend is touched. The rows walked again after, the bound left as it was.
     #[cfg(all(
@@ -14061,7 +14022,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         use wz_session_core::due_word::{DueLend, DueWord, NO_DUE};
         use wz_session_core::runtime_cell::WordCell;
         let _core = self.lock();
-        self.walk_dues(true);
+        self.walk_dues();
         let walked = self.timers.0.next_us();
         let word = <LinkWord as WordCell>::new(NO_DUE);
         // SAFETY: the word outlives the link's word made of it, which goes at the end of the
@@ -14071,7 +14032,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             DueLend::new(NonNull::from(&word), Some(self.due_bound()))
         }));
         let lent = self.timers.0.next_us();
-        self.walk_dues(true);
+        self.walk_dues();
         (walked, lent)
     }
 

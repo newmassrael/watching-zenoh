@@ -2152,13 +2152,10 @@ pub struct Session<
     /// `DirectFace::word_due_us`).
     #[cfg(any(feature = "listen", feature = "group"))]
     epoch_us: u64,
-    /// The session's timers over its face rows: the bound of the rows' dues a read waits for in
-    /// their place (`direct`'s `RowsTimers`).
+    /// The session's timers over its face rows: the one bound of the rows' dues, their entries'
+    /// and their links' due words', a read waits for in their place (`direct`'s `RowsTimers`).
     #[cfg(any(feature = "listen", feature = "group"))]
     timers: direct::RowsTimers,
-    /// The bound of the rows' link due words, lent with each word (`direct`'s `LinkTimers`).
-    #[cfg(any(feature = "listen", feature = "group"))]
-    link_timers: direct::LinkTimers,
     /// The word of the thread that keeps the faces' send places across its calls (`direct`'s
     /// `keep_transmit`), `0` while none does: claimed before a place is tried, so two takes
     /// never interleave.
@@ -14940,8 +14937,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).epoch_us).write(due_epoch_us);
             #[cfg(any(feature = "listen", feature = "group"))]
             addr_of_mut!((*at).timers).write(direct::RowsTimers::new());
-            #[cfg(any(feature = "listen", feature = "group"))]
-            addr_of_mut!((*at).link_timers).write(direct::LinkTimers::new());
             #[cfg(wz_face_places)]
             addr_of_mut!((*at).put_takes).write(AtomicU64::new(0));
             #[cfg(wz_transmit_hold)]
@@ -15084,8 +15079,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     epoch_us: _,
                 #[cfg(any(feature = "listen", feature = "group"))]
                     timers: _,
-                #[cfg(any(feature = "listen", feature = "group"))]
-                    link_timers: _,
                 #[cfg(wz_face_places)]
                     put_takes: _,
                 #[cfg(wz_transmit_hold)]
