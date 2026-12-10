@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The C0 provenance gates hold again: every limit read, policy read, doc row and bare citation they refused is named, anchored or moved to its source.
+'''
+changes = '''
+- cf92ebc118..e09efe3b3a nine commits: release-proof row, limit_read allowances, reply sink key from its constructor, doc rows renamed, the interest QoS builder fixed point, and bare citations anchored
+'''
+verification = '''
+- The named tests of the touched crates pass with ran counted; the over_this_repository holds of limit_read, upstream_citation, policy_read, router_interest_qos and deterministic_test_layer pass; clippy -D warnings passes for each touched crate and form.
+'''
+carry = '''
+- The shipped-header vocabulary check is to cover every header a product ships (lane nr-prov).
+'''
