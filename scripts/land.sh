@@ -52,6 +52,11 @@
 # Step 2 is no lane: it reads git's objects for seconds, the merges the integrator will make and
 # the judgment of gate 0m, and builds, tests and derives nothing.
 #
+# Each step it runs is timed and kept as one line of `wz-land-steps.jsonl` in the clone's common
+# git directory, which `scripts/lib/land_flow_stats.py submit` reads: what a landing costs the
+# machine it is submitted from is measured, step by step, not estimated
+# (docs/design/land-submit-side.md, 6). A line that cannot be kept is said and changes nothing.
+#
 # ## Usage
 #
 #   bash scripts/land.sh                          # commits only, or rounds already
@@ -133,12 +138,32 @@ if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
     exit 2
 fi
 
+# The record of this run's steps (the header). Microseconds are read as integers: EPOCHREALTIME
+# writes the locale's decimal separator.
+steps_file="$(git rev-parse --path-format=absolute --git-common-dir)/wz-land-steps.jsonl"
+steps_run="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+steps_head="$(git rev-parse --short=12 HEAD)"
+step_at=0
+step_begin() {
+    step_at="${EPOCHREALTIME//[!0-9]/}"
+}
+# step_end <name> <exit status>: keep the step begun last.
+step_end() {
+    local now="${EPOCHREALTIME//[!0-9]/}" us
+    us=$((now - step_at))
+    printf '{"v":1,"run":"%s","head":"%s","step":"%s","secs":%d.%06d,"rc":%d,"at":%d}\n' \
+        "$steps_run" "$steps_head" "$1" $((us / 1000000)) $((us % 1000000)) "$2" $((now / 1000000)) \
+        2>/dev/null >>"$steps_file" || echo "land: the time of step $1 could not be kept in $steps_file" >&2
+}
+
 git fetch -q origin main
 
 # Before the descriptor's commit, so a refused item leaves none; that commit adds a file of a
 # name no other commit has, which no merge can conflict on.
 preflight_rc=0
+step_begin
 python3 -I -B scripts/lib/land_preflight.py --check --bx "$bx_bin" || preflight_rc=$?
+step_end preflight "$preflight_rc"
 case "$preflight_rc" in
 0) ;;
 1)
@@ -162,18 +187,30 @@ if [[ ${#ledger_args[@]} -gt 0 ]]; then
     # Named by when and on what it was written, so two sessions' descriptors never share
     # a name and the integrator files them in the order they were made.
     descriptor="docs/rounds/pending/$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short=12 HEAD).toml"
-    if ! python3 -I scripts/lib/round_descriptor.py write "$descriptor" "${ledger_args[@]}"; then
+    step_rc=0
+    step_begin
+    python3 -I scripts/lib/round_descriptor.py write "$descriptor" "${ledger_args[@]}" || step_rc=$?
+    step_end descriptor "$step_rc"
+    if [[ $step_rc -ne 0 ]]; then
         echo "land: the ledger arguments are not a round (the line above says why)" >&2
         exit 1
     fi
-    if ! bash scripts/file-round.sh --check "$descriptor"; then
+    step_rc=0
+    step_begin
+    bash scripts/file-round.sh --check "$descriptor" || step_rc=$?
+    step_end descriptor-check "$step_rc"
+    if [[ $step_rc -ne 0 ]]; then
         rm -f -- "$descriptor"
         echo "land: the round would be refused when it is filed (the output above says why)" >&2
         exit 1
     fi
     git add -- "$descriptor"
-    if ! printf '%s\n' "docs: Carry the ledger round of this landing" \
-        | git commit -q -F - -- "$descriptor"; then
+    step_rc=0
+    step_begin
+    printf '%s\n' "docs: Carry the ledger round of this landing" \
+        | git commit -q -F - -- "$descriptor" || step_rc=$?
+    step_end descriptor-commit "$step_rc"
+    if [[ $step_rc -ne 0 ]]; then
         echo "land: the commit of the round descriptor was refused; $descriptor is staged" >&2
         exit 1
     fi
@@ -181,7 +218,9 @@ fi
 
 submitted="$(git rev-parse HEAD)"
 rc=0
+step_begin
 "$bx_bin" --land "$submitted" ${after_args[@]+"${after_args[@]}"} || rc=$?
+step_end submit "$rc"
 case "$rc" in
 0) ;;
 1)
@@ -198,6 +237,7 @@ case "$rc" in
     ;;
 esac
 
+step_begin
 git fetch -q origin main
 # Every commit of the item landed, merged onto the tip by the integrator (`strategy = "merge"`
 # in bx.toml), so origin/main holds all of them and the round it filed. A branch still at the
@@ -207,8 +247,10 @@ if [[ "$(git rev-parse HEAD)" == "$submitted" ]]; then
     git reset -q --keep origin/main
 elif ! git rebase -q origin/main; then
     git rebase --abort
+    step_end settle 4
     echo "land: the item landed; moving this branch onto origin/main conflicted and was aborted" >&2
     echo "      (\`git rebase origin/main\` by hand takes up from there)" >&2
     exit 4
 fi
+step_end settle 0
 echo "land: landed; this branch is at $(git rev-parse --short=9 HEAD), on origin/main"
