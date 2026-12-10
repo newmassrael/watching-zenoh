@@ -5651,6 +5651,27 @@
       "carry_forward_bullets": [
         "Revision 7 removes the doors key once revision 6 has shipped (lane hdrwords2)."
       ]
+    },
+    "Round 5053": {
+      "decision_summary": "- Every test a guarded lane step runs goes through a cargo runner that puts it in an isolated network with only lo; a test that needs a network enters it by a declared door, and only fixtures that fetch may miss the store inside it.",
+      "changes_bullets": [
+        "3e5547e260 the isolated base network is declared",
+        "fb11b33667 the two locator scout tests enter multicast-loopback",
+        "5ba6754f9c guarded-test.sh runs every test isolated; guarded lanes ask for userns-netns",
+        "d7e11c8b37 wz-builds.sh cites the moved size budget path",
+        "104cc95fe4 run-ci.sh sources wz-builds.sh at its top again",
+        "23e9aada1d fixtures declare fetches and the check holds it to their scripts",
+        "61a1e12eba zenoh-pico is declared a fetching fixture"
+      ],
+      "verification_bullets": [
+        "network_isolation, datagram carrier loss and pico raweth tests pass 8/8 isolated; capi-c 24, capi-pico 4 and ap-demo 14 pass isolated; runci_plan, lanes_gate and fixtures selftest and check pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Network doors for wz-capi-coop host_group and wz-runtime-posix multicast tests, then per-test selection E (lane testenv)."
+      ]
     }
   },
   "inventory_entries": {
