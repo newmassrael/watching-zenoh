@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Bring the night and the hosted verdict workflows back: every sparse checkout fetches what the tools it runs import, and a gate holds each list to those imports.
+'''
+changes = '''
+- fix(wz-verify): Declare the fixture recipes and the size instrument.
+- fix(ci): Run the dll_lanes and feature_closure selftests in C0.
+- fix(tool-memory): Do not run a budget read inside another.
+- fix(ci): Check out what a sparse job's scripts import.
+- fix(msvc-runtime): Define wcslen for the DLL.
+- fix(feature-gates): Say close-scope-link gates no public item.
+- fix(rocksdb-engine): Budget the build with its compilers.
+- fix(tool-memory): Hold leg_filter_gate to a budget.
+- fix(lane-digest): Keep the selftest's narrow callable.
+'''
+verification = '''
+- sibling_import_path_gate and five other static gates rc 0; wz-msvc-runtime tests 2 pass, clippy clean. The Windows link and the rocksdb build are not run.
+'''
+carry = '''
+- The rocksdb budget of 6144 MB is not measured; lane toolmem measures the build tools' budgets.
+'''
