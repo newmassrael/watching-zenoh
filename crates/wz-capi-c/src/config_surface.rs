@@ -118,20 +118,20 @@ pub extern "C" fn wz_capi_c_config_honoured_count() -> usize {
 /// Takes no pointers; the returned pointer is `'static` and must not be freed.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_config_honoured(index: usize) -> *const std::ffi::c_char {
-    use std::sync::OnceLock;
-    static NUL_TERMINATED: OnceLock<Vec<std::ffi::CString>> = OnceLock::new();
-    let table = NUL_TERMINATED.get_or_init(|| {
-        wz_open_plan::open_plan::honoured_config_keys_of::<crate::session::Build>(
-            crate::session::SESSION_REACH,
-        )
-        // The keys are ASCII path literals, so the only way this could fail
-        // is an embedded NUL nobody can write by accident.
-        .map(|key| std::ffi::CString::new(key).expect("a honoured config key has no interior NUL"))
-        .collect()
-    });
-    table
+    use crate::nul_names::{holds_no_nul, names_in, nul_terminated_len, NulNames};
+    // The build's keys are drawn from the constant, so its size is the table's room.
+    const KEYS: &[&[&str]] = &[wz_open_plan::zenoh_config::HONOURED_CONFIG_KEYS];
+    const _: () = assert!(holds_no_nul(KEYS));
+    static NUL_TERMINATED: wz_host_sync::OnceLock<
+        NulNames<{ nul_terminated_len(KEYS) }, { names_in(KEYS) }>,
+    > = wz_host_sync::OnceLock::new();
+    NUL_TERMINATED
+        .get_or_init(|| {
+            NulNames::of(wz_open_plan::open_plan::honoured_config_keys_of::<
+                crate::session::Build,
+            >(crate::session::SESSION_REACH))
+        })
         .get(index)
-        .map_or(std::ptr::null(), |key| key.as_ptr())
 }
 
 /// The four answers [`wz_capi_c_config_disposition`] writes through `out`.

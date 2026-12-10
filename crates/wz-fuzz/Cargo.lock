@@ -1052,6 +1052,7 @@ dependencies = [
  "wz-cdylib-build",
  "wz-codecs",
  "wz-conformance-build",
+ "wz-host-sync",
  "wz-node-time",
  "wz-open-plan",
  "wz-runtime-posix",

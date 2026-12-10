@@ -221,18 +221,7 @@ fn wz_defines_every_public_symbol_the_real_pico_defines() {
 /// same fact on every machine — which is the whole reason the adjudication
 /// below hangs on it rather than on the oracle's build configuration.
 fn upstream_declared_functions() -> BTreeSet<String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates/")
-        .parent()
-        .expect("repo root")
-        .join("vendor/zenoh-pico/include");
-    assert!(
-        root.is_dir(),
-        "vendored zenoh-pico headers missing at {}; run \
-         `git submodule update --init vendor/zenoh-pico`",
-        root.display()
-    );
+    let root = wz_codegen_build::data_dir("vendor/zenoh-pico/include");
     let mut names = BTreeSet::new();
     let mut headers = 0usize;
     let mut stack = vec![root.clone()];
@@ -527,19 +516,11 @@ const DOORS_OF_CAPABILITIES_LEFT_OFF: [&str; 3] = [
 /// `config.h`: a row of its `functions` is `"<name>": "<signature>"`, one a
 /// line. The file is the one of the host's architecture, both Linux.
 fn doors_the_default_headers_declare() -> BTreeSet<String> {
-    let arch = if cfg!(target_arch = "aarch64") {
-        "aarch64"
+    let path = if cfg!(target_arch = "aarch64") {
+        wz_codegen_build::data("docs/abi/capi-pico/zenoh-pico--aarch64-linux-gnu.json")
     } else {
-        "x86_64"
+        wz_codegen_build::data("docs/abi/capi-pico/zenoh-pico--x86_64-linux-gnu.json")
     };
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates/")
-        .parent()
-        .expect("repo root")
-        .join(format!(
-            "docs/abi/capi-pico/zenoh-pico--{arch}-linux-gnu.json"
-        ));
     let text =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     let mut lines = text.lines();

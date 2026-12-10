@@ -37,7 +37,7 @@
 //! The times below are the program's: every bound is a count of turns, so it
 //! separates the mechanisms exactly, a loaded machine notwithstanding. When a
 //! session that a read task drives wakes for a get's deadline is a question of
-//! that thread's wait, asked in `get_roundtrip.rs`.
+//! that thread's wait, asked under the model checker in `model_sessions.rs`.
 //!
 //! `timeout_ms == 0` → `Z_GET_TIMEOUT_DEFAULT` is pinned by a unit test
 //! (`get::tests::timeout_zero_means_picos_default_not_wzs_never_expires`) rather
@@ -101,8 +101,7 @@ struct RCtx {
 
 /// The C reply callback: read the reply exactly the pico way —
 /// `z_reply_is_ok` → `z_reply_ok` → `z_sample_payload` → `z_bytes_to_slice` →
-/// `z_slice_data`/`z_slice_len`, the same chain `pubsub_roundtrip.rs` reads a
-/// sample with.
+/// `z_slice_data`/`z_slice_len`, the chain a subscriber reads a sample with.
 ///
 /// Failures are RECORDED rather than asserted. A panic here would unwind into
 /// the library's `catch_unwind` around the callback (which exists because

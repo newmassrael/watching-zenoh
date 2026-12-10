@@ -628,7 +628,12 @@ commit that makes the change on.
    the lane.
 
 The commit's definition is read from git's objects alone: its tree is unpacked into a temporary
-directory, with what cargo reads of each submodule at its pinned commit. The code that reads it is
+directory, with what cargo reads of each submodule at the commit's gitlink, read from the
+submodule's repository among the clone's git directories (`<common dir>/modules/<path>`, then
+the worktree's own), never from the submodule checked out in the caller's work tree. A gitlink no
+such repository holds is fetched from that repository's `origin`; one still missing refuses the
+derivation (exit 2, `the commit cannot be derived: <path> <sha> is in no repository of the
+submodule (...)`), so a derivation is a function of the commit alone. The code that reads it is
 the code that runs, never the commit's own: a pinned commit is older than the reader and may hold
 none of it. The running reader's modules (`scripts/lib` beside `dll_lanes.py`) are written over
 the unpacked tree's, so the tree's manifests, configurations, lane declarations and workflow are
@@ -656,9 +661,13 @@ unpacked tree of the reader's commit, and is refused with no `commit_verdict.py`
   every lane that runs a guarded test read that module's selftest, whose cargo lists build every
   package, so (a) holds for each of them there (146 DLL lanes at such a tree, 76 at one whose
   helper names `python3`). The reader's key of those lanes holds the same over-count.
-- The running reader reads an older tree's data: a definition the reader no longer reads as that
-  tree wrote it (a profile, a declaration field it now requires) refuses the derivation there, with
-  the reason, and is not guessed.
+- The running reader reads an older tree's data. Its lane declaration is read by the rules of the
+  schema word it states (`lane_decl.py`), and a leg table in the shell form of a tree from before
+  the row tables is read as that form, so a pinned commit's lanes, and the reds a pin moves on,
+  are its own. A tree with no lane declaration (before `wz-lanes/1`) has no lane to count: its
+  line is not comparable, and `--pick` says so. Any other definition the reader no longer reads
+  as that tree wrote it (a profile, a dispatch script it cannot part) refuses the derivation
+  there, with the reason, and is not guessed.
 
 ### 8.3 The contract
 
@@ -691,10 +700,16 @@ picker reads:
   `not run`, `in progress`, `no job`, `no run`) and its `owed_by` where the reader gives one. A
   DLL lane no unit of `at` runs is unjudged `not owed`. Not judged is never red.
 - A line is `comparable` only when every DLL lane is judged; otherwise `"comparable": false,
-  "because": "unjudged N"`, and its reds are not counted against another commit's. With `--ask` it
+  "because": "unjudged N"`, and its reds are not counted against another commit's. A commit whose
+  tree has no lane declaration is not comparable either, with empty `reds` and `unjudged` and
+  `"because": "<sha12> predates the lane declaration (scripts/lib/lanes.toml)"`. With `--ask` it
   asks the dispatcher (`night_dispatch.ask`) for the candidate's runs that judge what it has not,
   unless an ask newer than its runs waits, and names the ask in `asked`.
-- `--pick PINNED CANDIDATE...` answers the pin: the first candidate given that is comparable and
-  holds fewer reds than the pinned commit, itself comparable; else none, with why.
+- `--pick PINNED CANDIDATE...` answers the pin, the candidates given newest first: the first
+  that is comparable and holds fewer reds than the pinned commit, itself comparable; when the
+  pinned commit holds none, the first that holds none either, so a green pin moves to the newest
+  green commit. A pinned commit with reds moves to none that holds as many. Else none, with why
+  (`because`: `reds X < Y, ...`, `reds 0 = 0, the newest green candidate, ...`, or `no
+  comparable candidate ...`).
 - Exit 0 answered; 4 the runs could not be read; 2 a usage error, or a definition that cannot be
   derived at `REV` (the reason on stderr). On 4 or 2 the SHA it names and those after it have no line.

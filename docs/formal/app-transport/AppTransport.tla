@@ -1258,6 +1258,36 @@ R6(l) ==
 
 RefInv == \A l \in Links : R1(l) /\ R2(l) /\ R3(l) /\ R4(l) /\ R5(l) /\ R6(l)
 
+\* IndInv and RefInv with every count bounded, for Apalache, whose solver needs a finite set where
+\* TypeOK says Nat; TypeOKBounded implies TypeOK. The judge checks it inductive at the constants of
+\* each AppTransport_inductive*.cfg (models.json, "inductive").
+TypeOKBounded ==
+    /\ m \in [Links -> Machine]
+    /\ released \in [Links -> BOOLEAN] /\ freed \in [Links -> BOOLEAN]
+    /\ closeDue \in [Links -> BOOLEAN] /\ drainDue \in [Links -> BOOLEAN]
+    /\ sending \in [Links -> BOOLEAN] /\ writables \in [Links -> 0..(WrapAt - 1)]
+    /\ sinceBegin \in [Links -> BOOLEAN]
+    /\ calls \in [Links -> 0..2]
+    /\ openOut \in [Links -> BOOLEAN] /\ closeOut \in [Links -> BOOLEAN]
+    /\ drainOut \in [Links -> BOOLEAN] /\ tcalls \in [Links -> 0..2]
+    /\ openCalled \in [Links -> BOOLEAN] /\ closeCalls \in [Links -> 0..2]
+    /\ openAns \in [Links -> {"none", "up", "pending", "refused"}]
+    /\ hostPh \in {"idle", "close", "drained"} /\ hostL \in Links \cup {NoLink}
+    /\ wanted \in [Links -> 0..MaxOut] /\ off \in [Links -> 0..MaxOut]
+    /\ offEnd \in [Links -> 0..MaxOut]
+    /\ tk \in [Writers -> Ticket]
+    /\ taken \in [Links -> 0..MaxOut] /\ blocks \in [Links -> 0..MaxBlocks]
+    /\ owesWritable \in [Links -> BOOLEAN] /\ spurious \in [Links -> 0..MaxSpurious]
+    /\ pendingOpen \in [Links -> BOOLEAN]
+    /\ blockedAns \in [Links -> BOOLEAN] /\ writableSince \in [Links -> BOOLEAN]
+    /\ fatal \in [Links -> BOOLEAN]
+    /\ handed \in [Links -> 0..MaxIn] /\ read \in [Links -> 0..MaxIn]
+    /\ refusedFull \in [Links -> BOOLEAN] /\ waitsDrained \in [Links -> BOOLEAN]
+    /\ given \in [Links -> 0..MaxIn]
+    /\ waiting \in [Links -> BOOLEAN] /\ lent \in [Links -> BOOLEAN]
+
+IndInvBounded == TypeOKBounded /\ IndRest /\ RefInv
+
 (***************************************************************************)
 (* The promise                                                             *)
 (***************************************************************************)

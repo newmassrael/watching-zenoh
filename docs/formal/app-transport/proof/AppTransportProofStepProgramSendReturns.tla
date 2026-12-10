@@ -1,8 +1,12 @@
 ---- MODULE AppTransportProofStepProgramSendReturns ----
 (***************************************************************************)
 (* IndInv is kept by ProgramSendReturns.                                    *)
+(* Each SMT obligation is bounded by a deterministic z3 rlimit budget,     *)
+(* USE SMTT("r10") below (30,000,000), never by a wall-clock timeout.      *)
 (***************************************************************************)
 EXTENDS AppTransportProofBase
+
+USE SMTT("r10")
 
 THEOREM StepProgramSendReturns == ASSUME IndInv, NEW w \in Writers, ProgramSendReturns(w) PROVE IndInv'
 <1> USE Assumptions DEF PartsIn, IndInv, IndRest
@@ -293,11 +297,27 @@ THEOREM StepProgramSendReturns == ASSUME IndInv, NEW w \in Writers, ProgramSendR
   <2>39. L39(j)'
     BY <2>0 DEF ProgramSendReturns, L39, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>40. L40(j)'
-    BY <2>0 DEF ProgramSendReturns, L40, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
+      <3>0. L40(j)
+        BY <2>0 DEF LinkInv
+      <3>1. \A v \in Writers : Lends(v, j)' <=> Lends(v, j)
+        BY <1>q, <1>0 DEF Lends
+      <3>. QED
+        BY <3>0, <3>1 DEF ProgramSendReturns, L40
   <2>41. L41(j)'
     BY <2>0 DEF ProgramSendReturns, L41, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>42. L42(j)'
-    BY <2>0 DEF ProgramSendReturns, L42, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
+      <3>0. L42(j)
+        BY <2>0 DEF LinkInv
+      <3>1. \A v \in Writers : tk'[v].ph = "heard" => v # w /\ tk'[v] = tk[v]
+        BY <1>q
+      <3>2. \A v \in Writers : v # w /\ tk[v].ph = "heard" => tk[v].l # ll
+        BY <1>0 DEF G10, Lends
+      <3>3. j # ll => taken'[j] = taken[j]
+        BY <1>w, <1>0 DEF TypeOK, TV23
+      <3>4. offEnd' = offEnd /\ off' = off
+        BY DEF ProgramSendReturns
+      <3>. QED
+        BY <3>0, <3>1, <3>2, <3>3, <3>4 DEF L42
   <2>43. L43(j)'
     BY <2>0 DEF ProgramSendReturns, L43, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>. QED

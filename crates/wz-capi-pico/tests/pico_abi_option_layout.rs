@@ -53,7 +53,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use wz_codegen_build::{checkout_root, mbedtls_prefix, zenoh_pico_build_root};
+use wz_codegen_build::{data_dir, mbedtls_prefix, zenoh_pico_build_root};
 
 /// One struct's measured layout: `(size, [(field, offset)])`.
 struct Layout {
@@ -223,7 +223,7 @@ fn measure_reference(work: &Path) -> Vec<(String, Layout)> {
         .arg("-I")
         .arg(reference_config_include())
         .arg("-I")
-        .arg(checkout_root().join("vendor/zenoh-pico/include"))
+        .arg(data_dir("vendor/zenoh-pico/include"))
         .arg("-I")
         .arg(mbedtls_include())
         .arg("-o")

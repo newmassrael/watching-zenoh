@@ -2535,8 +2535,11 @@ impl<P: Storage> crate::bounded::GrowsWith<P> for MakeSlots<'_, P> {
         P: SeqsGrow,
     {
         for _ in self.memo.slots.len()..memo_slots::<P>(self.stated) {
-            // A fixed table's capacity is its slot count, so this never refuses.
-            let _ = self.memo.slots.push(None);
+            // A fixed table's capacity is its slot count; a heap with no room for a slot leaves a
+            // smaller memory, which matches afresh the keys it cannot remember.
+            if self.memo.slots.push(None).is_err() {
+                break;
+            }
         }
     }
 }

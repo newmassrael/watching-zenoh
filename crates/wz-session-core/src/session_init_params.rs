@@ -1176,9 +1176,9 @@ mod cookie_bound_tests {
     /// the field, which is why the ceiling is the INIT body's.
     #[test]
     fn the_ceiling_is_the_capacity_the_init_body_declares() {
-        let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sources/codecs");
         let open =
-            std::fs::read_to_string(sources.join("open_body.scxml")).expect("open body source");
+            std::fs::read_to_string(wz_codegen_build::data("sources/codecs/open_body.scxml"))
+                .expect("open body source");
         let at = open
             .find("sce:length-field=\"cookie_len\"")
             .expect("the open cookie field");
@@ -1188,7 +1188,8 @@ mod cookie_bound_tests {
             "the OPEN cookie field now has a bound: {element:?}"
         );
         let init =
-            std::fs::read_to_string(sources.join("init_body.scxml")).expect("init body source");
+            std::fs::read_to_string(wz_codegen_build::data("sources/codecs/init_body.scxml"))
+                .expect("init body source");
         // The element that carries the cookie's length field, whole: its attributes may run over
         // several lines.
         let at = init

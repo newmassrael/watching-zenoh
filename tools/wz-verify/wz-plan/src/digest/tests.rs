@@ -347,6 +347,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         unresolved: String::new(),
         features: None,
         default: true,
+        targets: None,
     };
     let (pairs, _links, why) = resolve_call(&ctx.base, &call).expect("a resolution");
     let names: Vec<String> = pairs
@@ -1251,6 +1252,99 @@ fn digest_a_ledger_part_reads_its_own_legs_alone() {
 }
 
 #[test]
+fn digest_a_test_leg_part_reads_the_crate_its_call_tests_alone() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    // The fixture's lane C becomes C1ay, a test lane `runci_plan::LEG_PARTED` names, with a leg
+    // that tests each of two crates neither of which depends on the other.
+    assert!(runci_plan::LEG_PARTED.contains(&"C1ay"));
+    let runci = RUNCI_FIXTURE
+        .replace(
+            "layer_c_app() {\n    _fixture_helper\n    (cd crates && cargo test -p app) || return 1\n",
+            "layer_c_app() {\n    _runci_legs_open C1ay \"${WZ_C1AY_PART:-}\" \"${WZ_C1AY_PART_LEGS:-}\" || return 1\n    _runci_leg leaf -- cargo test -p leaf --lib g\n    _runci_leg support -- \\\n        cargo test -p support --lib h\n    _runci_legs_close\n",
+        )
+        .replace("run_layer C layer_c_app", "run_layer C1ay layer_c_app");
+    assert!(runci.contains("_runci_leg support") && runci.contains("run_layer C1ay layer_c_app"));
+    let decl = DECL_FIXTURE.replace("id = \"C\"", "id = \"C1ay\"");
+    let ci = CI_FIXTURE.replace("--layer C\n", "--layer C1ay\n");
+    assert!(ci.contains("--layer C1ay\n"));
+    let mut files = fixture();
+    for (path, text) in files.iter_mut() {
+        if path == RUNCI {
+            *text = runci.clone();
+        } else if path == lane_decl::DECL_PATH {
+            *text = decl.clone();
+        } else if path == WORKFLOW {
+            *text = ci.clone();
+        }
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let base = fx.commit(&first_files, &links);
+    let leaf = fx.commit(
+        &[("crates/leaf/src/lib.rs", Some("pub fn g() { 1; }\n"))],
+        &[],
+    );
+    let support = fx.commit(
+        &[("crates/support/src/lib.rs", Some("pub fn h() { 2; }\n"))],
+        &[],
+    );
+    let tests_only = fx.commit(
+        &[("crates/leaf/tests/t.rs", Some("#[test]\nfn t() {}\n"))],
+        &[],
+    );
+    let mut dg = Digester::new(fx.root());
+    let mut at = |rev: &str, lane: &str| -> String {
+        dg.digest(rev, lane, Some(reader), None).expect("a digest")
+    };
+    assert_ne!(
+        at(&base, "C1ay:leaf"),
+        at(&leaf, "C1ay:leaf"),
+        "the leaf leg's part reads the crate it tests"
+    );
+    assert_eq!(
+        at(&leaf, "C1ay:leaf"),
+        at(&support, "C1ay:leaf"),
+        "the leaf leg's part reads no crate the support leg tests"
+    );
+    assert_eq!(
+        at(&base, "C1ay:support"),
+        at(&leaf, "C1ay:support"),
+        "the support leg's part reads no crate the leaf leg tests"
+    );
+    assert_ne!(
+        at(&leaf, "C1ay:support"),
+        at(&support, "C1ay:support"),
+        "the support leg's part reads the crate it tests"
+    );
+    assert_ne!(
+        at(&leaf, "C1ay"),
+        at(&support, "C1ay"),
+        "the whole lane reads both crates"
+    );
+    // Red if a leg that names its library alone is keyed by its package's tests too.
+    assert_eq!(
+        at(&support, "C1ay:leaf"),
+        at(&tests_only, "C1ay:leaf"),
+        "a leg of the library alone is not moved by its package's tests"
+    );
+}
+
+#[test]
 fn digest_an_input_part_reads_what_its_feature_can_break() {
     let machine: Machine = [
         ("rustc", "rustc 1.0.0 (fixture)"),
@@ -1265,7 +1359,7 @@ fn digest_an_input_part_reads_what_its_feature_can_break() {
     let reading = |_: Option<&str>| machine.clone();
     let reader: EnvReader = &reading;
     // The fixture's lane W, which builds the whole workspace, becomes C1bzr, the lane
-    // `runci_plan::INPUT_PARTED` names; its part `core+f` reads `a.rs`, which gates an item.
+    // `runci_plan::INPUT_PARTED` names; its part `core.f` reads `a.rs`, which gates an item.
     assert!(runci_plan::INPUT_PARTED.contains(&"C1bzr"));
     let runci = RUNCI_FIXTURE.replace(
         "run_layer W layer_w_workspace",
@@ -1335,38 +1429,38 @@ fn digest_an_input_part_reads_what_its_feature_can_break() {
         "the lane reads b.rs"
     );
     assert_eq!(
-        at(&start, "C1bzr:core+f"),
-        at(&plain_b, "C1bzr:core+f"),
+        at(&start, "C1bzr:core.f"),
+        at(&plain_b, "C1bzr:core.f"),
         "a source with no link the feature can break moves no part"
     );
     assert_ne!(
-        at(&plain_b, "C1bzr:core+f"),
-        at(&linking_b, "C1bzr:core+f"),
+        at(&plain_b, "C1bzr:core.f"),
+        at(&linking_b, "C1bzr:core.f"),
         "a link added to an item the feature gates moves the part"
     );
     assert_eq!(
-        at(&linking_b, "C1bzr:core+f"),
-        at(&app, "C1bzr:core+f"),
+        at(&linking_b, "C1bzr:core.f"),
+        at(&app, "C1bzr:core.f"),
         "a package outside the crate's closure moves no part of the crate"
     );
     assert_ne!(
-        at(&app, "C1bzr:core+f"),
-        at(&gating, "C1bzr:core+f"),
+        at(&app, "C1bzr:core.f"),
+        at(&gating, "C1bzr:core.f"),
         "the source that gates the item moves the part"
     );
     assert_eq!(
-        at(&app, "C1bzr:core+g"),
-        at(&gating, "C1bzr:core+g"),
+        at(&app, "C1bzr:core.g"),
+        at(&gating, "C1bzr:core.g"),
         "another feature's part does not read that source"
     );
     let mut dg = Digester::new(fx.root());
-    for bad in ["C1bzr:core", "C1bzr:nope+f"] {
+    for bad in ["C1bzr:core", "C1bzr:nope.f"] {
         assert!(
             matches!(
                 dg.digest(&start, bad, Some(reader), None),
                 Err(Error::Digest(_))
             ),
-            "a part that is no <crate>+<feature> of a member has no digest: {bad}"
+            "a part that is no <crate>.<feature> of a member has no digest: {bad}"
         );
     }
 }
@@ -1451,7 +1545,7 @@ fn digest_a_member_part_reads_its_crates_closure() {
         "a package outside the crate's closure moves no part of the crate"
     );
     let mut dg = Digester::new(fx.root());
-    for bad in ["C1bz:core+f", "C1bz:nope"] {
+    for bad in ["C1bz:core.f", "C1bz:nope"] {
         assert!(
             matches!(
                 dg.digest(&start, bad, Some(reader), None),

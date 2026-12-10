@@ -233,8 +233,11 @@ pub(crate) const SESSION_REACH: wz_open_plan::open_plan::SessionReach =
 #[cfg(feature = "config-verdict")]
 pub(crate) fn link_schemes() -> &'static [&'static str] {
     use wz_capi_coop::LinkProto;
-    static SCHEMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-    SCHEMES.get_or_init(|| {
+    use wz_open_plan::zenoh_config::ZENOH_LINK_PROTOCOLS;
+    // Stock zenoh's schemes hold every one a build carries, so their count is the list's room.
+    type Schemes = ([&'static str; ZENOH_LINK_PROTOCOLS.len()], usize);
+    static SCHEMES: wz_host_sync::OnceLock<Schemes> = wz_host_sync::OnceLock::new();
+    let (schemes, carried) = SCHEMES.get_or_init(|| {
         let carried = [LinkProto::Tcp, LinkProto::Udp, LinkProto::Tls]
             .into_iter()
             .filter(|proto| SecuredLinks::carries(*proto))
@@ -254,8 +257,15 @@ pub(crate) fn link_schemes() -> &'static [&'static str] {
         // So do the vsock links, on Linux, where the host has the family.
         #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
         let carried = carried.chain([wz_session_core::endpoint::Scheme::Vsock.as_str()]);
-        carried.collect()
-    })
+        let mut schemes = [""; ZENOH_LINK_PROTOCOLS.len()];
+        let mut held = 0;
+        for (slot, scheme) in schemes.iter_mut().zip(carried) {
+            *slot = scheme;
+            held += 1;
+        }
+        (schemes, held)
+    });
+    schemes.get(..*carried).unwrap_or_default()
 }
 
 /// The host's links, whose `tls/` links run over a secure channel on the host's streams where the
@@ -890,12 +900,13 @@ fn declare_admin_space(
     whatami: wz_session_core::WhatAmI,
     statement: wz_open_plan::open_plan::AdminSpaceStatement,
 ) -> Result<(), NotOpened> {
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::Arc;
     use wz_capi_coop::admin_space::config::AdminConfig;
     use wz_capi_coop::admin_space::{AdminSpace, AdminStated};
     use wz_capi_port::{
         EngineHolder, EntityOrder, QueryRow, QueryableSink, SubscriberSink, WireKey,
     };
+    use wz_host_sync::Mutex;
     use wz_session_core::locality::Locality;
     use wz_session_core::query_sink::QueryRef;
     use wz_session_core::sink::SampleRef;
@@ -910,11 +921,7 @@ fn declare_admin_space(
     );
     let config = Arc::new(Mutex::new(AdminConfig::new(&space, statement)));
     let key = space.queryable_key();
-    let writes_key = config
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .subscription_key()
-        .to_owned();
+    let writes_key = config.lock().subscription_key().to_owned();
     let session = <EngineHold as EngineHolder>::downgrade(engine);
     let answered = Arc::clone(&config);
     let sink = QueryableSink::shared(
@@ -923,10 +930,7 @@ fn declare_admin_space(
             if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
                 // Taken apart from the configuration, so a write that arrives while the answer is
                 // sent waits for no reply.
-                let stated = answered
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .statement();
+                let stated = answered.lock().statement();
                 let _ = space.answer_stated(&*engine, query, row, AdminStated::of(&stated));
             }
         },
@@ -945,10 +949,7 @@ fn declare_admin_space(
         )
         .map_err(|_| NotOpened::AdminSpace)?;
     let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-        let _ = config
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .write_sample(sample);
+        let _ = config.lock().write_sample(sample);
     });
     engine
         .declare_entity_on_wire(

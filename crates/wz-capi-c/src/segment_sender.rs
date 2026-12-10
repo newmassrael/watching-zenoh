@@ -46,7 +46,7 @@
 #![allow(non_camel_case_types)]
 
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use wz_host_sync::{Mutex, MutexGuard};
 
 use wz_app_frame::segment_sender::{Rollover, SegmentSender, Split, SplitError};
 
@@ -143,10 +143,10 @@ unsafe fn sender_of<'a>(
     (!handle.is_null()).then(|| unsafe { &*(handle as *const Mutex<SegmentSender>) })
 }
 
-/// The lock, past a poison: a panic inside a call was caught at the door, and the
-/// sender's number moves only after a message is admitted.
+/// The sender's lock. A panic inside a call, caught at the door, lets it go as it
+/// was left, and the sender's number moves only after a message is admitted.
 fn locked(sender: &Mutex<SegmentSender>) -> MutexGuard<'_, SegmentSender> {
-    sender.lock().unwrap_or_else(PoisonError::into_inner)
+    sender.lock()
 }
 
 /// Write `text` as the owned string `out`, when `out` is not null.

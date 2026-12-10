@@ -1025,6 +1025,18 @@ impl z_loaned_keyexpr_t {
         }
     }
 
+    /// A loaned keyexpr that ALIASES `text`, as a view's loan does ([`z_view_keyexpr_t::alias`]):
+    /// how a subscriber's sample lends the key the session holds for the length of its
+    /// callback. `text` must outlive every use of the value.
+    #[inline]
+    pub(crate) fn alias(text: &str) -> Self {
+        let view = z_view_keyexpr_t::alias(text);
+        Self {
+            handle: view.handle,
+            _pad: view._pad,
+        }
+    }
+
     /// Borrow the `KeyexprState` behind `handle` — its lifetime is the caller's
     /// obligation. This is how a `SampleMarshal` publishes the keyexpr it owns.
     #[inline]
@@ -1361,18 +1373,27 @@ pub const WZ_CAPI_C_LAYOUT_NAMES_SHM: &[&str] = &[];
 /// The full name table for THIS build: base half, then unstable, then the capabilities built
 /// (scout, liveliness, query, queryable, advanced), then SHM.
 pub fn layout_names() -> Vec<&'static str> {
-    WZ_CAPI_C_LAYOUT_NAMES_BASE
+    each_layout_name().collect()
+}
+
+/// The name lists [`layout_names`] joins, in its order.
+pub(crate) const LAYOUT_NAME_LISTS: &[&[&str]] = &[
+    WZ_CAPI_C_LAYOUT_NAMES_BASE,
+    WZ_CAPI_C_LAYOUT_NAMES_UNSTABLE,
+    WZ_CAPI_C_LAYOUT_NAMES_SCOUT,
+    WZ_CAPI_C_LAYOUT_NAMES_LIVELINESS,
+    WZ_CAPI_C_LAYOUT_NAMES_LIVELINESS_GET,
+    WZ_CAPI_C_LAYOUT_NAMES_QUERY,
+    WZ_CAPI_C_LAYOUT_NAMES_QUERYABLE,
+    WZ_CAPI_C_LAYOUT_NAMES_ADVANCED,
+    WZ_CAPI_C_LAYOUT_NAMES_SHM,
+];
+
+/// The names of [`layout_names`], one by one and with nothing held.
+pub(crate) fn each_layout_name() -> impl Iterator<Item = &'static str> {
+    LAYOUT_NAME_LISTS
         .iter()
-        .chain(WZ_CAPI_C_LAYOUT_NAMES_UNSTABLE.iter())
-        .chain(WZ_CAPI_C_LAYOUT_NAMES_SCOUT.iter())
-        .chain(WZ_CAPI_C_LAYOUT_NAMES_LIVELINESS.iter())
-        .chain(WZ_CAPI_C_LAYOUT_NAMES_LIVELINESS_GET.iter())
-        .chain(WZ_CAPI_C_LAYOUT_NAMES_QUERY.iter())
-        .chain(WZ_CAPI_C_LAYOUT_NAMES_QUERYABLE.iter())
-        .chain(WZ_CAPI_C_LAYOUT_NAMES_ADVANCED.iter())
-        .chain(WZ_CAPI_C_LAYOUT_NAMES_SHM.iter())
-        .copied()
-        .collect()
+        .flat_map(|list| list.iter().copied())
 }
 
 /// R2301 (open-debt item 634) — THE REVISION OF THIS LIBRARY'S OWN (wz) DOOR

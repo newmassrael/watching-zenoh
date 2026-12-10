@@ -24,12 +24,8 @@ use wz_session_core::json5::{self, Json5Value};
 use crate::fields_json::fields_json;
 use crate::Dissection;
 
-const CAPTURE: &str = "zenoh-1-10-0-udp-multicast.pcap";
-
 fn capture() -> Vec<u8> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../captures/upstream")
-        .join(CAPTURE);
+    let path = wz_codegen_build::data("captures/upstream/zenoh-1-10-0-udp-multicast.pcap");
     std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 

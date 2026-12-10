@@ -37,8 +37,7 @@ use std::time::Duration;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
-    compile_zenoh_c_upstream_test, project_root, wz_capi_c_cdylib, zenoh_c_oracle,
-    zenoh_c_shared_library,
+    compile_zenoh_c_upstream_test, wz_capi_c_cdylib, zenoh_c_oracle, zenoh_c_shared_library,
 };
 
 /// How long one upstream program gets. `cancellation_token` and `info` take 20 to 35 s on the
@@ -61,7 +60,7 @@ fn oracle() -> Oracle {
         .to_path_buf();
     static PINNED: OnceLock<()> = OnceLock::new();
     PINNED.get_or_init(|| {
-        let pin = std::fs::read_to_string(project_root().join("scripts/zenoh-c-oracle.pin"))
+        let pin = std::fs::read_to_string(wz_codegen_build::data("scripts/zenoh-c-oracle.pin"))
             .expect("read the zenoh-c oracle pin");
         let pinned = pin
             .lines()

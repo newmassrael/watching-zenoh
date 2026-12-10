@@ -59,7 +59,7 @@ that found nothing.
 Usage:
     reduced_docs_gate.py measure --out FILE [--shard I --shards N] [--only "CRATE ..."]
                                              [--without FEATURE]
-    reduced_docs_gate.py parts              the parts of the lane, `<crate>+<feature>` a line: each
+    reduced_docs_gate.py parts              the parts of the lane, `<crate>.<feature>` a line: each
                                              feature some reduced configuration of the crate gives
                                              up; `--only CRATE --without FEATURE` measures the part.
                                              Read from the manifests' text, not cargo: the planner
@@ -310,9 +310,9 @@ def given_up(package: dict) -> dict[str, list[str]]:
 
 
 def part_names(crate: str, given: dict[str, list[str]]) -> list[str]:
-    """The parts of one crate, `<crate>+<feature>`: each feature one of its reduced configurations
+    """The parts of one crate, `<crate>.<feature>`: each feature one of its reduced configurations
     gives up, in name order. A part measures every configuration that gives its feature up."""
-    return [f"{crate}+{feature}" for feature in sorted({f for features in given.values() for f in features})]
+    return [f"{crate}.{feature}" for feature in sorted({f for features in given.values() for f in features})]
 
 
 def member_parts(packages: list[dict]) -> list[str]:
@@ -772,7 +772,7 @@ def selftest() -> int:
 
     # A part is a crate and one feature some configuration gives up, aliases included, once each.
     given = {"slot-without-a": ["a", "c"], "slot-without-b": ["b"], "heap-without-a": ["a"]}
-    assert part_names("wz-x", given) == ["wz-x+a", "wz-x+b", "wz-x+c"], part_names("wz-x", given)
+    assert part_names("wz-x", given) == ["wz-x.a", "wz-x.b", "wz-x.c"], part_names("wz-x", given)
     assert part_names("wz-x", {}) == []
     # A part of Layer C1bz is a member, once each, whatever its features.
     assert member_parts([{"name": "wz-y"}, {"name": "wz-x"}, {"name": "wz-y"}]) == ["wz-x", "wz-y"]

@@ -64,8 +64,8 @@ use wz_session_core::credential_identity::zid_from_spki_der;
 use zenoh::{Config, Wait};
 
 use super::wz_declared_commander_zenohd_interop::{
-    config_id, dialling_router, package, repo_root, Node, Party, BUDGET, CLOSE_ZID, DECLARATION,
-    LISTENER, LISTENING, STATUS_REFUSED, STATUS_ZID, VERIFIED,
+    config_id, dialling_router, package, Node, Party, BUDGET, CLOSE_ZID, DECLARATION, LISTENER,
+    LISTENING, STATUS_REFUSED, STATUS_ZID, VERIFIED,
 };
 
 /// The peer every command names. Neither node holds it, so a permitted `status` reads no link and
@@ -383,7 +383,8 @@ fn sealed_node() -> &'static Sealed {
             .expect("make the key its owner's alone");
         let (commander, stranger) = (Commander::new(), Commander::new());
         let text =
-            std::fs::read_to_string(repo_root().join(DECLARATION)).expect("read the declaration");
+            std::fs::read_to_string(wz_codegen_build::data("deploy/nodes/slot-commander.toml"))
+                .expect("read the declaration");
         assert_eq!(
             text.matches(STATUS_ZID).count(),
             1,

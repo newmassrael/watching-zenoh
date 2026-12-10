@@ -396,8 +396,8 @@ section = "4b"
 status = "not-started"
 families = ["declare"]
 cases = ["*"]
-owner = "u-lane"
-estimate = [2500, 3500]
+owner = "sessionsback"
+estimate = [200, 800]
 
 [[step]]
 id = "rem-P5"
@@ -407,8 +407,46 @@ section = "4e"
 status = "not-started"
 families = ["open-close", "text"]
 cases = ["*"]
-owner = "u-lane"
+owner = "sessionsback"
 estimate = [3000, 4500]
+
+[[step]]
+id = "rem-P1b"
+title = "a declaration's row built in its slot, not moved into it"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "withdrawn"
+families = ["declare"]
+cases = ["pico-client-coop-nostd"]
+owner = "sessionsback"
+estimate = [100, 250]
+after = ["rem-P5"]
+
+[[step]]
+id = "rem-P1r"
+title = "an unbuilt kind refused once, by type, and the row's callback made in one match"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-p8-1210"
+families = ["declare"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "sessionsback"
+estimate = [150, 300]
+measured = ["pico-client-coop-nostd=-118", "pico-api-coop-nostd=-1377"]
+
+[[step]]
+id = "rem-fold"
+title = "a refused ask handed back whole into its order, one value let go after the lock"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-fold-1210"
+families = ["declare"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "sessionsback"
+estimate = [40, 80]
+measured = ["pico-client-coop-nostd=-110", "pico-api-coop-nostd=-311"]
 
 [[step]]
 id = "rem-P6"
@@ -446,14 +484,27 @@ estimate = [250, 450]
 measured = ["pico-client-coop-nostd=-909"]
 
 [[step]]
+id = "site-W1"
+title = "the take of a face site's waker in one body, its look inline"
+design = "docs/size/steps/face-site-lends.md"
+section = "2"
+status = "branch"
+branch = "sessionsback-faces-1210"
+families = ["links"]
+cases = ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-api-coop-nostd"]
+owner = "sessionsback"
+estimate = [150, 350]
+measured = ["pico-client-coop-nostd=-286", "pico-client-coop-nostd-on-use=-258", "pico-peer-coop=-245", "pico-api-coop-nostd=-118"]
+
+[[step]]
 id = "rem-P8"
 title = "the table core's growth and walks one body per job, generic over no row type"
 design = "docs/design/sessions-remainder.md"
-section = "4"
+section = "5"
 status = "not-started"
 families = ["peers", "residue", "rest"]
 cases = ["*"]
-owner = "u-lane"
+owner = "sessionsback"
 estimate = [300, 800]
 
 [[step]]
@@ -839,11 +890,12 @@ estimate = [1950, 2150]
 id = "edge-LK3"
 title = "the stream carriage's read"
 design = "docs/size/steps/stream-read.md"
-section = "2"
+section = "4"
 status = "not-started"
 families = ["links", "read-turn"]
 cases = ["*"]
 owner = "sessionsback"
+estimate = [50, 80]
 
 [[step]]
 id = "edge-LK3a"
@@ -1479,6 +1531,10 @@ about = "a link's close by one path, and the read turn's wait"
 [[document]]
 path = "docs/size/steps/codec-parity.md"
 about = "Codec parity: the codec job at zenoh-pico's bytes"
+
+[[document]]
+path = "docs/size/steps/face-site-lends.md"
+about = "the key's naming and the site's lends read by line, and the waker's take in one body"
 
 [[document]]
 path = "docs/size/steps/fixed-socket-calls.md"

@@ -1752,6 +1752,11 @@ mod tx_half {
                 if let Some(held) = self.try_hold() {
                     return held;
                 }
+                // The host's seam where there is a host, so a model checker's run gives way to
+                // the holder.
+                #[cfg(any(unix, windows))]
+                wz_host_sync::spin_loop();
+                #[cfg(not(any(unix, windows)))]
                 core::hint::spin_loop();
             }
         }

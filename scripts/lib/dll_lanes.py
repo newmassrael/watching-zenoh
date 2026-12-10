@@ -102,7 +102,9 @@ reader gives it, names the kinds of run that owe the unit. Exit 0 answered, 4 th
 for that SHA or the ones after it.
 
 A line is `comparable` only when every DLL lane is judged: `"comparable": false, "because":
-"unjudged N"` otherwise, since a unit not judged is not green and its reds say nothing. With
+"unjudged N"` otherwise, since a unit not judged is not green and its reds say nothing. A commit
+whose tree has no lane declaration has no lane to count: `"because": "<sha12> predates the lane
+declaration (scripts/lib/lanes.toml)"`, with empty `reds` and `unjudged`. With
 `--ask`, such a line asks the dispatcher (`night_dispatch.ask`, applied) for the candidate's runs
 that judge what it has not (`ask_titles`) unless an ask of them newer than its runs waits, and
 says what in `"asked": {"run", "titles", "new"}` (`"refused"` in place of `"run"` when the ask
@@ -110,8 +112,10 @@ was refused); the verdict is asked of this program again when those runs end.
 
 `--pick PINNED CANDIDATE...` prints one JSON line, `{"pinned", "pick": SHA or null, "because",
 "lines": [{"sha", "reds", "unjudged", "comparable", "because"?, "asked"?}]}`: the first candidate,
-in the order given, that is comparable and holds fewer reds than the pinned commit, which must be
-comparable itself; none, and why, otherwise. A candidate not comparable is never picked.
+in the order given (newest first), that is comparable and holds fewer reds than the pinned commit,
+which must be comparable itself; when the pinned commit holds none, the first that holds none
+either (the newest green). None, and why, otherwise. A candidate not comparable, or that is the
+pinned commit, is never picked.
 
 `--check` derives HEAD's lanes as `--lanes` does and holds them to having the library crate and the
 ABI crate in the closure, at least one lane, and a job for each lane.
@@ -370,11 +374,19 @@ def verdict_reader(root: Path, repo: str) -> Callable[[str, str], dict]:
     return read
 
 
+def undeclared(tree, rev: str, decl_path: str) -> str | None:
+    """Why the DLL lanes of `rev` cannot be read, when its tree has no lane declaration at
+    `decl_path`: no DLL lane has a definition there, so its reds count nothing."""
+    if tree.text(decl_path) is None:
+        return f"{rev[:12]} predates the lane declaration ({decl_path})"
+    return None
+
+
 def project(derived: dict, answer: dict) -> dict:
     """The DLL lanes' part of a commit's verdict (`commit_verdict`'s answer), in the contract
     `--reds` prints (module docstring): each unit of ci.yml that runs a DLL lane, red when its
     verdict is `fail`, not judged when it is `unjudged`; a DLL lane no unit of `at` runs is not
-    owed there."""
+    owed there. A commit whose lanes cannot be read (`undeclared`) is not comparable, and says why."""
     lanes = derived["lanes"]
     mine = [u for u in answer.get("units") or [] if u.get("workflow") == WORKFLOW and u.get("lane") in lanes]
     runs = sorted({int(r["id"]) for r in answer.get("runs") or [] if r.get("workflow") == WORKFLOW}, reverse=True)
@@ -384,10 +396,13 @@ def project(derived: dict, answer: dict) -> dict:
                 for u in mine if u["verdict"] == "unjudged"]
     owed = {u["lane"] for u in mine}
     unjudged += [{"lane": lane, "job": "", "why": NOT_OWED} for lane in lanes if lane not in owed]
+    if derived.get("predates"):
+        reds, unjudged = [], []
     # A unit not judged is not green: reds are counted against another commit's only when none is.
+    because = derived.get("predates") or (f"unjudged {len(unjudged)}" if unjudged else "")
     return {"sha": answer["sha"], "at": answer["at"], **({"runs": runs} if len(runs) > 1 else {"run": runs[0] if runs else None}),
             "lanes": lanes, "jobs": sorted({u["job"] for u in mine}), "reds": reds, "unjudged": unjudged,
-            "comparable": not unjudged, **({"because": f"unjudged {len(unjudged)}"} if unjudged else {})}
+            "comparable": not because, **({"because": because} if because else {})}
 
 
 def ask_titles(unjudged: list[dict], push_titles: list[str], titles: list[str]) -> list[str]:
@@ -458,8 +473,9 @@ def candidate_titles() -> tuple[list[str], list[str]]:
 
 def pick(lines: list[dict], pinned: str, candidates: list[str]) -> dict:
     """`--pick`: the first of `candidates` (in the order given, newest first) whose DLL lanes are
-    all judged and hold fewer reds than the pinned commit's, which must be all judged too; null and
-    why when none is."""
+    all judged and hold fewer reds than the pinned commit's, which must be all judged too; when the
+    pinned commit has none, the first that has none either, which moves a green pin to the newest
+    green commit. Null and why when none is; a candidate that is the pinned commit is passed by."""
     by = {line["sha"]: line for line in lines}
     rows = [{"sha": line["sha"], "reds": len(line["reds"]), "unjudged": len(line["unjudged"]),
              "comparable": line["comparable"], **({"because": line["because"]} if "because" in line else {}),
@@ -469,17 +485,24 @@ def pick(lines: list[dict], pinned: str, candidates: list[str]) -> dict:
         return {"pinned": pinned, "pick": None, "because": f"the pinned commit is not comparable: {base['because']}",
                 "lines": rows}
     skipped = 0
+    held = len(base["reds"])
     for sha in candidates:
         line = by[sha]
+        if sha == pinned:
+            continue
         if not line["comparable"]:
             skipped += 1
             continue
-        if len(line["reds"]) < len(base["reds"]):
+        if len(line["reds"]) < held:
             return {"pinned": pinned, "pick": sha,
-                    "because": f"reds {len(line['reds'])} < {len(base['reds'])}, every DLL lane judged", "lines": rows}
+                    "because": f"reds {len(line['reds'])} < {held}, every DLL lane judged", "lines": rows}
+        if held == 0 and not line["reds"]:
+            return {"pinned": pinned, "pick": sha,
+                    "because": "reds 0 = 0, the newest green candidate, every DLL lane judged", "lines": rows}
+    wanted = "is green as the pinned commit is" if held == 0 else f"has fewer reds than {held}"
     return {"pinned": pinned, "pick": None,
-            "because": f"no comparable candidate has fewer reds than {len(base['reds'])}"
-                       + (f"; {skipped} not comparable" if skipped else ""), "lines": rows}
+            "because": f"no comparable candidate {wanted}" + (f"; {skipped} not comparable" if skipped else ""),
+            "lines": rows}
 
 
 def reds(root: Path, shas: list[str], at: str | None, read: Callable[[str, str], dict],
@@ -648,24 +671,61 @@ def place_graph(lane_graph, subtree, into: Path) -> int:
     return written
 
 
-def place_submodules(git_tree, lane_graph, root: Path, tree, into: Path) -> list[str]:
-    """Each submodule of `tree` at its pinned commit, read from its repository in the checkout
-    `root`, placed below `into` as far as cargo reads it (`place_graph`): `git archive` leaves
-    a gitlink empty, and the configuration's resolver asks cargo for the workspace's manifests,
-    which name path dependencies inside a submodule. The gitlinks whose commit the checkout does
-    not hold, which a cargo call that needs them then names."""
-    missing = []
-    for path, commit in sorted(tree.gitlinks().items()):
-        if not (root / path / ".git").exists():
-            missing.append(path)
-            continue
+def fetch_commit(repo: Path, commit: str) -> str | None:
+    """Fetch `commit` into the submodule repository `repo` from its `origin`; why not, or None."""
+    done = subprocess.run(["git", "-C", str(repo), "fetch", "--quiet", "--no-tags", "origin", commit],
+                          capture_output=True, text=True, check=False)
+    return None if done.returncode == 0 else (done.stderr.strip() or f"git fetch rc={done.returncode}")
+
+
+def submodule_repos(git_tree, root: Path, path: str) -> list[Path]:
+    """The repositories of the submodule at `path` in the clone at `root`, from its git
+    directories alone: the main checkout's (`<common dir>/modules/<path>`, which `bx-wt
+    submodules` takes a worktree's from) and the worktree's own (`<git dir>/modules/<path>`), those
+    that exist. The work tree's submodule is not one: what is checked out there is the caller's
+    state, not the commit's."""
+    dirs = git_tree.git(root, "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir")
+    out: list[Path] = []
+    for line in dirs.decode().split("\n"):
+        repo = Path(line.strip()) / "modules" / path if line.strip() else None
+        if repo is not None and repo.is_dir() and repo not in out:
+            out.append(repo)
+    return out
+
+
+def holding(git_tree, repos: list[Path], commit: str) -> Path | None:
+    """The first of `repos` that holds `commit`."""
+    for repo in repos:
         try:
-            sub = git_tree.GitTree(root / path, commit)
+            git_tree.git(repo, "cat-file", "-e", f"{commit}^{{commit}}")
         except git_tree.GitError:
-            missing.append(path)
             continue
-        place_graph(lane_graph, sub, into / path)
-    return missing
+        return repo
+    return None
+
+
+def place_submodules(git_tree, lane_graph, root: Path, tree, into: Path,
+                     fetch: Callable[[Path, str], str | None] = fetch_commit) -> int:
+    """Each submodule of `tree` at its gitlink, read from its repository among the git
+    directories of the clone at `root` (`submodule_repos`), fetched into the first of them from
+    its `origin` when none holds it, and placed below `into` as far as cargo reads it
+    (`place_graph`): `git archive` leaves a gitlink empty, and the configuration's resolver asks
+    cargo for the workspace's manifests, which name path dependencies inside a submodule. A
+    derivation is a function of the commit alone, so a gitlink that cannot be had refuses it; the
+    count of files placed."""
+    placed = 0
+    for path, commit in sorted(tree.gitlinks().items()):
+        repos = submodule_repos(git_tree, root, path)
+        repo = holding(git_tree, repos, commit)
+        if repo is None:
+            why = fetch(repos[0], commit) if repos else "no repository of it among the clone's git directories"
+            repo = holding(git_tree, repos[:1], commit) if why is None else None
+            if repo is None:
+                why = why or "the fetch did not bring it"
+                raise Refusal(f"the commit cannot be derived: {path} {commit} is in no repository of the submodule "
+                              f"({why if not repos else 'fetch: ' + why})")
+        placed += place_graph(lane_graph, git_tree.GitTree(repo, commit), into / path)
+    return placed
 
 
 def _no_machine(_channel: str | None) -> dict[str, str]:
@@ -683,6 +743,7 @@ def derive(root: Path, rev: str) -> dict:
     import lane_verdicts  # noqa: E402
     import pico_windows_package as pwp  # noqa: E402
     import jobs as wz_jobs  # noqa: E402
+    import lane_decl  # noqa: E402
     import wz_config  # noqa: E402
     import yaml  # noqa: E402
 
@@ -697,12 +758,12 @@ def derive(root: Path, rev: str) -> dict:
     tree = git_tree.GitTree(root, rev)
     here = Path(__file__).resolve().parents[2]
     # Only a tree this program unpacked is written into; a checkout holds its own submodules.
-    missing = [] if (here / ".git").exists() else place_submodules(git_tree, lane_graph, root, tree, here)
+    if not (here / ".git").exists():
+        place_submodules(git_tree, lane_graph, root, tree, here)
     try:
         builds = shipped_builds(pwp, wz_config)
     except OSError as err:
-        held = f"; submodule(s) not held at their pinned commit in {root}: {', '.join(missing)}" if missing else ""
-        raise Refusal(f"the DLL's builds at {rev}: {err}{held}") from err
+        raise Refusal(f"the DLL's builds at {rev}: {err}") from err
     took("builds")
     spaces = lane_graph.workspaces(tree)
     found = lane_graph.resolve(spaces, pwp.LIB_CRATE)
@@ -713,6 +774,12 @@ def derive(root: Path, rev: str) -> dict:
                                                    pwp.LIB_DEPENDENCY)
     files = set(reached).union(*crates.values())
     took("closure")
+    predates = undeclared(tree, tree.commit, lane_decl.DECL_PATH)
+    if predates is not None:
+        return {"schema": SCHEMA, "spent": spent, "at": tree.commit,
+                "builds": [{"profile": p, "features": f} for p, f in builds], "crates": crates,
+                "reached": reached, "gitlinks": links, "read": [], "lanes": [], "why": {}, "not": {},
+                "units": {}, "predates": predates}
     text = tree.text(WORKFLOW_PATH)
     if text is None:
         raise Refusal(f"the tree of {rev} has no {WORKFLOW_PATH}")
@@ -871,6 +938,34 @@ def selftest() -> int:
     expect("a commit whose DLL lanes are all judged is comparable, and says no because",
            judged["comparable"] is True and "because" not in judged, judged)
 
+    # A commit from before the lane declaration: red if its tree is not named as predating it,
+    # its line counts its units' reds against another commit's, it asks for runs that could not
+    # make it comparable, or `--pick` does not say why a pinned commit of it cannot be compared.
+    reason = undeclared(types.SimpleNamespace(text=lambda _path: None), sha, "scripts/lib/lanes.toml")
+    expect("a tree with no lane declaration predates it",
+           reason == f"{sha[:12]} predates the lane declaration (scripts/lib/lanes.toml)", reason)
+    expect("a tree with one does not",
+           undeclared(types.SimpleNamespace(text=lambda _path: 'schema = "wz-lanes/1"\n'), sha, "x") is None)
+    early_answer = {"sha": sha, "at": sha, "runs": [{"id": 10, "workflow": "ci.yml"}],
+                    "units": [{**unit, "job": "clippy", "lane": "C1", "verdict": "fail", "conclusion": "failure"}]}
+    early = project({"lanes": [], "predates": reason}, early_answer)
+    expect("a commit that predates the declaration is not comparable, and says why",
+           early == {"sha": sha, "at": sha, "run": 10, "lanes": [], "jobs": [], "reds": [], "unjudged": [],
+                     "comparable": False, "because": reason}, early)
+    early_asked: list[tuple] = []
+    early_lines = list(reds(Path("."), [sha], None, lambda s_, at: early_answer,
+                            lambda _root, rev, _memo: {"lanes": [], "predates": reason},
+                            lambda *a: early_asked.append(a) or {}, (["CI"], ["CI night", "CI"])))
+    expect("a commit that predates the declaration asks for no run",
+           early_asked == [] and "asked" not in early_lines[0], early_lines)
+    judged_c = project({"lanes": ["C1"]}, {"sha": "c" * 40, "at": "c" * 40, "runs": [],
+                                           "units": [{**unit, "job": "clippy", "lane": "C1"}]})
+    expect("a pinned commit that predates the declaration picks none, and --pick says why",
+           pick([early, judged_c], sha, ["c" * 40])
+           == {"pinned": sha, "pick": None, "because": f"the pinned commit is not comparable: {reason}",
+               "lines": [{"sha": sha, "reds": 0, "unjudged": 0, "comparable": False, "because": reason},
+                         {"sha": "c" * 40, "reds": 0, "unjudged": 0, "comparable": True}]})
+
     # What is asked for a commit not judged: red if a unit owed by the push asks for a night, a
     # lane no unit runs asks for anything, a waiting ask is asked again, or a non-comparable line
     # is counted against the pinned commit's reds.
@@ -912,8 +1007,19 @@ def selftest() -> int:
     expect("a candidate not comparable is skipped, whatever its reds; a comparable one with fewer is picked",
            chosen["pick"] == "c" * 40 and [r["comparable"] for r in chosen["lines"]] == [True, False, True], chosen)
     expect("no comparable candidate with fewer reds picks none and says why",
-           pick([green, unjudged_line], "c" * 40, [sha])["because"]
-           == "no comparable candidate has fewer reds than 0; 1 not comparable")
+           pick([red, {**red, "sha": "e" * 40}, unjudged_line], "d" * 40, ["e" * 40, sha])["because"]
+           == "no comparable candidate has fewer reds than 1; 1 not comparable")
+    # A green pinned commit moves to the newest green candidate (the first given): red if a pin
+    # that is all green never moves, moves to an older green, to itself, or to one not comparable.
+    older = {**green, "sha": "e" * 40}
+    moved = pick([green, unjudged_line, {**green, "sha": "f" * 40}, older], "c" * 40,
+                 ["c" * 40, sha, "f" * 40, "e" * 40])
+    expect("a green pin moves to the newest green candidate, past itself and one not comparable",
+           (moved["pick"], moved["because"]) == ("f" * 40, "reds 0 = 0, the newest green candidate, every DLL lane judged"),
+           moved)
+    expect("a green pin with no green candidate picks none and says why",
+           pick([green, unjudged_line, red], "c" * 40, [sha, "d" * 40])["because"]
+           == "no comparable candidate is green as the pinned commit is; 1 not comparable")
 
     # The DLL's crates, from a fake tree's manifests and lock.
     files = {
@@ -997,6 +1103,82 @@ def selftest() -> int:
     expect("a submodule's manifests and target files are placed, its other files not",
            placed == 3 and listed == ["vendor/sub/rt/Cargo.toml", "vendor/sub/rt/build.rs", "vendor/sub/rt/src/lib.rs"],
            (placed, listed))
+
+    # A submodule at the commit's own gitlink, from the clone's git directories alone. Red if the
+    # work tree's submodule is read (here a repository at another commit that lacks the pinned
+    # one), a commit no repository holds is not fetched, or one that cannot be had is not refused.
+    def commit_all(repo: Path, message: str, add: bool = True) -> str:
+        if add:
+            git_tree.git(repo, "add", "-A")
+        git_tree.git(repo, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=s",
+                     "-c", "user.email=s@s", "commit", "-q", "-m", message)
+        return commit_of(repo, "HEAD")
+
+    def manifest(repo: Path, version: str) -> None:
+        (repo / "rt").mkdir(parents=True, exist_ok=True)
+        (repo / "rt" / "Cargo.toml").write_text(f'[package]\nname = "rt"\nversion = "{version}"\n', encoding="utf-8")
+
+    def pinning(at: Path, pinned: str) -> Path:
+        at.mkdir()
+        git_tree.git(at, "init", "-q")
+        (at / "README.md").write_text("sup\n", encoding="utf-8")
+        git_tree.git(at, "add", "README.md")
+        git_tree.git(at, "update-index", "--add", "--cacheinfo", f"160000,{pinned},vendor/sub")
+        commit_all(at, "pin", add=False)
+        return at
+
+    def placed_version(root: Path, fetch=None) -> str:
+        with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as into:
+            kw = {} if fetch is None else {"fetch": fetch}
+            place_submodules(git_tree, lane_graph, root, git_tree.GitTree(root, "HEAD"), Path(into), **kw)
+            got = Path(into) / "vendor" / "sub" / "rt" / "Cargo.toml"
+            return got.read_text(encoding="utf-8").split('"')[-2] if got.is_file() else ""
+
+    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
+        src = Path(tmp) / "src"
+        src.mkdir()
+        git_tree.git(src, "init", "-q")
+        manifest(src, "0.0.1")
+        first = commit_all(src, "first")
+        early = pinning(Path(tmp) / "early", "2" * 40)
+        git_tree.git(Path(tmp), "clone", "-q", "--bare", str(src), str(early / ".git" / "modules" / "vendor" / "sub"))
+        manifest(src, "0.1.0")
+        pinned = commit_all(src, "pinned")
+        sup = pinning(Path(tmp) / "sup", pinned)
+        git_tree.git(Path(tmp), "clone", "-q", "--bare", str(src), str(sup / ".git" / "modules" / "vendor" / "sub"))
+        own = sup / "vendor" / "sub"
+        own.mkdir(parents=True)
+        git_tree.git(own, "init", "-q")
+        manifest(own, "9.9.9")
+        commit_all(own, "the work tree's own")
+        expect("a submodule is read at the gitlink from the clone's modules, not from its work tree",
+               placed_version(sup) == "0.1.0", placed_version(sup))
+        late = pinning(Path(tmp) / "late", pinned)
+        (late / ".git" / "modules" / "vendor").mkdir(parents=True)
+        (early / ".git" / "modules" / "vendor" / "sub").rename(late / ".git" / "modules" / "vendor" / "sub")
+        expect("a gitlink no repository holds is fetched from the submodule's origin",
+               placed_version(late) == "0.1.0", placed_version(late))
+        lost = pinning(Path(tmp) / "lost", "1" * 40)
+        git_tree.git(Path(tmp), "clone", "-q", "--bare", str(src), str(lost / ".git" / "modules" / "vendor" / "sub"))
+        asked: list[tuple[str, str]] = []
+
+        def no_fetch(repo: Path, commit: str) -> str | None:
+            asked.append((repo.name, commit))
+            return "no network"
+
+        refusals = []
+        for root, fetch in ((lost, no_fetch), (pinning(Path(tmp) / "bare", pinned), no_fetch)):
+            try:
+                placed_version(root, fetch)
+                refusals.append("")
+            except Refusal as err:
+                refusals.append(str(err))
+        expect("a gitlink that cannot be had refuses the derivation, naming the submodule and its commit",
+               refusals == [f"the commit cannot be derived: vendor/sub {'1' * 40} is in no repository of the "
+                            "submodule (fetch: no network)",
+                            f"the commit cannot be derived: vendor/sub {pinned} is in no repository of the "
+                            "submodule (no repository of it among the clone's git directories)"]
+               and asked == [("sub", "1" * 40)], (refusals, asked))
 
     # The jobs and steps that run each lane, from a fake workflow.
     doc = {"jobs": {

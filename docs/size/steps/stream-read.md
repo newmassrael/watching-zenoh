@@ -79,3 +79,19 @@ of no line) came with it. Read by line, the receive's share of the read through 
 and their results, not the sieve, so no structure of the receive's alone moves those bytes.
 
 The code is back as it was; the reading above stands for LK3b.
+
+## 4. LK3b read by line
+
+The receive's state between two receives, read by line at `ff844ae29d` (the receive is the same
+on the tip it is read for): `Behind::part`'s clamp 82 B (`stream_link.rs` 1656), `Behind::need`
+36 (1661), the loop's three ends that write it 37 (2243-2245), the reads of `spent` and `held`
+at the start 14 and their three writes at the end 22, the test of the need before the front is
+asked again 14: about 205 B of the 1,900.
+
+One value of the state, written once a receive, removes the second inlined copy of the clamp (the
+part is written at 2244 and 2348) and a get and a set of the cells: -50 to -80 B. The clamp itself
+stays: the need is a `usize` the front answers and the state a `u16` that keeps two values apart
+(`UNREAD`, `WHOLE`), so a link's state takes two bytes. The rest of the receive is behaviour,
+the lend of a batch where it lies and the read through, which no shape of the state moves.
+
+The step stays registered, behind the larger steps, at that estimate: a gain measured is applied.

@@ -137,20 +137,25 @@ const SOURCES: &[(&str, &[&str])] = &[
             r"\benv::set_var\b",
             r"\benv::remove_var\b",
             r"\bset_current_dir\b",
-            r"\bstatic mut\b",
+            // An item's keyword, not a lifetime: `&'static mut T` is a reference to a value of
+            // the test's own (a block it leaked), which no other test reaches.
+            r"(?<!')\bstatic mut\b",
         ],
     ),
 ];
 
-/// Each source's needles: the text a match must hold (the pattern without its `\b`s), which
-/// is searched for first, and the pattern.
+/// Each source's needles: the text a match must hold (the pattern without its `\b`s and the
+/// lookbehind that opens it), which is searched for first, and the pattern.
 static NEEDLES: LazyLock<Vec<Vec<(String, Re)>>> = LazyLock::new(|| {
     SOURCES
         .iter()
         .map(|(_, patterns)| {
             patterns
                 .iter()
-                .map(|p| (p.replace(r"\b", ""), Re::new(p, pyre::NONE)))
+                .map(|p| {
+                    let literal = p.replace(r"\b", "").replace("(?<!')", "");
+                    (literal, Re::new(p, pyre::NONE))
+                })
                 .collect()
         })
         .collect()
@@ -2361,6 +2366,11 @@ fn needle_cases() -> Vec<Case> {
             "a mutable static is shared state",
             of("static mut SEEN: u32 = 0;\n"),
             Py::strs(&["global"]),
+        ),
+        (
+            "CONTROL: a reference that lives as long as the program is a lifetime, no static",
+            of("fn t() {\n    let kept: &'static mut [u8] = vec![0u8; 4].leak();\n}\n"),
+            Py::strs::<&str>(&[]),
         ),
         (
             "CONTROL: a read of the environment shares nothing",

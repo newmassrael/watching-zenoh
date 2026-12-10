@@ -153,6 +153,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/loan_at.rs` | S8 | |
 | `crates/wz-capi-c/src/log.rs` | S8 | |
 | `crates/wz-capi-c/src/matching.rs` | S8 | |
+| `crates/wz-capi-c/src/nul_names.rs` | S8 | |
 | `crates/wz-capi-c/src/offload.rs` | S8 | |
 | `crates/wz-capi-c/src/platform.rs` | S8 | |
 | `crates/wz-capi-c/src/publisher.rs` | S8 | |
@@ -665,10 +666,11 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-sync/src/in_place.rs` | S9 | |
 | `crates/wz-host-sync/src/limits_generated.rs` | excluded: generated | The value of each limit the crate sizes storage by, written by `scripts/lib/wz_config.py` from `deploy/wz-config.toml`; read with `lib.rs`, which includes it. |
 | `crates/wz-host-sync/src/lib.rs` | S9 | |
+| `crates/wz-host-sync/src/model.rs` | excluded: test | The model checker a test runs threads under, every schedule of them up to a bound; compiled only with the `model` feature, which a test build turns on and no library a program links carries (`lib.rs`). |
 | `crates/wz-host-sync/src/once.rs` | S9 | |
 | `crates/wz-host-sync/src/pages.rs` | S9 | |
 | `crates/wz-host-sync/src/raw.rs` | S9 | |
-| `crates/wz-host-sync/src/std_lock.rs` | S9 | |
+| `crates/wz-host-sync/src/std_thread.rs` | S9 | |
 | `crates/wz-host-sync/src/turn.rs` | S9 | |
 | `crates/wz-host-sync/src/unix.rs` | S9 | |
 | `crates/wz-host-sync/src/windows.rs` | S9 | |

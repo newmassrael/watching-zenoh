@@ -148,6 +148,13 @@ decl = ["docs/deterministic-tests/system-layer.tsv"]
 packages = ["crates:wz-capi-coop"]
 
 [[lane]]
+id = "C1mc"
+fn = "layer_c1mc_model_checked_sessions"
+class = "D"
+tier = "postsubmit"
+cadence = "change"
+
+[[lane]]
 id = "C0mut"
 fn = "layer_c0mut_verdict_legs"
 class = "D"
@@ -650,7 +657,7 @@ packages = ["crates:*"]
 id = "C1bzr"
 fn = "layer_c1bzr_reduced_docs_resolve"
 class = "D"
-# Its parts gate a landing (`<crate>+<feature>`, runci_plan.py INPUT_PARTED): a part's key reads the
+# Its parts gate a landing (`<crate>.<feature>`, runci_plan.py INPUT_PARTED): a part's key reads the
 # crate's closure and only the sources whose doc links the feature can break, so a change runs the
 # parts it can move. The change runs and the night run it whole, sharded, and settles both directions.
 tier = "presubmit"

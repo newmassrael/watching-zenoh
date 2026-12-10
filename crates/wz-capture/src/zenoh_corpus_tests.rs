@@ -30,7 +30,7 @@ use crate::Dissection;
 
 /// The corpus directory, from the crate.
 pub(crate) fn corpus_dir() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../captures/corpus")
+    wz_codegen_build::data_dir("captures/corpus")
 }
 
 /// One file of the corpus, as the manifest describes it.

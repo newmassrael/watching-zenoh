@@ -897,6 +897,11 @@ wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
 # plane do (`observation`), shared with the pico ABI's doors. At its defaults (`std`'s wall clock),
 # as `wz-runtime-tokio` takes it, so the tokio engine's build gains no feature by it.
 wz-node-time = { path = "../wz-node-time" }
+# The host's own clocks and sleep, which the platform doors (`src/platform.rs`) read as the pico
+# ABI's do: a failed system call answers a value there, where `std`'s clocks and sleep panic. Already
+# in the graph through `wz-node-time`'s `std`. The tests hold every thread of its pool
+# (`spawn_fn`) too (`host_threads_bound`).
+wz-host-sync = { path = "../wz-host-sync" }
 # The encoding id table and the `zint` codec, named where they live as the node's clock is.
 wz-codecs = { path = "../wz-codecs", default-features = false }
 # The configuration doors' own reading of a document, which no engine owns: the identity a config
@@ -1016,9 +1021,6 @@ zenoh-core = { path = "../wz-zenoh-core", optional = true }
 wz-shm-host = { path = "../wz-shm-host", optional = true }
 
 [dev-dependencies]
-# `host_threads_bound` holds every thread of the host's pool (`spawn_fn`) to show an open past it is
-# refused. Dev-only; already in the graph under the cooperative engine.
-wz-host-sync = { path = "../wz-host-sync" }
 # The joiner the segment sender's integration test reads its pieces back with
 # (`segment_chain`), an oracle that is the analysis plane's and never the
 # library's: the library's `segment-sender` links `wz-app-frame` alone. Named as

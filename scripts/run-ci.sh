@@ -3369,6 +3369,18 @@ layer_c0_test_discipline() {
     _runci_leg artifact_reap.selftest --after artifact_filenames.selftest -- python3 scripts/lib/artifact_reap.py --selftest
     _runci_leg artifact_root_lint.selftest -- bash scripts/wz-verify.sh artifact_root_lint --selftest >/dev/null
     _runci_leg artifact_root_lint --after artifact_root_lint.selftest -- bash scripts/wz-verify.sh artifact_root_lint
+    # A TEST NAMES EVERY CHECKOUT FILE IT READS AT RUN TIME (wz_codegen_build::data).
+    # The lane keys read a test's inputs from its source: a read spelled past the
+    # declaration (a manifest-dir join, a relative path to fs) moves no key when its
+    # file changes, so the test is not run again on the change that can turn it red.
+    _runci_leg runtime_read_gate.selftest -- bash scripts/wz-verify.sh runtime_read_gate --selftest
+    _runci_leg runtime_read_gate --after runtime_read_gate.selftest -- bash scripts/wz-verify.sh runtime_read_gate
+    # A TOOL'S INSTALL READS ONLY WHAT ITS ENTRY LISTS. bx builds a tool of bx.toml from a copy
+    # holding its install_inputs alone, so an unlisted read, or one of a submodule, fails on the
+    # machine that builds the tool and nowhere before it.
+    _runci_leg tool_install_inputs_gate.selftest -- bash scripts/wz-verify.sh tool_install_inputs_gate --selftest
+    _runci_leg tool_install_inputs_gate --after tool_install_inputs_gate.selftest -- \
+        bash scripts/wz-verify.sh tool_install_inputs_gate
     # WHERE AND WHEN A BUILD RAN STAY OUT OF ITS BYTES (scripts/lib/build_normalization.py).
     # Every lane that holds a binary to a byte figure builds under that one rule: its
     # prefix maps (the order when one prefix starts with another, the refusals) and the
@@ -5892,6 +5904,58 @@ layer_c1det_simulated_world_seeds() {
         cargo test -p wz-capi-coop --lib -- "${filters[@]}"
     _runci_leg drawn -- _runci_guarded_test "C1det the drawn seeds" \
         env "WZ_SIM_SEEDS=$seeds" cargo test -p wz-capi-coop --lib -- "${filters[@]}"
+    _runci_legs_close
+}
+
+# ─── Layer C1mc — the pico C ABI's sessions under the model checker ─────────
+#
+# docs/design/flake-zero.md. The read tasks of the pico C ABI's sessions are threads, so what a
+# callback that re-enters its session, a release that waits on a running callback, a close and a
+# get's deadline do depends on the order those threads run in. `tests/model_sessions.rs` runs each
+# such scenario under the model checker of wz-host-sync (`model`): one thread at a time on the
+# model's clock, every schedule within a preemption bound and runs drawn by PCT's priorities from a
+# fixed seed, a deadlock a failure rather than a hang. Each verdict is a function of the sources.
+# The reply channel's waits (`src/placed_channel.rs`, its deadline, a put and a close from another
+# thread) and the session's time given to threads at once (`src/last_timestamp.rs`, `src/pubsub.rs`)
+# run under it too, as unit tests of the library behind the same feature.
+#
+# Each leg is a part of its own (`runci_plan.LEG_PARTED`): a test, or the few that take seconds,
+# whose run is a process of its own, so the lane's quarter of an hour is spread over parts. No leg
+# reads what another wrote: each scenario opens its own sessions over its own streams, and the
+# warm-up run a search makes first is made in the process that searches.
+layer_c1mc_model_checked_sessions() {
+    local features="model,app-transport,time-base,session-step,config-drive,advanced,peer,query,queryable,liveliness,placed-channels"
+    _runci_legs_open C1mc "${WZ_C1MC_PART:-}" "${WZ_C1MC_PART_LEGS:-}" || return 1
+    _runci_leg windows -- _runci_guarded_test "C1mc windows" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::the_ --test-threads=1
+    _runci_leg self-undeclare-subscriber -- _runci_guarded_test "C1mc self-undeclare-subscriber" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_subscriber_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule --test-threads=1
+    _runci_leg self-undeclare-queryable -- _runci_guarded_test "C1mc self-undeclare-queryable" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_queryable_callback_that_undeclares_its_own_queryable_returns_in_every_schedule --test-threads=1
+    _runci_leg self-undeclare-liveliness -- _runci_guarded_test "C1mc self-undeclare-liveliness" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_liveliness_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule --test-threads=1
+    _runci_leg self-undeclare-advanced -- _runci_guarded_test "C1mc self-undeclare-advanced" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::an_advanced_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule --test-threads=1
+    _runci_leg matching-reenter -- _runci_guarded_test "C1mc matching-reenter" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_matching_callback_that_reenters_its_session_returns_in_every_schedule --test-threads=1
+    _runci_leg matching-listener-release -- _runci_guarded_test "C1mc matching-listener-release" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::undeclaring_a_matching_listener_waits_for_its_running_callback_and_its_drop --test-threads=1
+    _runci_leg publisher-drop -- _runci_guarded_test "C1mc publisher-drop" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::dropping_a_publisher_waits_for_its_background_listeners_callback_and_its_drop --test-threads=1
+    _runci_leg close-burst -- _runci_guarded_test "C1mc close-burst" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_burst_of_small_puts_before_a_close_is_not_left_in_the_open_frame --test-threads=1
+    _runci_leg get-timeout-listening -- _runci_guarded_test "C1mc get-timeout-listening" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_listening_sessions_get_ends_at_its_timeout_when_its_peer_never_answers --test-threads=1
+    _runci_leg get-timeout-dialling -- _runci_guarded_test "C1mc get-timeout-dialling" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_dialling_sessions_get_ends_at_its_timeout_when_its_peer_never_answers --test-threads=1
+    _runci_leg blocking-past-lease -- _runci_guarded_test "C1mc blocking-past-lease" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read --test-threads=1
+    _runci_leg quick -- _runci_guarded_test "C1mc quick" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::an_idle_close_returns_without_waiting_on_the_clock models::a_get_on_a_time_base_ends_only_when_the_programs_time_passes_its_timeout models::a_callback_that_blocks_briefly_keeps_the_session_and_its_delivery models::a_session_opened_without_its_read_task_is_stepped_by_the_program --test-threads=1
+    _runci_leg channel-waits -- _runci_guarded_test "C1mc channel-waits" \
+        cargo test -p wz-capi-pico --features "$features" --lib -- placed_channel::tests::replies::a_receive_waits_until_its_deadline placed_channel::tests::replies::a_waiting_receive_takes_what_another_thread_puts placed_channel::tests::replies::a_receive_with_no_deadline_wakes_at_the_close --exact --test-threads=1
+    _runci_leg session-time -- _runci_guarded_test "C1mc session-time" \
+        cargo test -p wz-capi-pico --features "$features,advanced-node-clock" --lib -- last_timestamp::tests::threads_reading_one_instant_together_are_given_distinct_increasing_times pubsub::one_session_time_tests::programs_and_publishers_on_threads_are_given_distinct_increasing_times --exact --test-threads=1
     _runci_legs_close
 }
 
@@ -8978,7 +9042,9 @@ layer_c1ay_cargo_test_router_hat() {
     _c1ay_cargo() {
         (cd crates && cargo "$@")
     }
-    _runci_legs_open C1ay || return 1
+    # Each leg is a part of its own (`runci_plan.LEG_PARTED`): a part runs its leg alone and its
+    # key reads the crate that leg tests, so a change reruns only the legs that build it.
+    _runci_legs_open C1ay "${WZ_C1AY_PART:-}" "${WZ_C1AY_PART_LEGS:-}" || return 1
     # R2880 — SEVEN arms move -1 and the mcast-faces arm stays at 175: step 6
     # replaced three UNGATED master-election query tests with three UNGATED
     # inter-region-filter witnesses, and the election's removal gated
@@ -15831,7 +15897,7 @@ layer_c1bz_docs_resolve() {
     # (`lane_digest.py`, `_narrow`), so a landing documents the members its change reaches; the
     # stale-budget half and the other members are the lane run whole, which the night shards.
     if [[ -n "${WZ_C1BZ_PART:-}" ]]; then
-        if [[ "$WZ_C1BZ_PART" == *+* || -n "${WZ_C1BZ_ONLY:-}" || "${WZ_C1BZ_SHARDS:-1}" != 1 ]]; then
+        if [[ "$WZ_C1BZ_PART" == *.* || -n "${WZ_C1BZ_ONLY:-}" || "${WZ_C1BZ_SHARDS:-1}" != 1 ]]; then
             echo "  C1bz FAIL: WZ_C1BZ_PART=$WZ_C1BZ_PART is no <crate>, or comes with a shard" \
                 "or WZ_C1BZ_ONLY" >&2
             return 1
@@ -16439,19 +16505,19 @@ layer_c1bzr_reduced_docs_resolve() {
     local shards="${WZ_DOCS_SHARDS:-1}" shard="${WZ_DOCS_SHARD:-0}" part="${WZ_C1BZR_PART:-}" out
     local -a only=()
     _c1bz_check_subset || return 1
-    # A part (`runci_plan.py`, `<crate>+<feature>`) documents the crate's configurations that give
+    # A part (`runci_plan.py`, `<crate>.<feature>`) documents the crate's configurations that give
     # the feature up and judges the rising direction. Its key reads the crate's closure and only the
     # sources whose links the feature can break (`lane_digest.py`, `_narrow`), so it runs nothing
     # else: no selftest, no shard and no settle, which the lane run whole does.
     if [[ -n "$part" ]]; then
-        if [[ "$part" != *+* || "$shards" != 1 || -n "${WZ_C1BZ_ONLY:-}" ]]; then
-            echo "  C1bzr FAIL: WZ_C1BZR_PART=$part is no <crate>+<feature>, or comes with a shard" \
+        if [[ "$part" != *.* || "$shards" != 1 || -n "${WZ_C1BZ_ONLY:-}" ]]; then
+            echo "  C1bzr FAIL: WZ_C1BZR_PART=$part is no <crate>.<feature>, or comes with a shard" \
                 "or WZ_C1BZ_ONLY" >&2
             return 1
         fi
         mkdir -p "$WZ_ARTIFACTS/crates/target/c1bzr" || return 1
         python3 scripts/lib/reduced_docs_gate.py measure --out "$WZ_ARTIFACTS/crates/target/c1bzr/part.json" \
-            --only "${part%%+*}" --without "${part#*+}"
+            --only "${part%%.*}" --without "${part#*.}"
         return
     fi
     [[ -n "${WZ_C1BZ_ONLY:-}" ]] && only=(--only "$WZ_C1BZ_ONLY")
@@ -29762,6 +29828,7 @@ run_layer FM layer_fm_formal_models || overall=1
 run_layer C0 layer_c0_test_discipline || overall=1
 run_layer C0det layer_c0det_python_selftest_determinism || overall=1
 run_layer C1det layer_c1det_simulated_world_seeds || overall=1
+run_layer C1mc layer_c1mc_model_checked_sessions || overall=1
 run_layer C0mut layer_c0mut_verdict_legs || overall=1
 run_layer Cmut layer_cmut_code_mutation || overall=1
 run_layer C0i layer_c0i_impact_ref_gate || overall=1

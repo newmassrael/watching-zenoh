@@ -2972,9 +2972,13 @@ class Call(NamedTuple):
     #: value this reader cannot read), and whether the default set too (no `--no-default-features`)
     features: tuple[str, ...] | None = None
     default: bool = True
+    #: the targets it compiles of the packages it names (`lane_graph.Ask.targets`), None for
+    #: every one: those its words name, else its subcommand's own set (`_targets_of`)
+    targets: frozenset[str] | None = None
 
     def ask(self) -> lane_graph.Ask:
-        return lane_graph.Ask(None if self.features is None else frozenset(self.features), self.default)
+        return lane_graph.Ask(None if self.features is None else frozenset(self.features), self.default,
+                              self.targets)
 
 
 _ASSIGN = re.compile(r"^\s*(?:local\s+|export\s+|readonly\s+)?([A-Za-z_]\w*)=([\"']?)([^\"'\s;()`]*)\2\s*$")
@@ -3113,6 +3117,67 @@ def _features_of(args: str, assigned: dict[str, str]) -> tuple[tuple[str, ...] |
     return (None if every else tuple(out)), default
 
 
+#: The targets each subcommand compiles of a package when its call names none
+#: (`lane_graph.TARGET_KINDS`): `cargo test` checks its examples build. A subcommand not here
+#: compiles, or reads, every target.
+_DEFAULT_TARGETS: dict[str, frozenset[str]] = {
+    "test": frozenset({"lib", "bins", "tests", "examples"}),
+    "bench": frozenset({"lib", "bins", "benches"}),
+    "build": frozenset({"lib", "bins"}),
+    "check": frozenset({"lib", "bins"}),
+    "clippy": frozenset({"lib", "bins"}),
+    "doc": frozenset({"lib", "bins"}),
+    "run": frozenset({"lib", "bins"}),
+}
+#: A word that names a kind of target, and the kind; `--doc` runs the library's documentation tests.
+_KIND_FLAGS = {"--lib": "lib", "--bins": "bins", "--tests": "tests", "--examples": "examples",
+               "--benches": "benches", "--doc": "lib"}
+#: A word that names one target, and the table it is a target of.
+_ONE_FLAGS = {"--bin": "bin", "--test": "test", "--example": "example", "--bench": "bench"}
+#: The words whose value is the next word, or follows their `=`, and names no target: a value of
+#: one may be a variable without leaving the targets unread.
+_VALUE_FLAGS = frozenset({"-p", "--package", "--features", "-F", "--manifest-path", "--target", "--target-dir",
+                          "--profile", "--message-format", "-j", "--jobs", "--config", "--color", "-Z",
+                          "--exclude"})
+
+
+def _targets_of(sub: str, args: str) -> frozenset[str] | None:
+    """The targets a cargo call compiles of the packages it names (see `Call`): those its words
+    name, else its subcommand's own set; None for every one (`--all-targets`, a subcommand not
+    in `_DEFAULT_TARGETS`, a name given as a pattern, or a word this reader cannot read, which may
+    name any). Words after `--` are the program's."""
+    words = _shell_words(args)
+    if words is None:
+        return None
+    named: set[str] = set()
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w == "--":
+            break
+        flag, eq, value = w.partition("=")
+        if flag in _VALUE_FLAGS:
+            i += 1 if eq else 2
+            continue
+        if "$" in w or "`" in w or w == "--all-targets":
+            return None
+        if w in _KIND_FLAGS:
+            named.add(_KIND_FLAGS[w])
+        elif flag in _ONE_FLAGS:
+            if not eq:
+                if i + 1 >= len(words):
+                    return None
+                value = words[i + 1]
+                i += 1
+            if not value or value.startswith("-") or any(c in value for c in "$`*?["):
+                return None
+            named.add(f"{_ONE_FLAGS[flag]}:{value}")
+        i += 1
+    if named:
+        return frozenset(named)
+    return _DEFAULT_TARGETS.get(sub)
+
+
 def cargo_calls(text: str) -> list[Call]:
     """Every cargo call of an executed shell text (see `_cargo_calls`)."""
     return list(_cargo_calls(text))
@@ -3198,7 +3263,8 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
             if quoted and not packages and manifest is None:
                 continue
             features, default = _features_of(m.group(2), assigned)
-            out.append(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad, features, default))
+            out.append(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad, features, default,
+                            _targets_of(m.group(1), m.group(2))))
     return tuple(out)
 
 
@@ -3573,9 +3639,9 @@ class _CrateReach(NamedTuple):
 def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> tuple[_CrateReach, str]:
     """The crate's `_CrateReach` and the part's feature, none for a lane of
     `runci_plan.CRATE_PARTED`, whose part is a member alone; DigestError for a part that is no
-    `<crate>+<feature>` (no `<crate>` for such a lane) of one member of `crates/`."""
+    `<crate>.<feature>` (no `<crate>` for such a lane) of one member of `crates/`."""
     by_member = lane in runci_plan.CRATE_PARTED
-    crate, plus, feature = part.partition("+")
+    crate, plus, feature = part.partition(runci_plan.FEATURE_PART_SEP)
     shaped = not plus if by_member else bool(plus and feature)
     tree = ctx.tree
     memo = (tree.commit, lane, canon, crate)
@@ -3583,7 +3649,7 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) 
         return _CRATE_REACH[memo], feature
     found = lane_graph.resolve(ctx.spaces, f"crates:{crate}") if shaped and crate else []
     if len(found) != 1:
-        shape = "<crate>" if by_member else "<crate>+<feature>"
+        shape = "<crate>" if by_member else "<crate>.<feature>"
         raise DigestError(f"lane {lane} at {tree.commit[:12]}: part {part} is no {shape} "
                           f"of one member of crates/")
     root, key = found[0]
@@ -3613,7 +3679,7 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) 
 
 
 def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> Analysis:
-    """The analysis of a part `<crate>+<feature>` of an `INPUT_PARTED` lane: its whole analysis
+    """The analysis of a part `<crate>.<feature>` of an `INPUT_PARTED` lane: its whole analysis
     less what the part does not read. The part builds the crate alone, so of the files of local
     packages it keeps the crate's closure (`lane_graph.inputs`), and of the crate's own sources
     under `src/` those `doc_part_sources.selected` names for the feature, or every one for a
@@ -4720,7 +4786,7 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         built |= paths
         links.update(ws_links)
         lock.update(f"{root}: {e}" for e in entries)
-    dropped, views = lane_graph.test_free(tree, ctx.spaces, builds, built)
+    dropped, views = lane_graph.test_free(tree, ctx.spaces, builds, built, r.asks)
     # A file the lane names itself is read whole, whatever else builds it.
     views = {p: v for p, v in views.items() if p not in files}
     files |= built - dropped
@@ -5499,7 +5565,7 @@ def _build_inputs(ctx: Ctx, call: Call) -> tuple[list[str], dict]:
         built |= paths
         links.update(space_links)
         lock.update(f"{space}: {e}" for e in entries)
-    dropped, views = lane_graph.test_free(tree, ctx.spaces, builds, built)
+    dropped, views = lane_graph.test_free(tree, ctx.spaces, builds, built, asks)
     files = built - dropped
     named, named_links = lane_graph.named_reach(tree, ctx.spaces, files, views)
     links.update(named_links)
@@ -6940,11 +7006,61 @@ def selftest() -> int:
         except DigestError:
             refused = True
         expect("a part the ledger does not have has no digest", refused)
+    # Red if a part of a test lane parted by its leg ledger reads the crate another leg tests (every
+    # test of the lane would rerun on a change only one leg can see), or stops reading its own. The
+    # fixture's lane C becomes C1ay, a test lane `runci_plan.LEG_PARTED` names, with a leg that
+    # tests each of two crates neither of which depends on the other.
+    test_runci = _RUNCI_FIXTURE.replace(
+        'layer_c_app() {\n    _fixture_helper\n    (cd crates && cargo test -p app) || return 1\n',
+        'layer_c_app() {\n    _runci_legs_open C1ay "${WZ_C1AY_PART:-}" "${WZ_C1AY_PART_LEGS:-}" || return 1\n'
+        '    _runci_leg leaf -- cargo test -p leaf --lib g\n'
+        '    _runci_leg support -- \\\n        cargo test -p support --lib h\n'
+        '    _runci_legs_close\n').replace("run_layer C layer_c_app", "run_layer C1ay layer_c_app")
+    test_files = {**FIXTURE, RUNCI: test_runci,
+                  lane_decl.DECL_PATH: _DECL_FIXTURE.replace('id = "C"', 'id = "C1ay"'),
+                  WORKFLOWS[0]: _CI_FIXTURE.replace("--layer C\n", "--layer C1ay\n")}
+    expect("the test ledger fixture renames lane C and parts it by its legs",
+           "run_layer C1ay layer_c_app" in test_runci and "_runci_leg support" in test_runci
+           and "--layer C1ay\n" in test_files[WORKFLOWS[0]] and "C1ay" in runci_plan.LEG_PARTED)
+    with Fixture() as fx3:
+        base = fx3.commit(test_files, lane_graph.FIXTURE_LINKS)
+        leaf = fx3.commit({"crates/leaf/src/lib.rs": "pub fn g() { 1; }\n"}, None)
+        support = fx3.commit({"crates/support/src/lib.rs": "pub fn h() { 2; }\n"}, None)
+
+        def dt(rev: str, lane: str) -> str:
+            return digest(fx3.root, rev, lane, env_reader=reader)
+
+        got = [dt(base, "C1ay:leaf") != dt(leaf, "C1ay:leaf"), dt(leaf, "C1ay:leaf") == dt(support, "C1ay:leaf"),
+               dt(base, "C1ay:support") == dt(leaf, "C1ay:support"),
+               dt(leaf, "C1ay:support") != dt(support, "C1ay:support"),
+               dt(leaf, "C1ay") != dt(support, "C1ay")]
+        expect("a test leg's part keys its own crate and no other leg's", all(got), got)
+        # Red if a leg that names its library alone is keyed by its package's tests too.
+        tests_only = fx3.commit({"crates/leaf/tests/t.rs": "#[test]\nfn t() {}\n"}, None)
+        expect("a leg of the library alone is not moved by its package's tests",
+               dt(support, "C1ay:leaf") == dt(tests_only, "C1ay:leaf"))
+    # Red if a call's targets are read as fewer than it compiles: a word that may expand to any
+    # (`--all-targets`) must leave them unread, a value of a flag that names none must not.
+    for sub, words, want in [
+            ("test", "-p x --lib --quiet", {"lib"}),
+            ("test", "-p x --test it name -- --exact --lib", {"test:it"}),
+            ("test", '-p x --features "$F" --manifest-path=$M --lib', {"lib"}),
+            ("test", '-p x "${ARGS[@]}"', None),
+            ("test", "-p x --test 'a*'", None),
+            ("test", "--test=it --example ex", {"test:it", "example:ex"}),
+            ("test", "-p x name", {"lib", "bins", "tests", "examples"}),
+            ("clippy", "-p x --all-targets -- -D warnings", None),
+            ("clippy", "-p x -- -D warnings", {"lib", "bins"}),
+            ("clippy", "-p x --tests", {"tests"}),
+            ("fmt", "--all", None)]:
+        got_targets = _targets_of(sub, words)
+        expect(f"cargo {sub} {words} compiles {want}",
+               got_targets == (None if want is None else frozenset(want)), got_targets)
     # Red if a part of a lane parted by what it reads (`runci_plan.INPUT_PARTED`) reads a source of
     # its crate that no link the feature can break is in (every part would rerun on any change of
     # the crate), or stops reading one that is: a source that takes a link to an item the feature
     # gates, or a package outside the crate's closure. The fixture's lane W, which builds the whole
-    # workspace, becomes C1bzr; its part `core+f` reads `a.rs`, which gates an item on `f`.
+    # workspace, becomes C1bzr; its part `core.f` reads `a.rs`, which gates an item on `f`.
     parted_files = {**FIXTURE,
                     RUNCI: _RUNCI_FIXTURE.replace("run_layer W layer_w_workspace", "run_layer C1bzr layer_w_workspace"),
                     lane_decl.DECL_PATH: _DECL_FIXTURE.replace('id = "W"', 'id = "C1bzr"'),
@@ -6966,23 +7082,23 @@ def selftest() -> int:
 
         got = {
             "a source with no link the feature can break moves the lane and not the part":
-                dp(start, "C1bzr") != dp(plain_b, "C1bzr") and dp(start, "C1bzr:core+f") == dp(plain_b, "C1bzr:core+f"),
+                dp(start, "C1bzr") != dp(plain_b, "C1bzr") and dp(start, "C1bzr:core.f") == dp(plain_b, "C1bzr:core.f"),
             "a link added to an item the feature gates moves the part":
-                dp(plain_b, "C1bzr:core+f") != dp(linking_b, "C1bzr:core+f"),
+                dp(plain_b, "C1bzr:core.f") != dp(linking_b, "C1bzr:core.f"),
             "a package outside the crate's closure moves no part of the crate":
-                dp(linking_b, "C1bzr:core+f") == dp(app, "C1bzr:core+f"),
-            "the source that gates the item moves the part": dp(app, "C1bzr:core+f") != dp(gating, "C1bzr:core+f"),
-            "another feature's part does not read that source": dp(app, "C1bzr:core+g") == dp(gating, "C1bzr:core+g"),
+                dp(linking_b, "C1bzr:core.f") == dp(app, "C1bzr:core.f"),
+            "the source that gates the item moves the part": dp(app, "C1bzr:core.f") != dp(gating, "C1bzr:core.f"),
+            "another feature's part does not read that source": dp(app, "C1bzr:core.g") == dp(gating, "C1bzr:core.g"),
         }
         expect("a part reads what its feature can break and nothing else", all(got.values()),
                [name for name, held in got.items() if not held])
-        for bad in ("core", "nope+f"):
+        for bad in ("core", "nope.f"):
             try:
                 dp(start, f"C1bzr:{bad}")
                 refused = False
             except DigestError:
                 refused = True
-            expect(f"a part that is no <crate>+<feature> of a member has no digest ({bad})", refused)
+            expect(f"a part that is no <crate>.<feature> of a member has no digest ({bad})", refused)
     # Red if a part of a lane parted by member (`runci_plan.CRATE_PARTED`) stops reading a source of
     # its crate (a link written there would land unjudged), or reads a package outside the crate's
     # closure (every member would run on any change). The fixture's lane W becomes C1bz.
@@ -7009,7 +7125,7 @@ def selftest() -> int:
         }
         expect("a member's part reads its crate's closure and nothing else", all(got.values()),
                [name for name, held in got.items() if not held])
-        for bad in ("core+f", "nope"):
+        for bad in ("core.f", "nope"):
             try:
                 dm(start, f"C1bz:{bad}")
                 refused = False

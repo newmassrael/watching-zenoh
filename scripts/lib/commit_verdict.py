@@ -358,17 +358,41 @@ def observe(read: RunRead, differs: Callable[[str], str] | None = None
         add(job_name, str(u.get("job") or ""), step, str(u.get("lane") or ""),
             Seen(str(run.get("created_at") or ""), run_id, attempt, REUSED, _inherited(u, job_name), u.get("digest")))
     if read.head is not None:
-        # A unit's id is the plan's; a run with no plan kept is read by the units its file defines,
-        # each instance by the name the run gives it (a matrix shard's id holds its value).
-        unit_ids = {(u.job_name, u.name): u.id for u in lane_verdicts.units(read.workflow, read.doc)}
-        unit_ids.update({(str(u.get("job_name")), str(u.get("name") or "")): str(u.get("id")) for u in plan_units
-                         if u.get("id")})
-        obs = in_range(obs, ids, unit_ids, read.head, run_id, differs or (lambda _uid: UNREAD), read.role or RANGE)
+        obs = in_range(obs, ids, unit_ids_of(read), read.head, run_id, differs or (lambda _uid: UNREAD),
+                       read.role or RANGE)
     return obs, ids
+
+
+def unit_ids_of(read: RunRead) -> dict[tuple[str, str], str]:
+    """Each unit instance of a run by (the job name the run gives it, the step's name): the plan's
+    id, or for a run with no plan kept, the id of the unit its file defines under that name (a matrix
+    shard's id holds its value)."""
+    plan = read.plan if read.plan and not read.plan.get("failed") else None
+    unit_ids = {(u.job_name, u.name): u.id for u in lane_verdicts.units(read.workflow, read.doc)}
+    unit_ids.update({(str(u.get("job_name")), str(u.get("name") or "")): str(u.get("id"))
+                     for u in (plan or {}).get("units") or [] if u.get("id")})
+    return unit_ids
+
+
+def uid_of(row: Row, ids: dict[Row, tuple[str, str]], unit_ids: dict[tuple[str, str], str]) -> str:
+    """A row's unit id (`unit_ids_of`), else `<job>/<lane>` (`<job>` for a job unit), which a matrix
+    instance never matches, so it is not inherited."""
+    job_id, lane = ids[row]
+    return unit_ids.get((row[1], row[2])) or (f"{job_id}/{lane}" if lane else job_id)
+
+
+def judged_rows(read: RunRead) -> dict[Row, tuple[str, str]]:
+    """The unit instances a run judged (a verdict, or a pass its plan reused), as `observe` reads
+    them at the run's own commit, each with its (job id, lane)."""
+    seen, ids = observe(read._replace(head=None))
+    return {row: ids[row] for row, got in seen.items() if any(s.outcome in JUDGED + (REUSED,) for s in got)}
 
 
 #: How a run judging another commit was found (`neighbour_runs`).
 RANGE, EARLIER = "range", "earlier"
+#: The most runs of a kind read on each side of a commit (`neighbour_runs`): runs whose plans were
+#: not made are read past, to this many.
+NEAR_RUNS = 4
 #: Why a unit a range's run judged is not this commit's: its inputs moved between here and there.
 MOVED = "moved"
 #: Why a run read later for its neighbourhood says nothing of a unit an earlier one gave it.
@@ -389,10 +413,18 @@ def in_range(obs: dict[Row, list[Seen]], ids: dict[Row, tuple[str, str]], unit_i
     for a run with no plan, `<job>/<lane>` (`<job>` for a job unit), which a matrix instance never
     matches, so it is not inherited."""
     out: dict[Row, list[Seen]] = {}
+    uid_of = {row: unit_ids.get((row[1], row[2])) or (f"{ids[row][0]}/{ids[row][1]}" if ids[row][1] else ids[row][0])
+              for row in obs}
+    warm = getattr(differs, "warm", None)
+    if warm is not None:
+        warm([uid_of[row] for row, seen in obs.items() if any(s.outcome in JUDGED + (REUSED,) for s in seen)])
     for row, seen in obs.items():
-        job_id, lane = ids[row]
-        uid = unit_ids.get((row[1], row[2])) or (f"{job_id}/{lane}" if lane else job_id)
-        why = differs(uid)
+        uid = uid_of[row]
+        # A unit the run did not judge has nothing to inherit, and its fingerprint is not read.
+        why = differs(uid) if any(s.outcome in JUDGED + (REUSED,) for s in seen) else MOVED
+        if why == NEARER:
+            # A farther run says nothing of a unit a nearer one answered for.
+            continue
         moved = []
         for s in seen:
             if s.outcome not in JUDGED + (REUSED,):
@@ -422,10 +454,14 @@ def fold(seen: list[Seen]) -> dict:
         return {"verdict": "fail" if top.outcome in RED else "pass", "conclusion": top.outcome, "run": top.run,
                 "attempt": top.attempt, "inherited": top.inherited, "flaky": len(passes) > 1, "why": "",
                 "digest": top.digest}
-    newest = sorted(seen, key=lambda s: (s.when, s.run), reverse=True)
-    why = "in progress" if any(s.outcome == "in progress" for s in seen) else newest[0].outcome
-    return {"verdict": "unjudged", "conclusion": why, "run": newest[0].run, "attempt": newest[0].attempt,
-            "inherited": None, "flaky": False, "why": why, "digest": newest[0].digest}
+    # Of the observations that judged nothing, the one that says most of this commit names why: a run
+    # in progress, then a neighbour's unit whose inputs moved or could not be read, then the newest.
+    def telling(s: Seen) -> tuple:
+        return (s.outcome == "in progress", s.outcome == MOVED or s.outcome.startswith(UNREAD), s.when, s.run)
+    newest = max(seen, key=telling)
+    why = newest.outcome
+    return {"verdict": "unjudged", "conclusion": why, "run": newest.run, "attempt": newest.attempt,
+            "inherited": None, "flaky": False, "why": why, "digest": newest.digest}
 
 
 def table(sha: str, at: str, expected: list[Owed], runs: list[RunRead], prints: Prints | None = None) -> dict:
@@ -434,24 +470,45 @@ def table(sha: str, at: str, expected: list[Owed], runs: list[RunRead], prints: 
     obs: dict[Row, list[Seen]] = {}
     ids: dict[Row, tuple[str, str]] = {}
     given: set[tuple[str, str]] = set()
+    asked: set[tuple[str, str, str]] = set()
     for read in runs:
         differs = None
         if read.head is not None and prints is not None:
-            def differs(uid: str, wf: str = read.workflow, head: str = read.head) -> str:
-                # A unit a nearer run gave its verdict asks no farther one, whose reading costs.
-                if (wf, uid) in given:
+            def nearer(uid: str, wf: str, role: str) -> bool:
+                # A unit a nearer run gave its verdict asks no farther one, and one whose inputs
+                # moved between this commit and the nearer run on a side asks no farther run on
+                # that side, whose commit is farther still: reading a fingerprint is the cost.
+                return (wf, uid) in given or (wf, role, uid) in asked
+
+            def differs(uid: str, wf: str = read.workflow, head: str = read.head, role: str = read.role) -> str:
+                if nearer(uid, wf, role):
                     return NEARER
+                asked.add((wf, role, uid))
                 # One unit's reading failing leaves it unjudged and every other unit as it is: an
                 # old tree is read by this code, which it may refuse.
                 try:
                     here = prints(sha, wf, uid)
                     there = prints(head, wf, uid) if here is not None else None
+                except FingerprintError as err:
+                    return f"{UNREAD}: {err}"
                 except Exception as err:  # noqa: BLE001 -- named in the unit's why
                     return f"{UNREAD}: {type(err).__name__}: {err}"
                 if here is not None and here == there:
                     given.add((wf, uid))
                     return ""
                 return MOVED
+
+            if hasattr(prints, "warm"):
+                # The lanes of every unit this run judged are analysed at once at both commits;
+                # a failure there is left to the unit that asks, which names it.
+                def warm(uids: list[str], wf: str = read.workflow, head: str = read.head, role: str = read.role) -> None:
+                    left = [u for u in uids if not nearer(u, wf, role)]
+                    for commit in (sha, head):
+                        try:
+                            prints.warm(commit, wf, left)
+                        except Exception:  # noqa: BLE001 -- asked again unit by unit
+                            pass
+                differs.warm = warm
         o, i = observe(read, differs)
         for row, seen in o.items():
             obs.setdefault(row, []).extend(seen)
@@ -615,15 +672,45 @@ def _runs_of_kind(fetch: Fetch, repo: str, workflow: str, kind: str, kinds: list
     return out
 
 
+def first_pages(repo: str, sha: str, workflow: str) -> list[str]:
+    """The lists of runs every reading of `sha` asks of `workflow` (`read_runs`, `_runs_of_kind`)."""
+    base = f"repos/{repo}/actions/workflows/{workflow}/runs"
+    return [f"{base}?head_sha={sha}&per_page=100", f"{base}?event=workflow_dispatch&per_page=100&page=1",
+            f"{base}?branch=main&event=push&per_page=100&page=1"]
+
+
+#: How many paths `prefetch` asks at once.
+PREFETCH_WORKERS = 8
+
+
+def prefetch(fetch: Fetch, paths: list[str]) -> None:
+    """Asks `paths` side by side, for a `KeptFetch` to hold: each ask is a process of its own
+    that waits on the network. One that fails is asked again where it is read, and fails there."""
+    import concurrent.futures
+
+    def ask(path: str) -> None:
+        try:
+            fetch(path)
+        except Exception:  # noqa: BLE001 -- asked again where it is read
+            pass
+    with concurrent.futures.ThreadPoolExecutor(max_workers=PREFETCH_WORKERS) as pool:
+        list(pool.map(ask, paths))
+
+
 def neighbour_runs(fetch: Fetch, repo: str, sha: str, workflow: str, kind: str, kinds: list[tuple[str, dict]],
-                   own: list[dict]) -> list[tuple[str, dict]]:
+                   own: list[dict], covers: Callable[[dict], set], planned: Callable[[dict], bool],
+                   owes: set) -> list[tuple[str, dict]]:
     """The runs of `kind` that judged a commit near `sha`, read when no run of that kind at `sha`
     ran: first the run that judged `sha`'s range (the oldest, after `sha` was committed, that ran
     and whose judged commit holds `sha`, as hosted_ranges.py reads a push run's range; one that holds
     it is followed only by ones that do, so it is found by halving), then the newest that ran before.
     Their verdicts are `sha`'s only by fingerprint (`in_range`): the order is which run is asked
-    first, not what makes a verdict this commit's."""
-    if any(kind_of_run(r, kinds) == kind and _ran(fetch, repo, r) for r in own):
+    first, not what makes a verdict this commit's. Each side gives runs nearest first, each one that
+    judged a unit the nearer ones did not (`covers`: a run whose plan was not made judged only the
+    jobs it ran whole, and every lane step skipped), until the units the kind owes (`owes`, by
+    job and lane) are judged, a run whose plan was made (`planned`) is read, or `NEAR_RUNS`. A
+    kind whose own run at `sha` judged no unit is read from its neighbours as one that has none."""
+    if any(kind_of_run(r, kinds) == kind and _ran(fetch, repo, r) and covers(r) for r in own):
         return []
     try:
         since = str(_json(fetch, f"repos/{repo}/commits/{sha}")["commit"]["committer"]["date"])
@@ -641,47 +728,158 @@ def neighbour_runs(fetch: Fetch, repo: str, sha: str, workflow: str, kind: str, 
             hi = mid
         else:
             lo = mid + 1
-    after = next((r for r in later[lo:] if _ran(fetch, repo, r)), None)
-    before = next((r for r in reversed(earlier) if _ran(fetch, repo, r)), None)
-    return [(role, r) for role, r in ((RANGE, after), (EARLIER, before)) if r is not None]
+    # Holding `sha` is monotone over every run, so the halving is over all of them; of those that
+    # hold it, the first that judged a unit is the range's run.
+    def side(candidates: list[dict]) -> list[dict]:
+        out: list[dict] = []
+        covered: set = set()
+        for r in candidates:
+            if len(out) == NEAR_RUNS or owes <= covered:
+                break
+            got = covers(r) if _ran(fetch, repo, r) else set()
+            if got - covered:
+                out.append(r)
+                covered |= got
+                if planned(r):
+                    break
+        return out
+    return [(RANGE, r) for r in side(later[lo:])] + [(EARLIER, r) for r in side(list(reversed(earlier)))]
 
 
-def local_prints(root: Path, show: Show) -> Prints:
+#: Where the fingerprints of each commit's units are kept between runs (`plan_store.py`): one file
+#: per commit and workflow under the version of the code that reads them (`LocalPrints.version`).
+PRINTS_STORE = "commit-verdict/prints"
+#: The key of a kept refusal to read a fingerprint, in place of the fingerprint.
+ERROR = "error"
+
+
+class FingerprintError(Exception):
+    """A unit's fingerprint cannot be read at a commit; its text names the failure as first met."""
+
+
+class LocalPrints:
     """`Prints` read from the clone at `root`, as the plan keys a unit (`lane_verdicts.keyer`):
     the lane digest of the units its step runs, or the tree's for a job unit, with the unit's job
     definition, env, runner label, actions and matrix value. Both commits are trees compared, not
     judged (`lane_digest.lanes`, `judged=False`): each is planned with its own script's parting,
     so a tree whose parting this code would refuse is still read, and a lane parted at one commit
-    and whole at the other has other units there, so another fingerprint."""
-    import hashlib
+    and whole at the other has other units there, so another fingerprint.
 
-    import lane_digest
-    import runci_plan
+    A fingerprint is a function of the commit and of this reading code alone, so each is kept in
+    the plan store and read back by a later reading of the same commit; `warm` analyses the lanes
+    of every unit a run is about to ask of in one plan of the tree, side by side
+    (`lane_digest.analyse_all`), where asking one lane at a time plans the tree for each."""
 
-    # A commit's checkout and units are read once; its lanes only as a unit asks for one, since a
-    # range's run judges the few units of its push jobs and analysing a lane is the cost.
-    memo: dict[tuple[str, str], tuple[object, dict] | None] = {}
-    lanes_at: dict[tuple[str, str], dict[str, dict]] = {}
+    def __init__(self, root: Path, show: Show, store: Path | None | bool = True) -> None:
+        import plan_store
 
-    def read(commit: str, workflow: str) -> tuple[object, dict] | None:
-        if (commit, workflow) not in memo:
-            text = show(commit, f"{WORKFLOW_DIR}/{workflow}")
+        self.root, self.show = root, show
+        self.dir = plan_store.store(PRINTS_STORE, checkout=root) if store is True else (store or None)
+        self.read_at: dict[tuple[str, str], tuple[object, dict] | None] = {}
+        self.lanes_at: dict[tuple[str, str], dict[str, dict]] = {}
+        self.kept: dict[tuple[str, str], dict[str, str | dict | None]] = {}
+        self.new: set[tuple[str, str]] = set()
+        self._version: str | None = None
+
+    def version(self) -> str:
+        """The lane reader's version (`lane_digest._reader_version`) with this file's and
+        lane_verdicts.py's text: what reads a fingerprint."""
+        if self._version is None:
+            import hashlib
+
+            import lane_digest
+
+            mine = hashlib.sha256()
+            mine.update(lane_digest._reader_version().encode())
+            for path in (Path(__file__), Path(lane_verdicts.__file__)):
+                mine.update(path.read_bytes())
+            self._version = mine.hexdigest()
+        return self._version
+
+    def _file(self, commit: str, workflow: str) -> Path | None:
+        if self.dir is None:
+            return None
+        return self.dir / self.version()[:16] / f"{commit}-{workflow}.json"
+
+    def _table(self, commit: str, workflow: str) -> dict[str, str | dict | None]:
+        key = (commit, workflow)
+        if key not in self.kept:
+            self.kept[key] = {}
+            path = self._file(commit, workflow)
+            if path is not None:
+                import plan_store
+
+                try:
+                    doc = json.loads(plan_store.read_text(path))
+                    if isinstance(doc, dict) and all(
+                            v is None or isinstance(v, str) or (isinstance(v, dict) and set(v) == {ERROR})
+                            for v in doc.values()):
+                        self.kept[key] = doc
+                except (OSError, ValueError):
+                    pass
+        return self.kept[key]
+
+    def _read(self, commit: str, workflow: str) -> tuple[object, dict] | None:
+        if (commit, workflow) not in self.read_at:
+            import lane_digest
+
+            text = self.show(commit, f"{WORKFLOW_DIR}/{workflow}")
             if text is None:
-                memo[(commit, workflow)] = None
+                self.read_at[(commit, workflow)] = None
             else:
+                root = self.root
                 co = lane_verdicts.checkout_at(root, commit)._replace(
                     lanes=lambda only, rev=commit: lane_digest.lanes(root, rev, only=only, judged=False))
                 found = lane_verdicts.units(workflow, workflow_doc(text), lane_verdicts.parts_reader(co))
-                memo[(commit, workflow)] = (co, {u.id: u for u in found})
-        return memo[(commit, workflow)]
+                self.read_at[(commit, workflow)] = (co, {u.id: u for u in found})
+        return self.read_at[(commit, workflow)]
 
-    def lanes_of(co, commit: str, lane: str) -> dict[str, dict]:
-        if (commit, lane) not in lanes_at:
-            lanes_at[(commit, lane)] = {x["id"]: x for x in co.lanes({lane})}
-        return lanes_at[(commit, lane)]
+    def warm(self, commit: str, workflow: str, uids: list[str]) -> None:
+        """Analyses at once the lanes of the units of `uids` whose fingerprints are not kept."""
+        self.warm_all(commit, {workflow: uids})
 
-    def prints(commit: str, workflow: str, uid: str) -> str | None:
-        got = read(commit, workflow)
+    def warm_all(self, commit: str, asks: dict[str, list[str]]) -> None:
+        """`warm` over every workflow's units at one commit: the lanes of all of them are planned
+        and analysed in one call, which analyses them side by side once they are many
+        (`lane_digest._make_all`)."""
+        wanted: set[str] = set()
+        co = None
+        for workflow, uids in asks.items():
+            kept = self._table(commit, workflow)
+            got = self._read(commit, workflow) if any(u not in kept for u in uids) else None
+            if got is None:
+                continue
+            co, by_id = got
+            wanted |= {by_id[u].lane for u in uids if u not in kept and u in by_id and by_id[u].lane
+                       and not by_id[u].unkeyed and (commit, by_id[u].lane) not in self.lanes_at}
+        if wanted and co is not None:
+            found = co.lanes(wanted)
+            for lane in wanted:
+                self.lanes_at[(commit, lane)] = {x["id"]: x for x in found if x["lane"] == lane}
+
+    def __call__(self, commit: str, workflow: str, uid: str) -> str | None:
+        import lane_digest
+
+        kept = self._table(commit, workflow)
+        if uid not in kept:
+            try:
+                kept[uid] = self._make(commit, workflow, uid)
+            except lane_digest.DigestError as err:
+                # The planner's refusal of a tree is a function of the tree and this code, as a
+                # fingerprint is, and is kept as one; any other failure is asked again.
+                kept[uid] = {ERROR: f"{type(err).__name__}: {err}"}
+            self.new.add((commit, workflow))
+        got = kept[uid]
+        if isinstance(got, dict):
+            raise FingerprintError(str(got.get(ERROR)))
+        return got
+
+    def _make(self, commit: str, workflow: str, uid: str) -> str | None:
+        import hashlib
+
+        import runci_plan
+
+        got = self._read(commit, workflow)
         if got is None:
             return None
         co, by_id = got
@@ -689,7 +887,9 @@ def local_prints(root: Path, show: Show) -> Prints:
         if unit is None or unit.unkeyed:
             return None
         if unit.lane:
-            lanes = lanes_of(co, commit, unit.lane)
+            if (commit, unit.lane) not in self.lanes_at:
+                self.lanes_at[(commit, unit.lane)] = {x["id"]: x for x in co.lanes({unit.lane})}
+            lanes = self.lanes_at[(commit, unit.lane)]
             ran = lane_verdicts.units_of(unit, lanes, runci_plan.PARTED_LANES)
             if not ran or any(lanes[u].get("opaque") or lanes[u].get("class") == "S" for u in ran):
                 return None
@@ -702,7 +902,108 @@ def local_prints(root: Path, show: Show) -> Prints:
         doc = {"digest": digest, "job_def": unit.job_def, "env": unit.env, "runs_on": unit.runs_on,
                "uses": list(unit.uses), "matrix": [list(p) for p in unit.matrix]}
         return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()
-    return prints
+
+    def keep(self) -> None:
+        """Keeps the fingerprints made in this process, and the lane digests made for them
+        (`lane_digest.keep_stores`). A store that cannot be written keeps nothing; nothing reads
+        a fingerprint but this class, which then makes it again."""
+        import lane_digest
+        import plan_store
+
+        new, self.new = self.new, set()
+        for key in sorted(new):
+            path = self._file(*key)
+            if path is None:
+                continue
+            try:
+                plan_store.write_text(path, json.dumps(self.kept[key], sort_keys=True))
+            except OSError:
+                pass
+        if self.dir is not None:
+            lane_digest.keep_stores()
+
+
+def local_prints(root: Path, show: Show) -> LocalPrints:
+    """The fingerprints of the clone at `root` (`LocalPrints`), kept in the plan store."""
+    return LocalPrints(root, show)
+
+
+#: Where the answers of GitHub that never change are kept between readings (`plan_store.py`).
+API_STORE = "commit-verdict/api"
+#: The paths whose answer never changes: a commit, a comparison of two commits, an artifact's bytes.
+IMMUTABLE = re.compile(r"^repos/[^/]+/[^/]+/(?:commits/[0-9a-f]{40}|compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}"
+                       r"|actions/artifacts/\d+/zip)$")
+#: The paths of what one run's latest attempt says, which stop changing once the run completed.
+RUN_PATH = re.compile(r"^repos/[^/]+/[^/]+/actions/runs/(\d+)/(?:jobs|artifacts)\?")
+
+
+class KeptFetch:
+    """A `Fetch` that asks GitHub each path once in a reading, and keeps between readings the
+    answers that never change (`IMMUTABLE`), and what a completed run's attempt says of its jobs
+    and artifacts, keyed by its attempt and its last update, which a re-run moves. A run is known
+    completed from a list of runs this reading asked (`workflow_runs`). `dir` None keeps nothing
+    between readings."""
+
+    def __init__(self, fetch: Fetch, dir: Path | None) -> None:
+        self.fetch, self.dir = fetch, dir
+        self.memo: dict[str, bytes] = {}
+        self.finished: dict[int, str] = {}
+
+    def _key(self, path: str) -> str | None:
+        if IMMUTABLE.match(path):
+            return path
+        m = RUN_PATH.match(path)
+        if m and int(m.group(1)) in self.finished:
+            return f"{path}#{self.finished[int(m.group(1))]}"
+        return None
+
+    def _file(self, key: str) -> Path | None:
+        if self.dir is None:
+            return None
+        import hashlib
+
+        name = hashlib.sha256(key.encode()).hexdigest()
+        return self.dir / name[:2] / name
+
+    def __call__(self, path: str) -> bytes:
+        if path in self.memo:
+            return self.memo[path]
+        key = self._key(path)
+        kept = self._file(key) if key is not None else None
+        got: bytes | None = None
+        if kept is not None:
+            import base64
+
+            import plan_store
+
+            try:
+                got = base64.b64decode(plan_store.read_text(kept))
+            except (OSError, ValueError):
+                got = None
+        if got is None:
+            got = self.fetch(path)
+            if kept is not None:
+                import base64
+
+                import plan_store
+
+                try:
+                    plan_store.write_text(kept, base64.b64encode(got).decode())
+                except OSError:
+                    pass
+        self.memo[path] = got
+        if "/runs?" in path:
+            self._learn(got)
+        return got
+
+    def _learn(self, got: bytes) -> None:
+        try:
+            runs = json.loads(got).get("workflow_runs") or []
+        except (ValueError, AttributeError):
+            return
+        for run in runs:
+            if isinstance(run, dict) and run.get("status") == "completed" and "id" in run:
+                self.finished[int(run["id"])] = f"{run.get('run_attempt') or 1}-{run.get('updated_at') or ''}"
 
 
 def read_jobs(fetch: Fetch, repo: str, run_id: int) -> list[dict]:
@@ -745,9 +1046,22 @@ def git_show(root: Path) -> Show:
 
 
 def workflow_doc(text: str | None) -> dict:
-    import yaml
+    """A workflow file read as YAML: one parse per text in a process (the same file stands at many
+    commits), with libyaml's scanner where PyYAML has it, whose safe loader builds the same values
+    as the pure one, at a tenth of its time."""
+    if not text:
+        return {}
+    import copy
 
-    return (yaml.safe_load(text) or {}) if text else {}
+    if text not in _DOCS:
+        import yaml
+
+        _DOCS[text] = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
+    return copy.deepcopy(_DOCS[text])
+
+
+#: The workflow files this process read (`workflow_doc`), by text.
+_DOCS: dict[str, dict] = {}
 
 
 def _contents(fetch: Fetch, repo: str, path: str, ref: str) -> str | None:
@@ -760,21 +1074,55 @@ def _contents(fetch: Fetch, repo: str, path: str, ref: str) -> str | None:
         return None
 
 
+def warm_neighbours(prints: Prints, sha: str, runs: list[RunRead]) -> None:
+    """Analyses at `sha`, before `table` asks a fingerprint, the lanes of every unit a neighbour's
+    run judged, in one plan of the tree (`LocalPrints.warm_all`), and makes their fingerprints
+    there, which every neighbour compares with; each neighbour's own commit is warmed by `in_range`
+    for the units it is asked. A failure is left to the unit that asks, which names it."""
+    warm_all = getattr(prints, "warm_all", None)
+    if warm_all is None:
+        return
+    asks: dict[str, set[str]] = {}
+    for read in runs:
+        if read.head is not None:
+            unit_ids = unit_ids_of(read)
+            rows = judged_rows(read)
+            asks.setdefault(read.workflow, set()).update(uid_of(row, rows, unit_ids) for row in rows)
+    try:
+        warm_all(sha, {wf: sorted(uids) for wf, uids in asks.items()})
+    except Exception:  # noqa: BLE001 -- asked again unit by unit, which names it
+        return
+    for wf, uids in asks.items():
+        for uid in sorted(uids):
+            try:
+                prints(sha, wf, uid)
+            except Exception:  # noqa: BLE001 -- kept or asked again where it is read
+                pass
+
+
 def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workflows: list[str] | None = None,
-                root: Path = ROOT, show: Show | None = None, prints: Prints | None = None) -> dict:
+                root: Path = ROOT, show: Show | None = None, prints: Prints | None = None,
+                kept: Path | None | bool = True) -> dict:
     """The answer of `--sha` (module docstring). Refusal when `at` defines none of the workflows;
-    Unreadable when the runs cannot be read."""
+    Unreadable when the runs cannot be read. `kept` is where the answers that never change are
+    kept (`KeptFetch`): the plan store's by default, None for nowhere."""
+    import plan_store
+
+    fetch = KeptFetch(fetch, plan_store.store(API_STORE, checkout=root) if kept is True else (kept or None))
     at = at or sha
     show = show or git_show(root)
     prints = prints or local_prints(root, show)
+    names = list(workflows or lane_verdicts.WORKFLOWS)
+    prefetch(fetch, [p for wf in names if show(at, f"{WORKFLOW_DIR}/{wf}") is not None for p in first_pages(repo, sha, wf)]
+             + [f"repos/{repo}/commits/{sha}"])
     # The runs a commit owes are its own definition's: a commit before the table owes its push runs.
     nights = show(at, NIGHTS)
     dispatched = kinds_of(nights) if nights is not None else {}
-    names = list(workflows or lane_verdicts.WORKFLOWS)
     expected: list[Owed] = []
     defined = 0
     runs: list[RunRead] = []
     docs: dict[tuple[str, str], dict] = {}
+    reads: dict[tuple[str, int], RunRead] = {}
     for wf in names:
         path = f"{WORKFLOW_DIR}/{wf}"
         text = show(at, path)
@@ -785,28 +1133,53 @@ def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workfl
         kinds = contexts_of(wf, doc, dispatched)
         expected += owed(wf, doc, kinds)
         own = read_runs(fetch, repo, sha, wf)
-        # The kinds no run of which ran at `sha` are read from the runs of that kind nearest it.
+
+        def read_of(run: dict, kind: str, wf: str = wf, path: str = path, doc: dict = doc) -> RunRead:
+            run_id = int(run["id"])
+            if (wf, run_id) not in reads:
+                head = str(run.get("head_sha") or sha)
+                if (head, wf) not in docs:
+                    ran = show(head, path)
+                    if ran is None:
+                        ran = _contents(fetch, repo, path, head)
+                    docs[(head, wf)] = workflow_doc(ran) if ran is not None else doc
+                reads[(wf, run_id)] = RunRead(run, wf, kind, read_jobs(fetch, repo, run_id),
+                                              read_plan(fetch, repo, run_id), docs[(head, wf)])
+            return reads[(wf, run_id)]
+
+        def covers(run: dict, kind: str) -> set[tuple[str, str]]:
+            # The units a run judged, by (job, lane): a run whose plan was not made can end its jobs
+            # well with every lane step skipped, and judge only the jobs it ran whole.
+            return set(judged_rows(read_of(run, kind)).values())
+
+        def planned(run: dict, kind: str) -> bool:
+            plan = read_of(run, kind).plan
+            return bool(plan) and not plan.get("failed")
+
+        # The kinds no run of which judged `sha` are read from the runs of that kind nearest it.
+        wanted = owed(wf, doc, kinds)
         near: dict[int, tuple[str, dict]] = {}
         for kind, _ in kinds:
-            for role, got in neighbour_runs(fetch, repo, sha, wf, kind, kinds, own):
+            mine = [r for r in own if kind_of_run(r, kinds) == kind]
+            owes = {(o.job_id, o.lane) for o in wanted if kind in o.kinds}
+            for role, got in neighbour_runs(fetch, repo, sha, wf, kind, kinds, mine,
+                                            lambda r, k=kind: covers(r, k), lambda r, k=kind: planned(r, k), owes):
                 near.setdefault(int(got["id"]), (role, got))
         for run in own + [r for _, r in near.values()]:
             kind = kind_of_run(run, kinds)
             if kind is None:
                 continue
-            head = str(run.get("head_sha") or sha)
-            if (head, wf) not in docs:
-                ran = show(head, path)
-                if ran is None:
-                    ran = _contents(fetch, repo, path, head)
-                docs[(head, wf)] = workflow_doc(ran) if ran is not None else doc
             run_id = int(run["id"])
-            runs.append(RunRead(run, wf, kind, read_jobs(fetch, repo, run_id), read_plan(fetch, repo, run_id),
-                                docs[(head, wf)], judged_commit(run) if run_id in near else None,
-                                near[run_id][0] if run_id in near else ""))
+            read = read_of(run, kind)
+            runs.append(read._replace(head=judged_commit(run), role=near[run_id][0]) if run_id in near else read)
     if not defined:
         raise Refusal(f"{at} defines none of the workflows {', '.join(names)}")
-    return {**table(sha, at, expected, runs, prints), "culprit_of": culprits_of(read_statuses(fetch, repo, sha))}
+    warm_neighbours(prints, sha, runs)
+    try:
+        return {**table(sha, at, expected, runs, prints), "culprit_of": culprits_of(read_statuses(fetch, repo, sha))}
+    finally:
+        if hasattr(prints, "keep"):
+            prints.keep()
 
 
 #: The context of the commit status the change runs' bisection sets on the first red commit of a
@@ -831,6 +1204,21 @@ def culprits_of(statuses: list[dict]) -> list[dict]:
         out[m.group(0)] = {"unit": m.group("unit"), "title": m.group("title"), "state": status.get("state"),
                            "description": status.get("description"), "created_at": status.get("created_at")}
     return sorted((v for v in out.values() if v["state"] == "failure"), key=lambda v: (v["unit"], v["title"]))
+
+
+
+def read_from(root: Path) -> None:
+    """Points the stores of this process at the clone read (`plan_store.ENV`), unless the caller
+    named them: the code may run from a copy outside any clone (`--root`), and every sibling
+    module keeps its records in the store of the clone whose trees it reads."""
+    import os
+
+    import plan_store
+
+    if not os.environ.get(plan_store.ENV):
+        common = plan_store.common_dir(root)
+        if common is not None:
+            os.environ[plan_store.ENV] = str(common / plan_store.SHARED)
 
 
 def origin_repo(root: Path) -> str:
@@ -862,6 +1250,11 @@ def selftest() -> int:
         if not ok:
             failures.append(f"{name}: {detail}")
 
+    # The readings of a fixture keep nothing in the plan store.
+    import functools
+    import tempfile
+
+    read_unkept = functools.partial(read_commit, kept=None)
     sha = "a" * 40
     other = "b" * 40
     nights = json.dumps({"nights": [{"workflow": "ci.yml", "inputs": {"night": "true"}, "title": "CI night",
@@ -1014,7 +1407,7 @@ def selftest() -> int:
 
     files = {(sha, ".github/workflows/ci.yml"): json.dumps(doc), (other, ".github/workflows/ci.yml"): json.dumps(doc),
              (sha, "scripts/lib/nights.json"): nights}
-    answer = read_commit(fetch, "o/r", sha, workflows=["ci.yml"], show=lambda rev, p: files.get((rev, p)))
+    answer = read_unkept(fetch, "o/r", sha, workflows=["ci.yml"], show=lambda rev, p: files.get((rev, p)))
     expect("the runs of a commit: its head's, and a dispatch named for it, not one named for another",
            [r["id"] for r in answer["runs"]] == [101, 100], answer["runs"])
     # Red if a culprit status is missed, read from an older status of its context, or another
@@ -1025,14 +1418,14 @@ def selftest() -> int:
     expect("a whole read gives the units their verdicts",
            {(u["job"], u["step"]): u["verdict"] for u in answer["units"]}.get(("test", "Layer C1")) == "pass", answer)
     try:
-        read_commit(fetch, "o/r", sha, workflows=["ci.yml"], show=lambda rev, p: None)
+        read_unkept(fetch, "o/r", sha, workflows=["ci.yml"], show=lambda rev, p: None)
         expect("a commit that defines no workflow is refused", False, "answered")
     except Refusal:
         expect("a commit that defines no workflow is refused", True)
 
     # A commit whose own push run was replaced while it waited: the push run that judged it inside its
     # range gives its verdicts, unit by unit, where the unit's inputs are the same here and there.
-    replaced, between, head = "c" * 40, "e" * 40, "d" * 40
+    replaced, between, head, unmade = "c" * 40, "e" * 40, "d" * 40, "1" * 40
     cancelled = {**run(300, "push", "s", head=replaced), "conclusion": "cancelled"}
     pages.update({
         f"repos/o/r/actions/workflows/ci.yml/runs?head_sha={replaced}&per_page=100": {"workflow_runs": [cancelled]},
@@ -1043,10 +1436,17 @@ def selftest() -> int:
         "repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100&page=1": {"workflow_runs": [
             {**run(302, "push", "t", created="2026-12-10T02:00:00Z", head=head)},
             {**run(301, "push", "u", created="2026-12-10T01:00:00Z", head=between), "conclusion": "cancelled"},
+            {**run(3015, "push", "w", created="2026-12-10T01:30:00Z", head=unmade)},
             {**run(299, "push", "v", created="2026-12-09T23:00:00Z", head=other)}]},
         "repos/o/r/actions/runs/301/jobs?per_page=1": {"total_count": 0, "jobs": []},
         f"repos/o/r/compare/{replaced}...{between}": {"status": "ahead"},
         f"repos/o/r/compare/{replaced}...{head}": {"status": "ahead"},
+        f"repos/o/r/compare/{replaced}...{unmade}": {"status": "ahead"},
+        "repos/o/r/actions/runs/3015/jobs?per_page=100&page=1": {"total_count": 3, "jobs": [
+            job("plan", "failure", [("plan", "failure")]),
+            job("test", "success", [("Layer C1", "skipped"), ("Layer L", "skipped")]),
+            job("windows dll", "success", [("build", "success")])]},
+        "repos/o/r/actions/runs/3015/artifacts?name=lane-plan": {"artifacts": []},
         "repos/o/r/actions/runs/302/jobs?per_page=100&page=1": {"total_count": 1, "jobs": [
             job("test", "failure", [("Layer C1", "success"), ("Layer L", "failure")])]},
         "repos/o/r/actions/runs/302/artifacts?name=lane-plan": {"artifacts": []},
@@ -1059,9 +1459,9 @@ def selftest() -> int:
                   (replaced, "scripts/lib/nights.json"): nights})
 
     def prints(commit: str, workflow: str, uid: str) -> str | None:
-        return {"test/C1": "same", "test/L": "here" if commit == replaced else "there"}.get(uid)
+        return {"test/C1": "same", "win": "w", "test/L": "here" if commit == replaced else "there"}.get(uid)
 
-    ranged = read_commit(fetch, "o/r", replaced, workflows=["ci.yml"], show=lambda rev, p: files.get((rev, p)),
+    ranged = read_unkept(fetch, "o/r", replaced, workflows=["ci.yml"], show=lambda rev, p: files.get((rev, p)),
                          prints=prints)
     by_r = {(u["job"], u["step"]): u for u in ranged["units"]}
     # Red if a replaced commit reads its own run's missing jobs as its verdict, inherits from a run
@@ -1078,7 +1478,7 @@ def selftest() -> int:
             raise ValueError("the planner refuses the tree")
         return prints(commit, workflow, uid)
 
-    isolated = read_commit(fetch, "o/r", replaced, workflows=["ci.yml"], show=lambda rev, p: files.get((rev, p)),
+    isolated = read_unkept(fetch, "o/r", replaced, workflows=["ci.yml"], show=lambda rev, p: files.get((rev, p)),
                            prints=refusing)
     by_i = {(u["job"], u["step"]): u for u in isolated["units"]}
     # Red if a fingerprint that cannot be read is let through (raised out of read_commit, or read as
@@ -1090,8 +1490,101 @@ def selftest() -> int:
     expect("and every other unit keeps its inheritance",
            by_i[("test", "Layer C1")]["verdict"] == "pass"
            and (by_i[("test", "Layer C1")]["inherited"] or {}).get("range_run") == 302, by_i.get(("test", "Layer C1")))
-    expect("the range run is read as one, after the first run that holds the commit and ran",
-           [(r["id"], r["range"]) for r in ranged["runs"]] == [(300, False), (302, True), (299, True)], ranged["runs"])
+    # GitHub's answers: each path asked once in a reading; one that never changes, and a completed
+    # run attempt's jobs, kept between readings; a run not known completed, or re-run, asked again.
+    asked: list[str] = []
+    answers = {"repos/o/r/commits/" + sha: b'{"c": 1}',
+               "repos/o/r/actions/workflows/ci.yml/runs?event=push&per_page=100": json.dumps({"workflow_runs": [
+                   {"id": 7, "status": "completed", "run_attempt": 1, "updated_at": "t1"},
+                   {"id": 8, "status": "in_progress", "run_attempt": 1, "updated_at": "t1"}]}).encode(),
+               "repos/o/r/actions/runs/7/jobs?per_page=100&page=1": b'{"jobs": []}',
+               "repos/o/r/actions/runs/8/jobs?per_page=100&page=1": b'{"jobs": []}',
+               "repos/o/r/actions/runs/9/jobs?per_page=100&page=1": b'{"jobs": []}'}
+
+    def counted(path: str) -> bytes:
+        asked.append(path)
+        return answers[path]
+
+    listing = "repos/o/r/actions/workflows/ci.yml/runs?event=push&per_page=100"
+    with tempfile.TemporaryDirectory() as api_dir:
+        one = KeptFetch(counted, Path(api_dir))
+        for p in ("repos/o/r/commits/" + sha, "repos/o/r/commits/" + sha, listing,
+                  "repos/o/r/actions/runs/7/jobs?per_page=100&page=1", "repos/o/r/actions/runs/8/jobs?per_page=100&page=1",
+                  "repos/o/r/actions/runs/9/jobs?per_page=100&page=1"):
+            one(p)
+        first_asks = list(asked)
+        asked.clear()
+        two = KeptFetch(counted, Path(api_dir))
+        two("repos/o/r/commits/" + sha)
+        two(listing)
+        for p in ("repos/o/r/actions/runs/7/jobs?per_page=100&page=1", "repos/o/r/actions/runs/8/jobs?per_page=100&page=1"):
+            two(p)
+        second_asks = list(asked)
+    # Red if a path is asked twice in a reading, an immutable answer or a completed attempt's jobs
+    # is asked again by a later reading, or a run in progress or unknown is read from the store.
+    expect("each path is asked once in a reading", first_asks.count("repos/o/r/commits/" + sha) == 1
+           and len(first_asks) == 5, first_asks)
+    expect("a later reading asks only the list and what may still change",
+           second_asks == [listing, "repos/o/r/actions/runs/8/jobs?per_page=100&page=1"], second_asks)
+
+    # A fingerprint is kept per commit and workflow under the reading code's version, and a second
+    # reading of the commit reads it back instead of analysing its lanes again.
+    class Counted(LocalPrints):
+        made = 0
+
+        def version(self) -> str:
+            return self.tag
+
+        def _make(self, commit: str, workflow: str, uid: str) -> str | None:
+            Counted.made += 1
+            return f"fp-{commit[:1]}-{uid}"
+
+    with tempfile.TemporaryDirectory() as kept_dir:
+        first = Counted(ROOT, lambda rev, p: None, Path(kept_dir))
+        first.tag = "v1"
+        a1 = [first(replaced, "ci.yml", u) for u in ("test/C1", "test/L", "test/C1")]
+        first.keep()
+        second = Counted(ROOT, lambda rev, p: None, Path(kept_dir))
+        second.tag = "v1"
+        a2 = [second(replaced, "ci.yml", u) for u in ("test/C1", "test/L")]
+        made_then = Counted.made
+        other_code = Counted(ROOT, lambda rev, p: None, Path(kept_dir))
+        other_code.tag = "v2"
+        other_code(replaced, "ci.yml", "test/C1")
+    # Red if a fingerprint is made twice in one reading, not read back by the next, or read back by
+    # code of another version.
+    expect("a fingerprint is made once, kept, and read back by a later reading of the same code",
+           a1 == ["fp-c-test/C1", "fp-c-test/L", "fp-c-test/C1"] and a2 == a1[:2] and made_then == 2,
+           (a1, a2, made_then))
+    expect("code of another version makes it again", Counted.made == 3, Counted.made)
+    import os
+
+    import plan_store
+
+    held = os.environ.pop(plan_store.ENV, None)
+    try:
+        with tempfile.TemporaryDirectory() as clone:
+            (Path(clone) / ".git").mkdir()
+            read_from(Path(clone))
+            given = os.environ.get(plan_store.ENV)
+            os.environ[plan_store.ENV] = "/named/by/caller"
+            read_from(Path(clone))
+            named = os.environ.get(plan_store.ENV)
+    finally:
+        os.environ.pop(plan_store.ENV, None)
+        if held is not None:
+            os.environ[plan_store.ENV] = held
+    # Red if code run from a copy keeps its records beside the copy, not in the clone it reads, or
+    # moves a store its caller named.
+    expect("the stores are the clone's read (--root), unless the caller named them",
+           given == str(Path(clone) / ".git" / plan_store.SHARED) and named == "/named/by/caller", (given, named))
+    # Red if a run whose plan was not made is taken for the whole range: it judged the job it ran
+    # whole and skipped every lane step, and the next run that holds the commit judged those.
+    expect("past a run whose plan was not made, the next one on that side is read too",
+           [(r["id"], r["range"]) for r in ranged["runs"]] == [(300, False), (3015, True), (302, True), (299, True)],
+           ranged["runs"])
+    expect("the unmade plan's run gives the job it ran, the next run the lane steps",
+           by_r[("windows dll", "")]["run"] == 3015 and by_r[("test", "Layer C1")]["run"] == 302, by_r)
     expect("a unit the range run gave its verdict asks no earlier run; a moved one asks it, and is moved there too",
            by_r[("test", "Layer C1")]["run"] == 302 and by_r[("test", "Layer L")]["why"] == MOVED, by_r)
 
@@ -1130,7 +1623,7 @@ def selftest() -> int:
         return {"formal-models/FM/0": "s0", "formal-models/FM/2": "s2",
                 "formal-models/FM/1": f"s1-{commit}"}.get(uid)
 
-    fm = read_commit(fetch, "o/r", replaced, workflows=["nightly.yml"], show=lambda rev, p: files.get((rev, p)),
+    fm = read_unkept(fetch, "o/r", replaced, workflows=["nightly.yml"], show=lambda rev, p: files.get((rev, p)),
                      prints=fm_prints)
     by_f = {u["job"]: u for u in fm["units"]}
     # Red if a commit no night ran reads a night-only shard as no run though a night judged the same
@@ -1148,7 +1641,7 @@ def selftest() -> int:
            and by_f["formal (Layer FM, shard 2)"]["inherited"]["range_run"] == 400, by_f.get("formal (Layer FM, shard 2)"))
     pages.pop("repos/o/r/actions/runs/100/jobs?per_page=100&page=1")
     try:
-        read_commit(fetch, "o/r", sha, workflows=["ci.yml"], show=lambda rev, p: files.get((rev, p)))
+        read_unkept(fetch, "o/r", sha, workflows=["ci.yml"], show=lambda rev, p: files.get((rev, p)))
         expect("jobs that cannot be read are unreadable", False, "answered")
     except Unreadable:
         expect("jobs that cannot be read are unreadable", True)
@@ -1195,19 +1688,23 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--repo", metavar="OWNER/NAME")
     ap.add_argument("--workflow", metavar="FILE", action="append")
     ap.add_argument("--lane", metavar="LANE", action="append")
+    ap.add_argument("--root", metavar="DIR", type=Path, default=ROOT,
+                    help="the clone read (default: the one this file is in); this code may run from anywhere")
     try:
         args = ap.parse_args(argv)
     except SystemExit as exit_:
         return USAGE if exit_.code else ANSWERED
     if args.selftest:
         return selftest()
+    root = args.root.resolve()
+    read_from(root)
     if args.check:
-        return check()
+        return check(root)
     try:
-        sha = commit_of(ROOT, args.sha)
-        at = commit_of(ROOT, args.at) if args.at else sha
-        repo = args.repo or origin_repo(ROOT)
-        answer = read_commit(gh_fetch, repo, sha, at, args.workflow)
+        sha = commit_of(root, args.sha)
+        at = commit_of(root, args.at) if args.at else sha
+        repo = args.repo or origin_repo(root)
+        answer = read_commit(gh_fetch, repo, sha, at, args.workflow, root=root)
     except Refusal as err:
         print(f"commit-verdict: {err}", file=sys.stderr)
         return USAGE

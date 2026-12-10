@@ -226,6 +226,8 @@ wz-storage = { path = "../wz-storage", optional = true }
 flate2 = { version = "1.1.5", optional = true, default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
+# The files of the checkout the tests read at run time, each named by its tree path.
+wz-codegen-build = { path = "../wz-codegen-build" }
 # TEST-ONLY: the documents the admin space writes by hand are parsed back as JSON, and their key
 # order compared with what upstream's writer produces. Inert in the production artifact.
 serde_json = "1"

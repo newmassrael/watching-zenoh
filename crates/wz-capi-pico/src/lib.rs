@@ -12,8 +12,7 @@
 //! as EXTERN symbols in `api.c` (not `static inline`), so these `#[no_mangle]`
 //! exports replace them at link time, and idiomatic pico code touches the
 //! owned structs only through those ops. The ABI is VALIDATED end-to-end
-//! wz-to-wz over loopback TCP (`tests/pubsub_roundtrip.rs`,
-//! `tests/listener_multipeer.rs`); interop against a separately-compiled
+//! wz-to-wz over loopback TCP (`tests/it/files/listener_multipeer.rs`); interop against a separately-compiled
 //! zenoh-pico binary is deferred to a cc round-trip test (a follow-up round).
 //!
 //! ## The session model

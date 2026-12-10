@@ -1144,12 +1144,14 @@ pub fn feature_model(text: &str, workspace_text: &str) -> Option<FeatureModel> {
     Some(FeatureModel { features, deps })
 }
 
-/// `Ask`: what a build asks of a package it names: its features (None for every one) and
-/// whether with the default set.
+/// `Ask`: what a build asks of a package it names: its features (None for every one), whether
+/// with the default set, and the targets of the package it compiles ([`TARGET_KINDS`] and
+/// `<table>:<name>`; None for every one).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ask {
     pub features: Option<BTreeSet<String>>,
     pub default: bool,
+    pub targets: Option<BTreeSet<String>>,
 }
 
 /// `EVERY_FEATURE`: what a call this reader does not read the features of asks.
@@ -1157,6 +1159,7 @@ pub fn every_feature() -> Ask {
     Ask {
         features: None,
         default: true,
+        targets: None,
     }
 }
 
@@ -1166,9 +1169,14 @@ pub fn merge_asks(a: &Ask, b: &Ask) -> Ask {
         (Some(x), Some(y)) => Some(x.union(y).cloned().collect()),
         _ => None,
     };
+    let targets = match (&a.targets, &b.targets) {
+        (Some(x), Some(y)) => Some(x.union(y).cloned().collect()),
+        _ => None,
+    };
     Ask {
         features,
         default: a.default || b.default,
+        targets,
     }
 }
 
@@ -1731,6 +1739,15 @@ fn places(
         for s in strings {
             string_places(path, &owner, s, out);
         }
+        // A declared run-time read is written from the tree's root, not from the source.
+        let data = if narrowed {
+            &scan.kept_data
+        } else {
+            &scan.data
+        };
+        for s in data {
+            out.extend(norm(s));
+        }
         if narrowed {
             for name in &scan.mods {
                 out.extend(mod_places(path, name, None));
@@ -1744,17 +1761,183 @@ fn places(
     Ok(())
 }
 
+/// `TARGET_TABLES`: each kind of target a package keeps in a directory of that name, the
+/// manifest's table of one target of the kind and the `[package]` key that turns finding them off.
+pub const TARGET_TABLES: [(&str, &str, &str); 3] = [
+    ("tests", "test", "autotests"),
+    ("examples", "example", "autoexamples"),
+    ("benches", "bench", "autobenches"),
+];
+
+/// `TARGET_KINDS`: every kind a call may name; one target is `<table>:<name>`.
+pub const TARGET_KINDS: [&str; 5] = ["lib", "bins", "tests", "examples", "benches"];
+
+/// Of a manifest, for each kind of [`TARGET_TABLES`]: whether cargo finds targets of the kind
+/// itself, and {name: the `path` given, or none} of each target of the kind it declares.
+pub type KindTargets = BTreeMap<String, (bool, BTreeMap<String, Option<String>>)>;
+
+/// `package_targets`: the targets a manifest declares ([`KindTargets`]), and the `path` of its
+/// `[lib]` and of each `[[bin]]` that gives one.
+pub fn package_targets(text: &str) -> (KindTargets, Vec<String>) {
+    static PATH: OnceLock<Re> = OnceLock::new();
+    static NAME: OnceLock<Re> = OnceLock::new();
+    let path_re = re(&PATH, r#"(?m)^\s*path\s*=\s*"([^"]+)""#, pyre::NONE);
+    let name_re = re(&NAME, r#"(?m)^\s*name\s*=\s*"([^"]+)""#, pyre::NONE);
+    let mut kinds: KindTargets = TARGET_TABLES
+        .iter()
+        .map(|(kind, _, _)| (kind.to_string(), (true, BTreeMap::new())))
+        .collect();
+    let mut shared = vec![];
+    for (header, body) in sections(text) {
+        let path = path_re.search(&body).map(|m| m.g(1).to_string());
+        if header == "package" {
+            for (kind, _, flag) in TARGET_TABLES {
+                let flag_re = Re::new(&format!(r"(?m)^\s*{flag}\s*=\s*(true|false)\b"), pyre::NONE);
+                if let Some(m) = flag_re.search(&body) {
+                    kinds.get_mut(kind).expect("each kind").0 = m.g(1) == "true";
+                }
+            }
+        } else if let Some((kind, _, _)) = TARGET_TABLES
+            .iter()
+            .find(|(_, one, _)| header == format!("[{one}]"))
+        {
+            if let Some(name) = name_re.search(&body) {
+                kinds
+                    .get_mut(*kind)
+                    .expect("each kind")
+                    .1
+                    .insert(name.g(1).to_string(), path);
+            }
+        } else if header == "lib" || header == "[bin]" {
+            shared.extend(path);
+        }
+    }
+    (kinds, shared)
+}
+
+/// `_root_places`: the places a target whose root is `path` (from its package directory `d`) is
+/// made of: the root, and the directory of a root named `main.rs`; none for a path that leaves
+/// the tree.
+fn root_places(d: &str, path: &str) -> Vec<String> {
+    let Some(root) = norm(&join(d, path)) else {
+        return vec![];
+    };
+    if root.rsplit('/').next() == Some("main.rs") {
+        let dir = py::dirname(&root);
+        vec![root, dir]
+    } else {
+        vec![root]
+    }
+}
+
+/// `_kind_targets`: {name: its places} of each target of `kind` of the package in `d`, whose
+/// files are `files`: those cargo finds unless it is told not to, and those the manifest declares.
+fn kind_targets(
+    files: &[&String],
+    d: &str,
+    kind: &str,
+    auto: bool,
+    declared: &BTreeMap<String, Option<String>>,
+) -> BTreeMap<String, Vec<String>> {
+    let base = format!("{}/", join(d, kind));
+    let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for p in files {
+        let Some(rest) = p.strip_prefix(base.as_str()) else {
+            continue;
+        };
+        let parts: Vec<&str> = rest.split('/').collect();
+        if parts.len() == 1 {
+            if let Some(name) = parts[0].strip_suffix(".rs") {
+                found
+                    .entry(name.to_string())
+                    .or_insert_with(|| vec![(*p).clone()]);
+            }
+        } else if parts.len() == 2 && parts[1] == "main.rs" {
+            found.insert(
+                parts[0].to_string(),
+                vec![(*p).clone(), format!("{base}{}", parts[0])],
+            );
+        }
+    }
+    let mut out = if auto { found.clone() } else { BTreeMap::new() };
+    for (name, path) in declared {
+        let places = match path {
+            None => found
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| vec![format!("{base}{name}.rs"), format!("{base}{name}")]),
+            Some(path) => root_places(d, path),
+        };
+        out.insert(name.clone(), places);
+    }
+    out
+}
+
+/// `untargeted`: of `files`, the files of the package in `d`, those below `tests`, `examples` and
+/// `benches` that belong to no target of `targets` ([`Ask::targets`]): a whole directory whose
+/// kind has no target named, else the places of each target of the kind not named. A place that
+/// holds a target named, or the library's or a binary's declared root, is never left out.
+pub fn untargeted(
+    tree: &Corpus,
+    d: &str,
+    files: &[&String],
+    targets: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, Error> {
+    let text = tree.text(&join(d, "Cargo.toml"))?.unwrap_or_default();
+    let (kinds, shared) = package_targets(text);
+    let mut keep: HashSet<String> = shared.iter().flat_map(|p| root_places(d, p)).collect();
+    let mut found: BTreeMap<&str, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+    for (kind, one, _) in TARGET_TABLES {
+        let (auto, declared) = &kinds[kind];
+        let got = kind_targets(files, d, kind, *auto, declared);
+        for (name, places) in &got {
+            if targets.contains(kind) || targets.contains(&format!("{one}:{name}")) {
+                keep.extend(places.iter().cloned());
+            }
+        }
+        found.insert(kind, got);
+    }
+    let mut out = BTreeSet::new();
+    for (kind, one, _) in TARGET_TABLES {
+        if targets.contains(kind) {
+            continue;
+        }
+        let base = format!("{}/", join(d, kind));
+        let prefix = format!("{one}:");
+        let named: HashSet<&str> = targets
+            .iter()
+            .filter_map(|t| t.strip_prefix(prefix.as_str()))
+            .collect();
+        let below = files.iter().filter(|p| p.starts_with(base.as_str()));
+        if named.is_empty() {
+            out.extend(below.map(|p| (*p).clone()));
+        } else {
+            let drop: HashSet<String> = found[kind]
+                .iter()
+                .filter(|(name, _)| !named.contains(name.as_str()))
+                .flat_map(|(_, places)| places.iter().cloned())
+                .collect();
+            out.extend(below.filter(|p| held(p, &drop)).map(|p| (*p).clone()));
+        }
+    }
+    out.retain(|p| !held(p, &keep));
+    Ok(out)
+}
+
 /// Of `paths`, the closure of `builds` (`{workspace root: root keys}`), what a lane reads of a
 /// package it builds only as a dependency: no file below the package's `tests`, `benches` and
 /// `examples`, no source of a module a test-only `mod` declares, and each other source without
 /// its test-only items (`rust_items`). A file a kept file may name (a string literal, a `mod`)
-/// stays, and a package that is a root in any workspace, or outside the closure and below one of
-/// it, is read whole. (the paths left out, {path: what it is listed with}).
+/// stays, and a package that is a root in any workspace is read whole but for the targets no
+/// build of it compiles (`asks`, each root key's [`Ask`]; a key without one compiles every
+/// target, [`untargeted`]); one outside the closure and below one of it is read whole. (the paths
+/// left out, {path: what it is listed with}).
 pub fn test_free(
     tree: &Corpus,
     spaces: &IndexMap<String, Workspace>,
     builds: &IndexMap<String, BTreeSet<String>>,
     paths: &BTreeSet<String>,
+    asks: &BTreeMap<String, BTreeMap<String, Ask>>,
     scans: &mut Scans,
 ) -> Result<(BTreeSet<String>, BTreeMap<String, String>), Error> {
     let mut level: HashMap<String, u8> = HashMap::new();
@@ -1806,6 +1989,39 @@ pub fn test_free(
             }
         }
     }
+    // A package the lane builds itself compiles the targets its builds name; one any build names
+    // with no target listed compiles every one.
+    let mut chosen: HashMap<String, Option<BTreeSet<String>>> = HashMap::new();
+    for (root, keys) in builds {
+        let held_asks = asks.get(root);
+        for k in keys {
+            let got = held_asks
+                .and_then(|h| h.get(k))
+                .and_then(|a| a.targets.clone());
+            for d in &spaces[root].packages[k].dirs {
+                let merged = match (chosen.get(d), &got) {
+                    (None, _) => got.clone(),
+                    (Some(Some(was)), Some(got)) => Some(was.union(got).cloned().collect()),
+                    _ => None,
+                };
+                chosen.insert(d.clone(), merged);
+            }
+        }
+    }
+    let mut roots: BTreeMap<String, Vec<&String>> = BTreeMap::new();
+    for p in paths {
+        if let Some(o) = owners[p]
+            .as_ref()
+            .filter(|o| level[*o] == 2 && matches!(chosen.get(*o), Some(Some(_))))
+        {
+            roots.entry(o.clone()).or_default().push(p);
+        }
+    }
+    for (d, files) in &roots {
+        if let Some(Some(targets)) = chosen.get(d) {
+            dropped.extend(untargeted(tree, d, files, targets)?);
+        }
+    }
     let mut kept: Vec<&String> = paths.iter().filter(|p| !dropped.contains(*p)).collect();
     while !kept.is_empty() && !dropped.is_empty() {
         let mut found: HashSet<String> = HashSet::new();
@@ -1818,6 +2034,17 @@ pub fn test_free(
                 scans,
                 &mut found,
             )?;
+            // A kept source of a narrowed package loads every module it declares, its tests'
+            // included: the build compiles that source's tests.
+            if p.ends_with(".rs") && owners[*p].as_ref().is_some_and(|o| roots.contains_key(o)) {
+                let scan = scan_of(tree, p, scans)?;
+                for name in &scan.mods {
+                    found.extend(mod_places(p, name, None));
+                }
+                for (name, lit) in &scan.test_mods {
+                    found.extend(mod_places(p, name, lit.as_deref()));
+                }
+            }
         }
         let back: BTreeSet<String> = dropped
             .iter()
@@ -2230,6 +2457,7 @@ mod tests {
         Ask {
             features: features.map(|f| f.iter().map(|s| s.to_string()).collect()),
             default: true,
+            targets: None,
         }
     }
 
@@ -2296,6 +2524,145 @@ mod tests {
         assert_eq!(got, names_of(bws, &closure(bws, &top_set)));
     }
 
+    /// Red if a package a lane builds itself is read for targets no build of it compiles, or loses
+    /// a module or a declared file a compiled target reads (`untargeted`).
+    #[test]
+    fn test_free_reads_a_built_package_for_the_targets_its_builds_name() {
+        let fx = Fixture::new();
+        let files: Vec<(&str, Option<&str>)> = vec![
+            ("t/Cargo.toml", Some("[workspace]\nmembers = [\"tgt\"]\n")),
+            (
+                "t/Cargo.lock",
+                Some("version = 3\n\n[[package]]\nname = \"tgt\"\nversion = \"0.1.0\"\n"),
+            ),
+            (
+                "t/tgt/Cargo.toml",
+                Some(concat!(
+                    "[package]\nname = \"tgt\"\nversion = \"0.1.0\"\n\n",
+                    "[[test]]\nname = \"it\"\npath = \"tests/it/main.rs\"\n"
+                )),
+            ),
+            ("t/tgt/src/lib.rs", Some("pub fn f() {}\n")),
+            ("t/tgt/tests/a.rs", Some("mod common;\n#[test]\nfn a() {}\n")),
+            ("t/tgt/tests/common.rs", Some("pub fn c() {}\n")),
+            (
+                "t/tgt/tests/b.rs",
+                Some("#[test]\nfn b() { wz_codegen_build::data(\"t/tgt/tests/it/files/fixture.txt\"); }\n"),
+            ),
+            ("t/tgt/tests/helper/mod.rs", Some("pub fn h() {}\n")),
+            ("t/tgt/tests/it/main.rs", Some("mod files;\n")),
+            ("t/tgt/tests/it/files/mod.rs", Some("#[test]\nfn i() {}\n")),
+            ("t/tgt/tests/it/files/fixture.txt", Some("f\n")),
+            ("t/tgt/examples/ex.rs", Some("fn main() {}\n")),
+            ("t/tgt/benches/bn.rs", Some("fn main() {}\n")),
+        ];
+        let rev = fx.commit(&files, &[]);
+        let tree = Corpus::commit(fx.root(), &rev).unwrap();
+        let spaces = read(&tree).unwrap().good;
+        let ws = &spaces["t"];
+        let keys: BTreeSet<String> = ws.find("tgt").into_iter().collect();
+        let key = keys.iter().next().expect("the package").clone();
+        let all: BTreeMap<String, Ask> = [(key.clone(), ask_of(Some(&[])))].into_iter().collect();
+        let (paths, _, _) = inputs(&tree, ws, &keys, Some(&all)).unwrap();
+        let builds: IndexMap<String, BTreeSet<String>> =
+            [("t".to_string(), keys.clone())].into_iter().collect();
+        let own: BTreeSet<String> = paths
+            .iter()
+            .filter(|p| {
+                p.strip_prefix("t/tgt/")
+                    .and_then(|rest| rest.split('/').next())
+                    .is_some_and(|top| TARGET_TABLES.iter().any(|(kind, _, _)| *kind == top))
+            })
+            .cloned()
+            .collect();
+        let left_out = |asked: &[Option<&[&str]>]| -> BTreeSet<String> {
+            let mut merged: Option<Ask> = None;
+            for targets in asked {
+                let a = Ask {
+                    features: Some(BTreeSet::new()),
+                    default: true,
+                    targets: targets.map(|t| t.iter().map(|s| s.to_string()).collect()),
+                };
+                merged = Some(match merged {
+                    None => a,
+                    Some(m) => merge_asks(&m, &a),
+                });
+            }
+            let held: BTreeMap<String, BTreeMap<String, Ask>> = merged
+                .map(|m| ("t".to_string(), [(key.clone(), m)].into_iter().collect()))
+                .into_iter()
+                .collect();
+            let mut scans = Scans::new();
+            test_free(&tree, &spaces, &builds, &paths, &held, &mut scans)
+                .unwrap()
+                .0
+        };
+        let less = |gone: &[&str]| -> BTreeSet<String> {
+            own.iter()
+                .filter(|p| !gone.contains(&p.as_str()))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            left_out(&[Some(&["lib"])]),
+            own,
+            "a build of the library alone reads none of its tests, examples or benches"
+        );
+        assert_eq!(
+            left_out(&[Some(&["lib", "test:a"])]),
+            less(&[
+                "t/tgt/tests/a.rs",
+                "t/tgt/tests/common.rs",
+                "t/tgt/tests/helper/mod.rs"
+            ]),
+            "a build of one test keeps its modules and drops the other targets"
+        );
+        let it = left_out(&[Some(&["test:it"])]);
+        assert!(
+            !it.contains("t/tgt/tests/it/files/mod.rs") && it.contains("t/tgt/tests/a.rs"),
+            "a declared target keeps its directory, and no other target: {it:?}"
+        );
+        let b = left_out(&[Some(&["test:b"])]);
+        assert!(
+            !b.contains("t/tgt/tests/it/files/fixture.txt") && b.contains("t/tgt/tests/it/main.rs"),
+            "a file a compiled target declares is kept below another target: {b:?}"
+        );
+        assert_eq!(
+            left_out(&[Some(&["lib", "bins", "tests", "examples"])]),
+            ["t/tgt/benches/bn.rs".to_string()].into_iter().collect(),
+            "cargo test's own set drops the benches alone"
+        );
+        assert!(
+            left_out(&[]).is_empty() && left_out(&[Some(&["lib"]), None]).is_empty(),
+            "a build with every target, or merged with one, reads the whole package"
+        );
+        assert_eq!(
+            left_out(&[Some(&["test:a"]), Some(&["examples"])]),
+            less(&[
+                "t/tgt/tests/a.rs",
+                "t/tgt/tests/common.rs",
+                "t/tgt/tests/helper/mod.rs",
+                "t/tgt/examples/ex.rs"
+            ]),
+            "two builds read the targets of both"
+        );
+        let (kinds, shared) = package_targets(concat!(
+            "[package]\nname = \"x\"\nautotests = false\n\n[lib]\npath = \"lib.rs\"\n\n",
+            "[[bench]]\nname = \"speed\"\npath = \"perf/speed.rs\"\n"
+        ));
+        assert_eq!(kinds["tests"], (false, BTreeMap::new()));
+        assert_eq!(
+            kinds["benches"],
+            (
+                true,
+                [("speed".to_string(), Some("perf/speed.rs".to_string()))]
+                    .into_iter()
+                    .collect()
+            )
+        );
+        assert_eq!(shared, vec!["lib.rs".to_string()]);
+    }
+
     #[test]
     fn named_reach_follows_what_a_closure_names_outside_itself() {
         let fx = Fixture::new();
@@ -2311,7 +2678,9 @@ mod tests {
                 "w/gen/src/lib.rs",
                 Some(concat!(
                     "include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../out/gen/\", \"table.rs\"));\n",
-                    "const S: &str = include_str!(\"../../../share/data.txt\");\n"
+                    "const S: &str = include_str!(\"../../../share/data.txt\");\n",
+                    "fn d(x: X) { wz_codegen_build::data(\"share/declared.txt\"); ",
+                    "x.data(\"share/method.txt\"); }\n"
                 )),
             ),
             (
@@ -2322,7 +2691,8 @@ mod tests {
                 "w/dep/src/lib.rs",
                 Some(concat!(
                     "pub fn f() {}\nconst V: &str = include_str!(\"../../../vendor/sub/v.txt\");\n",
-                    "#[cfg(test)]\nmod t {\n    const T: &str = include_str!(\"../../../share/test-only.txt\");\n}\n"
+                    "#[cfg(test)]\nmod t {\n    const T: &str = include_str!(\"../../../share/test-only.txt\");\n",
+                    "    fn d() { data_dir(\"share/dep-tests\"); }\n}\n"
                 )),
             ),
             (
@@ -2339,6 +2709,9 @@ mod tests {
             ("build/dep.rs", Some("fn main() {}\n")),
             ("share/data.txt", Some("d\n")),
             ("share/test-only.txt", Some("t\n")),
+            ("share/declared.txt", Some("r\n")),
+            ("share/method.txt", Some("m\n")),
+            ("share/dep-tests/one.txt", Some("1\n")),
         ];
         let sub = "2".repeat(40);
         let rev = fx.commit(&files, &[("vendor/sub", Some(sub.as_str()))]);
@@ -2357,7 +2730,15 @@ mod tests {
             [("w".to_string(), gen.clone())].into_iter().collect();
         let mut scans = Scans::new();
         let mut cache = PlaceCache::new();
-        let (dropped, views) = test_free(&tree, &spaces, &builds, &paths, &mut scans).unwrap();
+        let (dropped, views) = test_free(
+            &tree,
+            &spaces,
+            &builds,
+            &paths,
+            &BTreeMap::new(),
+            &mut scans,
+        )
+        .unwrap();
         let kept: BTreeSet<String> = paths.difference(&dropped).cloned().collect();
         let (files, links) =
             named_reach(&tree, &spaces, &kept, &views, &mut scans, &mut cache).unwrap();
@@ -2373,6 +2754,14 @@ mod tests {
             !files.contains("share/test-only.txt") && !files.contains("out/other/x.rs"),
             "{files:?}"
         );
+        // Red if a declared run-time read is resolved from the source and not the tree's root, or a
+        // method of the same name is read as a declaration.
+        assert!(
+            files.contains("share/declared.txt") && !files.contains("share/method.txt"),
+            "{files:?}"
+        );
+        // Red if a dependency's test-only declaration is followed when its tests are not built.
+        assert!(!files.contains("share/dep-tests/one.txt"), "{files:?}");
         // Red if a manifest's member or path dependency is read as a file the build reads.
         assert!(!files.iter().any(|p| p.starts_with("w/lone/")), "{files:?}");
         // Red if a place inside a submodule is dropped for not being in the tree's table.
@@ -2394,6 +2783,10 @@ mod tests {
         .unwrap();
         // Red if a package whose own tests are built is read narrowed: its test-only literal counts.
         assert!(dep_files.contains("share/test-only.txt"), "{dep_files:?}");
+        assert!(
+            dep_files.contains("share/dep-tests/one.txt"),
+            "{dep_files:?}"
+        );
     }
 
     fn s(v: &str) -> Toml {

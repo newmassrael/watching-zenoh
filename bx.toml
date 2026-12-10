@@ -239,10 +239,11 @@ needed_by = ["--layer Cmut"]
 # (`ARM_GNU_TOOLCHAIN_REV` of its installer), because deploy/c11/footprint.tsv holds wz's units to
 # the compiler SCE's own C11 gate weighs with, and a distribution's arm-none-eabi-gcc of the same
 # name is another build (Ubuntu 22.04 carries 10.3). `needed_by` is the lane's own argument.
-# The release and the digests are read from `scripts/arm-gnu-toolchain.pins`, a copy of the
-# installer's, because bx reads a version from a file of this repository and the installer is the
-# submodule's (bx-provision refused this entry while it named the installer);
-# `sce_pin_copies.py --check` (Layer C0) holds the copy to it.
+# The release and the digests are read from `scripts/arm-gnu-toolchain.pins`, a copy of SCE's
+# installer's, and the install is the repository's own script, which reads only that file: bx
+# builds a tool from a copy holding its install_inputs alone, and no submodule is in it (a
+# provisioning run failed on the script that ran SCE's installer, 2026-12-10).
+# `sce_pin_copies.py --check` (Layer C0) holds the copy to SCE's pins.
 [tools.arm-gnu-toolchain]
 version_file = "scripts/arm-gnu-toolchain.pins"
 version_pattern = '^ARM_GNU_TOOLCHAIN_REV="([0-9]+\.[0-9]+\.rel[0-9]+)"'
@@ -310,7 +311,7 @@ version_args    = ["version"]
 check           = "{version}"
 prefix_link     = "~/.local/share/zig/{version}"
 install         = "ZIG_PREFIX={prefix} bash scripts/provision-zig.sh"
-install_inputs  = ["scripts/provision-zig.sh", "scripts/lib/artifact-root.sh"]
+install_inputs  = ["scripts/provision-zig.sh", "scripts/lib/artifact-root.sh", "scripts/lib/artifact-root-bin/cargo"]
 needed_by       = ["abi-file"]
 
 # THE PINNED KCONFIGLIB the same action resolves the baseline gate's arms with: a virtual
@@ -1006,15 +1007,20 @@ driver = "python3 scripts/lib/doc_rows.py --merge %O %A %B %P --marker-size=%L"
 # THE DERIVED FILES ARE DERIVED AGAIN (scripts/lib/derived_merge.py). Every Cargo.lock and every file
 # scripts/lib/wz_config.py generates is a function of other files, and two items that each add a
 # dependency or a capability meet in it as a text conflict though their inputs merge. --merge merges
-# a lock by its packages, then has cargo resolve the merged tree's workspace from that lock with
-# --offline, and has the merged tree's wz_config.py --write write a generated file: the merged tree
-# is the one git merge-tree gives for the commit the merge names. A resolution that needs a crate
-# this machine has not downloaded is refused with the crate named ("offline resolution needs
-# <crate>"), which returns the item as a conflict; so is a lock both sides moved a package of to
-# other versions. The paths are listed one by one because a pattern here may not cover a path
-# another merge covers; --check, a leg of scripts/run-ci.sh, holds the list to the tracked locks and
-# the generated files, and .gitattributes names the same driver as `wz-derived` for a session's
-# own clone. The replay of history's lock merges is the driver's --selftest.
+# a lock by its packages, then has cargo resolve the merged tree's workspace from that lock, and
+# has the merged tree's wz_config.py --write write a generated file: the merged tree is the one git
+# merge-tree gives for the commit the merge names. The resolution never reaches the network; the
+# fetch before it takes only what a committed lock pins by checksum: each copy of the lock the
+# merge's commits hold is vendored in its own commit's tree (cargo vendor --locked), and cargo
+# resolves --offline from those crates alone, so the merge does not depend on what the integrator
+# downloaded before. A resolution that needs a crate no copy pins is refused with the crate named
+# ("offline resolution needs <crate>, which no lock of the merge pins"), a fetch that cannot run
+# as that ("fetch failed: <crate>"), and each returns the item as a conflict; so is a lock both
+# sides moved a package of to other versions. The paths are listed one by one because a pattern
+# here may not cover a path another merge covers; --check, a leg of scripts/run-ci.sh, holds the
+# list to the tracked locks and the generated files, and .gitattributes names the same driver as
+# `wz-derived` for a session's own clone. The replay of history's lock merges, and the fetch and
+# resolution on a registry and a git remote on disk, are the driver's --selftest.
 [land.merge.derived]
 paths  = [
     "configs/zenoh-c_defconfig",

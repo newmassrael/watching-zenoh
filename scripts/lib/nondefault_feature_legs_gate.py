@@ -139,6 +139,16 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             ("deploy/zephyr-capi-pico/rust/Cargo.toml", '"os-zephyr"'),
         ),
     ),
+    ("wz-capi-pico", "model"): Exemption(
+        "lane",
+        "the model checker under the sessions' read tasks, whose searches take minutes each: lane "
+        "C1mc runs them, one part a search (SKIPS of the tests gate say the same)",
+        (
+            ("scripts/run-ci.sh", "run_layer C1mc layer_c1mc_model_checked_sessions"),
+            ("scripts/run-ci.sh", 'local features="model,app-transport'),
+            (".github/workflows/nightly.yml", "bash scripts/run-ci.sh --layer C1mc"),
+        ),
+    ),
     ("wz-capi-pico", "tls-mbedtls"): Exemption(
         "lane",
         "the cooperative engine's secure channel, refused beside the tokio engine every leg of "

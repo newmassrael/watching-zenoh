@@ -370,3 +370,44 @@ The questions this record left open, decided. Each keeps its number, so a refere
   cooperative engine.** Reason: in the pico ABI it is linked and never started today
   (`gossip: None` in every build, `docs/size/readings/host-size-debt.md` Q3), which is code paid for and not run.
   As an opt-in it is started and does what it states; off, it is not linked.
+
+## 8. No door panics: what the gate reads and which track removes it
+
+Decision Q5 is read per library: each shipped library aborts once its own row of
+`deploy/no_panic_reach.json` reads no door reaching a panic, so one library does not wait on
+another. The profile is already the library's own: the pico ABI's library is built with
+`capi-nostd` (or `capi-small`), which aborts and carries no unwind tables
+(`crates/.cargo/capi-nostd.toml`, held by `scripts/lib/capability_cost_gate.py`: no pico case
+takes `ship`), so `ship`'s unwinding is the zenoh-c ABI's (`wz-capi-c`) alone, and its
+switch is that library's. For the pico ABI the row at zero changes no profile; it turns "a
+panic aborts" into "no door reaches one".
+
+The rows only go down (`scripts/lib/no_panic_gate.py`). Read on 2026-12-09 at 239 doors of
+`capic-default` (12,163 sites) and 52 of `pico-client` (16 sites), each site is counted under the track
+whose work removes it. A door leaves `reaching` only once every site it reaches is gone, so the
+doors are counted at their nearest site, and a door counted under one track may wait on another.
+
+| Track | What it removes | `capic-default` sites | doors at nearest site | `pico-client` |
+|---|---|---|---|---|
+| cooperative engine (tokio exit) | tokio, mio, futures, parking_lot, an async state machine's resumption check, the tokio engine's own sites | 7,462 | 1 | 0 |
+| bounded containers | a growth of `Vec`, `String`, `HashMap`, `BTreeMap`, `format!`: its capacity overflow is linked whatever reservation comes first | 2,306 | 131 | 0 |
+| host layer (`wz-host-sync`) | `std`'s locks (their poison check), `OnceLock`, thread locals, clocks, sleep, threads, files | 671 | 57 | 0 |
+| link stacks on the cooperative engine | rustls, quinn, tungstenite, ring, rsa, the certificate parsers | 671 | 0 | 0 |
+| wz's own code | an index, an `unwrap` or `expect`, a `panic!` of wz's: a checked index, a `Result`, a length the type carries | 850 | 47 | 0 |
+| SCE runtime | `sce_forge_runtime`'s proven-index read (`proven::at_ref`) and its list walk (`BoundedIter::next`) | 203 | 3 | 16 sites, 52 doors |
+
+So `pico-client` reaches zero by the SCE runtime's two fixes alone, and `capic-default` by the
+cooperative engine as its default and bounded containers in the doors' paths, with the host layer
+and wz's own sites repaid beside them. A growth of a `std` collection keeps its panic in the
+graph even behind `try_reserve`, which is why the containers are a track and not a repair at each
+site.
+
+No host lock is poisoned. `wz-host-sync`'s typed `Mutex`, `Condvar` and `RwLock` are its
+in-place forms in every build, with `std` or without, so a holder that panics lets the lock go as
+it left it and the next take hands it out. `std`'s locks read the thread's panic state at each take
+and release to poison themselves (`std::thread::panicking`), which links the panic machinery into
+every door that takes one. Poisoning serves a program that runs on past a panic; a wz library is
+proved to reach none from its doors and aborts where it is built to, and a panic a door's guard
+catches is already a defect this gate refuses, not a state a lock should keep. The two builds now
+mean one thing by a lock. The lock is `wz-host-sync`'s `RawLock`, whose release hands the lock to a
+sleeper rather than to whichever thread takes it first.

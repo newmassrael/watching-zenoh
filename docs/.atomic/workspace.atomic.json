@@ -6030,6 +6030,422 @@
       "carry_forward_bullets": [
         "edge-LK3b and rem-P7 (lane sessionsback)."
       ]
+    },
+    "Round 5075": {
+      "decision_summary": "- commit_verdict reads past runs whose plan was never made, keeps what a reading costs in the plan store, and reads any clone given by --root from a copy of its own code.",
+      "changes_bullets": [
+        "7402798f4d fix(ci): Read past unmade runs and keep what a reading costs",
+        "ef2c781e63 merge of origin/main, conflicts only",
+        "f089b38f29 docs(design): Note unmade runs, kept readings and --root"
+      ],
+      "verification_bullets": [
+        "selftest 43 and --check rc 0; merge_keeps_parents rc 0; cold read of ce93c800fd 449 s (was 687 s), second 24 s; the CLI from an archived copy under python3 -I with --root gave output byte-identical to the run in the clone; 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A second reading still spends 13 s listing runs (lane cijudge)."
+      ]
+    },
+    "Round 5076": {
+      "decision_summary": "- The transport's inductive invariant is declared to SCE's judge in models.json at four sizes, with seven runs that must fail without a part, and the TLAPS forms the proof needs are asked of SCE.",
+      "changes_bullets": [
+        "9801c85733 docs(formal): Have the judge check the transport's inductive invariant",
+        "beedff62f8 docs(formal): Ask SCE for the forms the transport's TLAPS proof needs"
+      ],
+      "verification_bullets": [
+        "16 static gates rc 0; the declarations are judged by Layer FM after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The cooperative-engine size and the seven violates runs are unrun by hand (lane fmall)."
+      ]
+    },
+    "Round 5077": {
+      "decision_summary": "- A reply whose payload, attachment or schema lies across chunks is written whole through the SCE run walk, bounded by its length limit, the same bytes as the one-slice form.",
+      "changes_bullets": [
+        "cb4912ae91 fix(reply): Write a reply whose parts lie across chunks whole"
+      ],
+      "verification_bullets": [
+        "Red first on a witness over main (LengthOutOfRange); after: the new test ran 1 by bx; clippy -p wz-session-core -D warnings rc 0 in that form and the default; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A coop engine test of a cached sample across chunks being answered (lane nr-c1co)."
+      ]
+    },
+    "Round 5078": {
+      "decision_summary": "- The full tokio preset links no pico C ABI crate by design (9ea4328c13), so the cargo tree test separates the presets by the REST crate and asserts neither tokio preset links wz-capi-pico.",
+      "changes_bullets": [
+        "25c928aacd test(integration): Separate the presets by the REST crate, not pico"
+      ],
+      "verification_bullets": [
+        "The test ran 1 by bx: failed on origin/main (the full preset links the pico C ABI crate), passes at the tip; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "clippy type_complexity in wz-capi-coop engine/replay.rs 2858 and 2873 under interest-answer (lane nr-neg3)."
+      ]
+    },
+    "Round 5079": {
+      "decision_summary": "- FacePlaces says in one place what a face table of one or of many places does (role_at, known_role, shares_nodes, closes_side_by_side); the reads and the close call it.",
+      "changes_bullets": [
+        "472fe69df1 docs(size): edge-LK3 kept as not-started with its reading",
+        "80aee1a416 docs(size): render the register's README",
+        "b23340ae03 refactor(runtime-coop): FacePlaces provides what TAKES decides"
+      ],
+      "verification_bullets": [
+        "wz-runtime-coop clippy -D warnings in four forms rc 0; faces tests 116 by bx in the widest form; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The large client bodies (dispatch_datagram, look, name_key) are read next (lane sessionsback)."
+      ]
+    },
+    "Round 5080": {
+      "decision_summary": "- The runtime-read gate runs in Layer C0, and the test lane C1ay runs as one unit per leg, each keyed by the crate closure its cargo call tests.",
+      "changes_bullets": [
+        "7e4365593c build(ci): wire runtime_read_gate into C0",
+        "4819c5b84c feat(lane-digest): split the test lane C1ay into its legs",
+        "262ce46c86 docs(design): E1 and the C0 wiring",
+        "f646f14f05 merge of origin/main, conflicts none"
+      ],
+      "verification_bullets": [
+        "lane_digest --selftest 326 (new case red first), runci_plan --selftest 71 and --check OK, wz-plan digest_a_ 15 by bx, clippy wz-plan rc 0; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Other test lanes join LEG_PARTED one at a time (lane testenv)."
+      ]
+    },
+    "Round 5081": {
+      "decision_summary": "- A face site wakes the waiting side through one cold body; the five bodies that place a face keep only the look at the word, so the waking code is not inlined five times.",
+      "changes_bullets": [
+        "68e748e864 refactor(runtime-coop): wake the asked side in one cold body",
+        "2333f1fd17 docs(size): read the face site lends, register site-W1",
+        "cefecd6993 docs(size): record site-W1 as measured",
+        "ef127d88e0 docs(size): name the owning steps",
+        "0fccbcae85 docs(size): render the register's README"
+      ],
+      "verification_bullets": [
+        "Measured by bx against b9051a1047: pico-client-coop-nostd -286 B (driver -256, sessions -31), on-use -258, peer -245, api -118; wz-runtime-coop clippy in four forms rc 0; the two W1 tests by name 2 of 2; static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "rem-P8 and rem-P4 move to lane sessionsback (u-lane is gone)."
+      ]
+    },
+    "Round 5082": {
+      "decision_summary": "- The app-transport TLAPS proof is judged by a deterministic z3 budget (rlimit, no wall clock), and every obligation fits under 3M.",
+      "changes_bullets": [
+        "cdff6e977f BeginSend obligations split",
+        "51a965514f SMTT(r10) in all 52 modules and narrowed heavy cells",
+        "b2495c781b the rest, including the RefStep Connected cell that spent its budget",
+        "aec5905421 README: budget, the 3M rule, how to count a cell, results, ADR 0179 plan"
+      ],
+      "verification_bullets": [
+        "tlapm 8759f9cb on this machine, one module at a time with z3 -st rlimit-count: all 52 modules prove every obligation, 14,883 in total, largest 2,980,098; the 12 rerun after the disk recovered rc 0; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Three cells sit at 2.9M under the 3M rule (lane formalproof)."
+      ]
+    },
+    "Round 5083": {
+      "decision_summary": "- A lock merge first fetches the packages its three locks pin by checksum, then resolves offline from those alone, so the integrator's verdict no longer depends on what its machine happened to have downloaded.",
+      "changes_bullets": [
+        "9582e623df fix(merge): Fetch a merge's pinned crates before resolving offline"
+      ],
+      "verification_bullets": [
+        "derived_merge --selftest 72 cases (an empty-cache merge red before, green after) and replay 160 same, 2 differs, 0 refused; --check PASS; 14 static gates rc 0; on this machine with an empty CARGO_HOME, a real merge of 262ce46c86 (refused by the integrator for flate2) into the tip merged crates/Cargo.lock, and cargo metadata --locked --offline on the result rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The vendor fetch on the integrator spends about 0.8 GB per merge of the main workspace lock; the integrator's disk is watched (lane dmfetch)."
+      ]
+    },
+    "Round 5084": {
+      "decision_summary": "- The config store and the json5 reader answer a full heap as an error, a grown table adds no row on a full heap, and the z_task cap by HOST_THREADS is documented where the limit is declared.",
+      "changes_bullets": [
+        "808d5938de json5 read, copy and leaf walk answer a full heap",
+        "daec3428b3 bounded::insert_heap_row",
+        "8eb01cc93d wz-capi-c config store as a key-sorted Vec, Z_EINVAL on a full heap",
+        "e13ee4cbcb no_panic_reach rows lowered as --check reads them",
+        "0f247b2c61 the z_task cap by HOST_THREADS documented",
+        "57d966739d GrownRows::grow_with by try_reserve"
+      ],
+      "verification_bullets": [
+        "By bx: heap_refused_appends 9, config_heap_refused 3, wz-capi-c config::tests 26; clippy -D warnings wz-capi-c (default and config-verdict) and wz-session-core rc 0; static gates, wz_config --check and no_panic_gate --check and --selftest rc 0; capic-default reaching 184 to 180, sites 9077 to 8969."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Config doors still reach options_h expect_failed by identical-code folding; QuicStreams::offer, GroupMemberLink::udp, MarshalCache::with_view and SubscriberTable::numbered_by are next (lane nopanic)."
+      ]
+    },
+    "Round 5085": {
+      "decision_summary": "- The tell of one message to a face is named as a type, and a queryable test is gated by its feature instead of a cfg the build script no longer sets, so the interest-answer clippy form and the queryable lib-test form of wz-capi-coop pass again.",
+      "changes_bullets": [
+        "d19bef2d34 fix(capi-coop): Name the tell of one message to a face as a type",
+        "3da1271034 fix(capi-coop): Gate a queryable test by its feature, not a gone cfg"
+      ],
+      "verification_bullets": [
+        "By bx: clippy -p wz-capi-coop --features interest-answer --all-targets -D warnings rc 0; cargo check -p wz-capi-coop --no-default-features --features std,listen,query,queryable,key-matching-listener --lib --tests rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Nothing is carried."
+      ]
+    },
+    "Round 5086": {
+      "decision_summary": "- A lane's digest key holds only the targets its cargo calls build: the call's own words or the subcommand's default set decide which test, example and bench files enter, a module two targets share is kept, and --all-targets, variable words and patterns keep the wide reading.",
+      "changes_bullets": [
+        "ac6eadb85e feat(lane-digest): narrow a key to the targets a cargo call builds",
+        "e9ebe3aba9 docs(design): the second step of E2"
+      ],
+      "verification_bullets": [
+        "lane_graph --selftest 102 (9 new), lane_digest --selftest 338 (12 new; a leaf leg not moving on a tests/ change was red before), lane_graph --check OK; by bx wz-plan new and related tests 6 and digest, lane_graph and calls 38; clippy wz-plan -D warnings rc 0; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Legs that pass WZ_TEST_ARGS are not narrowed yet; dev-dependency closure and per-test keys are the next steps (lane testenv)."
+      ]
+    },
+    "Round 5087": {
+      "decision_summary": "- Session tests that waited on threads run under the wz-host-sync model (bounded-preemption DFS with fair yield points and PCT seeded sampling, deadlock as failure, a discrete event clock); every engine spin goes through the seam; the replaced host-thread tests are retired, and the model tests run in their own lane C1mc, one leg per heavy search.",
+      "changes_bullets": [
+        "d47e77c6b7 model spin yield points",
+        "4686e32164 coop engine spin through the seam",
+        "e77dfa3b70 self-undeclare waits for the drop",
+        "b91f652e7d PCT sampled search",
+        "3b97ed392f tests/model_sessions.rs, 19 tests",
+        "10b148694f Search.bounded for samples only",
+        "7871eddd07 retire the host thread tests",
+        "6852071ffd merge of origin/main, conflicts only",
+        "1cf3a6f407 build(ci): model_sessions in lane C1mc",
+        "f1c1688a84 nondefault_feature_legs exempt wz-capi-pico/model to C1mc"
+      ],
+      "verification_bullets": [
+        "model_sessions models:: ran 19 passed by bx; model_locks new tests by name; clippy -D warnings rc 0 for pico model and wide forms, host-sync model, capi-coop default, runtime-coop std+alloc+session-unicast; runci_plan --selftest and --check rc 0; nondefault_feature_legs_gate --selftest and --check rc 0; wz-plan runci_plan tests 6; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Pending deterministic-test rows: pico 34, capi-c 56, capi-coop 37, session-core 21, runtime-coop 19 and others (lane flakezero); runtime-tokio 129 go with the tokio exit."
+      ]
+    },
+    "Round 5088": {
+      "decision_summary": "- A declared row is refused once, before the table lock, and the RowParts stage is gone: the ask is checked and its row built in place, so the second refusal under the lock and the per-kind move and drop of the staged parts leave declare_row.",
+      "changes_bullets": [
+        "ae78dd62fd refactor(session-core): one refusal and no RowParts stage in declare_row",
+        "size register row rem-P1r measured, its design notes and the rendered README (be7caf3a57)"
+      ],
+      "verification_bullets": [
+        "size-verdict 1afeb1c8b5..ae78dd62fd: client -118 B (declare_row -176, declare_entity +58), api -1,377 B (declare_row -1,343, RowParts drop glue -223, declare_entity +188), pdef -600 B (declare_row -456, declare_entity -145); size_register_gate --render matches the README."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Folding unwritten into unmade after the lock and P1b, building the write-filter row in place, are next (lane sessionsback)."
+      ]
+    },
+    "Round 5089": {
+      "decision_summary": "- Every plan unit is named as bx reads a unit name (letters, digits, _ - . and :, at most 128): a feature part is <crate>.<feature> instead of <crate>+<feature>, and the plan refuses a name bx would refuse, so bx-provision reads the whole plan again.",
+      "changes_bullets": [
+        "e6eed12de1 fix(ci): name feature parts as bx reads a unit name"
+      ],
+      "verification_bullets": [
+        "runci_plan --selftest 73 (a '+' part and a 129-character unit were red first), runci_plan --check OK 1839 units (rc 2 on the old names first), lane_digest --selftest 338, reduced_docs_gate --selftest OK, bx wz-plan name tests 9, clippy wz-plan -D warnings clean, 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Nothing is carried."
+      ]
+    },
+    "Round 5090": {
+      "decision_summary": "- The shipped C ABI keeps no panic path for a full heap in the session core and its doors: a QUIC offer is a fixed list, a growing sequence asks the heap for room, config file and path doors read in chunks without copies, the match cache sizes to the room the heap has, and a sample's key, payload and attachment are lent for the callback and copied fallibly only when kept.",
+      "changes_bullets": [
+        "35f4d4ea1a QUIC ALPN offer in a fixed list",
+        "2aeeb8fb01 the Heap policy's SeqGrow asks the heap for room",
+        "b84ff0d795 config file and path doors",
+        "8c54b00387 the match cache sizes to the room the heap has",
+        "0c014697b6 no-panic gate: a catch_unwind continuation return is not an indirect call",
+        "e0cbca8941 key, payload and attachment lent for the call",
+        "90dd263469 no-panic rows: capic-default 178/271/8936/182/6643"
+      ],
+      "verification_bullets": [
+        "session-core heap refusal tests 11/11, bounded:: 117/117, clippy; capi-c sample 12/12, bytes 10/10, get 11/11, handlers 6/6, sub 3/3, config::tests 26/26, config_heap_refused 4/4, clippy default form, check zenoh-c-shared-memory; no_panic_gate --selftest (d_caught red first) and --check rc 0; 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "LinkSnapshot text as fixed text bounded by MAX_LOCATOR_LEN, one commit per crate, is next (lane nopanic); the z_open TLS path stays with the tokio exit."
+      ]
+    },
+    "Round 5091": {
+      "decision_summary": "- The DLL pin reader reads any commit by its own declarations: each lanes.toml by the schema it names (and the old shell leg tables), a tree with no lanes.toml as not comparable, each submodule at the commit's own gitlink from the clone's module repositories (fetched by sha when absent, refused by name when it cannot be had), and when pin and candidate both have no red it takes the newest green candidate.",
+      "changes_bullets": [
+        "036546129d lane_decl reads each lanes.toml by its declared schema",
+        "033cdc398f a tree with no lanes.toml is not comparable",
+        "6d4b339318 both green: the newest green candidate",
+        "41eb9a37aa submodules placed from the clone's module repositories at the commit's gitlink"
+      ],
+      "verification_bullets": [
+        "dll_lanes --selftest 45 (the submodule case red on the old body first), --check rc 0 (82/171), 16 static gates rc 0; the pin e708617dab derives with the new reader (765 s, 437 analyses)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Worker count derived from the run's cores and memory (jobs.py) is next (lane dllpick)."
+      ]
+    },
+    "Round 5092": {
+      "decision_summary": "- A row the table refuses hands its whole ask back, and the ask returns to the order and is let go after the lock as one value, so the unwritten keep and its drop code leave declare_row; the key rides in the ask from built_ask.",
+      "changes_bullets": [
+        "794b3ae193 refactor(session-core): fold the keep after the lock into the order",
+        "85747f52ff size register row rem-fold and its design note",
+        "6e49328f27 rendered size README"
+      ],
+      "verification_bullets": [
+        "size-verdict be7caf3a57..794b3ae193: client -110 B (declare_entity -101, declare_row -9), api -311 B, pdef -123 B; check of session-core all targets and both coop forms rc 0, clippy -D warnings three forms rc 0, named tests session-core 2/2, coop default 2/2, coop features 7/7; size_register_gate --render matches."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "P1b is withdrawn (the disassembly shows the row written field by field in its slot); the put path as one send structure is next (lane sessionsback)."
+      ]
+    },
+    "Round 5093": {
+      "decision_summary": "- A link send that has no room is handed back to its caller and kept as owed: every coop form keeps what each face was told, writes a face what it is owed before its next leg, and a peer's Interest answer stopped for room goes on where it stopped instead of being lost.",
+      "changes_bullets": [
+        "d0860628a7 hand every link send's refusal back to its caller",
+        "ac936807af keep what each face was told in every coop form",
+        "effc5576bf write a face what it is owed in the plan form too",
+        "61d51a300d test: a reader's declaration on a full link reaches the peer once it has room",
+        "6e108da5c8 keep a peer's Interest answer its link has no room for",
+        "2b0463d705 docs: why the kept Requests' store is the least",
+        "8a32f81c8f hand a sample's payload as it is (clippy)"
+      ],
+      "verification_bullets": [
+        "Named tests: the declaration test and T1 2 passed in each of sl, stl, std, pl and ol; T2 with interest-answer 1 passed in each form; the answer unit test in gsl+ia; the told row size test in session-core. Clippy -D warnings: session-core three forms, capi-coop seven forms, capi-core, runtime-tokio, runtime-coop and session-lwip default. 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A retraction refused for room under session-reconnect loses its cache entry (pre-existing), a possible double aggregate declaration on a resumed answer, and the dial-alone form's told width sized from MAX_FACES are next (lane neg3)."
+      ]
+    },
+    "Round 5094": {
+      "decision_summary": "- Waits that ran on host threads and the host clock run in the model: placed-channel deadline tests and the timestamp stress tests are model searches on the model clock, the pico os clock reads the model clock in model builds, timed waits wait again on a spurious wake, and the rows whose subject is the host thread or clock itself are classed system with their reason.",
+      "changes_bullets": [
+        "d7cee43f5d wz-verify: a static mut needle no longer reads as a 'static mut lifetime",
+        "590264fc0a host-sync: random_fill inside a model run uses the run's generator",
+        "ae8e2fdf09 pico: timed waits wait again on a spurious wake; host thread and clock rows classed system",
+        "47e1baa536 placed-channel wait tests in the model",
+        "628274a6f9 last_timestamp and one_session_time as model searches"
+      ],
+      "verification_bullets": [
+        "By bx: sync::tests 7, connectivity history 1, placed_channel replies 13 (3 model), distinct_increasing_times 2; clippy -D warnings pico in the model, default and world forms; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Pico pending 17: session wait loops next, then atomics instrumented in the model for the marshal race (lane flakezero); the Windows model clock branch awaits a pc3-win check."
+      ]
+    },
+    "Round 5095": {
+      "decision_summary": "- The bottleneck record belongs to bx: a design claim for native flow tracing in bx (one span model and schema for every bx operation, a door for a repository's own steps, fleet collection, critical path, constraint, USE and Little's-law checks, fleet-change markers with before/after comparison) is written with the pre-pc6 landing baseline and the list of waits no record holds yet; and the landing flow reader fetches the queue log from the remote by name instead of a stale local ref.",
+      "changes_bullets": [
+        "e27daa0eca fix(land-flow): read the queue log fetched from the remote by name",
+        "b9bb51ff51 docs(flow): the bx flow tracing claim with the pre-pc6 baseline"
+      ],
+      "verification_bullets": [
+        "land_flow_stats --selftest 47/47 with a remote fixture arm; 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The one-off bottleneck table for section 12 follows when its readings finish; bx takes the claim as an RFC after the pc6 work (bx session)."
+      ]
+    },
+    "Round 5096": {
+      "decision_summary": "- P1b is withdrawn on the record: the client declare_row disassembly shows the write-filter row written field by field through its slot pointer, with no frame-to-slot copy for building in place to remove.",
+      "changes_bullets": [
+        "bdeb1a7968 docs(size): withdraw rem-P1b with the disassembly reading",
+        "2077422432 docs(size): render the register's README"
+      ],
+      "verification_bullets": [
+        "size_register_gate --render matches the README; the reading is of objdump of declare_row (0x29230, 5133 B) in pico-client-coop-nostd at 200d58a73c."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Nothing is carried."
+      ]
+    },
+    "Round 5097": {
+      "decision_summary": "- A tool's install reads only what its declaration names: the ARM toolchain installer fetches and verifies the pinned release itself instead of calling the SCE submodule, zig's install declares the cargo shim it reads, and a gate follows every install command's shell and Python reads and refuses a file missing from install_inputs, a submodule read, or a listed input the tree lacks.",
+      "changes_bullets": [
+        "257238fd7a feat(wz-verify): tool_install_inputs_gate and its C0 legs",
+        "cce9f3e83f fix(tools): the ARM toolchain installs from its own pins; zig declares the shim"
+      ],
+      "verification_bullets": [
+        "The gate's tests failed on the gate-only commit (3 findings: arm read vendor/sce twice, zig shim missing) and pass on the fix: 7 passed; clippy wz-verify -D warnings clean; sce_pin_copies --selftest and --check rc 0; bash -n of the installer rc 0; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Paths assembled from pieces are not followed by the gate (documented); pc6 rebuilds the ARM toolchain on bx-provision's next pass."
+      ]
+    },
+    "Round 5098": {
+      "decision_summary": "- The claim's bottleneck table is filled from the records of 12-04 to 12-10: the constraint over the window is the main landing queue's integrator, and a quarter of critical-path time is unrecorded rework between a return and its re-submission, which the claim now asks bx to record as its own span.",
+      "changes_bullets": [
+        "2050a9789b docs(flow): the one-off bottleneck table and the rework span claim"
+      ],
+      "verification_bullets": [
+        "16 static gates rc 0; the table is read from 6,321 queue records and 61,555 bx records; hosted runs were not read (TLS timeout) and 1,043 bx jobs name their host in free text."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Nothing is carried."
+      ]
     }
   },
   "inventory_entries": {

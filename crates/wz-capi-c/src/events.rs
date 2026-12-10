@@ -546,7 +546,7 @@ define_event_closure!(
 /// the closure's own lock, so there is no concurrent invocation for the C side
 /// to have to synchronise, whichever thread the engine tells them from.
 struct EventClosure<T> {
-    closure: std::sync::Mutex<T>,
+    closure: wz_host_sync::Mutex<T>,
     held: HeldTransitions,
 }
 
@@ -554,7 +554,7 @@ impl<T> EventClosure<T> {
     /// `closure`, holding what its watch is told until [`Self::finish_history`] when `history`.
     fn new(closure: T, history: bool) -> Self {
         Self {
-            closure: std::sync::Mutex::new(closure),
+            closure: wz_host_sync::Mutex::new(closure),
             held: HeldTransitions::new(history),
         }
     }
@@ -588,12 +588,12 @@ impl<T> EventClosure<T> {
 /// than once per closure type. Measured on one machine, capic-client: the hold written inside
 /// `EventClosure<T>` cost 4,608 bytes of text, and 3,320 once moved here.
 struct HeldTransitions(
-    std::sync::Mutex<Option<std::collections::VecDeque<(FaceEventKind, FaceSnapshot)>>>,
+    wz_host_sync::Mutex<Option<std::collections::VecDeque<(FaceEventKind, FaceSnapshot)>>>,
 );
 
 impl HeldTransitions {
     fn new(history: bool) -> Self {
-        Self(std::sync::Mutex::new(
+        Self(wz_host_sync::Mutex::new(
             history.then(std::collections::VecDeque::new),
         ))
     }
@@ -601,7 +601,7 @@ impl HeldTransitions {
     /// Hold the transition if the history is still being reported; `false` when it goes
     /// straight through.
     fn hold(&self, kind: FaceEventKind, snapshot: &FaceSnapshot) -> bool {
-        let mut held = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut held = self.0.lock();
         match held.as_mut() {
             Some(queue) => {
                 queue.push_back((kind, snapshot.clone()));
@@ -614,7 +614,7 @@ impl HeldTransitions {
     /// The next held transition. The hold ends only when it is found empty under its lock, so
     /// no transition overtakes one still held; from then on nothing is held.
     fn release_next(&self) -> Option<(FaceEventKind, FaceSnapshot)> {
-        let mut held = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut held = self.0.lock();
         let next = held.as_mut()?.pop_front();
         if next.is_none() {
             *held = None;
@@ -1981,9 +1981,7 @@ fn deliver_link_event(
     if kind == FaceEventKind::Down && snapshot.closed_whole {
         return;
     }
-    let Ok(held) = closure.closure.lock() else {
-        return;
-    };
+    let held = closure.closure.lock();
     let Some(call) = held.call else {
         return;
     };
@@ -2015,9 +2013,7 @@ fn deliver_transport_event(
     kind: FaceEventKind,
     snapshot: &FaceSnapshot,
 ) {
-    let Ok(held) = closure.closure.lock() else {
-        return;
-    };
+    let held = closure.closure.lock();
     let Some(call) = held.call else {
         return;
     };
