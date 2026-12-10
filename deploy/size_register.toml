@@ -600,7 +600,6 @@ families = ["codec"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-codec-1210"
 estimate = [0, 5000]
-after = ["codec-C9"]
 
 [[step]]
 id = "codec-C12"

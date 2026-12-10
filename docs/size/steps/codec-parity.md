@@ -207,6 +207,37 @@ consumer describe the value as an encoding and a payload under `sce:length-from`
 hand-laid encoding head goes), and write the network message as a variant of its bodies (C8).
 Estimate: -1,000 to -2,000 B for the get; C8's -1,200 to -2,500 follows it.
 
+**SR11. A known identity states its mandatory mark.** Extends ADR 0199 (D1, D4) and ADR 0173
+decision 5. A chain's admission reads an entry's identity with its mandatory flag cleared
+(`ChainAdmit::identity`), so an entry of an identity the chain knows is known whatever that flag
+says. Both upstream readers match an extension by its identity with the flag: zenoh-pico switches
+on `_Z_EXT_FULL_ID` (`include/zenoh-pico/protocol/ext.h`, the mask `0x7F`: the id, the
+mandatory bit and the encoding) in each message's extension callback (`src/protocol/codec/network.c`),
+and zenoh matches `iext::eid` (the header without the chain flag) against each declared
+extension's `ID`, which carries the mandatory bit. So, on a chain that declares an identity
+non-mandatory, an entry of it marked mandatory is an unknown mandatory extension and refuses the
+message; and on a chain that declares an identity mandatory (a Request's target, `0x34`), an
+entry of it not marked mandatory is an unknown extension read past, its body never read, so a
+target of 3 there is not refused. Under ADR 0199 the first entry is admitted and its body read,
+and the second's body is read and refused. The consumer cannot state either upstream's reading.
+Asked: `<sce:known id="V" mandatory="true|false">`. Where it is stated, an entry of identity
+`V` whose mandatory flag is not the stated one is judged as an entry of an identity the chain
+does not know: refused where it is marked mandatory and the set refuses that, read past
+otherwise, not shown, not kept, its body not read. Where it is not stated, the identity reads as
+it reads today. In the runtime the known pair grows a mark, or the comparison takes the
+mandatory bit into the identity of an identity that states one. A known identity whose `body`
+or `keep` is named is judged first by its mark. Estimate: none by itself. C9 needs it: without
+it no document can state the reading of either preset, and C9 would change verdicts.
+
+**SR12 (wanted, not blocking). A set may read a known identity's body by a stricter codec.**
+Extends ADR 0199 D1 and D4. One body codec per identity states what both presets refuse (a
+timestamp past its length, a target past 2). The consumer's added rules (a zid longer than its
+id, a suffix that is not UTF-8, a schema past 255 bytes) refuse more, and only under the set that
+states them. Asked: `<sce:admission-set name="strict"><sce:body id="V" codec="alias"/></sce:admission-set>`,
+a set's own body codec for an identity, read in place of the identity's `body` under that set.
+Until then the consumer keeps those three rules in its hook's `entry`, behind its
+`ext-body-rules` build feature, which the zenoh-pico preset leaves off.
+
 ## 7. Tests that keep the wire bytes identical
 
 Every step keeps the bytes; these hold them, and the main session runs them on the step's merge:
@@ -418,7 +449,10 @@ naming the codecs it keeps printed (ADR 0180, D1: `--printed`, which is SR7), a 
 admitted by its rule as data (ADR 0173 decisions 4 and 5, ADR 0195), the admission sets a read
 chooses, the known identities' bodies read by their codecs, an identity known under a build
 feature and the refused entry handed to the hook (ADR 0199), and ADR 0100's identity dispatch
-(C13, landed). No step of this lane waits on SCE; what is left is wz's consumption.
+(C13, landed). ADR 0203 adds the size model: `ColdCodecs::Smaller` makes each cold codec a
+table only where its tables, the interpreter counted, are smaller than its printed bodies. What is
+left is wz's consumption, and one gap: an admission's identity drops the mandatory mark, which
+neither preset's reader does (SR11, section 6). C9 waits on it; the rest does not.
 
 ### 11.3 The structural causes left in the codec cell
 
@@ -446,15 +480,16 @@ reverted. No byte on the wire changes in any of them: section 7's tests hold tha
 
 | step | change | deletes (B, 2026-12-09) | api est. | after |
 |---|---|---|---:|---|
-| **C9a** | every chain's document states its admission: three sets (`pico`: zenoh-pico's reading; `strict`: the reserved encoding and a body's unread bytes refused; `scouting-read-past`: an unknown mandatory entry read past), each identity its reader declares as `<sce:known>` with its repeat, its keep and its body codec, the shared-memory marker under its feature; regenerated. `ext_admit` unchanged | none (adds the scan's judgement and the body reads) | +1,000 / +2,000 | - |
+| **C9a** | (on SR11) every chain's document states its admission: three sets (`pico`: zenoh-pico's reading; `strict`: the reserved encoding and a body's unread bytes refused; `scouting-read-past`: an unknown mandatory entry read past), each identity its reader declares as `<sce:known>` with its repeat, its keep and its body codec, the shared-memory marker under its feature; regenerated. `ext_admit` unchanged | none (adds the scan's judgement and the body reads) | +1,000 / +2,000 | - |
 | **C9b** | `ChainAdmission` answers `admission(site)` with the set its rules and its scouting rule choose and turns `refused` into `ExtAdmission`; `judge_entry`, the rule in `show`, `show_query` and `note`, `may_refuse` and the carrier spaces go. C33's rules a document cannot state per set (a zid held to its id, a suffix to UTF-8, a schema to 255 bytes) stay in the hook's `entry`, behind `ext-body-rules` | `ext_admit` 4,304 less the hook's mapping | -2,500 / -4,000 | C9a |
 | **C6** | the readers and the consumers read the entries the view keeps (`keep`); `take_*_exts`, `keep_in`, `read_folded`'s second walk go (D7-R2 folded here) | `QueryExtEntryView::keep_in` 529, `read_folded` 643, the moves in `read_request`, `read_response`, `read_push` | -1,000 / -2,500 | C9b |
 | **C8** | the network message's record walk a generated variant read (ADR 0100), its arms the kinds' reads, once C9b and C6 leave each `read_*` with no glue of its own | `lend_next` 851, `lend_slot` 277, the `read_*` heads | 0 / -700 | C6 |
-| **C11** | the cold codecs as ADR 0180 tables (`xtask`: `ColdCodecs::Tables` with the codecs kept printed named), in two commits: every cold codec a table, measured codec by codec; then each codec whose table reads larger named printed | the printed cold bodies and their `cold` calls, less the interpreter | 0 / -5,000 | C9b |
+| **C11** | the cold codecs in the smaller of their two forms (`xtask`: `ColdCodecs::Smaller`, ADR 0203): a table of the one interpreter where SCE's size model reads it smaller, printed otherwise; a codec whose move raises the received put's or the declare's Ir row is then named hot | the printed cold bodies and their `cold` calls that become tables, less the interpreter | 0 / -5,000 | - |
 
-C9a alone grows the cell, so C9a and C9b are measured as one (the coordinator measures C9b's tip
+C11 comes first, since C9 waits on SR11. C9a alone grows the cell, so C9a and C9b are measured as one (the coordinator measures C9b's tip
 against C9a's base). Its acceptance rows: the codec cell lower on both cases; the received put's Ir
-(`docs/size/win-budget/ir-receive.md` section 1) at or under today's, since the Push's and the
+(`docs/size/win-budget/ir-receive.md` section 1) and the declare-recv row of the perf matrix
+(`read_declare`, 483 Ir an op at `62d52d2721`) at or under today's, since the Push's and the
 Put's chains are judged by the scan in place of the inlined screen; every `ext_admit` test kept
 green with the same verdicts (the tests read `ExtAdmission`, which the hook still answers).
 
