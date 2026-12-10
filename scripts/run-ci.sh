@@ -19688,10 +19688,13 @@ layer_ewirez_zenohd_wire_dissection() {
             # has no `Shm` ext compiled in at all; the variant that does installs
             # `zenohd` ALONE, so the dialer is a SECOND zenohd rather than an example.
             #
-            # The shared-memory zenohd is the `zenohd-shm` fixture: `zenohd_shm_binary`
-            # asks for it, and one that cannot be made fails the leg.
+            # The shared-memory zenohd is the `zenohd-shm` fixture, made by a leg of its own
+            # before the test. A store that lacks it builds zenohd in release, which takes
+            # minutes; left to `zenohd_shm_binary` inside the test, that build would run under
+            # the witness's wall clock, which is sized for a hang.
+            _runci_leg zenohd-shm.fixture -- _runci_fixture_unless_named zenohd-shm WZ_ZENOHD_SHM_BIN
             wz_test_args wz-integration-tests zenoh_shm_body_foreign_witness
-            _runci_leg stock-zenoh-shm-bodies --after demo -- _ewirez_then_say \
+            _runci_leg stock-zenoh-shm-bodies --after demo,zenohd-shm.fixture -- _ewirez_then_say \
                 "  Ewirez: the SHM establishment walker read bytes two stock zenohd wrote" \
                 _runci_guarded_test "Ewirez stock-zenoh shm bodies" \
                 timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
@@ -19748,8 +19751,13 @@ layer_ewirez_zenohd_wire_dissection() {
             # extension: zenoh reads that extension and never writes it (every
             # `ext_tstamp = Some` upstream is in a decoder), so the extension form has
             # no reachable foreign producer at all. The test asserts its ABSENCE too.
+            #
+            # The pico CLI is the `zenoh-pico` fixture, whose recipe fetches: the test runs in
+            # the isolated network, which reaches nothing past its stack, so a leg of the lane
+            # makes it first.
+            _runci_leg pico-cli -- _runci_fixture zenoh-pico
             wz_test_args wz-integration-tests zenoh_timestamp_ext_foreign_witness
-            _runci_leg stock-zenoh-timestamp --after demo -- _ewirez_then_say \
+            _runci_leg stock-zenoh-timestamp --after demo,pico-cli -- _ewirez_then_say \
                 "  Ewirez: the timestamp walker read the stamp a stock zenohd added" \
                 _runci_guarded_test "Ewirez stock-zenoh timestamp" \
                 timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
