@@ -8124,6 +8124,37 @@
       "carry_forward_bullets": [
         "The derive pool's shared lock is the lane's next row."
       ]
+    },
+    "Round 5188": {
+      "decision_summary": "Make a lane leg that runs no test red, and bound the C get cases at sixteen.",
+      "changes_bullets": [
+        "fix(ci): Run the config verdict leg with config-verdict on.",
+        "fix(ci): Build the integration arm's pico library at host counts."
+      ],
+      "verification_bullets": [
+        "195 lane selftests pass; the Z lane itself runs at the hosted run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5189": {
+      "decision_summary": "Read a gzip body only as far as its declared bound.",
+      "changes_bullets": [
+        "test: Read a gzipped metrics reply back before comparing it."
+      ],
+      "verification_bullets": [
+        "9 and 1 named tests pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
