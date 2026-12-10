@@ -12136,7 +12136,7 @@ fn a_listener_ask_states_its_kind_and_makes_its_callback_by_it() {
 /// that node, and none of another member's or of no member named; before it is narrowed it takes
 /// any member's (the CONTROL). Turned red by an admission that does not read the member
 /// (`SessionTables::admit_reply_of`, `answered_by`), or by a leg another member's Final ends
-/// (`SessionTables::answer_leg_of`).
+/// (`SessionTables::settle_leg`'s `LegSettle::Final`).
 #[cfg(all(feature = "storage-profile", feature = "addressed-gets"))]
 #[test]
 fn a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone() {

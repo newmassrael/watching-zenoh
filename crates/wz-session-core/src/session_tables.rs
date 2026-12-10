@@ -3659,6 +3659,25 @@ pub struct Unwatched<R> {
     pub held: Option<KeyexprHandle>,
 }
 
+/// One change of a standing get's debt, its column, at the place of a face of the engine's face
+/// table (`SessionTables::settle_leg`): every transition of a get's legs is one of these.
+#[derive(Clone, Copy, Debug)]
+pub enum LegSettle<'m> {
+    /// A leg asked of the face at `at`, owing what `leg` says; ends nothing.
+    Owe {
+        at: usize,
+        leg: crate::get_legs::LegOwes,
+    },
+    /// The leg of the face at `at` went out to nobody and is taken back whole; ends nothing.
+    Unsent { at: usize },
+    /// A Final came from the face at `at`, from `member` of a group where the engine names one.
+    Final { at: usize, member: Option<&'m [u8]> },
+    /// The face at `at` lost its link: what it owed is taken, standing or ended.
+    Lost { at: usize },
+    /// The hold that asked or took back the get's legs is done with them: its end is read.
+    Whole,
+}
+
 /// What ending one leg of a get left of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LegEnded {
@@ -7062,18 +7081,42 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         removed
     }
 
-    /// What is left of the standing get `handle` names: ended answered where no face owes it a
-    /// Final any more, read once a change of its legs is whole (its legs asked, a Final, a lost
-    /// face). `None` for a get that no longer stands. Its caller asks it once each of the holds
-    /// that asked or took back a leg, so no leg taken back while others are still to be asked ends
+    /// The one write of a standing get's debt, its column (`crate::get_legs::LegColumn`): `settle`
+    /// says which change, and what is left of the get comes back. `None` where the change changed
+    /// nothing: a handle that names no live get, a get that no longer stands (a loss alone takes
+    /// its bit all the same), a leg not owed or owed already, a stray Final. A leg owed or taken
+    /// back reads no end ([`LegEnded::Owed`]): the hold that asked or took back its legs reads it
+    /// once ([`LegSettle::Whole`]), so no leg taken back while others are still to be asked ends
     /// the get, as zenoh-pico counts a query's Finals before it sends it
     /// (`vendor/zenoh-pico/src/net/primitives.c` @ `pq->_remaining_finals = (uint32_t)remaining_finals;`).
-    // Out of line: each end of a get's leg, by its answer, its face or the issue's hold, reads it.
+    /// A Final, a loss and the hold's read end the get answered once its column owes nothing.
+    // Out of line: every change of a get's legs, by its issue, a Final, a face's loss or a hold's
+    // read, looks its row up here once.
     #[inline(never)]
-    pub fn settle_get(&mut self, handle: PendingGetHandle) -> Option<LegEnded> {
+    pub fn settle_leg(
+        &mut self,
+        handle: PendingGetHandle,
+        settle: LegSettle<'_>,
+    ) -> Option<LegEnded> {
         use crate::get_legs::LegColumn;
         let row = self.kept_pending_get_mut(handle)?;
-        if row.end != GetEnd::Standing {
+        let stands = row.end == GetEnd::Standing;
+        let reads_end = match settle {
+            // A loss takes the face's bit whatever the get's end, so the face that takes the place
+            // next is owed nothing of it.
+            LegSettle::Lost { at } => row.owed.take(at) > 0 && stands,
+            _ if !stands => false,
+            LegSettle::Owe { at, leg } => {
+                row.owed.owe(at, leg)?;
+                return Some(LegEnded::Owed);
+            }
+            LegSettle::Unsent { at } => {
+                return (row.owed.take(at) > 0).then_some(LegEnded::Owed);
+            }
+            LegSettle::Final { at, member } => row.answered_by(member) && row.owed.answer(at),
+            LegSettle::Whole => true,
+        };
+        if !reads_end {
             return None;
         }
         if !row.owed.is_empty() {
@@ -7084,30 +7127,34 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(LegEnded::Over)
     }
 
+    /// What is left of the standing get `handle` names once a change of its legs is whole (its legs
+    /// asked or taken back by a hold of its issue): [`Self::settle_leg`]'s [`LegSettle::Whole`].
+    pub fn settle_get(&mut self, handle: PendingGetHandle) -> Option<LegEnded> {
+        self.settle_leg(handle, LegSettle::Whole)
+    }
+
     /// A leg of the standing get `handle` names is asked of the face at place `at` of the
     /// engine's face table, owing what `leg` says: its bit set in the get's row, a group's with
     /// its members' count. Whether it was held: an ended or retired get, a face asked already, a
     /// place past the row's column or a group past its count of groups holds none and changes
-    /// nothing.
+    /// nothing. [`Self::settle_leg`]'s [`LegSettle::Owe`].
     pub fn owe_leg(
         &mut self,
         handle: PendingGetHandle,
         at: usize,
         leg: crate::get_legs::LegOwes,
     ) -> bool {
-        use crate::get_legs::LegColumn;
-        self.kept_pending_get_mut(handle)
-            .is_some_and(|row| row.end == GetEnd::Standing && row.owed.owe(at, leg).is_some())
+        self.settle_leg(handle, LegSettle::Owe { at, leg })
+            .is_some()
     }
 
     /// The leg [`Self::owe_leg`] held on the face at place `at` for the get `handle` names
     /// went out to nobody: what it owed is taken back, a group's whole count, and nothing is ended
     /// here: the hold that took it back reads the get's end once ([`Self::settle_get`]). Whether
     /// a leg was taken: none of a get that no longer stands or holds no leg on that face.
+    /// [`Self::settle_leg`]'s [`LegSettle::Unsent`].
     pub fn unsent_leg(&mut self, handle: PendingGetHandle, at: usize) -> bool {
-        use crate::get_legs::LegColumn;
-        self.kept_pending_get_mut(handle)
-            .is_some_and(|row| row.end == GetEnd::Standing && row.owed.take(at) > 0)
+        self.settle_leg(handle, LegSettle::Unsent { at }).is_some()
     }
 
     /// Take, for the get `handle` names, only the replies and the Final of the node `node`, by
@@ -7130,13 +7177,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// when that face owes it one ([`crate::get_legs::LegColumn::answer`]), a group's member taking
     /// one from its group's count. What is left of the get, `None` for a stray Final: of a face the
     /// get was not asked of, or that owes it nothing more, or of a get no longer standing.
+    /// [`Self::settle_leg`]'s [`LegSettle::Final`].
     pub fn answer_leg(&mut self, handle: PendingGetHandle, at: usize) -> Option<LegEnded> {
-        self.answer_leg_of(handle, at, None)
+        self.settle_leg(handle, LegSettle::Final { at, member: None })
     }
 
     /// [`Self::answer_leg`] of a Final that came from `member`, the member of the group that sent
-    /// it, as `Self::admit_reply_from` reads a reply's: a get narrowed to one node ends its leg on that member's Final alone, and a Final
-    /// of another member is stray.
+    /// it, as `Self::admit_reply_from` reads a reply's: a get narrowed to one node ends its leg on
+    /// that member's Final alone, and a Final of another member is stray.
     #[cfg(feature = "addressed-gets")]
     pub fn answer_leg_from(
         &mut self,
@@ -7144,36 +7192,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         at: usize,
         member: Option<&[u8]>,
     ) -> Option<LegEnded> {
-        self.answer_leg_of(handle, at, member)
-    }
-
-    fn answer_leg_of(
-        &mut self,
-        handle: PendingGetHandle,
-        at: usize,
-        member: Option<&[u8]>,
-    ) -> Option<LegEnded> {
-        use crate::get_legs::LegColumn;
-        let row = self.kept_pending_get_mut(handle)?;
-        if row.end != GetEnd::Standing || !row.answered_by(member) || !row.owed.answer(at) {
-            return None;
-        }
-        self.settle_get(handle)
+        self.settle_leg(handle, LegSettle::Final { at, member })
     }
 
     /// The face at place `at` lost its link and sends no Final now: each standing get it owes
     /// ends what it owed ([`crate::get_legs::LegColumn::take`]: a link's one leg, a group's own
-    /// count), the last ending a get answered, and no get keeps its bit, standing or ended.
+    /// count), the last ending a get answered, and no get keeps its bit, standing or ended
+    /// ([`LegSettle::Lost`]).
     pub fn lose_face_legs(&mut self, at: usize) {
-        use crate::get_legs::LegColumn;
         let mut cursor = 0;
         while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
-            let Some(row) = self.kept_pending_get_mut(handle) else {
-                continue;
-            };
-            if row.owed.take(at) > 0 {
-                let _ = self.settle_get(handle);
-            }
+            let _ = self.settle_leg(handle, LegSettle::Lost { at });
         }
     }
 
