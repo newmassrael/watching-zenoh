@@ -5832,6 +5832,10 @@ layer_c0hb_host_bench_gates() {
     # shared body's cost to its callers and the rules, over synthetic files, and the committed rules table read
     # whole. The runs are a quiet host's, under callgrind.
     _runci_leg op_stages.selftest -- python3 scripts/host-bench/op_stages.py --selftest
+    # Whether two runs of `scripts/pico-compare.sh opcount` on two machines read one count: the record and the
+    # cells read, the settings that refuse, the tolerance and its floor, over synthetic runs. The runs are any
+    # build host's, under callgrind.
+    _runci_leg opcount_agree.selftest -- python3 scripts/host-bench/opcount_agree.py --selftest
     # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
     # every byte of the peak to the code that asked, over synthetic output. The runs (heap_sites.py) are a
     # quiet host's.

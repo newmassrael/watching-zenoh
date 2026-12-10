@@ -47,6 +47,12 @@
 #                                             publisher and a queryable, open and close, and the paced loop alone
 #                                             (scripts/host-bench/op_probe.c; opprofile below). The wz arm as
 #                                             subprofile's. Left under target/pico-compare/opprofile-runs/host-<time>/
+#   scripts/pico-compare.sh opcount [ops] [size]
+#                                             opprofile's counts on a machine shared with other work: the same runs,
+#                                             with a run whose operations were late tried again and never taken (THE
+#                                             COUNT ON ANY MACHINE, opprofile below); the run's record, per-op.tsv and
+#                                             report also left under target/pico-compare/opcount-last/<host>/,
+#                                             which scripts/host-bench/opcount_agree.py reads two of
 #   scripts/pico-compare.sh selftest          the helpers the modes lean on (selftest below), on no build and no pinning
 #   scripts/pico-compare.sh parity <pico|c|rust> [boots] [sizes]
 #                                             the host side of the parity matrix (docs/upstream-parity.md section 5b):
@@ -186,6 +192,14 @@ pin_sides() {
     { read -r client_cpus server_cpus harness; read -r how; read -r layout_json; } <<<"$out"
     echo "pico-compare: pinning $client_var=$client_cpus $server_var=$server_cpus, harness $harness ($how)"
 }
+
+# opcount is opprofile read off a machine that other work shares (THE COUNT ON ANY MACHINE, opprofile below): the
+# same build, the same runs and the same reading, so every step below takes it as opprofile.
+OPPROF_ANY_MACHINE=0
+if [ "${1:-}" = opcount ]; then
+    OPPROF_ANY_MACHINE=1
+    set -- opprofile "${@:2}"
+fi
 ping_cpus=""
 pong_cpus=""
 pub_cpus=""
@@ -1937,12 +1951,52 @@ subprofile_c() {
 # smaller, the calls per operation of the turn of the arm's read task in it (opprofile_thread_turn) and what the
 # thread started in; then each thread's top functions, and the stages of each thread and of all of them as one
 # where the operation has stages. Left as threads-<op>-<arm>.tsv and in report.txt.
+#
+# THE COUNT ON ANY MACHINE (opcount). callgrind counts the instructions a program executed and not the time they
+# took: valgrind runs the program's threads one at a time and gives it a CPUID of its own, one of a few fixed tables
+# chosen by flags of the host (valgrind_cpuid in record.txt), so a neighbour on the machine moves no count by being
+# there. What a neighbour can move is the clock the runs are paced by. An operation that starts a slot or more late
+# stretches its run past the seconds both runs take, and what the session does by the clock (its keep-alives, its
+# lease) no longer cancels: opprofile, on a machine held alone where that is rare, says so and keeps the figure;
+# opcount runs that trial again, up to PICO_CMP_OPPROF_TRIES, and a run late in every try is NOT-MEASURED. The
+# windows, the relay and the declarations are judged as above, by events. What is left to the clock is the time
+# before each run's instant, which a busy host lengthens and the session's clock work fills; its share of a cell is
+# what the tolerance of scripts/host-bench/opcount_agree.py is for, which reads two runs of one tree, on two
+# machines, against each other cell by cell. record.txt names the instrument a count depends on besides the tree:
+# the C library, valgrind, the CPUID class, the compilers and each counted binary's SHA-256. opcount leaves the
+# run's record.txt, per-op.tsv and report.txt under target/pico-compare/opcount-last/<host>/ as well, emptied at
+# its start, which `bx --command pico-opcount` brings back beside the other machines' runs.
 
 OPPROF_OPS=put,get,declare-sub,declare-pub,declare-qbl,declare-recv,open,none
 
 # The operations opprofile measures over multicast (PICO_CMP_TRANSPORT): the put the multicast cells of the
 # performance matrix carry, and the paced loop its net is taken from; [ops] unset there means these.
 OPPROF_GROUP_OPS=put,none
+
+# opprofile_cpuid [cpuinfo]: the class of the CPUID valgrind gives the programs it runs on this host, which VEX
+# chooses from the host's flags (avx2, avx, sse4_2 with cx16, sse3 with cx16, or none of them: the baseline), and
+# the bits of the host it passes through with the avx2 class (f16c, rdrand, rdseed); read from /proc/cpuinfo.
+opprofile_cpuid() {
+    local flags class=baseline f extra=""
+    flags=" $(sed -n '/^flags[[:space:]]*:/{s/^flags[[:space:]]*:[[:space:]]*//p;q}' "${1:-/proc/cpuinfo}") "
+    case "$flags" in
+        *" avx2 "*) class=avx2 ;;
+        *" avx "*) class=avx ;;
+        *" sse4_2 "*" cx16 "* | *" cx16 "*" sse4_2 "*) class=sse42 ;;
+        *" pni "*" cx16 "* | *" cx16 "*" pni "*) class=sse3 ;;
+    esac
+    if [ "$class" = avx2 ]; then
+        for f in f16c rdrand rdseed; do
+            case "$flags" in *" $f "*) extra="$extra+$f" ;; esac
+        done
+    fi
+    echo "$class$extra"
+}
+
+# opprofile_count_only: whether the run is opcount's (THE COUNT ON ANY MACHINE).
+opprofile_count_only() {
+    [ "$OPPROF_ANY_MACHINE" = 1 ]
+}
 
 # opprofile_separate: whether the op role's runs keep each thread apart (PICO_CMP_SEPARATE_THREADS=1).
 opprofile_separate() {
@@ -2086,7 +2140,7 @@ opprofile_counts() {
 opprofile_trial() {
     local op="$1" variant="$2" count="$3" size="$4" seconds="$5" guard="$6" stem="$7"
     local ready="${PICO_CMP_OPPROF_READY_S:-60}" start_ms="${PICO_CMP_OPPROF_START_MS:-2000}"
-    local tries="${PICO_CMP_OPPROF_TRIES:-3}" try port peer probe start life why said peer_gate probe_gate
+    local tries="${PICO_CMP_OPPROF_TRIES:-3}" try port peer probe start life why said peer_gate probe_gate late
     local send_end=() threads=() peer_args=()
     opprofile_separate && threads=(--separate-threads=yes)
     case "$op" in
@@ -2151,6 +2205,12 @@ opprofile_trial() {
             bench_stop "$OPPROF_RELAY_PID"
             bench_gate_close "$peer_gate" "$stem.peer.gate"
             bench_gate_close "$probe_gate" "$stem.op.gate"
+            late="$(subprofile_number "$stem.op" late)"
+            if opprofile_count_only && [ "${late:-0}" != 0 ] && [ "$try" -lt "$tries" ]; then
+                echo "  op=$op arm=$variant n=$count: $late operations were late (try $try of $tries), run again" \
+                    | tee -a "${stem%/*}/report.txt"
+                continue
+            fi
             return 0
         fi
         bench_stop "$probe" "$OPPROF_RELAY_PID" "$peer"
@@ -2374,8 +2434,13 @@ opprofile_arm() {
     late_lo="$(subprofile_number "$lo.op" late)"
     late_hi="$(subprofile_number "$hi.op" late)"
     # A late operation stretched its run past the seconds both runs were to take, and what the session does by the
-    # clock no longer cancels: the figure stands, the line says it carries that.
+    # clock no longer cancels: the figure stands, the line says it carries that; opcount's runs were tried again
+    # until none was late, and a pair still late is not its count (THE COUNT ON ANY MACHINE).
     if [ "${late_lo:-0}" != 0 ] || [ "${late_hi:-0}" != 0 ]; then
+        if opprofile_count_only; then
+            echo "  op=$op arm=$variant: NOT-MEASURED, operations were late in every try (n=$base ${late_lo:-?}, n=$count ${late_hi:-?})"
+            return 2
+        fi
         echo "  op=$op arm=$variant: operations were late (n=$base ${late_lo:-?}, n=$count ${late_hi:-?}); the runs' times differ by that"
     fi
     if [ "$op" = get ] && { [ "$(subprofile_number "$lo.op" replies)" != "$done_lo" ] \
@@ -2479,7 +2544,7 @@ PY
 opprofile() {
     local ops="${1:-$OPPROF_OPS}" size="${2:-8}" seconds="${PICO_CMP_OPPROF_SECONDS:-20}"
     local guard="${PICO_CMP_OPPROF_GUARD_MS:-1000}"
-    local run op variant n base count status=0 list=() counts=()
+    local run op variant n base count status=0 list=() counts=() bin last
     for n in "$size" "$seconds" "$guard" "${PICO_CMP_OPPROF_TRIES:-3}" \
         "${PICO_CMP_OPPROF_READY_S:-60}" "${PICO_CMP_OPPROF_START_MS:-2000}"; do
         [[ "$n" =~ ^[0-9]+$ ]] || { echo "pico-compare: NOT-MEASURED, $n is not a whole number"; exit 2; }
@@ -2516,12 +2581,30 @@ opprofile() {
     run="$(bench_run_dir opprofile)"
     mkdir -p "$run"
     : >"$run/per-op.tsv"
+    last="$root/target/pico-compare/opcount-last/$(hostname)"
+    if opprofile_count_only; then
+        rm -rf "$last"
+        mkdir -p "$last"
+    fi
     {
         echo "tree=$(git rev-parse HEAD)"
         echo "host=$(hostname)"
         echo "kernel=$(uname -r)"
         echo "cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)"
         echo "valgrind=$(valgrind --version 2>/dev/null)"
+        echo "valgrind_cpuid=$(opprofile_cpuid)"
+        echo "glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null)"
+        echo "cc=$(cc --version 2>/dev/null | sed -n 1p)"
+        echo "rustc=$(rustc -V 2>/dev/null)"
+        if opprofile_count_only; then
+            echo "machine=any (opcount: a late run tried again)"
+        else
+            echo "machine=held alone (opprofile)"
+        fi
+        for bin in "$out/bin/op_probe_P" "$out/bin/op_probe_W" "$pico_lib/libzenohpico.so" \
+            "$wz_bench_lib/libwz_capi_pico.so"; do
+            echo "sha256 ${bin##*/}=$(sha256sum "$bin" 2>/dev/null | cut -d ' ' -f 1)"
+        done
         echo "ops=$ops size=$size seconds=$seconds guard_ms=$guard"
         echo "ready_s=${PICO_CMP_OPPROF_READY_S:-60} start_ms=${PICO_CMP_OPPROF_START_MS:-2000} start=on readiness (op_probe -a -)"
         echo "transport=$bench_transport"
@@ -2555,6 +2638,10 @@ opprofile() {
     done
     opprofile_summary "$run/per-op.tsv" | tee -a "$run/report.txt"
     echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, each run's files)"
+    if opprofile_count_only; then
+        cp "$run/record.txt" "$run/per-op.tsv" "$run/report.txt" "$last/"
+        echo "pico-compare: opcount: record.txt, per-op.tsv and report.txt also in $last"
+    fi
     return "$status"
 }
 
@@ -3627,6 +3714,14 @@ time.sleep(30)' "$port" &
     selftest_check "run_text_verdict: a check's exits 0 to 3 read as held, stale, refused and unlaid; another refused" \
         "$(run_text_verdict 0)/$(run_text_verdict 1)/$(run_text_verdict 2)/$(run_text_verdict 3)/$(run_text_verdict 127)" \
         held/stale/refused/unlaid/refused
+    printf 'processor\t: 0\nflags\t\t: fpu pni ssse3 cx16 sse4_1 sse4_2 avx f16c rdrand avx2 bmi2\nflags\t\t: fpu\n' \
+        >"$dir/cpuinfo"
+    selftest_check "opprofile_cpuid: an avx2 host's class, with the bits it passes through, off the first CPU" \
+        "$(opprofile_cpuid "$dir/cpuinfo")" avx2+f16c+rdrand
+    printf 'flags\t\t: fpu cx16 pni sse4_2\n' >"$dir/cpuinfo"
+    selftest_check "opprofile_cpuid: sse4.2 with cx16 and no avx" "$(opprofile_cpuid "$dir/cpuinfo")" sse42
+    printf 'flags\t\t: fpu sse2 pni\n' >"$dir/cpuinfo"
+    selftest_check "opprofile_cpuid: sse3 without cx16 is the baseline" "$(opprofile_cpuid "$dir/cpuinfo")" baseline
     rm -rf "$dir"
     if [ "$selftest_failed" = 0 ]; then
         echo "pico-compare: selftest passed"
@@ -3655,7 +3750,7 @@ case "$mode" in
     fanin) fanin "$@" ;;
     selftest) selftest ;;
     *)
-        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | parity <pico|c|rust|c-engines> [boots] [sizes] | perf [reps] [sizes,comma,separated] | run-text | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
+        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | parity <pico|c|rust|c-engines> [boots] [sizes] | perf [reps] [sizes,comma,separated] | run-text | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
         exit 2
         ;;
 esac
