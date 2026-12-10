@@ -9,7 +9,8 @@
 //! The reverse of `wz_publisher_to_pico_multicast_zsub`: together each implementation admits
 //! the other's JOIN and decodes the other's Push over a live multicast socket. Both members bind
 //! the group's port on one host, which wz's group sockets share as pico's do (`SO_REUSEADDR` and
-//! `SO_REUSEPORT`, `vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c`).
+//! `SO_REUSEPORT`, `vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+//! `SOL_SOCKET, SO_REUSEPORT`).
 //!
 //! ## JOIN admission is observed directly
 //!

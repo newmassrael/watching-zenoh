@@ -167,8 +167,9 @@ in more bodies than zenoh-pico does:
 Two pairs of work fall in different areas on the two sides, which the area ratios read as excess:
 
 - The table of faces and the accept (`wz_runtime_coop::faces`, 9,163 B in the peer) are counted in
-  wz's driver area; zenoh-pico's (`vendor/zenoh-pico/src/transport/peer.c`,
-  `vendor/zenoh-pico/src/transport/unicast/accept.c`) in its transport area.
+  wz's driver area; zenoh-pico's (`vendor/zenoh-pico/src/transport/peer.c` @
+  `z_result_t _z_transport_peer_unicast_add(`, `vendor/zenoh-pico/src/transport/unicast/accept.c` @
+  `_z_fut_fn_result_t _zp_unicast_accept_task_fn(`) in its transport area.
 - zenoh-pico's containers (lists, the hash map template, slices: 46,674 B of its language area in
   the peer) serve its sessions; wz's (`slot_map`, `row_pool`, `key_arena`, `chunks`: 11,315 B in
   the peer, 8,089 B in the client) are counted in wz's sessions area.
