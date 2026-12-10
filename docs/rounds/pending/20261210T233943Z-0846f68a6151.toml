@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read a gzip body only as far as its declared bound.
+'''
+changes = '''
+- test: Read a gzipped metrics reply back before comparing it.
+'''
+verification = '''
+- 9 and 1 named tests pass.
+'''
+carry = '''
+- None.
+'''

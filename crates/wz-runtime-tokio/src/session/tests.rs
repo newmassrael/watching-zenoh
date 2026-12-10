@@ -5171,7 +5171,21 @@ fn declare_adminspace_metrics_get_returns_openmetrics_text() {
         )
         .expect("query-get ON in this build");
 
-    let got = String::from_utf8(payload.lock().unwrap().clone().expect("metrics replied")).unwrap();
+    let encoding = enc.lock().unwrap().clone();
+    let payload = payload.lock().unwrap().clone().expect("metrics replied");
+    // A build that compresses the leg names the content encoding at the end of its encoding; the
+    // document is read back with the one codec of it.
+    #[cfg(feature = "metrics-gzip")]
+    let payload = wz_admin::content_encoding::decoded(
+        encoding
+            .as_ref()
+            .and_then(|(_, schema)| schema.as_deref())
+            .unwrap_or_default(),
+        &payload,
+    )
+    .expect("a reply whose encoding claims gzip carries a gzip stream")
+    .into_owned();
+    let got = String::from_utf8(payload).unwrap();
     // R2414 (items 675/677) — re-measured against the PIN (zenoh 1.10.0). This
     // used to assert a `zenoh_build` GAUGE with a version label alone, which was
     // the 1.5.0 shape; the pin declares an `info` family whose sample is
@@ -5224,11 +5238,16 @@ fn declare_adminspace_metrics_get_returns_openmetrics_text() {
     // R2414 — the pin's own METRICS_ENCODING: `application/openmetrics-text`
     // (predefined id 15 -> wz packed_id 31 with the schema bit set) carrying the
     // remainder as schema. This used to be text/plain (id 4 -> packed 8), which
-    // is what a real zenoh node would NOT have sent.
-    assert_eq!(
-        *enc.lock().unwrap(),
-        Some((31, Some(String::from(" version=1.0.0; charset=utf-8"))))
+    // is what a real zenoh node would NOT have sent. A build that compresses the leg
+    // (`metrics-gzip`) appends the content encoding, as upstream does.
+    #[cfg(not(feature = "metrics-gzip"))]
+    let schema = String::from(" version=1.0.0; charset=utf-8");
+    #[cfg(feature = "metrics-gzip")]
+    let schema = format!(
+        " version=1.0.0; charset=utf-8{}",
+        wz_admin::content_encoding::GZIP_SUFFIX
     );
+    assert_eq!(encoding, Some((31, Some(schema))));
 }
 
 #[cfg(all(feature = "query-get", feature = "adminspace-metrics"))]
