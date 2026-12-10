@@ -1978,6 +1978,31 @@ fn an_established_faces_row_holds_its_links_due() {
     });
 }
 
+/// The session keeps one bound over every due its reads wait for: an established link's lease and
+/// keep-alive due, which its row's word holds, lies under the bound of the rows' entries, so a wait
+/// that reads the bound alone ends no later than the link asks. CONTROL: the listener holds an
+/// established face whose word holds a due. Turned red by a link's word lent a bound of its own
+/// (`DueLend` given any bound but the rows' `RowsTimers`), which the rows' bound then stands
+/// past. Run under each seed of `SEEDS`.
+#[test]
+fn the_rows_bound_stands_under_each_links_due() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        let (bound_us, dues_us) = listener.rows_bound_and_link_dues_us();
+        assert!(
+            dues_us.iter().any(|due_us| *due_us != u64::MAX),
+            "CONTROL: an established link's due, {dues_us:?}"
+        );
+        for due_us in dues_us {
+            assert!(
+                bound_us <= due_us,
+                "the rows' bound {bound_us} stands past a link's due {due_us}"
+            );
+        }
+    });
+}
+
 /// The face table is one table: the session's record of each face lies in that face's own place
 /// of the session's face table, and no table of records is kept apart. CONTROL: the dial role's record and the
 /// client's face's are held. Turned red by a face table that keeps its records apart from the rows

@@ -14017,6 +14017,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         words
     }
 
+    /// The bound of the rows' entries as a wait reads it, and the due each row's link word holds,
+    /// on the session's clock in microseconds (`u64::MAX` for a row whose link is not
+    /// established), read under the session's lock so no hold writes either meanwhile.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn rows_bound_and_link_dues_us(&self) -> (u64, Vec<u64>) {
+        let _core = self.lock();
+        let dues = self
+            .direct
+            .walked()
+            .map(|face| face.word_due_us(self.epoch_us))
+            .collect();
+        (self.timers.0.next_us(), dues)
+    }
+
     /// How many records the face table holds, and whether each lies in its own place of the
     /// session's face table (`FacePlace::record`), the one home of a face's record.
     #[cfg(all(
