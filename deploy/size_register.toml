@@ -839,11 +839,12 @@ estimate = [1950, 2150]
 id = "edge-LK3"
 title = "the stream carriage's read"
 design = "docs/size/steps/stream-read.md"
-section = "2"
+section = "4"
 status = "not-started"
 families = ["links", "read-turn"]
 cases = ["*"]
 owner = "sessionsback"
+estimate = [50, 80]
 
 [[step]]
 id = "edge-LK3a"
