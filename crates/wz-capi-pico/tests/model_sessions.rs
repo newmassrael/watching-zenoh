@@ -90,6 +90,7 @@ mod models {
         preemptions: 1,
         runs: 200_000,
         stuck: model::STUCK,
+        bounded: true,
         sampled: Some(Sampled {
             seed: 0x77a7_5eed,
             runs: 300,
@@ -103,6 +104,15 @@ mod models {
     /// point of such a run is a search of hours.
     const LONG: Search = Search {
         preemptions: 0,
+        ..SEARCH
+    };
+
+    /// The search of a scenario whose run spans the sessions' lease, many seconds of the model's
+    /// clock in which every timer of every thread fires: its runs drawn by PCT's priorities alone,
+    /// the walk of even the schedules without a preemption being exponential in the timers that
+    /// fire at one deadline.
+    const SAMPLED: Search = Search {
+        bounded: false,
         ..SEARCH
     };
 
@@ -613,84 +623,42 @@ mod models {
 
     #[test]
     fn a_subscriber_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule() {
-        measured(
-            "a_subscriber_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule",
-            SEARCH,
-            || reentry(Plane::Subscriber, true),
-        );
+        model::check_with(SEARCH, || reentry(Plane::Subscriber, true));
     }
 
     #[test]
     fn the_subscriber_probes_window_carries_what_a_live_subscriber_receives() {
-        measured(
-            "the_subscriber_probes_window_carries_what_a_live_subscriber_receives",
-            ONE_ORDER,
-            || reentry(Plane::Subscriber, false),
-        );
+        model::check_with(ONE_ORDER, || reentry(Plane::Subscriber, false));
     }
 
     #[test]
     fn a_queryable_callback_that_undeclares_its_own_queryable_returns_in_every_schedule() {
-        measured(
-            "a_queryable_callback_that_undeclares_its_own_queryable_returns_in_every_schedule",
-            SEARCH,
-            || reentry(Plane::Queryable, true),
-        );
+        model::check_with(SEARCH, || reentry(Plane::Queryable, true));
     }
 
     #[test]
     fn the_queryable_probes_window_carries_what_a_live_queryable_receives() {
-        measured(
-            "the_queryable_probes_window_carries_what_a_live_queryable_receives",
-            ONE_ORDER,
-            || reentry(Plane::Queryable, false),
-        );
+        model::check_with(ONE_ORDER, || reentry(Plane::Queryable, false));
     }
 
     #[test]
     fn a_liveliness_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule() {
-        measured(
-            "a_liveliness_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule",
-            SEARCH,
-            || reentry(Plane::Liveliness, true),
-        );
+        model::check_with(SEARCH, || reentry(Plane::Liveliness, true));
     }
 
     #[test]
     fn the_liveliness_probes_window_carries_what_a_live_subscriber_receives() {
-        measured(
-            "the_liveliness_probes_window_carries_what_a_live_subscriber_receives",
-            ONE_ORDER,
-            || reentry(Plane::Liveliness, false),
-        );
+        model::check_with(ONE_ORDER, || reentry(Plane::Liveliness, false));
     }
 
     #[test]
     fn an_advanced_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule() {
-        measured(
-            "an_advanced_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule",
-            SEARCH,
-            || reentry(Plane::Advanced, true),
-        );
+        model::check_with(SEARCH, || reentry(Plane::Advanced, true));
     }
 
     #[test]
     fn the_advanced_probes_window_carries_what_a_live_subscriber_receives() {
-        measured(
-            "the_advanced_probes_window_carries_what_a_live_subscriber_receives",
-            ONE_ORDER,
-            || reentry(Plane::Advanced, false),
-        );
-    }
-
-    /// MEASURE (temporary): the runs and host time of a search.
-    fn measured(name: &str, search: Search, scenario: impl Fn() + Sync + Send + 'static) {
-        let began = std::time::Instant::now();
-        let runs = model::check_with(search, scenario);
-        eprintln!(
-            "MODEL-MEASURE {name} runs={runs} took={:?}",
-            began.elapsed()
-        );
+        model::check_with(ONE_ORDER, || reentry(Plane::Advanced, false));
     }
 
     /// The key a matching probe's publisher publishes on and the one its peer subscribes to.
@@ -802,65 +770,61 @@ mod models {
     /// good and the run would fail as a deadlock.
     #[test]
     fn a_matching_callback_that_reenters_its_session_returns_in_every_schedule() {
-        measured(
-            "a_matching_callback_that_reenters_its_session_returns_in_every_schedule",
-            SEARCH,
-            || {
-                let streams = Streams::new();
-                // SAFETY: every object is the test's own, alive while it is used; the context is
-                // leaked and the publisher boxed until the listener is undeclared.
-                unsafe {
-                    let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
-                    let owned = Box::into_raw(Box::new(publisher(&listener)));
-                    let context: &'static Reentering = Box::leak(Box::new(Reentering {
-                        publisher: owned,
-                        seen: Mutex::new(Vec::new()),
-                        drops: AtomicUsize::new(0),
-                    }));
-                    let mut closure = matching_closure(
-                        on_matching_reenter,
-                        on_reentering_drop,
-                        core::ptr::from_ref(context).cast_mut().cast(),
-                    );
-                    let mut matching: z_owned_matching_listener_t = std::mem::zeroed();
-                    assert_eq!(
-                        z_publisher_declare_matching_listener(
-                            z_publisher_loan(&*owned),
-                            &mut matching,
-                            z_closure_matching_status_move(&mut closure),
-                        ),
-                        Z_OK
-                    );
-                    let dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
-                    let mut subscriber = subscriber(&dialler);
-                    assert!(
-                        until(|| *context.seen.lock() == [true]),
-                        "the match's re-entering callback did not return: {:?}",
-                        *context.seen.lock()
-                    );
-                    z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
-                    close(dialler);
-                    assert!(
-                        until(|| *context.seen.lock() == [true, false]),
-                        "the end's re-entering callback did not return: {:?}",
-                        *context.seen.lock()
-                    );
-                    assert_eq!(
-                        z_undeclare_matching_listener(z_matching_listener_move(&mut matching)),
-                        Z_OK
-                    );
-                    assert_eq!(
+        model::check_with(SEARCH, || {
+            let streams = Streams::new();
+            // SAFETY: every object is the test's own, alive while it is used; the context is
+            // leaked and the publisher boxed until the listener is undeclared.
+            unsafe {
+                let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+                let owned = Box::into_raw(Box::new(publisher(&listener)));
+                let context: &'static Reentering = Box::leak(Box::new(Reentering {
+                    publisher: owned,
+                    seen: Mutex::new(Vec::new()),
+                    drops: AtomicUsize::new(0),
+                }));
+                let mut closure = matching_closure(
+                    on_matching_reenter,
+                    on_reentering_drop,
+                    core::ptr::from_ref(context).cast_mut().cast(),
+                );
+                let mut matching: z_owned_matching_listener_t = std::mem::zeroed();
+                assert_eq!(
+                    z_publisher_declare_matching_listener(
+                        z_publisher_loan(&*owned),
+                        &mut matching,
+                        z_closure_matching_status_move(&mut closure),
+                    ),
+                    Z_OK
+                );
+                let dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
+                let mut subscriber = subscriber(&dialler);
+                assert!(
+                    until(|| *context.seen.lock() == [true]),
+                    "the match's re-entering callback did not return: {:?}",
+                    *context.seen.lock()
+                );
+                z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+                close(dialler);
+                assert!(
+                    until(|| *context.seen.lock() == [true, false]),
+                    "the end's re-entering callback did not return: {:?}",
+                    *context.seen.lock()
+                );
+                assert_eq!(
+                    z_undeclare_matching_listener(z_matching_listener_move(&mut matching)),
+                    Z_OK
+                );
+                assert_eq!(
                     context.drops.load(Ordering::SeqCst),
                     1,
                     "the listener's undeclare returned before its closure's drop ran, or it ran \
                      more than once"
                 );
-                    let mut owned = *Box::from_raw(owned);
-                    z_undeclare_publisher(z_publisher_move(&mut owned));
-                    close(listener);
-                }
-            },
-        );
+                let mut owned = *Box::from_raw(owned);
+                z_undeclare_publisher(z_publisher_move(&mut owned));
+                close(listener);
+            }
+        });
     }
 
     /// How long of the model's time a held matching callback holds its read task, long past what
@@ -966,20 +930,12 @@ mod models {
 
     #[test]
     fn undeclaring_a_matching_listener_waits_for_its_running_callback_and_its_drop() {
-        measured(
-            "undeclaring_a_matching_listener_waits_for_its_running_callback_and_its_drop",
-            SEARCH,
-            || held_release(false),
-        );
+        model::check_with(SEARCH, || held_release(false));
     }
 
     #[test]
     fn dropping_a_publisher_waits_for_its_background_listeners_callback_and_its_drop() {
-        measured(
-            "dropping_a_publisher_waits_for_its_background_listeners_callback_and_its_drop",
-            SEARCH,
-            || held_release(true),
-        );
+        model::check_with(SEARCH, || held_release(true));
     }
 
     /// zenoh-pico's `Z_CONGESTION_CONTROL_BLOCK`: a put waits for room, so its `Z_OK` promises
@@ -1021,71 +977,67 @@ mod models {
     /// the frame left would lose the last puts of the burst, each of which returned `Z_OK`.
     #[test]
     fn a_burst_of_small_puts_before_a_close_is_not_left_in_the_open_frame() {
-        measured(
-            "a_burst_of_small_puts_before_a_close_is_not_left_in_the_open_frame",
-            SEARCH,
-            || {
-                let streams = Streams::new();
-                // SAFETY: every object is the test's own, alive while it is used; the context is
-                // leaked.
-                unsafe {
-                    let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
-                    let arrivals: &'static Arrivals = Box::leak(Box::default());
-                    let mut closure = std::mem::zeroed();
-                    assert_eq!(
-                        z_closure_sample(
-                            &mut closure,
-                            Some(on_arrival),
-                            None,
-                            core::ptr::from_ref(arrivals).cast_mut().cast()
-                        ),
-                        Z_OK
-                    );
-                    let view = key(c"teardown/**");
-                    let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
-                    assert_eq!(
-                        z_declare_subscriber(
-                            z_session_loan(&listener),
-                            &mut subscriber,
-                            z_view_keyexpr_loan(&view),
-                            z_closure_sample_move(&mut closure),
-                            std::ptr::null(),
-                        ),
-                        Z_OK
-                    );
-                    let dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
-                    assert!(
-                        until(|| {
-                            put(&dialler, c"teardown/calibration", CALIBRATION);
-                            arrivals.calibration.load(Ordering::SeqCst) > 0
-                        }),
-                        "CONTROL: no put of the dialling session reached the subscriber, so the \
+        model::check_with(SEARCH, || {
+            let streams = Streams::new();
+            // SAFETY: every object is the test's own, alive while it is used; the context is
+            // leaked.
+            unsafe {
+                let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+                let arrivals: &'static Arrivals = Box::leak(Box::default());
+                let mut closure = std::mem::zeroed();
+                assert_eq!(
+                    z_closure_sample(
+                        &mut closure,
+                        Some(on_arrival),
+                        None,
+                        core::ptr::from_ref(arrivals).cast_mut().cast()
+                    ),
+                    Z_OK
+                );
+                let view = key(c"teardown/**");
+                let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+                assert_eq!(
+                    z_declare_subscriber(
+                        z_session_loan(&listener),
+                        &mut subscriber,
+                        z_view_keyexpr_loan(&view),
+                        z_closure_sample_move(&mut closure),
+                        std::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                let dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
+                assert!(
+                    until(|| {
+                        put(&dialler, c"teardown/calibration", CALIBRATION);
+                        arrivals.calibration.load(Ordering::SeqCst) > 0
+                    }),
+                    "CONTROL: no put of the dialling session reached the subscriber, so the \
                          burst measures nothing of the close"
+                );
+                let mut options: z_put_options_t = std::mem::zeroed();
+                z_put_options_default(&mut options);
+                options.congestion_control = CONGESTION_BLOCK;
+                for at in 0..BURST {
+                    assert_eq!(
+                        put_with(&dialler, c"teardown/burst", BURST_PAYLOAD, Some(&options)),
+                        Z_OK,
+                        "the burst's put {at} was refused before the close"
                     );
-                    let mut options: z_put_options_t = std::mem::zeroed();
-                    z_put_options_default(&mut options);
-                    options.congestion_control = CONGESTION_BLOCK;
-                    for at in 0..BURST {
-                        assert_eq!(
-                            put_with(&dialler, c"teardown/burst", BURST_PAYLOAD, Some(&options)),
-                            Z_OK,
-                            "the burst's put {at} was refused before the close"
-                        );
-                    }
-                    close(dialler);
-                    let arrived = || arrivals.burst.load(Ordering::SeqCst);
-                    assert!(
-                        until(|| arrived() >= BURST),
-                        "the close left {} of {BURST} small puts that returned Z_OK in the \
-                         session's open frame",
-                        BURST.saturating_sub(arrived())
-                    );
-                    assert_eq!(arrived(), BURST, "a put of the burst arrived twice");
-                    let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
-                    close(listener);
                 }
-            },
-        );
+                close(dialler);
+                let arrived = || arrivals.burst.load(Ordering::SeqCst);
+                assert!(
+                    until(|| arrived() >= BURST),
+                    "the close left {} of {BURST} small puts that returned Z_OK in the \
+                         session's open frame",
+                    BURST.saturating_sub(arrived())
+                );
+                assert_eq!(arrived(), BURST, "a put of the burst arrived twice");
+                let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+                close(listener);
+            }
+        });
     }
 
     /// A close with nothing to send returns without the model's clock moving: a drain that ended
@@ -1093,28 +1045,24 @@ mod models {
     /// the model's clock reads exactly, with no host speed in it.
     #[test]
     fn an_idle_close_returns_without_waiting_on_the_clock() {
-        measured(
-            "an_idle_close_returns_without_waiting_on_the_clock",
-            SEARCH,
-            || {
-                let streams = Streams::new();
-                // SAFETY: every object is the test's own, alive while it is used.
-                unsafe {
-                    let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
-                    let mut dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
-                    let began = model::now_ns();
-                    z_close(z_session_loan_mut(&mut dialler), std::ptr::null());
-                    let took = model::now_ns() - began;
-                    z_session_drop(z_session_move(&mut dialler));
-                    assert_eq!(
-                        took, 0,
-                        "an idle close waited {took} ns of the model's clock: its drain ends on a \
+        model::check_with(SEARCH, || {
+            let streams = Streams::new();
+            // SAFETY: every object is the test's own, alive while it is used.
+            unsafe {
+                let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+                let mut dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
+                let began = model::now_ns();
+                z_close(z_session_loan_mut(&mut dialler), std::ptr::null());
+                let took = model::now_ns() - began;
+                z_session_drop(z_session_move(&mut dialler));
+                assert_eq!(
+                    took, 0,
+                    "an idle close waited {took} ns of the model's clock: its drain ends on a \
                          clock, not when its queue is empty"
-                    );
-                    close(listener);
-                }
-            },
-        );
+                );
+                close(listener);
+            }
+        });
     }
 
     /// The key the far end's queryable answers on and every get asks.
@@ -1321,20 +1269,12 @@ mod models {
 
     #[test]
     fn a_listening_sessions_get_ends_at_its_timeout_when_its_peer_never_answers() {
-        measured(
-            "a_listening_sessions_get_ends_at_its_timeout_when_its_peer_never_answers",
-            LONG,
-            || get_timeout(true),
-        );
+        model::check_with(LONG, || get_timeout(true));
     }
 
     #[test]
     fn a_dialling_sessions_get_ends_at_its_timeout_when_its_peer_never_answers() {
-        measured(
-            "a_dialling_sessions_get_ends_at_its_timeout_when_its_peer_never_answers",
-            LONG,
-            || get_timeout(false),
-        );
+        model::check_with(LONG, || get_timeout(false));
     }
 
     /// The program's time, in nanoseconds, which the test sets and the library reads through the
@@ -1350,83 +1290,79 @@ mod models {
     /// program says so, at once, not at the read task's next wake of its own.
     #[test]
     fn a_get_on_a_time_base_ends_only_when_the_programs_time_passes_its_timeout() {
-        measured(
-            "a_get_on_a_time_base_ends_only_when_the_programs_time_passes_its_timeout",
-            LONG,
-            || {
-                let streams = Streams::new();
-                // SAFETY: every object is the test's own, alive while it is used; contexts are
-                // leaked.
-                unsafe {
-                    let time: &'static AtomicU64 = Box::leak(Box::new(AtomicU64::new(0)));
-                    let mut time_base: zext_owned_time_base_t = std::mem::zeroed();
-                    let calls = zext_time_base_t {
-                        struct_size: core::mem::size_of::<zext_time_base_t>(),
-                        context: core::ptr::from_ref(time).cast_mut().cast(),
-                        now_ns: Some(program_now_ns),
-                        drop: None,
-                    };
-                    assert_eq!(zext_time_base_new(&mut time_base, &calls), Z_OK);
-                    let mut config: z_owned_config_t = std::mem::zeroed();
-                    assert_eq!(z_config_default(&mut config), Z_OK);
-                    assert_eq!(
-                        zp_config_insert(
-                            z_config_loan_mut(&mut config),
-                            Z_CONFIG_LISTEN_KEY,
-                            Streams::LOCATOR.as_ptr()
-                        ),
-                        Z_OK
-                    );
-                    assert_eq!(
-                        zext_config_set_time_base(
-                            z_config_loan_mut(&mut config),
-                            zext_time_base_loan(&time_base)
-                        ),
-                        Z_OK
-                    );
-                    streams.carry(&mut config);
-                    let mut asking: z_owned_session_t = std::mem::zeroed();
-                    assert_eq!(
-                        z_open(&mut asking, z_config_move(&mut config), std::ptr::null()),
-                        Z_OK
-                    );
-                    let far = open(&streams, Z_CONFIG_CONNECT_KEY);
-                    let (keeper, queryable) = keep_queries(&far);
-                    until_kept(&asking, keeper);
-                    let asked = ask(&asking);
-                    wz_host_sync::sleep_ms(3 * GET_TIMEOUT_MS);
-                    assert_eq!(
-                        asked.completions.load(Ordering::SeqCst),
-                        0,
-                        "the model's clock ended a get whose timeout is of the program's time"
-                    );
-                    time.store((GET_TIMEOUT_MS + 100) * 1_000_000, Ordering::SeqCst);
-                    let told_ns = model::now_ns();
-                    assert_eq!(
-                        zext_time_base_advanced(zext_time_base_loan(&time_base)),
-                        Z_OK
-                    );
-                    assert!(
-                        until(|| asked.completions.load(Ordering::SeqCst) != 0),
-                        "the get did not end once the program's time passed its timeout"
-                    );
-                    let took_ms = (asked.ended_ns.load(Ordering::SeqCst) - told_ns) / 1_000_000;
-                    assert!(
-                        took_ms < GET_TIMEOUT_MS,
-                        "the program's word ended the wait {took_ms} ms late, not at once"
-                    );
-                    assert_eq!(
-                        asked.replies.load(Ordering::SeqCst),
-                        0,
-                        "a silent peer answered"
-                    );
-                    let_queries_go(keeper, queryable);
-                    close(asking);
-                    close(far);
-                    zext_time_base_drop(zext_time_base_move(&mut time_base));
-                }
-            },
-        );
+        model::check_with(LONG, || {
+            let streams = Streams::new();
+            // SAFETY: every object is the test's own, alive while it is used; contexts are
+            // leaked.
+            unsafe {
+                let time: &'static AtomicU64 = Box::leak(Box::new(AtomicU64::new(0)));
+                let mut time_base: zext_owned_time_base_t = std::mem::zeroed();
+                let calls = zext_time_base_t {
+                    struct_size: core::mem::size_of::<zext_time_base_t>(),
+                    context: core::ptr::from_ref(time).cast_mut().cast(),
+                    now_ns: Some(program_now_ns),
+                    drop: None,
+                };
+                assert_eq!(zext_time_base_new(&mut time_base, &calls), Z_OK);
+                let mut config: z_owned_config_t = std::mem::zeroed();
+                assert_eq!(z_config_default(&mut config), Z_OK);
+                assert_eq!(
+                    zp_config_insert(
+                        z_config_loan_mut(&mut config),
+                        Z_CONFIG_LISTEN_KEY,
+                        Streams::LOCATOR.as_ptr()
+                    ),
+                    Z_OK
+                );
+                assert_eq!(
+                    zext_config_set_time_base(
+                        z_config_loan_mut(&mut config),
+                        zext_time_base_loan(&time_base)
+                    ),
+                    Z_OK
+                );
+                streams.carry(&mut config);
+                let mut asking: z_owned_session_t = std::mem::zeroed();
+                assert_eq!(
+                    z_open(&mut asking, z_config_move(&mut config), std::ptr::null()),
+                    Z_OK
+                );
+                let far = open(&streams, Z_CONFIG_CONNECT_KEY);
+                let (keeper, queryable) = keep_queries(&far);
+                until_kept(&asking, keeper);
+                let asked = ask(&asking);
+                wz_host_sync::sleep_ms(3 * GET_TIMEOUT_MS);
+                assert_eq!(
+                    asked.completions.load(Ordering::SeqCst),
+                    0,
+                    "the model's clock ended a get whose timeout is of the program's time"
+                );
+                time.store((GET_TIMEOUT_MS + 100) * 1_000_000, Ordering::SeqCst);
+                let told_ns = model::now_ns();
+                assert_eq!(
+                    zext_time_base_advanced(zext_time_base_loan(&time_base)),
+                    Z_OK
+                );
+                assert!(
+                    until(|| asked.completions.load(Ordering::SeqCst) != 0),
+                    "the get did not end once the program's time passed its timeout"
+                );
+                let took_ms = (asked.ended_ns.load(Ordering::SeqCst) - told_ns) / 1_000_000;
+                assert!(
+                    took_ms < GET_TIMEOUT_MS,
+                    "the program's word ended the wait {took_ms} ms late, not at once"
+                );
+                assert_eq!(
+                    asked.replies.load(Ordering::SeqCst),
+                    0,
+                    "a silent peer answered"
+                );
+                let_queries_go(keeper, queryable);
+                close(asking);
+                close(far);
+                zext_time_base_drop(zext_time_base_move(&mut time_base));
+            }
+        });
     }
 
     /// The lease this library's sessions advertise, and how long the far end waits between its
@@ -1573,25 +1509,21 @@ mod models {
     /// session standing and delivering, so a failure there is the lease's and not the harness's.
     #[test]
     fn a_callback_that_blocks_briefly_keeps_the_session_and_its_delivery() {
-        measured(
-            "a_callback_that_blocks_briefly_keeps_the_session_and_its_delivery",
-            LONG,
-            || {
-                let blocked = block_once(LEASE_MS / 5);
-                assert_ne!(
-                    blocked.released_ns, 0,
-                    "the blocked callback never returned"
-                );
-                assert_eq!(
-                    blocked.ended_ns, None,
-                    "the dialling session lost the listener"
-                );
-                assert!(
-                    blocked.delivered_after,
-                    "no delivery after the callback returned"
-                );
-            },
-        );
+        model::check_with(SAMPLED, || {
+            let blocked = block_once(LEASE_MS / 5);
+            assert_ne!(
+                blocked.released_ns, 0,
+                "the blocked callback never returned"
+            );
+            assert_eq!(
+                blocked.ended_ns, None,
+                "the dialling session lost the listener"
+            );
+            assert!(
+                blocked.delivered_after,
+                "no delivery after the callback returned"
+            );
+        });
     }
 
     /// zenoh-pico's contract: a callback runs on the read task, and the session's keep-alives on
@@ -1600,26 +1532,22 @@ mod models {
     /// by a session that sends its keep-alives beside its read.
     #[test]
     fn a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read() {
-        measured(
-            "a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read",
-            LONG,
-            || {
-                let blocked = block_once(LEASE_MS + 3_000);
-                assert_ne!(
-                    blocked.released_ns, 0,
-                    "the blocked callback never returned"
-                );
-                assert!(
-                    blocked
-                        .ended_ns
-                        .is_some_and(|ended| ended < blocked.released_ns),
-                    "the dialling session kept a listener whose read was blocked past the lease \
+        model::check_with(SAMPLED, || {
+            let blocked = block_once(LEASE_MS + 3_000);
+            assert_ne!(
+                blocked.released_ns, 0,
+                "the blocked callback never returned"
+            );
+            assert!(
+                blocked
+                    .ended_ns
+                    .is_some_and(|ended| ended < blocked.released_ns),
+                "the dialling session kept a listener whose read was blocked past the lease \
                      (it lost it at {:?} ns, the callback returned at {} ns)",
-                    blocked.ended_ns,
-                    blocked.released_ns
-                );
-            },
-        );
+                blocked.ended_ns,
+                blocked.released_ns
+            );
+        });
     }
 
     unsafe extern "C" fn on_counted(_sample: *const z_loaned_sample_t, context: *mut c_void) {
@@ -1632,102 +1560,97 @@ mod models {
     /// task runs and taken again once the task is stopped, and a closed session refuses one.
     #[test]
     fn a_session_opened_without_its_read_task_is_stepped_by_the_program() {
-        measured(
-            "a_session_opened_without_its_read_task_is_stepped_by_the_program",
-            LONG,
-            || {
-                let streams = Streams::new();
-                // SAFETY: every object is the test's own, alive while it is used; the counter is
-                // leaked.
-                unsafe {
-                    let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
-                    let mut config: z_owned_config_t = std::mem::zeroed();
-                    assert_eq!(z_config_default(&mut config), Z_OK);
-                    assert_eq!(
-                        zp_config_insert(
-                            z_config_loan_mut(&mut config),
-                            Z_CONFIG_CONNECT_KEY,
-                            Streams::LOCATOR.as_ptr()
-                        ),
-                        Z_OK
-                    );
-                    streams.carry(&mut config);
-                    let mut options: z_open_options_t = std::mem::zeroed();
-                    z_open_options_default(&mut options);
-                    options.auto_start_read_task = false;
-                    let mut stepped: z_owned_session_t = std::mem::zeroed();
-                    assert_eq!(
-                        z_open(&mut stepped, z_config_move(&mut config), &options),
-                        Z_OK
-                    );
-                    let received: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
-                    let mut closure = std::mem::zeroed();
-                    assert_eq!(
-                        z_closure_sample(
-                            &mut closure,
-                            Some(on_counted),
-                            None,
-                            core::ptr::from_ref(received).cast_mut().cast()
-                        ),
-                        Z_OK
-                    );
-                    let view = key(c"demo/**");
-                    let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
-                    assert_eq!(
-                        z_declare_subscriber(
-                            z_session_loan(&stepped),
-                            &mut subscriber,
-                            z_view_keyexpr_loan(&view),
-                            z_closure_sample_move(&mut closure),
-                            std::ptr::null(),
-                        ),
-                        Z_OK
-                    );
-                    let step = |session: &z_owned_session_t| {
-                        zext_session_step(z_session_loan(session), 10, core::ptr::null_mut())
-                    };
-                    assert!(
-                        until(|| {
-                            put(&listener, c"demo/a", c"cycle");
-                            assert_eq!(
-                                step(&stepped),
-                                Z_OK,
-                                "a session without its read task steps"
-                            );
-                            received.load(Ordering::SeqCst) > 0
-                        }),
-                        "no sample reached the stepped session"
-                    );
-                    let before = received.load(Ordering::SeqCst);
-                    put(&listener, c"demo/a", c"cycle");
-                    wz_host_sync::sleep_ms(PUBLISH_MS);
-                    assert_eq!(
-                        received.load(Ordering::SeqCst),
-                        before,
-                        "a sample was handed out between two steps"
-                    );
-                    let mut stepped = stepped;
-                    assert_eq!(
-                        zp_start_read_task(z_session_loan_mut(&mut stepped), std::ptr::null()),
-                        Z_OK
-                    );
-                    assert_eq!(step(&stepped), ZEXT_ERR_READ_TASK_RUNS);
-                    assert_eq!(zp_stop_read_task(z_session_loan_mut(&mut stepped)), Z_OK);
-                    assert_eq!(
-                        step(&stepped),
-                        Z_OK,
-                        "the stopped task leaves the steps to the program"
-                    );
-                    let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
-                    z_close(z_session_loan_mut(&mut stepped), std::ptr::null());
-                    assert_eq!(
-                        zext_session_step(z_session_loan(&stepped), 0, core::ptr::null_mut()),
-                        Z_ERR_SESSION_CLOSED
-                    );
-                    z_session_drop(z_session_move(&mut stepped));
-                    close(listener);
-                }
-            },
-        );
+        model::check_with(LONG, || {
+            let streams = Streams::new();
+            // SAFETY: every object is the test's own, alive while it is used; the counter is
+            // leaked.
+            unsafe {
+                let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+                let mut config: z_owned_config_t = std::mem::zeroed();
+                assert_eq!(z_config_default(&mut config), Z_OK);
+                assert_eq!(
+                    zp_config_insert(
+                        z_config_loan_mut(&mut config),
+                        Z_CONFIG_CONNECT_KEY,
+                        Streams::LOCATOR.as_ptr()
+                    ),
+                    Z_OK
+                );
+                streams.carry(&mut config);
+                let mut options: z_open_options_t = std::mem::zeroed();
+                z_open_options_default(&mut options);
+                options.auto_start_read_task = false;
+                let mut stepped: z_owned_session_t = std::mem::zeroed();
+                assert_eq!(
+                    z_open(&mut stepped, z_config_move(&mut config), &options),
+                    Z_OK
+                );
+                let received: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
+                let mut closure = std::mem::zeroed();
+                assert_eq!(
+                    z_closure_sample(
+                        &mut closure,
+                        Some(on_counted),
+                        None,
+                        core::ptr::from_ref(received).cast_mut().cast()
+                    ),
+                    Z_OK
+                );
+                let view = key(c"demo/**");
+                let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+                assert_eq!(
+                    z_declare_subscriber(
+                        z_session_loan(&stepped),
+                        &mut subscriber,
+                        z_view_keyexpr_loan(&view),
+                        z_closure_sample_move(&mut closure),
+                        std::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                let step = |session: &z_owned_session_t| {
+                    zext_session_step(z_session_loan(session), 10, core::ptr::null_mut())
+                };
+                assert!(
+                    until(|| {
+                        put(&listener, c"demo/a", c"cycle");
+                        assert_eq!(
+                            step(&stepped),
+                            Z_OK,
+                            "a session without its read task steps"
+                        );
+                        received.load(Ordering::SeqCst) > 0
+                    }),
+                    "no sample reached the stepped session"
+                );
+                let before = received.load(Ordering::SeqCst);
+                put(&listener, c"demo/a", c"cycle");
+                wz_host_sync::sleep_ms(PUBLISH_MS);
+                assert_eq!(
+                    received.load(Ordering::SeqCst),
+                    before,
+                    "a sample was handed out between two steps"
+                );
+                assert_eq!(
+                    zp_start_read_task(z_session_loan_mut(&mut stepped), std::ptr::null()),
+                    Z_OK
+                );
+                assert_eq!(step(&stepped), ZEXT_ERR_READ_TASK_RUNS);
+                assert_eq!(zp_stop_read_task(z_session_loan_mut(&mut stepped)), Z_OK);
+                assert_eq!(
+                    step(&stepped),
+                    Z_OK,
+                    "the stopped task leaves the steps to the program"
+                );
+                let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+                z_close(z_session_loan_mut(&mut stepped), std::ptr::null());
+                assert_eq!(
+                    zext_session_step(z_session_loan(&stepped), 0, core::ptr::null_mut()),
+                    Z_ERR_SESSION_CLOSED
+                );
+                z_session_drop(z_session_move(&mut stepped));
+                close(listener);
+            }
+        });
     }
 }

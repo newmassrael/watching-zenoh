@@ -2733,6 +2733,24 @@
 "wz-capi-pico:--test=message_payload_doors:9f9f5e21 message-payload" = ""
 "wz-capi-pico:--test=message_payload_doors:9f9f5e21 object-pool" = ""
 
+# The C ABI's sessions under the model checker of wz-host-sync (`tests/model_sessions.rs`): a
+# callback that undeclares its own entity on each plane, a matching listener's release and a
+# publisher's drop against its callback, the close of a session with a burst queued or idle, a
+# get's timeout on a read task's wait, a callback blocked past the lease and a stepped session,
+# every schedule within the bound plus PCT's sampled runs, on the model's clock. Measured
+# 1003 s for its 19 tests on one thread of a loaded workstation, so it is a lane leg.
+"wz-capi-pico:--test=model_sessions:6c658efe" = "wz-capi-pico|lane|--test=model_sessions|"
+"wz-capi-pico:--test=model_sessions:6c658efe advanced" = ""
+"wz-capi-pico:--test=model_sessions:6c658efe app-transport" = ""
+"wz-capi-pico:--test=model_sessions:6c658efe config-drive" = ""
+"wz-capi-pico:--test=model_sessions:6c658efe liveliness" = ""
+"wz-capi-pico:--test=model_sessions:6c658efe model" = ""
+"wz-capi-pico:--test=model_sessions:6c658efe peer" = ""
+"wz-capi-pico:--test=model_sessions:6c658efe query" = ""
+"wz-capi-pico:--test=model_sessions:6c658efe queryable" = ""
+"wz-capi-pico:--test=model_sessions:6c658efe session-step" = ""
+"wz-capi-pico:--test=model_sessions:6c658efe time-base" = ""
+
 # Layer C1nh's target (`no_heap_after_open`, needs `app-transport` beside the default build):
 # its reading of an allocation site. Its measurement is Layer C1nh's (a SKIPS row below).
 "wz-capi-pico:--test=no_heap_after_open:50997a15" = "wz-capi-pico|lane|--test=no_heap_after_open|"
@@ -3168,23 +3186,6 @@
 "wz-capi-pico:files::ext_handles_across_threads:::eb7302ab message-catalog" = ""
 "wz-capi-pico:files::ext_handles_across_threads:::eb7302ab message-payload" = ""
 "wz-capi-pico:files::ext_handles_across_threads:::eb7302ab object-pool" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc" = "wz-capi-pico|lane|files::get_roundtrip::c_get_on_a_time_base|"
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc -default" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc advanced" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc connectivity" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc link-udp" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc liveliness" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc liveliness-get" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc multi-thread" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc multicast-transport" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc object-pool" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc os-host" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc peer" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc query" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc queryable" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc scout" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc time-base" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc unstable-api" = ""
 
 # A get addressed to one peer through its door (`files::get_to_peer_door::`, the file behind
 # `get-to-peer`), the door that answers none where the callbacks are refused (`ffi::tests::`,
@@ -3710,9 +3711,8 @@
 # A time base the program supplies (`zext_time_base_*`): the doors' refusals and ownership
 # and a listening session that runs on the program's time with its control on the system's
 # (`time_base::`), a silent inbound link held to the accept timeout of the program's time
-# (`files::time_base_accept::`), an open's scouting window of the program's time
-# (`files::open_scouts_for_a_locator::an_open_on_a_time_base_...`) and a get held to a timeout
-# of the program's time (`files::get_roundtrip::c_get_on_a_time_base_...`): every name says
+# (`files::time_base_accept::`) and an open's scouting window of the program's time
+# (`files::open_scouts_for_a_locator::an_open_on_a_time_base_...`): every name says
 # `time_base`, which is the filter. The default build first, then the multi-threaded peer,
 # where the session's clock itself and its read's word run too.
 "wz-capi-pico:time_base:0a17fd74" = "wz-capi-pico|hook|time_base|"
