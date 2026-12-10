@@ -1311,7 +1311,7 @@ mod under_way {
         let policy = crate::engine::resolve_policy(&config);
         let storage = crate::arena::OpenStorage {
             memory: &crate::arena::AllocatorMemory,
-            plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+            plan: crate::arena::PlanFrom::config(),
         };
         let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
         (move || config)

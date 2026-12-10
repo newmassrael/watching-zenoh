@@ -3984,13 +3984,13 @@ const fn preset_plan(regions: &'static PresetRegions) -> wz_capi_coop::arena::Pl
 }
 
 /// Where the rows of every open come from in a build whose config may state a limit: its config,
-/// laid out at the open, and after its rows this ABI's places, over whichever links the config
+/// laid out at the open, and after its rows the engine's places and this ABI's, over whichever links the config
 /// chose, whose cells the open reads off them. A config makes one plan, by one path, whatever it
 /// states: a limit stated lower lays out a smaller arena, and the preset's config the region the
 /// build would have laid out for it (`preset_region_tests`).
 #[cfg(not(wz_preset_regions))]
 const fn preset_plan() -> wz_capi_coop::arena::PlanFrom<OpenBy> {
-    wz_capi_coop::arena::PlanFrom::config(const { &crate::session_places::engine_places() })
+    wz_capi_coop::arena::PlanFrom::config()
 }
 
 #[cfg(test)]
@@ -4009,11 +4009,7 @@ mod preset_open_tests {
     /// which this ABI's places lie.
     #[cfg(not(wz_preset_regions))]
     fn walks_its_config(plan: PlanFrom<OpenBy>) -> bool {
-        matches!(
-            plan,
-            PlanFrom::Config(held)
-                if *held == crate::session_places::engine_places()
-        )
+        matches!(plan, PlanFrom::Config)
     }
 
     /// An open over the host's links reads the build's memory and plan: the host's fresh pages

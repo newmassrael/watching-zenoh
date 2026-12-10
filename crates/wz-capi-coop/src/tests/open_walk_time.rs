@@ -46,7 +46,7 @@ fn the_walk_of_an_open_measured() {
         let begun = Instant::now();
         for _ in 0..TIMES {
             let mut open = OpenPlan::blank();
-            let walked = plan_into::<SimLinks, SetClock, 0>(&mut open, black_box(&config), &held);
+            let walked = plan_into::<SimLinks, SetClock, 0>(&mut open, black_box(&config));
             black_box(walked.is_ok());
             black_box(&open);
         }

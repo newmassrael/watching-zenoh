@@ -9442,7 +9442,7 @@ pub(crate) fn link_cells<L: CoopLinks>(links: &L) -> usize {
 
 /// What an open lays out after the rows its limits size ([`lay_out_open`]), which the session's
 /// config does not count: what its links and its runtime are made of, and the places the ABI holds.
-pub(crate) struct OpenHolds<'h> {
+pub(crate) struct OpenHolds {
     /// The bytes of each link's driver's cell, where the arena holds them: a session whose tables
     /// take their memory on use makes each link's parts on the heap, and its plan lays out no cell.
     #[cfg(not(wz_on_use))]
@@ -9451,9 +9451,7 @@ pub(crate) struct OpenHolds<'h> {
     /// memory on use holds them in an allocation of their own, and its plan lays out no place.
     #[cfg(not(wz_on_use))]
     pub(crate) rooms: usize,
-    /// The places the engine lays out beside the session's tables: the lookup's sockets.
-    pub(crate) held: &'h HeldPlaces,
-    /// The rows of the tables of the ABI's own ([`AbiPlaces::ROWS`]), laid after its places.
+    /// The rows of the ABI's own places ([`AbiPlaces::ROWS`]).
     pub(crate) places: &'static [PlaceRow],
     /// The place of the sockets of the session's lookup, where its dial role's walk looks its node
     /// up (`DialFrom::LookedUp`): the config's own where the open lays its plan out from it, the
@@ -9495,7 +9493,7 @@ enum OpenFrom<'h> {
     /// A region whose admission of the config the open asked as it chose it.
     Region(&'h ShapeRegion),
     #[cfg(any(feature = "runtime-plan", test))]
-    Config(OpenHolds<'h>),
+    Config(OpenHolds),
 }
 
 impl OpenFrom<'_> {
@@ -9536,7 +9534,7 @@ fn as_link_admission<C: ClockSource + 'static>(
 /// none of them.
 pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan: &mut ArenaPlan<ROWS>,
-    holds: &OpenHolds<'_>,
+    holds: &OpenHolds,
 ) -> Result<(), ArenaRefused> {
     #[cfg(not(wz_on_use))]
     plan.lay_cells(holds.cells);
@@ -9545,9 +9543,6 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     #[cfg(not(wz_on_use))]
     plan.lay_rooms(holds.rooms);
     if let Err(refused) = plan.lay_places(holds.places) {
-        return Err(refused);
-    }
-    if let Err(refused) = plan.lay_held(holds.held) {
         return Err(refused);
     }
     #[cfg(feature = "lookup-walk")]
@@ -13580,7 +13575,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             key_ids,
             OpenStorage {
                 memory,
-                plan: PlanFrom::config(&HeldPlaces::NONE),
+                plan: PlanFrom::config(),
             },
         )
     }
@@ -13590,7 +13585,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// those `held` names for the ABI, every one a size of a type of the engine or a constant of
     /// the ABI. A `const fn`, so a build that states its region as a constant has it laid out when
     /// it is compiled; refused as an open over a config refuses those places
-    /// ([`ArenaPlan::holding`]).
+    /// ([`ArenaPlan::holding_places`]).
     pub const fn open_region(
         rows: ArenaRegion,
         held: HeldPlaces,
@@ -13614,9 +13609,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(ArenaRefused::TooLarge);
         };
         #[cfg(not(wz_on_use))]
-        let holds = Self::open_holds(driver, &held, runtime);
+        let holds = Self::open_holds(driver, runtime);
         #[cfg(wz_on_use)]
-        let holds = Self::open_holds(&held);
+        let holds = Self::open_holds();
+        #[cfg(not(feature = "lookup-walk"))]
+        let _ = held;
         // The place of the lookup's sockets, where the shape's dial role's walk looks its node up.
         #[cfg(feature = "lookup-walk")]
         let holds = OpenHolds {
@@ -13691,20 +13688,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     };
 
     /// What an open of this engine lays out after the rows its limits size (`lay_out_open`): the
-    /// cells of its links, a driver's `driver` bytes, its faces' rooms, the ABI's places `held`,
-    /// the runtime's span of `runtime` bytes where the arena holds it and its planes': the
+    /// cells of its links, a driver's `driver` bytes, its faces' rooms, the ABI's places, the runtime's span of `runtime` bytes where the arena holds it and its planes': the
     /// engine's own place lies in the session's image (`crate::image`).
     pub(crate) const fn open_holds(
         #[cfg(not(wz_on_use))] driver: usize,
-        held: &HeldPlaces,
         #[cfg(not(wz_on_use))] runtime: usize,
-    ) -> OpenHolds<'_> {
+    ) -> OpenHolds {
         OpenHolds {
             #[cfg(not(wz_on_use))]
             cells: driver,
             #[cfg(not(wz_on_use))]
             rooms: link_rooms_bytes::<L>(),
-            held,
             places: Self::PLACE_ROWS,
             #[cfg(not(wz_on_use))]
             runtime,
@@ -13734,24 +13728,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The plan of an open laid out from its config ([`OpenFrom::Config`]): after the rows its
     /// limits size, the cells of `links`, the span the runtime's `tables` are placed in and the
-    /// ABI's places `held` names ([`Self::open_holds`]).
+    /// ABI's places ([`Self::open_holds`]).
     #[cfg(any(feature = "runtime-plan", test))]
     fn from_config<'h>(
         #[cfg(not(wz_on_use))] links: &L,
-        held: &'h HeldPlaces,
         #[cfg(feature = "lookup-walk")] lookup: Option<core::alloc::Layout>,
         #[cfg(not(wz_on_use))] tables: RuntimeTables,
     ) -> Result<OpenFrom<'h>, OpenError> {
         #[cfg(not(wz_on_use))]
         let holds = Self::open_holds(
             links.link_cell_bytes(),
-            held,
             tables.placed_bytes::<C>().ok_or(ArenaRefused::TooLarge)?,
         );
         #[cfg(wz_on_use)]
-        let holds = Self::open_holds(held);
+        let holds = Self::open_holds();
         // The place of the sockets of a session that looks its node up, as its config's port
-        // states it, where the ABI's places hold none.
+        // states it.
         #[cfg(feature = "lookup-walk")]
         let holds = OpenHolds { lookup, ..holds };
         Ok(OpenFrom::Config(holds))
@@ -14010,10 +14002,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &links,
             ),
             #[cfg(any(feature = "runtime-plan", test))]
-            PlanFrom::Config(held) => Self::from_config(
+            PlanFrom::Config => Self::from_config(
                 #[cfg(not(wz_on_use))]
                 &links,
-                held,
                 #[cfg(feature = "lookup-walk")]
                 config.look_ask().map(|ask| ask.port.layout()),
                 #[cfg(not(wz_on_use))]

@@ -5154,7 +5154,7 @@ fn open_over<Abi: wz_capi_port::EngineCallbacks>(
         crate::OpenKeyIds::none(),
         crate::arena::OpenStorage {
             memory: &crate::arena::AllocatorMemory,
-            plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+            plan: crate::arena::PlanFrom::config(),
         },
     )
     .expect("the session opens")
@@ -5764,7 +5764,7 @@ fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
             OpenKeyIds::none(),
             crate::arena::OpenStorage {
                 memory: &AllocatorMemory,
-                plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+                plan: crate::arena::PlanFrom::config(),
             },
         )
     };
@@ -6460,7 +6460,7 @@ fn a_config_made_inside_the_open_is_refused_as_the_config_handed_in() {
         OpenKeyIds::none(),
         crate::arena::OpenStorage {
             memory: &AllocatorMemory,
-            plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+            plan: crate::arena::PlanFrom::config(),
         },
     )
     .err();
@@ -6504,7 +6504,7 @@ fn a_config_made_inside_the_open_opens_the_session_the_config_opens() {
         OpenKeyIds::none(),
         crate::arena::OpenStorage {
             memory: &AllocatorMemory,
-            plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+            plan: crate::arena::PlanFrom::config(),
         },
     )
     .expect("a listener opens once it is bound");

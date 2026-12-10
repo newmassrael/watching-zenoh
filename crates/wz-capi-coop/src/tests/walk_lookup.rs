@@ -91,7 +91,7 @@ fn a_looked_up_sessions_dial_rows_are_those_its_look_asks_for() {
 /// the lookup's sockets, and one laid out for a session that looks its node up holds it: a set of
 /// both admits each config by its own region, the listed one asked first, and the listed region
 /// alone refuses the session that looks up. Turned red by the lookup's place laid out for every
-/// region that holds the ABI's (`ArenaPlan::lay_held`), or by a listed region that admits a
+/// region that holds the ABI's (`HeldPlaces::lookup_of`), or by a listed region that admits a
 /// session that looks up (`admit_shape`).
 #[test]
 fn only_the_region_of_a_session_that_looks_up_holds_its_sockets_place() {

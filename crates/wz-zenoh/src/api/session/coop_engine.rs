@@ -537,9 +537,7 @@ impl CoopSession {
                         key_ids,
                         wz_capi_coop::arena::OpenStorage {
                             memory: &wz_capi_coop::arena::HostPages,
-                            plan: wz_capi_coop::arena::PlanFrom::config(
-                                &wz_capi_coop::arena::HeldPlaces::NONE,
-                            ),
+                            plan: wz_capi_coop::arena::PlanFrom::config(),
                         },
                     )
                 })

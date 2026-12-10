@@ -53,9 +53,10 @@ const ROWS: [PlaceRow; 4] = [
     ),
 ];
 
-/// The places the engine lays out beside a session's tables for this build, apart from this ABI's
-/// own: the sockets of the lookup of a session whose config names no locator, which its dial walk
+/// The places the engine lays out beside a session's tables in a region of this build, apart from
+/// this ABI's own: the sockets of the lookup of a session whose config names no locator, which its dial walk
 /// opens and closes. A `const`: an open reads it as one and lays none of it out at run time.
+#[cfg(any(wz_preset_regions, test))]
 pub(crate) const fn engine_places() -> wz_capi_coop::arena::HeldPlaces {
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     {

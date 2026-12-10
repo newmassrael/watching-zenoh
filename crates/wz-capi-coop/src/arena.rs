@@ -571,9 +571,9 @@ const fn kind_limit(kind: EntityKind) -> ArenaLimit {
 }
 use wz_session_core::session_tables::{EntityKind, ENTITY_KINDS};
 
-/// What an open lays out for the sockets a dial walk that looks its node up asks by, after the
-/// ABI's tables ([`ArenaPlan::holding`]): the walk's place, which the face lifecycle's walk is to
-/// own. The ABI's own tables are its callbacks' type's ([`wz_capi_port::AbiPlaces`]), not these.
+/// What a region lays out for the sockets a dial walk that looks its node up asks by, after the
+/// ABI's tables: the walk's place, which the face lifecycle's walk is to own. An open that lays
+/// its rows out from its config reads that place off the config and is handed none of these. The ABI's own tables are its callbacks' type's ([`wz_capi_port::AbiPlaces`]), not these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeldPlaces {
     /// The place of the sockets a dial walk that looks its node up asks by
@@ -604,7 +604,7 @@ pub struct OpenStorage<S: ?Sized + 'static = OpenRegions> {
 
 /// Where the rows of an open's arena come from ([`OpenStorage::plan`]): the rows of the session's
 /// tables and after them the links' cells, the faces' rooms, the ABI's places, the runtime's span
-/// and the engine's place ([`ArenaPlan::holding_cells`], [`ArenaPlan::holding`]).
+/// ([`ArenaPlan::holding_cells`], [`ArenaPlan::holding_places`]).
 ///
 /// `S` is the type of the regions the build laid out ([`RegionSet`]): a set of a number of them
 /// the type states ([`OpenRegions`] of an array), so the open that asks them is made for that
@@ -620,12 +620,11 @@ pub enum PlanFrom<S: ?Sized + 'static = OpenRegions> {
     /// under the limit that differs ([`RegionSet::region_of`]).
     Regions(&'static S),
     /// The config the open is handed, its rows laid out at the open ([`ArenaPlan::count`]) and
-    /// after them the engine's places and the ABI's places named here: a build with
-    /// `runtime-plan`, whose image carries the walk of the rows. The places are named where they
-    /// lie, a constant of the ABI as the region is one of the build, so what an open is handed
-    /// is a word and a tag whichever way its rows come, and no image copies them on the way.
+    /// after them the engine's places and the ABI's: a build with `runtime-plan`, whose image
+    /// carries the walk of the rows. Every place is the engine's types', the ABI's
+    /// ([`wz_capi_port::AbiPlaces`]) or the config's, so the open is handed none.
     #[cfg(any(feature = "runtime-plan", test))]
-    Config(&'static HeldPlaces),
+    Config,
 }
 
 // By hand: a derive would ask `S: Clone`, which a set of no stated number of regions is not, and
@@ -643,8 +642,8 @@ impl PlanFrom<NoRegions> {
     /// [`Self::Config`]: an open by its config's rows alone, which asks no region, so the regions
     /// it names are of the type that has none and the open it is handed to links no admission of
     /// one: a session's config lays out one plan, by one path.
-    pub const fn config(held: &'static HeldPlaces) -> Self {
-        Self::Config(held)
+    pub const fn config() -> Self {
+        Self::Config
     }
 }
 
@@ -909,7 +908,7 @@ impl OpenRegion {
     /// lays them out (`crate::engine::lay_out_open`), and refused as that refuses them.
     pub(crate) const fn laid(
         rows: ArenaRegion,
-        holds: &crate::engine::OpenHolds<'_>,
+        holds: &crate::engine::OpenHolds,
     ) -> Result<Self, ArenaRefused> {
         let ArenaRegion {
             mut plan,
@@ -2671,24 +2670,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
     }
 
-    /// Lay out the places `held` names, lent after every other row: the lookup's sockets
-    /// ([`HeldPlaces::with_lookup`]). An open whose arena cannot hold them reserves nothing, as
-    /// for any other row. A place of no bytes takes none, and a place the plan holds already is not
-    /// laid out again. Refused as past the address space when a place asks for more alignment than
-    /// a span of the arena starts on ([`ARENA_ALIGN`]), or the arena with the places is. The plan
-    /// is laid out where it lies; a refused one is no plan to open by.
-    pub fn holding(&mut self, held: &HeldPlaces) -> Result<(), ArenaRefused> {
-        self.lay_held(held)?;
-        self.settled()
-    }
-
-    /// The places of `Self::holding`, the plan not settled: refused here only for a place that
-    /// asks for more alignment than a span starts on, and otherwise as the plan keeps it.
-    pub(crate) const fn lay_held(&mut self, held: &HeldPlaces) -> Result<(), ArenaRefused> {
-        let _ = held;
-        Ok(())
-    }
-
     /// Lay out the ABI's places, `rows` ([`wz_capi_port::AbiPlaces::ROWS`]), lent after every
     /// other row: for each row a table of a place of its layout for the session, or of one for
     /// each row the session keeps of its kind. A row of no bytes, or of a kind the session keeps no
@@ -2739,7 +2720,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// (the place [`HeldPlaces::with_lookup`] names for a region whose shape looks up, or the
     /// config's own where the open lays its plan out from it): once, and not again where the plan
     /// holds one already. A session that dials the endpoints its config lists lays none out.
-    /// Refused as [`Self::lay_held`]'s places are.
+    /// Refused as past the address space when the place asks for more alignment than a span of
+    /// the arena starts on ([`ARENA_ALIGN`]).
     #[cfg(feature = "lookup-walk")]
     pub(crate) const fn lay_lookup(&mut self, sockets: Layout) -> Result<(), ArenaRefused> {
         if sockets.align() > ARENA_ALIGN {
@@ -2761,7 +2743,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// Lay out a table of a cell of `bytes` for each link's driver, which the stack places it in
     /// (`wz_runtime_coop::link_cells`, its `SessionLinks::link_cell_bytes`): a link the session
     /// opens then takes a cell and no memory of the heap. Laid out before the ABI's handle
-    /// ([`Self::holding`]), once: a plan that holds the table already keeps it. A size of `0` adds
+    /// ([`Self::holding_places`]), once: a plan that holds the table already keeps it. A size of `0` adds
     /// no table, as a stack that places its links on the heap asks. The plan is laid out where it
     /// lies; a refused one is no plan to open by.
     pub fn holding_cells(&mut self, bytes: usize) -> Result<(), ArenaRefused> {

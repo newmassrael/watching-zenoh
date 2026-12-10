@@ -68,7 +68,7 @@ fn open_dialling(
         SessionPolicy::defaults(),
         crate::arena::OpenStorage {
             memory,
-            plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+            plan: crate::arena::PlanFrom::config(),
         },
     )
 }
@@ -185,17 +185,16 @@ fn an_open_reserves_the_arena_its_plan_lays_out() {
 
 /// The arena an open of `config` over links of `L` on the clock `C` reserves, as the engine
 /// plans it (`Session::open_holds`): its links' cells and their gates', the rooms of `L`'s
-/// waits, the runtime's span and its planes, and the ABI's places `held` after
-/// every other row. The plan is the engine's over any links and any clock, so the world's links on
+/// waits, the ABI's places, the place of the sockets of a config that looks its node up, and the
+/// runtime's span and its planes. The plan is the engine's over any links and any clock, so the world's links on
 /// its clock (`sim_plan`) and the host's on the host's (`tests::arena_host`) are each this one
 /// reckoning; the links' cells are read off their type, as a region laid out when the build is
 /// compiled reads them.
 pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     config: &CoopConfig,
-    held: &crate::arena::HeldPlaces,
 ) -> Result<ArenaPlan, ArenaRefused> {
     let mut plan = ArenaPlan::vacant();
-    plan_into::<L, C, { crate::arena::ARENA_ROWS }>(&mut plan, config, held)?;
+    plan_into::<L, C, { crate::arena::ARENA_ROWS }>(&mut plan, config)?;
     Ok(plan)
 }
 
@@ -208,7 +207,6 @@ pub(super) fn plan_into<
 >(
     plan: &mut ArenaPlan<ROWS>,
     config: &CoopConfig,
-    held: &crate::arena::HeldPlaces,
 ) -> Result<(), ArenaRefused> {
     plan.count(config, &config.limits)?;
     #[cfg(not(wz_on_use))]
@@ -218,17 +216,21 @@ pub(super) fn plan_into<
     #[cfg(not(wz_on_use))]
     let holds = crate::Session::<L, C>::open_holds(
         <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
-        held,
         runtime,
     );
     #[cfg(wz_on_use)]
-    let holds = crate::Session::<L, C>::open_holds(held);
+    let holds = crate::Session::<L, C>::open_holds();
+    #[cfg(feature = "lookup-walk")]
+    let holds = crate::engine::OpenHolds {
+        lookup: config.look_ask().map(|ask| ask.port.layout()),
+        ..holds
+    };
     crate::engine::lay_out_open(plan, &holds)
 }
 
 /// The arena an open of `config` in the simulated world reserves, with no place of the ABI's.
 fn sim_plan(config: &CoopConfig) -> Result<ArenaPlan, ArenaRefused> {
-    plan_over::<SimLinks, SetClock>(config, &crate::arena::HeldPlaces::NONE)
+    plan_over::<SimLinks, SetClock>(config)
 }
 
 /// An open whose memory has none to give is refused with the bytes it asked for, before anything
@@ -2985,7 +2987,6 @@ fn the_arena_of_a_session_by_row_measured() {
 /// named as another, or a table laid out under the part of its flags twice, turns this red too.
 #[test]
 fn a_plan_with_every_row_holds_exactly_arena_rows() {
-    use crate::arena::HeldPlaces;
     use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 
     let join = GroupJoin {
@@ -3008,10 +3009,6 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     };
     let groups = usize::from(cfg!(feature = "group"));
     let place = core::alloc::Layout::new::<u64>();
-    #[cfg(feature = "lookup-walk")]
-    let held = HeldPlaces::NONE.with_lookup(place);
-    #[cfg(not(feature = "lookup-walk"))]
-    let held = HeldPlaces::NONE;
     // Faces that share their pools where the build takes faces beside its dial role's.
     let listen = if cfg!(feature = "listen") {
         vec!["udp/127.0.0.1:0".to_owned()]
@@ -3040,8 +3037,9 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         .expect("the build's limits lay the cells out");
     plan.holding_rooms(64)
         .expect("the build's limits lay the rooms out");
-    plan.holding(&held)
-        .expect("the build's limits lay the places out");
+    #[cfg(feature = "lookup-walk")]
+    plan.lay_lookup(place)
+        .expect("the build's limits lay the lookup's sockets out");
     plan.holding_places(&[wz_capi_port::PlaceRow::session(place); wz_capi_port::MOST_PLACE_ROWS])
         .expect("the build's limits lay the ABI's tables out");
     #[cfg(not(wz_on_use))]
@@ -3188,7 +3186,7 @@ impl ArenaMemory for Recorded {
 /// keeps the arena past a refusal, or gives it back twice.
 #[test]
 fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
-    use crate::arena::{HeldPlaces, OpenStorage, PlanFrom};
+    use crate::arena::{OpenStorage, PlanFrom};
     use crate::{EndpointAt, EndpointRefusal, Refusal};
 
     let long = format!("tcp/127.0.0.1:{}", "7".repeat(caps::MAX_LOCATOR_LEN));
@@ -3205,7 +3203,7 @@ fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory: recorded,
-                    plan: PlanFrom::config(&HeldPlaces::NONE),
+                    plan: PlanFrom::config(),
                 },
             )
             .err();
@@ -3227,7 +3225,7 @@ fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
 /// back twice.
 #[test]
 fn an_open_refused_at_its_drawn_zid_gives_its_arena_back_once() {
-    use crate::arena::{HeldPlaces, OpenStorage, PlanFrom};
+    use crate::arena::{OpenStorage, PlanFrom};
     use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
     use wz_session_core::policy::ZidDerivation;
 
@@ -3255,7 +3253,7 @@ fn an_open_refused_at_its_drawn_zid_gives_its_arena_back_once() {
                 policy,
                 OpenStorage {
                     memory: recorded,
-                    plan: PlanFrom::config(&HeldPlaces::NONE),
+                    plan: PlanFrom::config(),
                 },
             )
             .err();
@@ -3274,7 +3272,7 @@ fn an_open_refused_at_its_drawn_zid_gives_its_arena_back_once() {
 #[test]
 fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
     use super::sim::SimLinks;
-    use crate::arena::{HeldPlaces, OpenStorage, PlanFrom};
+    use crate::arena::{OpenStorage, PlanFrom};
     use crate::engine::heap_refused;
     use crate::{LinkCount, OpenKeyIds};
     use wz_runtime_coop::link_cells::CountKind;
@@ -3342,7 +3340,7 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
             OpenKeyIds::none(),
             OpenStorage {
                 memory: recorded,
-                plan: PlanFrom::config(&HeldPlaces::NONE),
+                plan: PlanFrom::config(),
             },
         )
         .err();
@@ -3601,8 +3599,7 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
     let held = engine_places();
     let config = dialer_client(caps::MAX_STATIC_CONNECT);
     let region = SimEngine::open_region(dialer_rows(), held).expect("the engine's places lay out");
-    let at_open =
-        plan_over::<SimLinks, SetClock>(&config, &held).expect("the build lays a client out");
+    let at_open = plan_over::<SimLinks, SetClock>(&config).expect("the build lays a client out");
     region.admit(&config).expect("the region admits its own");
     let tables = ArenaPlan::planned(
         crate::arena::PlanShape::dial_only(
@@ -3659,14 +3656,14 @@ fn the_walk_of_a_config_lays_out_the_region_of_its_shape() {
         ..listener(0, "tcp/127.0.0.1:7447")
     };
     assert!(
-        plan_over::<SimLinks, SetClock>(&over, &held).is_err(),
+        plan_over::<SimLinks, SetClock>(&over).is_err(),
         "CONTROL: the walk refuses a config past the build's faces"
     );
     configs.push(over);
     for config in &configs {
         let region = ArenaRegion::of(PlanShape::of(config), config.limits)
             .and_then(|rows| SimEngine::open_region(rows, held));
-        let walked = plan_over::<SimLinks, SetClock>(config, &held);
+        let walked = plan_over::<SimLinks, SetClock>(config);
         match (region, walked) {
             (Ok(region), Ok(walked)) => {
                 assert_eq!(region.reserved_bytes(), walked.reserved_bytes());
@@ -4160,7 +4157,7 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
                     SessionPolicy::defaults(),
                     OpenStorage {
                         memory: &AllocatorMemory,
-                        plan: PlanFrom::config(&HeldPlaces::NONE),
+                        plan: PlanFrom::config(),
                     },
                 )
             };
