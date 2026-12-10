@@ -28,6 +28,11 @@ rename, so every clone of the machine derives a tree once. A derivation made, no
 on stderr what it cost (`spent`: unpacking, the builds, the closure, the lanes' units, the
 planner's context, the analyses, the grounds, and where the planner's analyses came from).
 
+A tree no store knows makes every unit's analysis (four hundred and more, ten minutes on one
+worker), as many at once as the caller gives workers: `WZ_JOBS` (`jobs.py`; one when unset, as
+for every pool of the workspace). `WZ_PLAN_STORE` names the planner's store in place of the
+clone's (`plan_store.py`), so a clone that has never planned can read another's.
+
 ## The derivation (`--lanes`, no network)
 
 1. The DLL's builds. The library a repository ships is wz's C library crate
@@ -640,6 +645,7 @@ def derive(root: Path, rev: str) -> dict:
     import lane_verdicts  # noqa: E402
     import night_dispatch  # noqa: E402
     import pico_windows_package as pwp  # noqa: E402
+    import jobs as wz_jobs  # noqa: E402
     import wz_config  # noqa: E402
     import yaml  # noqa: E402
 
@@ -713,6 +719,7 @@ def derive(root: Path, rev: str) -> dict:
     lanes = sorted(why)
     took("grounds")
     spent["digest"] = lane_digest.report().replace("\n", "; ")
+    spent["jobs"] = wz_jobs.jobs()
     return {
         "schema": SCHEMA,
         "spent": spent,

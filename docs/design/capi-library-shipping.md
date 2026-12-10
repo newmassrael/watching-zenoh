@@ -664,6 +664,10 @@ picker reads:
   `$XDG_CACHE_HOME/wz-dll-lanes` (default `~/.cache`), written by a rename: a tree is derived once
   on a machine, and the SHAs of one call share it. One made, not read back, says what it cost on
   stderr.
+- A tree no store holds analyses for (a clone that never planned, or a commit that changes the
+  planner's reader) makes every unit's analysis: some 440, about ten minutes on one worker. The
+  caller gives the workers with `WZ_JOBS` (`jobs.py`, one when unset) and may name another clone's
+  planner store with `WZ_PLAN_STORE` (`plan_store.py`).
 - The runs are every `ci.yml` run whose head is `SHA`, but one named for another commit, and every
   dispatch named `<title> @ SHA` for a title of a candidate's runs of `ci.yml`
   (`night_dispatch.CANDIDATE`): a push run of `main` replaced while it waited leaves the
