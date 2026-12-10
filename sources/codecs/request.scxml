@@ -173,13 +173,13 @@
              `pub type Timeout = zextz64!(0x6, false);`
            0x47: `commons/zenoh-protocol/src/network/request.rs` @
              `pub type TsStack = zextzbuf!(0x7, false);` -->
-      <sce:known id="0x21" mandatory="false"/>
+      <sce:known id="0x21" mandatory="false" keep="qos"/>
       <sce:known id="0x42" mandatory="false" body="codec_zenoh_timestamp_ext"/>
       <sce:known id="0x23" mandatory="true"/>
-      <sce:known id="0x24" mandatory="true" body="codec_zenoh_query_target"/>
+      <sce:known id="0x24" mandatory="true" keep="target" body="codec_zenoh_query_target"/>
       <sce:known id="0x25" mandatory="false"/>
       <sce:known id="0x26" mandatory="false"/>
-      <sce:known id="0x47" mandatory="false"/>
+      <sce:known id="0x47" mandatory="false" keep="ts_stack"/>
     </sce:tlv-chain>
     <sce:variant tag="peek.mid">
       <sce:peek-byte id="peek" sce:type="uint8">

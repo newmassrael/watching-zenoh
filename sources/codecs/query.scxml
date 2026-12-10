@@ -164,10 +164,10 @@
              `pub type QueryBodyType = crate::zenoh::ext::ValueType<{ ZExtZBuf::<0x03>::id(false) }, 0x04>;`
            0x45: `commons/zenoh-protocol/src/zenoh/query.rs` @
              `pub type Attachment = zextzbuf!(0x5, false);` -->
-      <sce:known id="0x41" mandatory="false" body="codec_zenoh_source_info_ext"/>
-      <sce:known id="0x43" mandatory="false"/>
+      <sce:known id="0x41" mandatory="false" keep="source_info" body="codec_zenoh_source_info_ext"/>
+      <sce:known id="0x43" mandatory="false" keep="value"/>
       <sce:known id="0x04" mandatory="false"/>
-      <sce:known id="0x45" mandatory="false"/>
+      <sce:known id="0x45" mandatory="false" keep="attachment"/>
     </sce:tlv-chain>
   </datamodel>
 </scxml>

@@ -107,8 +107,8 @@
              `pub type SourceInfo = zextzbuf!(0x1, false);`
            0x42: `commons/zenoh-protocol/src/zenoh/del.rs` @
              `pub type Attachment = zextzbuf!(0x2, false);` -->
-      <sce:known id="0x41" mandatory="false" body="codec_zenoh_source_info_ext"/>
-      <sce:known id="0x42" mandatory="false"/>
+      <sce:known id="0x41" mandatory="false" keep="source_info" body="codec_zenoh_source_info_ext"/>
+      <sce:known id="0x42" mandatory="false" keep="attachment"/>
     </sce:tlv-chain>
   </datamodel>
 </scxml>

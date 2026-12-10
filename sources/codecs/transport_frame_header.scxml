@@ -48,7 +48,7 @@
            chain knows (docs/adr/0199, amendment A1, of the pinned SCE).
            0x21 mandatory: `commons/zenoh-protocol/src/transport/frame.rs` @
              `pub type QoS = zextz64!(0x1, true);` -->
-      <sce:known id="0x21" mandatory="true"/>
+      <sce:known id="0x21" mandatory="true" keep="qos"/>
     </sce:tlv-chain>
   </datamodel>
 </scxml>

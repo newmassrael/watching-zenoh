@@ -115,10 +115,10 @@
              `pub type NodeId = zextz64!(0x3, true);`
            0x47: `commons/zenoh-protocol/src/network/push.rs` @
              `pub type TsStack = zextzbuf!(0x7, false);` -->
-      <sce:known id="0x21" mandatory="false"/>
+      <sce:known id="0x21" mandatory="false" keep="qos"/>
       <sce:known id="0x42" mandatory="false" body="codec_zenoh_timestamp_ext"/>
       <sce:known id="0x23" mandatory="true"/>
-      <sce:known id="0x47" mandatory="false"/>
+      <sce:known id="0x47" mandatory="false" keep="ts_stack"/>
     </sce:tlv-chain>
     <sce:variant tag="peek.mid">
       <sce:peek-byte id="peek" sce:type="uint8">

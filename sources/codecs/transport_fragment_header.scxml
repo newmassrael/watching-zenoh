@@ -51,9 +51,9 @@
              `pub type First = zextunit!(0x2, false);`
            0x03: `commons/zenoh-protocol/src/transport/fragment.rs` @
              `pub type Drop = zextunit!(0x3, false);` -->
-      <sce:known id="0x21" mandatory="true"/>
-      <sce:known id="0x02" mandatory="false"/>
-      <sce:known id="0x03" mandatory="false"/>
+      <sce:known id="0x21" mandatory="true" keep="qos"/>
+      <sce:known id="0x02" mandatory="false" keep="first"/>
+      <sce:known id="0x03" mandatory="false" keep="drop"/>
     </sce:tlv-chain>
   </datamodel>
 </scxml>

@@ -179,9 +179,9 @@
              `pub type Shm = zextunit!(0x2, true);`
            0x43: `commons/zenoh-protocol/src/zenoh/put.rs` @
              `pub type Attachment = zextzbuf!(0x3, false);` -->
-      <sce:known id="0x41" mandatory="false" body="codec_zenoh_source_info_ext"/>
+      <sce:known id="0x41" mandatory="false" keep="source_info" body="codec_zenoh_source_info_ext"/>
       <sce:known id="0x02" mandatory="true" feature="shm"/>
-      <sce:known id="0x43" mandatory="false"/>
+      <sce:known id="0x43" mandatory="false" keep="attachment"/>
     </sce:tlv-chain>
     <sce:field id="payload_len" sce:type="uint64" sce:byte="4" sce:bit-size="vle"
                sce:present-if="!extensions.has(0x12)"/>

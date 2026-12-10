@@ -49,7 +49,7 @@
            chain knows (docs/adr/0199, amendment A1, of the pinned SCE).
            0x4F mandatory: `commons/zenoh-protocol/src/network/declare.rs` @
              `pub type WireExprExt = zextzbuf!(0x0f, true);` -->
-      <sce:known id="0x4F" mandatory="true" body="codec_zenoh_wire_expr_ext"/>
+      <sce:known id="0x4F" mandatory="true" keep="wire_expr" body="codec_zenoh_wire_expr_ext"/>
     </sce:tlv-chain>
   </datamodel>
 </scxml>
