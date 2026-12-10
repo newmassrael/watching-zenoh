@@ -55,10 +55,9 @@ use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
     compile_pico_example_against_wz_capi, compile_pico_example_against_wz_capi_in,
-    compile_pico_source, graceful_terminate, group_declarations, group_puts, project_root,
-    read_captured, wait_for_substring, zenoh_pico_cli_binary, zenoh_pico_include_dirs,
-    zenoh_pico_library_dir, zenoh_pico_mcdecl_cli_binary, zenoh_pico_mcdecl_library_dir,
-    ChildGuard, PicoHeaderArm,
+    compile_pico_source, graceful_terminate, group_declarations, group_puts, read_captured,
+    wait_for_substring, zenoh_pico_cli_binary, zenoh_pico_include_dirs, zenoh_pico_library_dir,
+    zenoh_pico_mcdecl_cli_binary, zenoh_pico_mcdecl_library_dir, ChildGuard, PicoHeaderArm,
 };
 
 /// The program sleeps 5 s, puts for 5 s, gets for 5 s and sleeps 5 s more in each of its
@@ -76,7 +75,7 @@ const PER_PEER: usize = 5;
 
 /// Upstream's test, in the vendored tree.
 fn upstream_test() -> PathBuf {
-    let src = project_root().join("vendor/zenoh-pico/tests/z_test_peer_multicast.c");
+    let src = wz_codegen_build::data("vendor/zenoh-pico/tests/z_test_peer_multicast.c");
     assert!(
         src.is_file(),
         "upstream zenoh-pico test {} missing; run `git submodule update --init vendor/zenoh-pico`",

@@ -44,7 +44,7 @@ use std::sync::OnceLock;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
-    project_root, wz_capi_c_capabilities_on, wz_capi_c_cdylib, wz_capi_c_default_cdylib,
+    wz_capi_c_capabilities_on, wz_capi_c_cdylib, wz_capi_c_default_cdylib,
 };
 
 /// A capability of the zenoh-c ABI that has doors, and the functions the
@@ -501,7 +501,7 @@ fn rust_files(dir: &Path, into: &mut Vec<std::path::PathBuf>) {
 /// function that is not at the top of its file is refused: what encloses it
 /// could put it under a feature this does not read.
 fn exported_functions() -> BTreeMap<String, BTreeSet<String>> {
-    let src = project_root().join("crates/wz-capi-c/src");
+    let src = wz_codegen_build::data_dir("crates/wz-capi-c/src");
     let lib = std::fs::read_to_string(src.join("lib.rs")).expect("read lib.rs");
     let lib_lines: Vec<&str> = lib.lines().collect();
     let mut modules: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -572,7 +572,7 @@ fn exported_functions() -> BTreeMap<String, BTreeSet<String>> {
 /// pending records of its family add, which the landing numbers into it
 /// (`scripts/lib/abi_register.py`, the catalog of its check 4).
 fn registered_doors() -> BTreeSet<String> {
-    let path = project_root().join("docs/abi/capi-c/register.toml");
+    let path = wz_codegen_build::data("docs/abi/capi-c/register.toml");
     let text =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     let mut doors: BTreeSet<String> = text
@@ -595,7 +595,7 @@ fn registered_doors() -> BTreeSet<String> {
 /// entry of a record's `adds` list that names a door, in a record of
 /// `family = "capi-c"`. A tree with no pending record adds none.
 fn pending_additions() -> BTreeSet<String> {
-    let dir = project_root().join("docs/abi/pending");
+    let dir = wz_codegen_build::data_dir("docs/abi/pending");
     let Ok(records) = std::fs::read_dir(&dir) else {
         return BTreeSet::new();
     };
