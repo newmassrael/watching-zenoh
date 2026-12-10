@@ -5867,6 +5867,23 @@
         "The coop hold path and the group and multicast sinks drop an unwritable reply the same way (lane nr-c1co).",
         "C1nh: a history sample over several cache chunks is answered whole once the SCE pin carries SR18 (lanes scepin and nr-c1co)."
       ]
+    },
+    "Round 5065": {
+      "decision_summary": "- A row names the capture section and interface of each packet's first byte, the interface term judges each packet's own interface, and the time term compares at the capture's own resolution with no rounding.",
+      "changes_bullets": [
+        "9100a50e1c feat(capture): read iface per packet and time at capture resolution",
+        "95cafd8baf fix(capture): name the interface key and move the revision pins"
+      ],
+      "verification_bullets": [
+        "wz-capture check and clippy -D warnings default and dissect; wz-capture dissect tests selector_iface, selector_time, capture_time, ip_facts and clock written red first, then pass; wz-capi-dissect header, selector, memory, revision, numbered, row_facts and first_byte tests 40 pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A flow seen on two interfaces in turn grows its interface runs past the count bound's discard path (lane za-iface-time).",
+        "c_abi_consumer.c is compiled and run by its lane on the hosted run."
+      ]
     }
   },
   "inventory_entries": {
