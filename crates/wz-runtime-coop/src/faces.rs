@@ -2894,7 +2894,8 @@ impl IdleWait {
 /// What a publish that waits for an outbound slot waits on ([`LinkSupervisor::owing_waits`]), in
 /// the publishing thread's own frame: publishes on several threads may wait at once, each with
 /// nothing of the session held, so none shares a buffer of the session's, and none takes one of
-/// the heap. The wait is for the first of them, and the write that follows looks at every link,
+/// the heap. The wait is for the first of them where other threads send and a look is a tick, for
+/// room on any of them where none does, and the write that follows looks at every link,
 /// so the room is the faces a session holds (`MAX_FACES` and the dial role's), each link's ring
 /// its own.
 pub type OwingWaits = BoundedVec<
