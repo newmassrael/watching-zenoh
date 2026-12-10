@@ -2,7 +2,7 @@
 
 Status: design, 2026-12-10. Step **rem-P7** of the register (`deploy/size_register.toml`,
 "one read turn", `docs/design/sessions-remainder.md` 4b) is taken by this lane; its first step,
-**close-D1**, is built on `4252616c48`. Families `peers` and `open-close` (the close),
+**close-D1**, is built on `99a352ecbd` and measured (section 3). Families `peers` and `open-close` (the close),
 `read-turn` (the wait).
 
 ## 1. The reading
@@ -60,6 +60,12 @@ drain's own tests run on tables that take faces and stand unchanged.
 
 Estimate -250 to -450 B in pico-client-coop-nostd (`drain_closes` 334, the tell's walk, the
 drain's clock and waits handed from `end_links`); nothing in a build whose table takes faces.
+
+Measured (`size_ledger_gate.py` of the step's image against the same tree without it):
+pico-client-coop-nostd -909 B (driver -588, sessions -32, the rest of the drain's wait and clock
+out of the other areas); its on-use form, pico-peer-coop and pico-api-coop-nostd 0, their tables
+taking faces. The engine's close over a table of one face is the default form of `wz-capi-coop`
+(no `listen`, no `group`), whose close tests run it.
 
 Overlap: `e2d-T2-4` (owner `e2`, `faces.rs`) is not started; this step edits `end_faces` alone
 (its two tests of `P::TAKES`), which T2-4's supervisor state does not name.
