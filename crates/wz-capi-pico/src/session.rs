@@ -3858,16 +3858,50 @@ static SESSION_IMAGES: wz_capi_coop::arena::StaticBlocks<
         )
     )
 ))]
-const SESSION_IMAGE_BYTES: usize = {
+const SESSION_IMAGE_BYTES: usize = match SESSION_IMAGE {
+    Some(bytes) => bytes,
+    None => 0,
+};
+
+// A build whose image of a session lies in no block of static storage (past the address space, or
+// aligned past the blocks) is refused when it is compiled, not at its first open.
+#[cfg(all(
+    wz_preset_regions,
+    any(
+        test,
+        all(
+            not(feature = "tables-on-use"),
+            not(all(feature = "os-host", any(unix, windows)))
+        )
+    )
+))]
+const _: () = assert!(
+    SESSION_IMAGE.is_some(),
+    "a session's image of this build lies in no block of static storage"
+);
+
+/// The largest image an open by one of the build's regions takes over any stack it opens on;
+/// `None` where one lies in no block of static storage.
+#[cfg(all(
+    wz_preset_regions,
+    any(
+        test,
+        all(
+            not(feature = "tables-on-use"),
+            not(all(feature = "os-host", any(unix, windows)))
+        )
+    )
+))]
+const SESSION_IMAGE: Option<usize> = {
     let most = largest_image(&PRESET);
     #[cfg(feature = "app-transport")]
-    let most = max_of(most, largest_image(&PRESET_APP));
+    let most = larger_of(most, largest_image(&PRESET_APP));
     #[cfg(all(feature = "app-transport", feature = "link-settings"))]
-    let most = max_of(most, largest_image(&PRESET_BOTH));
+    let most = larger_of(most, largest_image(&PRESET_BOTH));
     most
 };
 
-/// The larger of two byte counts, where it is compiled.
+/// The larger of two images, `None` where either lies in no block.
 #[cfg(all(
     wz_preset_regions,
     feature = "app-transport",
@@ -3879,17 +3913,17 @@ const SESSION_IMAGE_BYTES: usize = {
         )
     )
 ))]
-const fn max_of(one: usize, other: usize) -> usize {
-    if one > other {
-        one
-    } else {
-        other
+const fn larger_of(one: Option<usize>, other: Option<usize>) -> Option<usize> {
+    match (one, other) {
+        (Some(one), Some(other)) if one > other => Some(one),
+        (Some(_), Some(other)) => Some(other),
+        _ => None,
     }
 }
 
-/// The largest block an open by one of `regions` takes for its session's image; refused where the
-/// build is compiled when a region's image lies past the address space or asks an alignment the
-/// static storage does not give.
+/// The largest block an open by one of `regions` takes for its session's image; `None` when a
+/// region's image lies past the address space or asks an alignment the static storage does not
+/// give.
 #[cfg(all(
     wz_preset_regions,
     any(
@@ -3900,25 +3934,24 @@ const fn max_of(one: usize, other: usize) -> usize {
         )
     )
 ))]
-const fn largest_image(regions: &PresetRegions) -> usize {
+const fn largest_image(regions: &PresetRegions) -> Option<usize> {
     let regions: &wz_capi_coop::arena::OpenRegions = regions;
-    let all = regions.regions();
+    let mut rest = regions.regions();
     let mut most = 0;
-    let mut at = 0;
-    while at < all.len() {
-        if let Ok(region) = &all[at] {
+    while let [region, after @ ..] = rest {
+        if let Ok(region) = region {
             match Engine::image_block_layout(region) {
                 Some(layout) if layout.align() <= wz_capi_coop::arena::STATIC_BLOCK_ALIGN => {
                     if layout.size() > most {
                         most = layout.size();
                     }
                 }
-                _ => panic!("a session's image of this build lies in no block of static storage"),
+                _ => return None,
             }
         }
-        at += 1;
+        rest = after;
     }
-    most
+    Some(most)
 }
 
 /// An image's session arena is its heap's, written where a row must read empty, where the build
