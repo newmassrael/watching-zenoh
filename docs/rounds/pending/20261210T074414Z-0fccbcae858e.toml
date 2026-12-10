@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A face site wakes the waiting side through one cold body; the five bodies that place a face keep only the look at the word, so the waking code is not inlined five times.
+'''
+changes = '''
+- 68e748e864 refactor(runtime-coop): wake the asked side in one cold body
+- 2333f1fd17 docs(size): read the face site lends, register site-W1
+- cefecd6993 docs(size): record site-W1 as measured
+- ef127d88e0 docs(size): name the owning steps
+- 0fccbcae85 docs(size): render the register's README
+'''
+verification = '''
+- Measured by bx against b9051a1047: pico-client-coop-nostd -286 B (driver -256, sessions -31), on-use -258, peer -245, api -118; wz-runtime-coop clippy in four forms rc 0; the two W1 tests by name 2 of 2; static gates rc 0.
+'''
+carry = '''
+- rem-P8 and rem-P4 move to lane sessionsback (u-lane is gone).
+'''
